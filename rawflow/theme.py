@@ -100,6 +100,7 @@ QPushButton:disabled {{ color: {FAINT}; }}
 }}
 #chipButton:hover {{ border-color: {BORDER_HI}; color: {TEXT}; background: #222631; }}
 #chipButton:pressed {{ background: #1A1D24; }}
+#chipButton:checked {{ color: {ACCENT}; border-color: rgba(215,255,79,0.55); background: rgba(215,255,79,0.10); }}
 #chipButton[tone="bad"] {{ color: {DANGER}; border-color: rgba(255,107,107,0.45); background: rgba(255,107,107,0.08); }}
 #chipButton[tone="bad"]:hover {{ border-color: rgba(255,107,107,0.7); }}
 #chipButton[tone="accent"] {{ color: {ACCENT}; border-color: rgba(215,255,79,0.45); background: rgba(215,255,79,0.08); }}

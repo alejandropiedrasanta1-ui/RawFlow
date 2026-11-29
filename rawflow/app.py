@@ -921,8 +921,22 @@ class MainWindow(QMainWindow):
         if os.environ.get("RAWFLOW_EVENTO", "").strip():          # prueba: nombre del evento (no se guarda)
             self.name_edit.setText(os.environ["RAWFLOW_EVENTO"].strip())
         self.name_edit.textChanged.connect(self._update_dest)
+        self.name_edit.textChanged.connect(self._sync_kind)
         self.name_edit.returnPressed.connect(lambda: self.go.isEnabled() and self._start())
         row.addWidget(self.name_edit, 1)
+        # 29-nov-2026 (pedido): «Boda» / «XV años» junto al nombre: lo pone delante («Boda - 29 nov 2026») y así se
+        # llama también la carpeta. Otra vez = se quita; el otro = se cambia.
+        self.kind_btns = {}
+        for kind, ico in (("Boda", "ph.heart"), ("XV años", "ph.crown-simple")):
+            b = QPushButton(kind, objectName="chipButton")
+            b.setCheckable(True)
+            b.setFixedHeight(36)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            set_button_icon(b, ico, T.MUTED, 14)
+            b.setToolTip(f"Pone «{kind} - » delante del nombre (y de la carpeta del evento). Otra vez: se quita.")
+            b.clicked.connect(lambda on, k=kind: self._set_kind(k if on else ""))
+            row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.kind_btns[kind] = b
         # Botón sutil «2 eventos» (pedido del usuario): sin pulsarlo, todo es UN evento. Pulsado, RawFlow separa y
         # la detección (horas + caras) dice DÓNDE. Si la detección ve dos eventos claros, se ilumina: «¿2 eventos?».
         self.multi_event = False
@@ -1574,8 +1588,9 @@ class MainWindow(QMainWindow):
 
         today = core.date_name()
         if today != self.auto_name:                # cambió el día con la app abierta
-            if self.name_edit.text().strip() == self.auto_name:
-                self.name_edit.setText(today + " ")
+            kind, rest = self._split_kind(self.name_edit.text())
+            if rest.strip() == self.auto_name:       # (también con «Boda - » o «XV años - » delante)
+                self.name_edit.setText((f"{kind} - " if kind else "") + today + " ")
             self.auto_name = today
             self.name_edit.setPlaceholderText(today)
         if self.pipe and self.pipe.isRunning():
@@ -1802,6 +1817,35 @@ class MainWindow(QMainWindow):
         self.tree.setText("Dentro:   " + "   ·   ".join(
             (core.RAW_SUBFOLDER, core.OUTPUT_SUBFOLDER, core.LUMINAR_SUBFOLDER)      # (4.38: lo intermedio, en «1 Original»)
             + ((PRES_DIR,) if STEP_PRES not in self.steps_off else ())))
+
+    KINDS = ("Boda", "XV años")
+
+    def _split_kind(self, text: str):
+        """(«Boda» / «XV años» / «», el resto del nombre)."""
+        t = text.lstrip()
+        for k in self.KINDS:
+            for sep in (" - ", " -", " "):
+                if t.lower().startswith((k + sep).lower()):
+                    return k, t[len(k + sep):].lstrip(" -")
+            if t.lower() == k.lower():
+                return k, ""
+        return "", text
+
+    def _set_kind(self, kind: str):
+        _, rest = self._split_kind(self.name_edit.text())
+        rest = rest if rest.strip() else core.date_name() + " "
+        self.name_edit.setText(f"{kind} - {rest}" if kind else rest)
+        self.name_edit.setFocus()
+        self.name_edit.end(False)
+
+    def _sync_kind(self, text: str):
+        """El botón encendido es el que está escrito delante del nombre (si lo escribes o lo borras a mano, también)."""
+        kind, _ = self._split_kind(text)
+        for k, b in getattr(self, "kind_btns", {}).items():
+            on = k == kind
+            if b.isChecked() != on:
+                b.setChecked(on)
+            set_button_icon(b, {"Boda": "ph.heart", "XV años": "ph.crown-simple"}[k], T.ACCENT if on else T.MUTED, 14)
 
     def _choose_base(self):
         d = QFileDialog.getExistingDirectory(self, "¿Dónde crear la carpeta del evento?", self.base_dir)
@@ -2298,6 +2342,8 @@ class MainWindow(QMainWindow):
         self.run_spacer.show()
         self.cancel.show()
         self.name_edit.setEnabled(False)
+        for b in getattr(self, "kind_btns", {}).values():
+            b.setEnabled(False)
         self.detail.setText("")
         self.pipe.start()
 
@@ -2662,6 +2708,8 @@ class MainWindow(QMainWindow):
         self.go.show()
         self._result_shown = True                  # se ve hasta que llegue otra memoria o carpeta (_clear_result)
         self.name_edit.setEnabled(True)
+        for b in getattr(self, "kind_btns", {}).values():
+            b.setEnabled(True)
         self.open_btn.show()
         self._show_bad_btn(Path(event))
         self.progress.setIndeterminate(False)
