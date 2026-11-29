@@ -587,7 +587,9 @@ def banco_descarte():
     # por buenas lo están de verdad; XV 15/8 nov: 6 de 8 ojos cerrados, 2 mirando abajo con los ojos casi cerrados).
     # 26-nov-2026 (pedido del usuario): de 3+ casi iguales se quedan 2 (respaldo) y ningún momento se queda sin foto:
     # antes 58 / 129 / 114 / 54 / 105.
-    ref = {"20nov_480": 47, "boda14nov_1604": 126, "jutiapa_597": 94, "xv15nov_376_win": 47, "xv8nov_516_win": 92}
+    # 29-nov-2026 (pedido del usuario): la ÚNICA foto de un momento no se aparta aunque tenga un defecto (keep_unique):
+    # antes 47 / 126 / 94 / 47 / 92 (se salvan 48: 24 ojos cerrados, 18 movidas, 4 oscuras, 3 quemadas… en la boda 42).
+    ref = {"20nov_480": 44, "boda14nov_1604": 84, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91}
     vistas = {}
     for f in sorted(banco.DATOS.glob("*.jsonl")):
         e = banco.evaluar(banco.cargar(f))
@@ -596,9 +598,7 @@ def banco_descarte():
     assert set(vistas) == set(ref), sorted(vistas)
     b = vistas["boda14nov_1604"]["buenas"]
     sueltas = {k for k, v in b.items() if not v.startswith("repetida")}
-    nuevas = {k for k in sueltas if b[k].startswith(("ojos cerrados:", "ojos cerrados (una", "movida o desenfocada"))}
-    assert sueltas - nuevas == {"DSC02626.ARW", "DSC02628.ARW"}, sorted(sueltas - nuevas)
-    assert len(nuevas) == 20, sorted(nuevas)
+    assert sueltas == {"DSC02296.ARW", "DSC02628.ARW", "DSC02653.ARW"}, sorted(sueltas)    # las 3 con otra casi igual
 
 
 @caso

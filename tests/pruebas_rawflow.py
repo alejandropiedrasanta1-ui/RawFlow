@@ -1615,7 +1615,7 @@ def p57():
     # 25-nov-2026 (el usuario: «dejó tomas con ojos cerrados»): cerrados DEL TODO se apartan aunque no haya otra toma
     solo = "ojos cerrados: no hay otra toma igual con los ojos abiertos"
     otro = [a1, _foto("A2.NEF", 0.4, 0.40, caras=[_cara(ojos=(0.06, 0.08))])]        # otro momento (no casi igual)
-    assert S.decide(otro) == {"A2.NEF": solo}, S.decide(otro)
+    assert S.decide(otro) == {}, S.decide(otro)      # 29-nov-2026: la ÚNICA foto de su momento se queda (keep_unique)
     lejos = [a1, _foto("A2.NEF", 9.0, 0.20, caras=[_cara(ojos=(0.06, 0.08))])]       # 9 s después: otra toma
     assert S.decide(lejos) == {"A2.NEF": solo}
     dos = [_foto("B1.NEF", 0, caras=[_cara(ojos=(0.06, 0.07))]), _foto("B2.NEF", 0.3, 0.20, caras=[_cara(ojos=(0.05, 0.08))])]
@@ -1643,7 +1643,9 @@ def p57():
     assert "fallida" in S.decide(fallida).get("F1.NEF", ""), S.decide(fallida)
     assert S.decide([_foto("F2.NEF", 0, caras=[_cara()], estetica=-0.5)]) == {}      # con una cara: la nota sola no basta
     quemada = [_foto("Q0.NEF", 0, caras=[_cara()]), _foto("Q1.NEF", 2, 0.5, caras=[_cara(lum=250)])]
-    assert "quemadas" in S.decide(quemada).get("Q1.NEF", "")
+    assert S.decide(quemada) == {}                         # otra escena (0,5): es la única de su momento, se queda
+    quemada2 = [_foto("Q0.NEF", 0, caras=[_cara()]), _foto("Q1.NEF", 2, 0.2, caras=[_cara(lum=250)])]
+    assert "quemadas" in S.decide(quemada2).get("Q1.NEF", "")   # con otra casi igual bien: esa sí se aparta
     assert S.decide(quemada[1:]) == {}                     # sola en su momento: no se queda el momento sin foto
     muchas = [_foto(f"M{i}.NEF", i * 0.4, 0.2 if i else None, caras=[_cara(ojos=(0.05, 0.05) if i % 2 else (0.3, 0.3))])
               for i in range(10)] + negra

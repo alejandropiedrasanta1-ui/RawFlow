@@ -32,7 +32,9 @@ detalles de vestido/anillos/ramo, noches con flash, gente mirando abajo, besos y
   · si por comparación salieran más de 3 y del 15 % del evento, algo no cuadra: esas no se apartan;
   · RESPALDO (26-nov-2026): de 3 o más tomas casi iguales se quedan las 2 mejores (de 2, la mejor);
   · NINGÚN MOMENTO SIN FOTO (26-nov-2026): si todas las tomas de un momento (seguidas, ≤10 s) se apartaban, la menos
-    mala se queda (ver keep_one_per_moment).
+    mala se queda (ver keep_one_per_moment);
+  · NINGUNA FOTO ÚNICA (29-nov-2026): una foto solo se aparta si queda otra CASI IGUAL (la misma escena); la única de
+    su momento se queda aunque tenga un defecto (ver keep_unique). Salvo las accidentales (negra, blanca, piso…).
 """
 from __future__ import annotations
 
@@ -678,7 +680,44 @@ def decide(rows: List[dict]) -> Dict[str, str]:
     out = {**{k: v for k, v in shut.items() if k not in out}, **out}
     for keep in keep_one_per_moment(ok_rows, out):
         out.pop(keep, None)
+    for keep in keep_unique(rows, out):
+        out.pop(keep, None)
     return out
+
+
+def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
+    """¿Queda (no apartada) otra toma CASI IGUAL a la i (misma escena: parecido ≤ BURST_DIST, y ≤ MOMENT_GAP s)?
+    Solo se mira lo que la IA midió (las 4 tomas de antes y las 4 de después): sin medida, no hay gemela."""
+    a = rows[i]
+    for j in range(max(0, i - DUP_BACK), min(len(rows), i + DUP_BACK + 1)):
+        if j == i or rows[j].get("error") or rows[j]["foto"] in out:
+            continue
+        d = _dist(rows, i, j) if j < i else _dist(rows, j, i)
+        if d is None or d > BURST_DIST:
+            continue
+        b = rows[j]
+        if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > MOMENT_GAP:
+            continue
+        return True
+    return False
+
+
+def keep_unique(rows: List[dict], out: Dict[str, str]) -> List[str]:
+    """29-nov-2026, el usuario: «que ningún momento importante descarte si solo hay una foto de ese momento». Antes,
+    una cara movida, oscura o con los ojos cerrados se apartaba si en los 10 s de alrededor quedaba CUALQUIER foto,
+    aunque fuera de otra persona u otra pose: esa foto única se perdía. Ahora solo se aparta si queda otra toma casi
+    igual (la misma escena); si no, se queda. De dos casi iguales malas sin ninguna buena, se queda la menos mala.
+    Las tomas accidentales (negra, blanca, al piso, fallida sin nadie) no son un momento: esas sí se apartan."""
+    idx = {r["foto"]: i for i, r in enumerate(rows) if not r.get("error")}
+    cands = [idx[k] for k, why in out.items() if k in idx and not why.startswith(NOT_A_MOMENT)]
+    cands.sort(key=lambda i: _least_bad(rows[i], out[rows[i]["foto"]]), reverse=True)
+    keep = []
+    cur = dict(out)
+    for i in cands:
+        if not _twin_kept(rows, i, cur):
+            keep.append(rows[i]["foto"])
+            cur.pop(rows[i]["foto"], None)
+    return keep
 
 
 NOT_A_MOMENT = ("toma negra", "toma blanca", "toma al piso", "toma fallida")
