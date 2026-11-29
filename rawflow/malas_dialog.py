@@ -88,11 +88,17 @@ class ThumbWorker(QThread):
 
 
 class MalasDialog(QDialog):
-    def __init__(self, event_dir: Path, parent=None):
+    """`auto`: segundos sin tocarla para que se cierre sola y el evento siga (29-nov-2026: se abre durante el evento,
+    justo después de la Selección IA). Cada vez que la tocas, la cuenta vuelve a empezar. 0 = no se cierra sola."""
+    AUTO = 120
+
+    def __init__(self, event_dir: Path, parent=None, auto: int = 0):
         super().__init__(parent)
         from . import core
         self.raw = Path(event_dir) / core.RAW_SUBFOLDER
         self.restored = 0
+        self.auto = auto
+        self.left = auto
         self.setWindowTitle("Fotos malas")
         self.setMinimumSize(900, 620)
         self.setStyleSheet(QSS)
@@ -114,12 +120,15 @@ class MalasDialog(QDialog):
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.grid.itemSelectionChanged.connect(self._sel_changed)
         self.grid.itemDoubleClicked.connect(self._big)
+        self.kinds = QHBoxLayout()                      # «Repetidas (33)», «Ojos cerrados (8)»…: elige todo el grupo
+        self.kinds.setSpacing(8)
+        lay.addLayout(self.kinds)
         lay.addWidget(self.grid, 1)
 
         row = QHBoxLayout()
         self.msg = QLabel("", objectName="faint")
         row.addWidget(self.msg, 1)
-        close = QPushButton("Cerrar")
+        close = QPushButton("Seguir con el evento" if auto else "Cerrar")
         close.clicked.connect(self.accept)
         row.addWidget(close)
         self.back = QPushButton("Recuperar", objectName="primary")
@@ -128,6 +137,35 @@ class MalasDialog(QDialog):
         lay.addLayout(row)
         self.worker: Optional[ThumbWorker] = None
         self._fill()
+        if auto:
+            from PySide6.QtCore import QTimer
+            self.timer = QTimer(self, interval=1000, timeout=self._tick)
+            self.timer.start()
+            self._tick(first=True)
+
+    def _touch(self):
+        """La tocaste: la cuenta para seguir sola vuelve a empezar."""
+        if self.auto:
+            self.left = self.auto
+            self._tick(first=True)
+
+    def _tick(self, first: bool = False):
+        if not first:
+            self.left -= 1
+        if self.left <= 0:
+            self.accept()
+            return
+        m, s = divmod(self.left, 60)
+        self.msg.setText((f"✓  {self.restored} recuperada{'s' if self.restored != 1 else ''}  ·  " if self.restored else "")
+                         + f"El evento sigue solo en {m}:{s:02d} si no tocas nada.")
+
+    def mousePressEvent(self, e):  # noqa: N802
+        self._touch()
+        super().mousePressEvent(e)
+
+    def keyPressEvent(self, e):  # noqa: N802
+        self._touch()
+        super().keyPressEvent(e)
 
     def _fill(self):
         if self.worker:
@@ -142,9 +180,11 @@ class MalasDialog(QDialog):
             it = QListWidgetItem(QIcon(blank), f"{p.stem}\n{seleccion.kind(why) or why[:28]}")
             it.setToolTip(f"{p.name}\n{why}" if why else p.name)
             it.setData(Qt.ItemDataRole.UserRole, p.name)
+            it.setData(Qt.ItemDataRole.UserRole + 1, why)
             it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
             self.grid.addItem(it)
         n = len(fotos)
+        self._fill_kinds(fotos)
         self.intro.setText(
             (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «1 Original/Fotos malas» (ninguna se "
              "borró). Elige las que sí valen y pulsa «Recuperar»: pasan a «Fotos buenas», RawFlow las procesa y no "
@@ -156,16 +196,44 @@ class MalasDialog(QDialog):
             self.worker.thumb.connect(self._set_thumb)
             self.worker.start()
 
+    def _fill_kinds(self, fotos):
+        while self.kinds.count():
+            w = self.kinds.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        from collections import Counter
+        c = Counter(seleccion.kind(why) for _, why in fotos)
+        names = {k: many for k, _one, many in seleccion.KINDS}
+        if len(fotos) < 2:
+            return
+        lab = QLabel("Elegir todas:", objectName="faint")
+        self.kinds.addWidget(lab)
+        for k, v in c.most_common():
+            b = QPushButton(f"{names.get(k, 'otras').capitalize()} ({v})")
+            b.clicked.connect(lambda _=False, k=k: self._pick_kind(k))
+            self.kinds.addWidget(b)
+        self.kinds.addStretch(1)
+
+    def _pick_kind(self, k: str):
+        """Elige todas las de un motivo (luego «Recuperar» las devuelve todas)."""
+        self._touch()
+        self.grid.clearSelection()
+        for i in range(self.grid.count()):
+            it = self.grid.item(i)
+            if seleccion.kind(it.data(Qt.ItemDataRole.UserRole + 1) or "") == k:
+                it.setSelected(True)
+
     def _set_thumb(self, i: int, img: QImage):
         it = self.grid.item(i)
         if it is not None:
             it.setIcon(QIcon(QPixmap.fromImage(img)))
 
     def _sel_changed(self):
+        self._touch()
         k = len(self.grid.selectedItems())
         self.back.setEnabled(k > 0)
         self.back.setText(f"Recuperar {k}" if k else "Recuperar")
-        if self.restored:
+        if self.restored and not self.auto:
             self.msg.setText(f"✓  {self.restored} recuperada{'s' if self.restored != 1 else ''} en «Fotos buenas».")
 
     def _restore(self):
@@ -189,6 +257,9 @@ class MalasDialog(QDialog):
         d.exec()
 
     def done(self, r):
+        t = getattr(self, "timer", None)
+        if t is not None:
+            t.stop()
         if self.worker:
             self.worker.stop = True
             self.worker.wait(3000)

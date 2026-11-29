@@ -2713,6 +2713,69 @@ def p93():
     assert "Se trabó" in ls[0] and "captura del fallo" in ls[1] and "AVISO" in ls[2]
     assert not pr.is_problem("=== FIN OK") and pr.is_problem("=== FIN ERROR: x")
 
+@prueba("Selección IA (29-nov-2026): los PROTAGONISTAS (la cara que más sale) nunca se apartan por un defecto a solas; "
+        "entre repetidas gana la que SONRÍE y mira a cámara; dos cámaras con la misma toma: sobra la peor")
+def p94():
+    from rawflow import seleccion as S
+    import random
+    rnd = random.Random(7)
+    base = [rnd.gauss(0, 1) for _ in range(128)]
+    nrm = lambda v: [x / sum(y * y for y in v) ** 0.5 for x in v]                     # noqa: E731
+    quince = nrm(base)
+    otro = lambda: nrm([rnd.gauss(0, 1) for _ in range(128)])                        # noqa: E731
+    rows = []
+    for i in range(30):                                                              # sale en 12 de 30 fotos
+        c = [_cara(x=0.2, ojos=(0.3, 0.3))]
+        c[0]["id"] = quince if i % 5 < 2 else otro()
+        rows.append(_foto(f"E{i:02d}.NEF", i * 30.0, 0.6 if i else None, caras=c, estetica=None))
+    # una foto suya con los ojos cerrados del todo, sola en su momento: NO se aparta (es la protagonista)
+    rows[0]["caras"][0]["ojoI"] = rows[0]["caras"][0]["ojoD"] = 0.05
+    rows[5]["caras"][0]["ojoI"] = rows[5]["caras"][0]["ojoD"] = 0.05
+    assert S.protagonists([dict(r) for r in rows]) == 1
+    d = S.decide(rows)
+    assert "E00.NEF" not in d and "E05.NEF" not in d, d
+    # repetidas: gana la que sonríe (misma calidad, mismos ojos)
+    serio = _cara(); serio.update({"sonrisa": 0.02, "boca": 0.5, "mirada": 0.3})
+    risa = _cara(); risa.update({"sonrisa": 0.9, "boca": 0.1, "mirada": 0.02})
+    rep = [_foto("R1.NEF", 0, caras=[serio]), _foto("R2.NEF", 1.0, 0.05, caras=[risa])]
+    ranked, _ = S.best_of(rep, [0, 1])
+    assert ranked[0] == 1, ranked
+    # dos cámaras, la misma toma casi igual: sobra la peor (ojos cerrados en una)
+    a = _foto("AAA_0001.NEF", 0, caras=[_cara(ojos=(0.05, 0.05))], xcam=[["BBB_0001.NEF", 0.08]])
+    b = _foto("BBB_0001.NEF", 0.5, caras=[_cara()], xcam=[["AAA_0001.NEF", 0.08]])
+    d = S.decide([a, b])
+    assert list(d) == ["AAA_0001.NEF"], d
+    # la «nota» de Windows solo ordena: una foto sola nunca se aparta por ella
+    sola = [_foto("N1.NEF", 0, caras=[_cara(nit=5.0)], estetica=None, nit=5)]
+    assert S.decide(sola) == {} and "nota" in sola[0]
+
+
+@prueba("Fotos malas durante el evento (29-nov-2026): tras la Selección IA el evento ESPERA a la ventana de revisión; "
+        "lo que recuperas entra en DxO y no cuenta como apartado; sin ventana conectada, sigue sin esperar")
+def p95():
+    import threading
+    from rawflow import seleccion as S
+    from rawflow.pipeline import Pipeline
+    base = td.fresh("p95")
+    raw = base / core.RAW_SUBFOLDER
+    for i in range(3):
+        td.write(raw / S.DIR_NAME / f"M{i}.ARW", b"x" * 64)
+    (raw / S.DIR_NAME / S.REASONS_FILE).write_text("".join(f"M{i}.ARW\trepetida: x\n" for i in range(3)), encoding="utf-8")
+    dec = {f"M{i}.ARW": "repetida: x" for i in range(3)}
+    p = Pipeline(base, [], DXO, "CINEMA", [], 0)
+    assert p._review_bad(raw, dict(dec)) == dec                  # nadie escucha: no espera
+    vistas = []
+
+    def ventana(ev):
+        vistas.append(ev)
+        S.restore(raw, ["M1.ARW"])
+        threading.Timer(0.2, p.review_done.set).start()
+    p.review.connect(ventana)
+    p.review_ui = True
+    left = p._review_bad(raw, dict(dec))
+    assert vistas == [str(base)] and sorted(left) == ["M0.ARW", "M2.ARW"], (vistas, left)
+    assert (raw / S.GOOD_NAME / "M1.ARW").exists()
+
 
 def main() -> int:
     ok = saltadas = 0

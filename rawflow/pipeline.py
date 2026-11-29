@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
@@ -808,6 +808,7 @@ class Pipeline(QThread):
     finished_all = Signal(str, str)    # carpeta del evento, error ("" si todo bien)
     ejected = Signal(str)              # JSON [{name, disk}] de las memorias soltadas (para el aviso hasta sacarlas)
     check = Signal(int, str, str, str)  # paso (5 = revisión final), "ok" | "warn" | "off", lo comprobado, corto
+    review = Signal(str)               # 29-nov-2026: carpeta del evento → ventana «Fotos malas» para revisar lo apartado
 
     def __init__(self, event: Path, files: List[core.RawFile], dxo_path: str, preset: str,
                  eject: List[str], start: int = 0, parent=None, off=(), copy_roots=()):
@@ -826,6 +827,9 @@ class Pipeline(QThread):
         self._archiver = None           # (compatibilidad) archivado en segundo plano
         self._preps = {}                # «abrir antes» (27-nov-2026): nombre → [hilo, resultado, error]
         self._to_archive: List[str] = []        # proyectos de Imagen ya descargados, para archivar
+        import threading
+        self.review_done = threading.Event()    # la ventana de revisión de «Fotos malas» se cerró (o siguió sola)
+        self.review_ui = False                  # True = hay una ventana conectada a «review» (la app)
 
     def stop(self):
         self._stop = True
@@ -1776,12 +1780,38 @@ class Pipeline(QThread):
         finally:
             live.set("ia", "")
         n_good = seleccion.move_rest_to_good(raw)          # las que quedan (las buenas) → «Fotos buenas»
+        dec = self._review_bad(raw, dec)
         self.summary["descartadas"] = self.summary.get("descartadas", 0) + len(dec)
         self.summary.setdefault("malas", {}).update(dec)            # {foto: motivo}, para el resumen final
         self.detail.emit(f"Selección IA: {n_good:,} buenas · {len(dec):,} malas"
                          + (f" ({seleccion.summary(dec)}) en «{RAW_DIR}/{core.BAD_SUBFOLDER}», con su motivo; "
                             "ninguna se borra" if dec else ""))
         return "done"
+
+    REVIEW_MAX = 3600                  # s: tope de la pausa de revisión (la ventana ya sigue sola a los 2 min sin tocarla)
+
+    def _review_bad(self, raw: Path, dec: Dict[str, str]) -> Dict[str, str]:
+        """29-nov-2026 (pedido): antes de DxO, la ventana «Fotos malas» se abre sola para que veas lo apartado y
+        recuperes lo que valga (una a una o por motivo). Si no la tocas en 2 min, sigue sola (ver la ventana). Las
+        recuperadas pasan a «Fotos buenas» y entran en DxO como las demás; nunca se vuelven a apartar."""
+        from . import seleccion
+        if not dec or not self.review_ui or self._stop:
+            return dec
+        self.review_done.clear()
+        self.status.emit(f"Selección IA: {len(dec):,} apartadas · revísalas en la ventana «Fotos malas» "
+                         "(sigue sola en 2 min)")
+        self.review.emit(str(self.ev_dir))
+        t0 = time.monotonic()
+        while not self.review_done.wait(0.5):
+            if self._stop:
+                raise RuntimeError("Cancelado.")
+            if time.monotonic() - t0 > self.REVIEW_MAX:
+                break
+        quedan = {p.name for p, _ in seleccion.bad_photos(raw)}
+        back = [k for k in dec if k not in quedan]
+        if back:
+            self.detail.emit(f"Fotos malas: {len(back)} recuperada(s) por ti → «Fotos buenas» (entran en DxO)")
+        return {k: v for k, v in dec.items() if k in quedan}
 
     # ---- 3
     def _dxo(self):

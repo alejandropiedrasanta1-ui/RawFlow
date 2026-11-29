@@ -30,6 +30,18 @@ YUNET = "face_detection_yunet_2023mar.onnx"
 TASK = "face_landmarker.task"                  # zip de Google: dentro va face_landmarks_detector.tflite
 MESH = "face_landmarks_detector.tflite"
 EMBED = "mobilenet_v3_large.tflite"
+BLEND = "face_blendshapes.tflite"              # (va dentro del mismo .task) expresión: sonrisa, boca abierta…
+# 146 puntos de la malla que espera el modelo de expresiones (MediaPipe, kLandmarksSubsetIdxs)
+BLEND_IDX = (0, 1, 4, 5, 6, 7, 8, 10, 13, 14, 17, 21, 33, 37, 39, 40, 46, 52, 53, 54, 55, 58, 61, 63, 65, 66, 67, 70, 78,
+             80, 81, 82, 84, 87, 88, 91, 93, 95, 103, 105, 107, 109, 127, 132, 133, 136, 144, 145, 146, 148, 149, 150,
+             152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 168, 172, 173, 176, 178, 181, 185, 191, 195, 197,
+             234, 246, 249, 251, 263, 267, 269, 270, 276, 282, 283, 284, 285, 288, 291, 293, 295, 296, 297, 300, 308,
+             310, 311, 312, 314, 317, 318, 321, 323, 324, 332, 334, 336, 338, 356, 361, 362, 365, 373, 374, 375, 377,
+             378, 379, 380, 381, 382, 384, 385, 386, 387, 388, 389, 390, 397, 398, 400, 402, 405, 409, 415, 454, 466,
+             468, 469, 470, 471, 472, 473, 474, 475, 476, 477)
+ID_MIN_PX = 80           # cara de al menos 80 px en la vista de 1600 para sacar su huella (quién es)
+XCAM_WIN = 3.0           # s: dos cámaras, tomas del mismo instante (tras corregir la diferencia de reloj)
+XCAM_SEARCH = 300.0      # s: para medir la diferencia de reloj entre cámaras
 
 PREVIEW = 1600           # lado mayor de la imagen donde se buscan las caras (como la vista previa de rfui)
 BACK = 4                 # parecido con las 4 tomas anteriores (como CULL_BACK en rfui)
@@ -339,10 +351,22 @@ class Engine:
         self.mesh = cv2.dnn.readNetFromTFLite(np.frombuffer(mesh, dtype=np.uint8))
         self.mesh_out = self.mesh.getUnconnectedOutLayersNames()
         self.emb = cv2.dnn.readNetFromTFLite(buf(EMBED))
+        self.bs = self.rec = None                       # expresión y quién es: si fallan, se mide lo de antes
+        try:
+            with zipfile.ZipFile(d / TASK) as z:
+                self.bs = cv2.dnn.readNetFromTFLite(np.frombuffer(z.read(BLEND), dtype=np.uint8))
+        except Exception:  # noqa: BLE001
+            self.bs = None
+        try:
+            if (d / FACE_ID).exists():
+                self.rec = cv2.FaceRecognizerSF.create("onnx", buf(FACE_ID), np.empty(0, np.uint8))
+        except Exception:  # noqa: BLE001
+            self.rec = None
 
     # ---- caras
-    def detect(self, img, score: float = DET_SCORE):
-        """Caras de una imagen BGR: [(x, y, w, h, ojo_d, ojo_i, confianza)] en píxeles de esa imagen."""
+    def detect(self, img, score: float = DET_SCORE, raw: Optional[list] = None):
+        """Caras de una imagen BGR: [(x, y, w, h, ojo_d, ojo_i, confianza)] en píxeles de esa imagen. `raw`: lista donde
+        dejar la fila de YuNet de cada una (con sus 5 puntos: para la huella de la cara)."""
         h, w = img.shape[:2]
         self.det.setInputSize((w, h))
         self.det.setScoreThreshold(score)
@@ -353,7 +377,41 @@ class Engine:
             if fw < 8 or fh < 8:
                 continue
             out.append((x, y, fw, fh, (float(f[4]), float(f[5])), (float(f[6]), float(f[7])), float(f[14])))
+            if raw is not None:
+                raw.append(f)
         return out
+
+    def face_id(self, img, row) -> Optional[list]:
+        """Huella de la cara (SFace, 128 números, normalizada): para saber si es la MISMA persona en otra foto."""
+        if self.rec is None:
+            return None
+        try:
+            v = self.rec.feature(self.rec.alignCrop(img, row)).ravel().astype(self.np.float64)
+        except Exception:  # noqa: BLE001
+            return None
+        n = float(self.np.linalg.norm(v))
+        return [round(float(x) / n, 4) for x in v] if n > 0 else None
+
+    def expression(self, pts, d: dict) -> None:
+        """29-nov-2026 (para elegir la mejor de unas repetidas): «sonrisa» y «boca» (abierta, hablando) de 0 a 1 con el
+        modelo de expresiones de MediaPipe; «mirada»: cuánto se aparta el iris del centro del ojo (0 = a cámara), solo
+        de frente. Medido en «26 nov 2026»: sonriendo 0,8-0,95, serios 0,0-0,1; hablando, boca 0,3-0,7."""
+        np = self.np
+        if self.bs is not None:
+            try:
+                self.bs.setInput(pts[list(BLEND_IDX), :2].reshape(1, 146, 2).astype(np.float32))
+                v = self.bs.forward().ravel()
+                d["sonrisa"] = round(float(v[44] + v[45]) / 2, 3)
+                d["boca"] = round(float(v[25]), 3)
+            except Exception:  # noqa: BLE001
+                pass
+        if abs(float(d.get("yaw", 0.0))) < 0.35:
+            def g(ir, a, b):
+                pa, pb, pi = pts[a, :2], pts[b, :2], pts[ir, :2]
+                return float(np.dot(pi - pa, pb - pa) / (np.dot(pb - pa, pb - pa) + 1e-9))
+            m = (g(468, 33, 133) + g(473, 362, 263)) / 2
+            if -0.2 < m < 1.2:
+                d["mirada"] = round(abs(m - 0.5), 3)
 
     def measure(self, big, box, eyes=None) -> dict:
         """Ojos, giro, nitidez y luz de UNA cara, medidos en la imagen grande. box = (x, y, w, h) en píxeles de `big`."""
@@ -397,6 +455,7 @@ class Engine:
         lc, rc, top, chin = pts[234], pts[454], pts[10], pts[152]
         d["yaw"] = math.atan2(rc[2] - lc[2], rc[0] - lc[0])
         d["pitch"] = math.atan2(chin[2] - top[2], chin[1] - top[1])
+        self.expression(pts, d)
         return d
 
     # ---- huella de la foto (parecido)
@@ -442,13 +501,18 @@ class Engine:
         o.update(ground_stats(img))
         sx, sy = W / img.shape[1], H / img.shape[0]
         caras = []
+        raw: list = []
         # (Probado el 24-nov-2026: buscar también con la foto girada 90° cuando no sale ninguna cara encuentra a alguien
         # tumbado, pero de 6 «caras» aceptadas en 3 eventos 5 eran flores, andamios o manos: no se usa.)
-        for (x, y, w, h, er, el, sc) in self.detect(img):
+        for (x, y, w, h, er, el, sc), row in zip(self.detect(img, raw=raw), raw):
             box = (x * sx, y * sy, w * sx, h * sy)
             d = self.measure(big, box, ((er[0] * sx, er[1] * sy), (el[0] * sx, el[1] * sy)))
             d.update({"x": box[0] / W, "y": box[1] / H, "w": box[2] / W, "h": box[3] / H, "conf": round(sc, 3)})
             d["calidad"] = _quality(d)
+            if w >= ID_MIN_PX:                               # quién es (para los protagonistas del evento)
+                fid = self.face_id(img, row)
+                if fid is not None:
+                    d["id"] = fid
             caras.append(d)
         o["caras"] = caras
         o["personas"] = len(caras)
@@ -525,6 +589,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             return {"foto": Path(p).name, "error": f"{type(e).__name__}: {e}"[:120]}, None
 
     prev: list = []
+    sigs: list = []                                  # huella de cada foto (para comparar entre cámaras al final)
     t0 = time.monotonic()
     n_workers = workers(len(paths))
     pool = ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix="seleccion") if n_workers > 1 else None
@@ -556,6 +621,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             k += 1
             link(o, cur, prev, raw_metrics)
             rows.append(o)
+            sigs.append(cur)
             _after_one(k, len(paths), t0, log, progress)
     finally:
         if pool:
@@ -564,7 +630,69 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             pool.shutdown(wait=True)
     if rows and all(r.get("error") for r in rows):
         raise RuntimeError("ninguna foto trae una vista previa que se pueda leer")
+    try:
+        n = cross_camera(rows, sigs)
+        if n:
+            log(f"Selección IA: {n} tomas casi iguales entre las dos cámaras")
+    except Exception:  # noqa: BLE001  (nunca para la selección)
+        pass
     return rows
+
+
+def _cam(name: str) -> str:
+    from .seleccion import _camera
+    return _camera(Path(name).stem)
+
+
+def cross_camera(rows: List[dict], sigs: list) -> int:
+    """29-nov-2026 (segundo fotógrafo): con DOS cámaras o más, cada foto se compara también con las de la otra cámara
+    del mismo instante. Los relojes de las cámaras no suelen ir a la par: primero se mide su diferencia con las tomas
+    más parecidas de un lado y otro (mediana; si no hay bastantes, se supone 0). Deja en cada fila «xcam»:
+    [[foto de la otra cámara, parecido], …] (en la escala de Vision), solo las parecidas (≤ 0,33)."""
+    from .seleccion import BURST_DIST
+    import statistics
+    cams: Dict[str, List[int]] = {}
+    for i, r in enumerate(rows):
+        if not r.get("error") and "t" in r and i < len(sigs) and sigs[i] is not None:
+            cams.setdefault(_cam(r["foto"]), []).append(i)
+    if len(cams) < 2:
+        return 0
+    names = sorted(cams, key=lambda c: -len(cams[c]))
+    dist = lambda i, j: _to_vision(*distance(sigs[i], sigs[j]))       # noqa: E731
+    pairs = 0
+    for a_i, ca in enumerate(names):
+        for cb in names[a_i + 1:]:
+            A, B = cams[ca], cams[cb]
+            tb = sorted(B, key=lambda j: float(rows[j]["t"]))
+            # 1) diferencia de reloj: la toma de B más parecida a cada toma de A (muestra de hasta 60)
+            off = []
+            step = max(1, len(A) // 60)
+            for i in A[::step]:
+                ta = float(rows[i]["t"])
+                near = [j for j in tb if abs(float(rows[j]["t"]) - ta) <= XCAM_SEARCH]
+                if not near:
+                    continue
+                d, j = min((dist(i, j), j) for j in near)
+                if d <= 0.25:
+                    off.append(float(rows[j]["t"]) - ta)
+            delta = statistics.median(off) if len(off) >= 5 else 0.0
+            if len(off) >= 5 and statistics.median([abs(x - delta) for x in off]) > 5:
+                delta = 0.0                                  # no hay una diferencia clara: se supone la misma hora
+            # 2) cada toma de A con las de B del mismo instante
+            for i in A:
+                ta = float(rows[i]["t"]) + delta
+                for j in tb:
+                    tj = float(rows[j]["t"])
+                    if tj < ta - XCAM_WIN:
+                        continue
+                    if tj > ta + XCAM_WIN:
+                        break
+                    d = dist(i, j)
+                    if d <= BURST_DIST:
+                        rows[i].setdefault("xcam", []).append([rows[j]["foto"], round(d, 4)])
+                        rows[j].setdefault("xcam", []).append([rows[i]["foto"], round(d, 4)])
+                        pairs += 1
+    return pairs
 
 
 def workers(n_fotos: int) -> int:

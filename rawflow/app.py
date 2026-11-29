@@ -1937,6 +1937,35 @@ class MainWindow(QMainWindow):
         self.bad_btn.setText(f"Fotos malas ({n})")
         self.bad_btn.setVisible(n > 0)
 
+    def _review_during_event(self, ev: str):
+        """29-nov-2026: tras la Selección IA, la ventana «Fotos malas» se abre sola (en tu monitor, no en el de
+        trabajo) para recuperar lo que valga antes de DxO; sin tocarla, a los 2 min se cierra y el evento sigue."""
+        pipe = self.pipe
+        from .malas_dialog import MalasDialog
+        try:
+            dlg = MalasDialog(Path(ev), self, auto=MalasDialog.AUTO)
+            dlg.setWindowModality(Qt.WindowModality.NonModal)
+            work = getattr(self.runscreen, "target", None)
+            free = [s for s in QApplication.screens() if s is not work]
+            scr = free[0] if free else QApplication.primaryScreen()
+            g = scr.availableGeometry()
+            dlg.resize(min(1200, g.width() - 80), min(820, g.height() - 80))
+            dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+
+            def closed(_r=0):
+                if dlg.restored:
+                    self._log(f"Fotos malas: {dlg.restored} recuperada(s) durante el evento")
+                if pipe is not None:
+                    pipe.review_done.set()
+            dlg.finished.connect(closed)
+            self._review_dlg = dlg
+            dlg.show()
+            dlg.raise_()
+        except Exception as e:  # noqa: BLE001  (nunca para el evento)
+            self._log(f"    ⚠ No se pudo abrir la revisión de «Fotos malas»: {e}")
+            if pipe is not None:
+                pipe.review_done.set()
+
     def _review_bad(self):
         """Ventana con lo apartado; si recuperas alguna, «Seguir» la procesa desde la Selección IA (solo esas)."""
         if not self.last_event:
@@ -2205,6 +2234,8 @@ class MainWindow(QMainWindow):
         self.pipe.finished_all.connect(self._on_finished)
         self.pipe.ejected.connect(self._eject_toast)
         self.pipe.check.connect(self._on_check)
+        self.pipe.review.connect(self._review_during_event)
+        self.pipe.review_ui = True
         self.pipe.status.connect(self.runscreen.set_status)
         self.pipe.detail.connect(self.runscreen.set_detail)
         self.pipe.progress.connect(self.runscreen.set_step_frac)

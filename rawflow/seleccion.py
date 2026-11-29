@@ -599,9 +599,96 @@ def best_of(rows: List[dict], g: List[int]):
     def score(i):
         qs = [float((f or {}).get("calidad", 0) or 0) for f in seen[i]]
         q = sum(w * v for w, v in zip(weights, qs)) / sum(weights) if qs else 0.0
-        return (-closed[i], -half[i], q + 0.3 * _sharp(rows[i]) / sharp_max + 0.2 * float(rows[i].get("estetica", 0) or 0), -i)
+        ex = [_expr(f) for f in seen[i]]                     # 29-nov-2026: sonrisa, boca, mirada (Windows)
+        ew = [(w, v) for w, v in zip(weights, ex) if v is not None]
+        e = sum(w * v for w, v in ew) / sum(w for w, _ in ew) if ew else 0.0
+        est = rows[i].get("estetica")
+        est = float(est) if est is not None else float(rows[i].get("nota", 0) or 0)
+        return (-closed[i], -half[i], q + 0.4 * e + 0.3 * _sharp(rows[i]) / sharp_max + 0.2 * est, -i)
 
     return sorted(g, key=score, reverse=True), closed
+
+
+def _expr(f: Optional[dict]) -> Optional[float]:
+    """Expresión de una cara para elegir entre repetidas (29-nov-2026): sonriendo suma, la boca abierta a media
+    palabra (sin sonrisa) y mirar a otro lado restan. None si no se midió (Mac, o cara de perfil)."""
+    if not f or ("sonrisa" not in f and "mirada" not in f):
+        return None
+    s = float(f.get("sonrisa", 0) or 0)
+    b = float(f.get("boca", 0) or 0)
+    v = s - (0.8 * max(0.0, b - 0.3) if s < 0.4 else 0.0)
+    if "mirada" in f:
+        v -= 0.6 * max(0.0, float(f["mirada"]) - 0.12)
+    return v
+
+
+def nota(rows: List[dict]) -> None:
+    """29-nov-2026: «nota» de 0 a 1 de cada foto donde no hay nota estética de la IA (Windows): nitidez frente al resto
+    del evento, luz de las caras, caras enteras (no cortadas por el borde), de frente, con los ojos abiertos y
+    sonriendo. SOLO sirve para elegir la mejor de unas repetidas: nunca aparta una foto por sí sola."""
+    nits = sorted(_sharp(r) for r in rows if not r.get("error") and _sharp(r) > 0)
+    med = nits[len(nits) // 2] if nits else 0.0
+    for r in rows:
+        if r.get("error") or r.get("estetica") is not None:
+            continue
+        sh = min(1.0, _sharp(r) / (2 * med)) if med > 0 else 0.5
+        fs = _main_faces(r)
+        if not fs:
+            r["nota"] = round(0.3 + 0.4 * sh, 3)
+            continue
+        big = max(fs, key=_area)
+        lum = float(big.get("lum", 120) or 120)
+        luz = 1.0 - min(1.0, abs(lum - 140) / 110)
+        borde = min(big["x"], big["y"], 1 - big["x"] - big["w"], 1 - big["y"] - big["h"])
+        entera = 1.0 if borde > 0.01 else 0.4
+        ex = [v for v in (_expr(f) for f in fs) if v is not None]
+        e = max(-0.5, min(1.0, sum(ex) / len(ex))) if ex else 0.3
+        q = sum(float(f.get("calidad", 0) or 0) for f in fs) / len(fs)
+        r["nota"] = round(0.25 * sh + 0.15 * luz + 0.1 * entera + 0.25 * q + 0.25 * (e + 0.5) / 1.5, 3)
+
+
+# ---- protagonistas (29-nov-2026): la quinceañera, los novios… = las caras que más salen en el evento
+PROTA_MATCH = 0.5        # coseno SFace: la misma persona (como people_overlap en seleccion_win)
+PROTA_SHARE = 0.08       # sale en al menos el 8 % de las fotos con caras…
+PROTA_MIN = 8            # …y en 8 fotos o más
+PROTA_REL = 0.4          # y al menos en el 40 % de las fotos que la persona que más sale
+PROTA_MAX = 3            # como mucho 3 protagonistas
+
+
+def protagonists(rows: List[dict]) -> int:
+    """Marca «prota» en las fotos donde sale un protagonista (reconocido por la huella de su cara, «id», que mide el
+    motor de Windows). Devuelve cuántos protagonistas encontró. Sin huellas (Mac), nada."""
+    faces = [(i, f["id"]) for i, r in enumerate(rows) if not r.get("error")
+             for f in r.get("caras", []) if f.get("id")]
+    if len(faces) < PROTA_MIN:
+        return 0
+    try:
+        import numpy as np
+    except Exception:  # noqa: BLE001
+        return 0
+    V = np.array([v for _, v in faces], dtype=np.float32)
+    cent: List = []
+    members: List[set] = []
+    for k, (i, _) in enumerate(faces):
+        v = V[k]
+        if cent:
+            sims = np.array([float(c @ v) / (float(np.linalg.norm(c)) + 1e-9) for c in cent])
+            b = int(sims.argmax())
+            if sims[b] >= PROTA_MATCH:
+                cent[b] = cent[b] + v
+                members[b].add(i)
+                continue
+        cent.append(v.copy())
+        members.append({i})
+    with_faces = len({i for i, _ in faces})
+    order = sorted(range(len(members)), key=lambda c: -len(members[c]))
+    top = len(members[order[0]])
+    prota = [c for c in order[:PROTA_MAX]
+             if len(members[c]) >= max(PROTA_MIN, PROTA_SHARE * with_faces) and len(members[c]) >= PROTA_REL * top]
+    for c in prota:
+        for i in members[c]:
+            rows[i]["prota"] = True
+    return len(prota)
 
 
 DEFECT = {"ojos cerrados": ", con ojos cerrados", "movida o desenfocada": ", movida",
@@ -644,6 +731,8 @@ def decide(rows: List[dict]) -> Dict[str, str]:
     """{foto: motivo} de las que se apartan. Ver la explicación del módulo."""
     ok_rows = [r for r in rows if not r.get("error")]
     n = len(ok_rows)
+    nota(rows)
+    protagonists(rows)
     accidental = {r["foto"]: why for r in ok_rows if (why := _accidental(r))}
     nits = sorted(float(r["nit"]) for r in ok_rows if float(r.get("nit", 0) or 0) > 0)
     nit_med = nits[len(nits) // 2] if len(nits) >= 20 else 0.0     # con pocas fotos no hay mediana fiable
@@ -656,6 +745,9 @@ def decide(rows: List[dict]) -> Dict[str, str]:
                if r["foto"] not in accidental and r["foto"] not in soft and (why := _defect(r, face_med))}
     if len(defects) > max(3, int(DEFECT_MAX_SHARE * n)):
         defects = {}
+    prota = {r["foto"] for r in ok_rows if r.get("prota")}  # protagonistas: nunca por un defecto a solas (solo
+    soft = {k: v for k, v in soft.items() if k not in prota}        # repetidas claras o con la de al lado casi igual)
+    defects = {k: v for k, v in defects.items() if k not in prota}
     shut = {k: v for k, v in defects.items() if v.startswith("ojos cerrados")}   # al final: si hay una toma gemela,
     defects = {k: v for k, v in defects.items() if k not in shut}                # su motivo («en A1… está bien») vale más
     lone = {**accidental, **soft, **defects}
@@ -678,11 +770,37 @@ def decide(rows: List[dict]) -> Dict[str, str]:
         comp = {}                                        # cámara rara): esas no
     out = {**comp, **repes, **lone}
     out = {**{k: v for k, v in shut.items() if k not in out}, **out}
+    out.update(cross_repeats(rows, out))
     for keep in keep_one_per_moment(ok_rows, out):
         out.pop(keep, None)
     for keep in keep_unique(rows, out):
         out.pop(keep, None)
     return out
+
+
+def cross_repeats(rows: List[dict], out: Dict[str, str]) -> Dict[str, str]:
+    """29-nov-2026 (segundo fotógrafo): dos cámaras con la MISMA toma casi igual en el mismo instante («xcam», que
+    mide el motor de Windows): sobra la peor, con las mismas reglas que las repetidas (solo si la otra es igual o
+    mejor para todas las personas)."""
+    idx = {r["foto"]: i for i, r in enumerate(rows) if not r.get("error")}
+    res: Dict[str, str] = {}
+    seen = set()
+    for i, r in enumerate(rows):
+        for name, d in r.get("xcam", []) or []:
+            j = idx.get(name)
+            if j is None or float(d) > DUP_DIST or (min(i, j), max(i, j)) in seen:
+                continue
+            seen.add((min(i, j), max(i, j)))
+            a, b = rows[i]["foto"], rows[j]["foto"]
+            if a in out or b in out or a in res or b in res:
+                continue
+            ranked, closed = best_of(rows, [i, j])
+            best, worst = ranked
+            if not better_in(rows[worst], rows[best]):
+                extra = ", con ojos cerrados" if closed[worst] > closed[best] else ""
+                res[rows[worst]["foto"]] = (f"repetida{extra} (otra cámara): se queda {Path(rows[best]['foto']).stem}"
+                                            " (la mejor de las dos)")
+    return res
 
 
 def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
@@ -699,6 +817,9 @@ def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
         if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > MOMENT_GAP:
             continue
         return True
+    for name, d in a.get("xcam", []) or []:             # la misma escena desde la otra cámara
+        if float(d) <= BURST_DIST and name not in out:
+            return True
     return False
 
 
