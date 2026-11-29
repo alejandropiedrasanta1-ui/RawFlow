@@ -662,23 +662,22 @@ def protagonists(rows: List[dict]) -> int:
              for f in r.get("caras", []) if f.get("id")]
     if len(faces) < PROTA_MIN:
         return 0
-    try:
-        import numpy as np
-    except Exception:  # noqa: BLE001
-        return 0
-    V = np.array([v for _, v in faces], dtype=np.float32)
-    cent: List = []
+    cent: List[List[float]] = []                        # (en Python puro: en el Mac no hay numpy)
+    norms: List[float] = []
     members: List[set] = []
-    for k, (i, _) in enumerate(faces):
-        v = V[k]
-        if cent:
-            sims = np.array([float(c @ v) / (float(np.linalg.norm(c)) + 1e-9) for c in cent])
-            b = int(sims.argmax())
-            if sims[b] >= PROTA_MATCH:
-                cent[b] = cent[b] + v
-                members[b].add(i)
-                continue
-        cent.append(v.copy())
+    for i, v in faces:
+        best, bs = -1, -2.0
+        for c, (cv, cn) in enumerate(zip(cent, norms)):
+            s = sum(a * b for a, b in zip(cv, v)) / (cn + 1e-9)
+            if s > bs:
+                best, bs = c, s
+        if best >= 0 and bs >= PROTA_MATCH:
+            cv = cent[best] = [a + b for a, b in zip(cent[best], v)]
+            norms[best] = sum(a * a for a in cv) ** 0.5
+            members[best].add(i)
+            continue
+        cent.append(list(v))
+        norms.append(sum(a * a for a in v) ** 0.5)
         members.append({i})
     with_faces = len({i for i, _ in faces})
     order = sorted(range(len(members)), key=lambda c: -len(members[c]))
