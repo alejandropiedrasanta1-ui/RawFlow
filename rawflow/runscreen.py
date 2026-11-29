@@ -16,6 +16,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainte
                            QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
+from . import stepicons
 from . import theme as T
 from .overlays import LEVEL_MAIN, set_level
 from .widgets import font
@@ -228,10 +229,15 @@ class RunScreen(QWidget):
         p.drawEllipse(QPointF(46, 50), 7, 7)
         cx, cy, R = W / 2, H * 0.43, min(W, H) * 0.165
         self._still = still
+        if not self.fin:
+            self._running_icon(p, W, H, t, still)        # el icono del paso en marcha (se mueve)
         if not self.fin and not still:
             self._comet(p, cx, cy, R, t)
             self._pulses(p, W, H, t)
+            self._flow(p, W, H, t)
             self._ring_head(p, cx, cy, R, t)
+        if not self.fin:
+            self._bursts(p, W, H, now)
         elif self.fin and self.fin[0]:
             self._confetti(p, W, H, cx, cy, now - self.fin[3])
         if not self.fin:
@@ -600,14 +606,66 @@ class RunScreen(QWidget):
                 ph = ((t * 0.8) + k * 0.5) % 1.0
                 p.setPen(QPen(_col(T.ACCENT, 0.45 * (1 - ph)), 2))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(xs[i], y), 23 + ph * 22, 23 + ph * 22)
+                p.drawEllipse(QPointF(xs[i], y), self.NODE_R + 9 + ph * 24, self.NODE_R + 9 + ph * 24)
+
+    NODE_R = 24                       # 29-nov-2026: más grande, para que quepa el icono del paso
+
+    def _running_icon(self, p: QPainter, W, H, t, still: bool):
+        """Icono del paso en marcha (en la capa que se repinta a cada fotograma): se mueve mientras trabaja. Alrededor,
+        un arco que gira (sin «% del paso») o el progreso del paso."""
+        xs, y = self._step_xy(W, H)
+        for i, st in enumerate(self.state):
+            if st != "run":
+                continue
+            age = time.monotonic() - self.changed[i] if self.changed[i] else 9.0
+            pop = 1 + 0.25 * math.sin(min(1.0, age / 0.35) * math.pi) if age < 0.35 else 1.0
+            stepicons.paint(p, i, xs[i], y, self.NODE_R * 1.15 * pop, T.ACCENT_INK, t, not still)
+            if not still and not (0 < self.step_frac <= 1):
+                rr = self.NODE_R * pop + 7
+                a = (t * 220) % 360
+                p.setPen(QPen(_col(T.ACCENT, 0.9), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawArc(QRectF(xs[i] - rr, y - rr, 2 * rr, 2 * rr), int(-a * 16), 70 * 16)
+
+    def _flow(self, p: QPainter, W, H, t):
+        """Luz que viaja por la línea desde el paso anterior hasta el que está en marcha."""
+        xs, y = self._step_xy(W, H)
+        for i, st in enumerate(self.state):
+            if st != "run" or i == 0:
+                continue
+            a, b = xs[i - 1] + self.NODE_R, xs[i] - self.NODE_R - 6
+            if b <= a:
+                continue
+            for k in range(3):
+                ph = ((t * 0.55) + k / 3) % 1.0
+                x = a + (b - a) * ph
+                al = math.sin(ph * math.pi)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(_col(T.ACCENT, 0.25 * al))
+                p.drawEllipse(QPointF(x, y), 7, 7)
+                p.setBrush(_col(T.ACCENT, 0.9 * al))
+                p.drawEllipse(QPointF(x, y), 2.6, 2.6)
+
+    def _bursts(self, p: QPainter, W, H, now):
+        """Al acabar un paso: un anillo verde que se abre y se desvanece (0,7 s)."""
+        xs, y = self._step_xy(W, H)
+        for i, st in enumerate(self.state):
+            if st not in ("done", "skip") or not self.changed[i]:
+                continue
+            age = now - self.changed[i]
+            if 0 <= age < 0.7:
+                f = _ease(age / 0.7)
+                rr = self.NODE_R + 4 + 26 * f
+                p.setPen(QPen(_col(T.OK, 0.7 * (1 - f)), 3 * (1 - f) + 0.5))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(xs[i], y), rr, rr)
 
     def _steps(self, p: QPainter, W, H, t, now):
         n = len(self.steps)
         y = H * 0.745
         x0, x1 = W * 0.16, W * 0.84
         xs = [x0 + (x1 - x0) * i / (n - 1) for i in range(n)]
-        r = 19
+        r = self.NODE_R
         # línea base y tramo completado (animado)
         p.setPen(QPen(QColor(T.BORDER), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(x0, y), QPointF(x1, y))
@@ -642,21 +700,27 @@ class RunScreen(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawArc(QRectF(x - rr - 7, y - rr - 7, 2 * rr + 14, 2 * rr + 14), 90 * 16,
                           -int(360 * 16 * self.step_frac))
-            # contenido del círculo
+            # contenido del círculo: ✓ al acabar; si no, el icono del paso (el que está en marcha se dibuja aparte,
+            # moviéndose: ver _running_icon)
             if st in ("done", "skip"):
-                self._check(p, x, y, rr * 0.55, _ease(age / 0.5), T.ACCENT_INK, 3)
-            else:
-                p.setPen(QColor(T.ACCENT_INK if st == "run" else (T.TEXT if st == "error" else T.MUTED)))
-                p.setFont(self._f(15, QFont.Weight.Bold))
-                p.drawText(QRectF(x - rr, y - rr, 2 * rr, 2 * rr), Qt.AlignmentFlag.AlignCenter,
-                           "!" if st == "error" else ("–" if st == "off" else str(i + 1)))
+                self._check(p, x, y, rr * 0.5, _ease(age / 0.5), T.ACCENT_INK, 3)
+            elif st == "error":
+                p.setPen(QColor(T.TEXT))
+                p.setFont(self._f(17, QFont.Weight.Bold))
+                p.drawText(QRectF(x - rr, y - rr, 2 * rr, 2 * rr), Qt.AlignmentFlag.AlignCenter, "!")
+            elif st != "run":
+                stepicons.paint(p, i, x, y, rr * 1.1, T.FAINT if st == "off" else T.MUTED)
+            # número del paso, pequeño, encima del círculo
+            p.setPen(QColor(T.ACCENT if st == "run" else T.FAINT))
+            p.setFont(self._f(11, QFont.Weight.Bold, tnum=True))
+            p.drawText(QRectF(x - 20, y - rr - 24, 40, 16), Qt.AlignmentFlag.AlignCenter, str(i + 1))
             # textos
             p.setPen(QColor(T.TEXT if st not in ("wait", "off") else T.MUTED))
             p.setFont(self._f(16, QFont.Weight.Bold))
-            p.drawText(QRectF(x - 110, y + 30, 220, 24), Qt.AlignmentFlag.AlignCenter, title)
+            p.drawText(QRectF(x - 110, y + 36, 220, 24), Qt.AlignmentFlag.AlignCenter, title)
             p.setPen(QColor({"run": T.ACCENT, "done": T.OK, "skip": T.OK, "error": T.DANGER}.get(st, T.FAINT)))
             p.setFont(self._f(13, QFont.Weight.Medium, tnum=True))     # como en la ventana (antes, letra de terminal)
-            p.drawText(QRectF(x - 110, y + 54, 220, 20), Qt.AlignmentFlag.AlignCenter,
+            p.drawText(QRectF(x - 110, y + 60, 220, 20), Qt.AlignmentFlag.AlignCenter,
                        "Desactivado" if st == "off" and not (i < len(self.times) and self.times[i])
                        else (self.times[i] if i < len(self.times) and self.times[i] else sub))
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 
+import math
 import os
 import shutil
 import sys
@@ -361,8 +362,8 @@ class StepPill(QFrame):
         txt.addWidget(self.title)
         txt.addWidget(self.sub)
         lay.addLayout(txt, 1)
-        self.ico = QLabel()                        # icono del paso, a la derecha (toma el color de su estado)
-        self.ico.setFixedSize(18, 18)
+        from .stepicons import StepIcon            # 29-nov-2026: icono propio de cada paso, que se mueve al trabajar
+        self.ico = StepIcon(n - 1, 22)             # (a la derecha; toma el color de su estado)
         self._ico_name = STEP_ICONS[n - 1] if 0 < n <= len(STEP_ICONS) else ""
         lay.addWidget(self.ico)
         lay.addSpacing(4)
@@ -377,6 +378,10 @@ class StepPill(QFrame):
         self._anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=280,
                                        easingCurve=QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._anim_step)
+        # 29-nov-2026: mientras el paso trabaja, un brillo recorre su borde (y el fondo respira un poco)
+        import time as _time
+        self._clock = _time.monotonic
+        self._sweep = QTimer(self, interval=33, timeout=self.update)
         if self.toggleable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.setToolTip("Doble clic: activar o desactivar este paso")
@@ -436,8 +441,26 @@ class StepPill(QFrame):
         if self._dash:
             pen.setDashPattern([4, 3])
         p.setPen(pen)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        running = self.state == "run" and self._sweep.isActive()
+        if running:                                # el fondo respira despacio
+            t = self._clock()
+            k = 0.5 + 0.5 * math.sin(t * 2.2)
+            bg = _mix(bg, QColor(215, 255, 79, 46), 0.35 * k)
         p.setBrush(bg)
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+        p.drawRoundedRect(r, 12, 12)
+        if running:                                # brillo que recorre el borde
+            from PySide6.QtGui import QConicalGradient
+            ang = (t * 140) % 360
+            g = QConicalGradient(r.center(), -ang)
+            g.setColorAt(0.0, QColor(215, 255, 79, 255))
+            g.setColorAt(0.10, QColor(215, 255, 79, 40))
+            g.setColorAt(0.5, QColor(215, 255, 79, 0))
+            g.setColorAt(0.90, QColor(215, 255, 79, 40))
+            g.setColorAt(1.0, QColor(215, 255, 79, 255))
+            p.setPen(QPen(g, 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 11.5, 11.5)
 
     def set_off(self, off: bool):
         """Paso desactivado: gris, «–» y «Desactivado» (se ve antes de empezar y durante el proceso)."""
@@ -478,12 +501,16 @@ class StepPill(QFrame):
                                  + (" text-decoration: line-through;" if state == "off" and not self.unavail else ""))
         note_col = {"ok": T.OK, "warn": T.DANGER}.get(self.note_state) if self.note and state != "off" else None
         self.sub.setStyleSheet(f"color:{note_col or (fg if state != 'wait' else T.FAINT)};")
-        pm = icon_pixmap_named(self._ico_name, fg if state not in ("wait", "off") else self.ICON_IDLE, 18) \
-            if self._ico_name else None
-        if pm is not None:
-            self.ico.setPixmap(pm)
-        self._pm_ok = pm is not None
-        self.ico.setVisible(self._pm_ok and self.width() >= self.WIDE)
+        was = getattr(self, "_last_state", None)
+        self._last_state = state
+        self.ico.set_state(fg if state not in ("wait", "off") else self.ICON_IDLE, state == "run",
+                           pop=state in ("done", "skip") and was == "run")
+        self._pm_ok = True
+        self.ico.setVisible(self.width() >= self.WIDE)
+        if state == "run" and not T.reduce_motion():
+            self._sweep.start()
+        else:
+            self._sweep.stop()
         self.update()
 
 

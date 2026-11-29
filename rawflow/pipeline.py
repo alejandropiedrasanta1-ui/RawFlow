@@ -73,8 +73,8 @@ STEPS = [                              # (paso, la carpeta donde deja lo suyo), 
     ("Selección IA", "→ Fotos buenas"),
     ("DxO", "→ DNGs"),
     ("Imagen AI", "→ Imagen AI"),
-    ("Retouch4me", "→ Fotos finales"),
-    ("Luminar", "→ Finales Luminar"),
+    ("Retouch4me", "→ Retouch4me"),        # (4.38: dentro de «1 Original»)
+    ("Luminar", "→ Fotos finales"),
     ("CineSlide", "→ Presentación"),
 ]
 
