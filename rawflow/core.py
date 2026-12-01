@@ -299,7 +299,7 @@ class ScanResult:
 
 EVENT_DIRS = ("1 original", "2 dngs", "3 imagen ai", "3 jpeg sin imagen", "4 fotos finales", "5 fotos finales luminar",
               "5 presentaci", "6 presentaci", "fotos buenas", "fotos malas",
-              "3 fotos finales", "4 presentaci")      # carpetas de un evento de RawFlow (también las de antes de 4.15)
+              "3 fotos finales", "4 presentaci", "5 álbum")   # carpetas de un evento de RawFlow (también las de antes)
 
 
 def is_event_dir(name: str) -> bool:
@@ -1124,6 +1124,8 @@ JPEG_SIN_SUBFOLDER = "1 Original/JPEG sin Imagen"   # si Imagen está desactivad
 FINAL_SUBFOLDER = "1 Original/Retouch4me"    # Retouch4me retoca las de Imagen (con Luminar desactivado: «3 Fotos finales»)
 LUMINAR_SUBFOLDER = "3 Fotos finales"        # Luminar Neo: «CINEMA» a las de Retouch4me → las que se entregan
 PRES_SUBFOLDER = "4 Presentación de fotos"   # CineSlide (4.23-4.37: «6 …»; hasta 4.22: «5 …»; se migran)
+ALBUM_SUBFOLDER = "5 Álbum de fotos"         # CineSlide (1-dic-2026): las 20 mejores de los protagonistas, para imprimir
+#                                              (con la 4.51 quedaba en «4 Presentación de fotos/Álbum»: se migra)
 
 
 def migrate_event_layout(ev) -> List[str]:
@@ -1133,6 +1135,7 @@ def migrate_event_layout(ev) -> List[str]:
     ev = Path(ev)
     moves = [(ev / "6 Presentación de fotos", ev / PRES_SUBFOLDER),          # 4.23-4.37
              (ev / "5 Presentación de fotos", ev / PRES_SUBFOLDER),          # hasta 4.22
+             (ev / PRES_SUBFOLDER / "Álbum", ev / ALBUM_SUBFOLDER),          # 4.51: el álbum dentro de la presentación
              (ev / "4 Fotos finales", ev / FINAL_SUBFOLDER),                 # Retouch4me (4.15-4.37) → «1 Original»
              (ev / "5 Fotos finales Luminar", ev / LUMINAR_SUBFOLDER),       # Luminar (4.23-4.37) → «3 Fotos finales»
              (ev / "3 Imagen AI", ev / IMAGEN_SUBFOLDER),

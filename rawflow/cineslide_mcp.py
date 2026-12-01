@@ -78,7 +78,9 @@ class ClienteMCP:
             self._fin = True
             self._cv.notify_all()
 
-    def pedir(self, metodo: str, params: Optional[dict] = None, timeout: float = 60.0) -> dict:
+    def pedir(self, metodo: str, params: Optional[dict] = None, timeout: float = 60.0,
+              parar: Optional[Callable[[], bool]] = None) -> dict:
+        """parar(): se mira cada medio segundo mientras se espera (un álbum largo se puede cancelar)."""
         with self._cv:
             self._n += 1
             i = self._n
@@ -98,7 +100,9 @@ class ClienteMCP:
                 resto = fin - time.monotonic()
                 if resto <= 0:
                     raise TimeoutError("CineSlide (MCP) no respondió a %s en %.0f s." % (metodo, timeout))
-                self._cv.wait(resto)
+                if parar is not None and parar():
+                    raise RuntimeError("Cancelado.")
+                self._cv.wait(min(resto, 0.5))
             r = self._resp.pop(i)
         if "error" in r:
             raise RuntimeError("CineSlide (MCP): %s" % r["error"].get("message"))
@@ -111,15 +115,17 @@ class ClienteMCP:
         except OSError:
             pass
 
-    def iniciar(self, timeout: float = 60.0) -> list:
-        """initialize + tools/list: los nombres de las herramientas."""
+    def iniciar(self, timeout: float = 60.0) -> dict:
+        """initialize + tools/list: {nombre de la herramienta: sus parámetros (inputSchema.properties)}."""
         self.pedir("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                   "clientInfo": {"name": "RawFlow", "version": "1"}}, timeout)
         self.notificar("notifications/initialized")
-        return [h["name"] for h in self.pedir("tools/list", {}, timeout).get("tools", [])]
+        return dict((h["name"], set(((h.get("inputSchema") or {}).get("properties") or {}).keys()))
+                    for h in self.pedir("tools/list", {}, timeout).get("tools", []))
 
-    def llamar(self, herramienta: str, args: dict, timeout: float = 120.0) -> dict:
-        r = self.pedir("tools/call", {"name": herramienta, "arguments": args}, timeout)
+    def llamar(self, herramienta: str, args: dict, timeout: float = 120.0,
+               parar: Optional[Callable[[], bool]] = None) -> dict:
+        r = self.pedir("tools/call", {"name": herramienta, "arguments": args}, timeout, parar)
         txt = "".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
         try:
             datos = json.loads(txt) if txt else {}
@@ -140,19 +146,43 @@ class ClienteMCP:
             self.p.kill()
 
 
-def crear_presentacion(py: Path, cs_dir: Path, cs_data: Optional[Path], fotos: Path, salida: Path, nombre: str, tema: str,
-                       segundos: float, al_avanzar: Callable[[float, str], None], parar: Callable[[], bool],
-                       matar: Optional[Callable[[int], None]] = None) -> dict:
-    """Pide a CineSlide (por MCP) los dos videos (horizontal y vertical) y el álbum. Devuelve el resultado de cineslide_trabajo
-    ({"videos": [...], "album": {"carpeta", "fotos"}, "ocasion", ...}). Lanza RuntimeError si falla o si se cancela."""
-    c = ClienteMCP(py, cs_dir, cs_data)
-    try:
-        herramientas = c.iniciar()
-        if "cineslide_crear_video" not in herramientas:
+class Sesion:
+    """(1-dic-2026) UNA conexión con CineSlide (un solo arranque, sin ventana) para todo lo que RawFlow le pida en el paso:
+    el video y, aparte, el álbum. RawFlow decide qué se hace y DÓNDE queda cada cosa (sus carpetas numeradas).
+
+        with Sesion(py, cs_dir, cs_data, parar, matar) as s:
+            s.video(fotos, tmp, "Presentación", "4", 3.0, avance)
+            s.album(fotos, carpeta_album, 20)
+    """
+
+    def __init__(self, py: Path, cs_dir: Path, cs_data: Optional[Path], parar: Callable[[], bool],
+                 matar: Optional[Callable[[int], None]] = None):
+        self.parar, self.matar = parar, matar
+        self.c = ClienteMCP(py, cs_dir, cs_data)
+        try:
+            self.herramientas = self.c.iniciar()
+        except Exception:
+            self.c.cerrar()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.c.p.poll() is None and self.matar is not None and self.parar():
+            self.matar(self.c.pid)                        # cancelado: CineSlide y lo que lanzó (el codificador de video)
+        self.c.cerrar()
+        return False
+
+    def video(self, fotos: Path, salida: Path, nombre: str, tema: str, segundos: float,
+              al_avanzar: Callable[[float, str], None]) -> dict:
+        """Los dos videos (horizontal y vertical), SIN álbum (ese lo pide RawFlow aparte, donde él diga). → resultado."""
+        if "cineslide_crear_video" not in self.herramientas:
             raise RuntimeError("este CineSlide no tiene la herramienta cineslide_crear_video")
+        c, parar = self.c, self.parar
         t = c.llamar("cineslide_crear_video", {"carpeta": str(fotos), "carpeta_salida": str(salida), "nombre": nombre,
                                                 "tema": str(tema), "segundos_por_foto": segundos, "formato": "los dos",
-                                                "ocasion": "auto", "album": True})
+                                                "ocasion": "auto", "album": False})
         ult, visto = (None, None), time.monotonic()
         while True:
             if parar():
@@ -173,7 +203,26 @@ def crear_presentacion(py: Path, cs_dir: Path, cs_data: Optional[Path], fotos: P
             elif time.monotonic() - visto > COLGADO_S:
                 raise RuntimeError("CineSlide no avanzó en %d min." % (COLGADO_S // 60))
             time.sleep(1.0)
-    finally:
-        if c.p.poll() is None and matar is not None and parar():
-            matar(c.pid)                              # cancelado: CineSlide y lo que lanzó (el codificador de video)
-        c.cerrar()
+
+    def puede_album(self) -> bool:
+        return "cineslide_album" in self.herramientas
+
+    def album(self, fotos: Path, carpeta: Path, cantidad: int = 20) -> dict:
+        """Las `cantidad` mejores fotos de los protagonistas en la carpeta EXACTA `carpeta` (la que decide RawFlow). Con
+        CineSlide 9.89 (sin 'carpeta_album') se le pide junto a ella y se pasa a su sitio. → {"carpeta", "fotos", ...}"""
+        carpeta = Path(carpeta)
+        args = {"carpeta": str(fotos), "cantidad": int(cantidad), "ocasion": "auto"}
+        exacta = "carpeta_album" in self.herramientas.get("cineslide_album", set())
+        if exacta:
+            args["carpeta_album"] = str(carpeta)
+        else:
+            args.update(destino=str(carpeta.parent), nombre=carpeta.name)
+        r = self.c.llamar("cineslide_album", args, 1800, self.parar)
+        hecha = Path(r.get("carpeta") or "") if r.get("carpeta") else None
+        if hecha and not exacta and hecha.is_dir() and hecha != carpeta:
+            if carpeta.exists():
+                import shutil
+                shutil.rmtree(carpeta, ignore_errors=True)
+            hecha.replace(carpeta)
+            r["carpeta"] = str(carpeta)
+        return r

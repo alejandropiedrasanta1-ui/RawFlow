@@ -68,7 +68,8 @@ PRES_DIR = core.PRES_SUBFOLDER        # «4 Presentación de fotos»
 CINESLIDE_DIR = Path.home() / "Library/Application Support/CineSlide"
 PRES_THEME = "4"                      # Tema 4 · Montón de fotos
 PRES_SECONDS = 3.0                    # segundos por foto (pedido 26-nov-2026; igual que cineslide_run.py)
-ALBUM_DIR = "Álbum"                   # 1-dic-2026: dentro de «4 Presentación de fotos», las mejores fotos para imprimir
+ALBUM_DIR = core.ALBUM_SUBFOLDER      # «5 Álbum de fotos» (1-dic-2026): las mejores fotos de los protagonistas
+ALBUM_FOTOS = 20                      # cuántas (pedido del usuario)
 
 STEPS = [                              # (paso, la carpeta donde deja lo suyo), en el orden de STEP_*
     ("Mover", "→ Original"),
@@ -77,7 +78,7 @@ STEPS = [                              # (paso, la carpeta donde deja lo suyo), 
     ("Imagen AI", "→ Imagen AI"),
     ("Retouch4me", "→ Retouch4me"),        # (4.38: dentro de «1 Original»)
     ("Luminar", "→ Fotos finales"),
-    ("CineSlide", "→ Presentación"),
+    ("CineSlide", "→ Presentación · Álbum"),        # 1-dic-2026: también «5 Álbum de fotos»
 ]
 
 
@@ -126,6 +127,14 @@ def presentation_current(out: Path, final: Path) -> bool:
         return False
     newest = max((p.stat().st_mtime for p in final.glob("*.jp*g")), default=0.0) if final.is_dir() else 0.0
     return min(v.stat().st_mtime for v in vids) >= newest - 60
+
+
+def album_current(alb: Path, final: Path) -> bool:
+    """(1-dic-2026) ¿Hay álbum y es posterior a TODAS las fotos finales? (si se rehízo alguna foto, se vuelve a elegir)"""
+    if not alb.is_dir() or not any(q for q in alb.glob("*.jp*g") if not q.name.startswith(".")):
+        return False
+    newest = max((p.stat().st_mtime for p in final.glob("*.jp*g")), default=0.0) if final.is_dir() else 0.0
+    return alb.stat().st_mtime >= newest - 60
 
 
 def event_root(path: Path) -> "Path | None":
@@ -1233,10 +1242,16 @@ class Pipeline(QThread):
             self.detail.emit("CineSlide no está instalado: paso omitido.")
             return "skip"
         cs_dir, cs_data = programas.cineslide_dir(), programas.cineslide_data()
-        if presentation_current(out, final):
-            self.detail.emit("La presentación ya estaba hecha.")
+        from . import cineslide_mcp
+        core.migrate_event_layout(self.ev_dir)         # 4.51 dejaba el álbum dentro de la presentación: a «5 Álbum de fotos»
+        alb = self.ev_dir / ALBUM_DIR
+        mcp = cineslide_mcp.soporta_mcp(cs_dir)
+        pres_ok = presentation_current(out, final)
+        alb_ok = album_current(alb, final) or not mcp  # el álbum lo hace CineSlide 9.89+ (por MCP)
+        if pres_ok and alb_ok:
+            self.detail.emit("La presentación ya estaba hecha." + (" El álbum también." if mcp else ""))
             return "done"
-        if out.is_dir() and any(out.glob("*.mp4")):
+        if not pres_ok and out.is_dir() and any(out.glob("*.mp4")):
             self.detail.emit("Las fotos finales cambiaron después del video: rehago la presentación.")
         if not any(final.glob("*.jp*g")):
             if core.SYSTEM != "Darwin":             # Windows: sin Imagen ni Retouch4me no hay fotos finales; no es un fallo
@@ -1244,34 +1259,36 @@ class Pipeline(QThread):
                 self.summary["sin_presentacion"] = True
                 return "skip"
             raise RuntimeError("No hay fotos finales para la presentación.")
-        self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
         tmp = self.ev_dir / (".presentacion-" + str(int(time.time())))
         cs_data.mkdir(parents=True, exist_ok=True)
-        from . import cineslide_mcp
-        album = None
-        if cineslide_mcp.soporta_mcp(cs_dir):
-            # 1-dic-2026: CineSlide 9.89+ por su servidor MCP (lo mismo que su botón CREAR VIDEO, + la carpeta del álbum)
-            made, album = self._present_mcp(py, cs_dir, cs_data, final, tmp)
-        else:
-            made = self._present_script(py, cs_dir, cs_data, final, tmp)
-        out.mkdir(parents=True, exist_ok=True)
-        for old in out.glob("*.mp4"):                 # los videos de antes (de otras fotos finales) sobran
-            old.unlink(missing_ok=True)
-        for v in made:
-            v.replace(out / pres_name(v, len(made)))
         import shutil
-        if album and Path(album).is_dir():            # 1-dic-2026: «Álbum» con las mejores fotos de los protagonistas
-            dest = out / ALBUM_DIR
-            shutil.rmtree(dest, ignore_errors=True)
-            Path(album).replace(dest)
-            self.detail.emit(f"✓ Álbum: {sum(1 for _ in dest.glob('*.jp*g'))} fotos en «{PRES_DIR}/{ALBUM_DIR}»")
+        made = []
+        if mcp:
+            # 1-dic-2026: CineSlide 9.89+ por su servidor MCP, sin ventana. RAWFLOW decide qué se hace y dónde queda: el
+            # video en «4 Presentación de fotos» y, a la par, las 20 mejores en «5 Álbum de fotos» (cada una aparte: si ya
+            # está una, solo se hace la otra)
+            made = self._present_mcp(py, cs_dir, cs_data, final, tmp, video=not pres_ok, album=None if alb_ok else alb)
+        else:
+            self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
+            made = self._present_script(py, cs_dir, cs_data, final, tmp)
+            self.detail.emit("Álbum de fotos: necesita CineSlide 9.89 o más nuevo (se hace solo al actualizar CineSlide).")
+        if made:
+            out.mkdir(parents=True, exist_ok=True)
+            for old in out.glob("*.mp4"):             # los videos de antes (de otras fotos finales) sobran
+                old.unlink(missing_ok=True)
+            for v in made:
+                v.replace(out / pres_name(v, len(made)))
+            self.detail.emit(f"✓ Presentación en «{PRES_DIR}»")
         shutil.rmtree(tmp, ignore_errors=True)
         self.summary["presentation"] = str(out)
-        self.detail.emit(f"✓ Presentación en «{PRES_DIR}»")
+        if alb.is_dir():
+            self.summary["album"] = str(alb)
 
-    def _present_mcp(self, py, cs_dir, cs_data, final, tmp):
-        """(1-dic-2026) Los dos videos y el álbum pidiéndoselos a CineSlide por MCP (cineslide_mcp). → (videos, carpeta del álbum)."""
+    def _present_mcp(self, py, cs_dir, cs_data, final, tmp, video=True, album=None):
+        """(1-dic-2026) Le pide a CineSlide por MCP (una sola sesión, sin ventana) lo que falte: los dos videos (→ en `tmp`) y/o
+        el álbum en la carpeta EXACTA `album` («5 Álbum de fotos»). → videos hechos."""
         from . import cineslide_mcp
+        import shutil
         t_pres, last = time.monotonic(), [""]
 
         def avance(f, txt):
@@ -1290,19 +1307,46 @@ class Pipeline(QThread):
                 _kill_tree(psutil.Process(pid))
             except Exception:  # noqa: BLE001
                 pass
+        made = []
+        alb_tmp = Path(album).with_name("." + Path(album).name + "-" + str(int(time.time()))) if album else None
         try:
-            r = cineslide_mcp.crear_presentacion(py, cs_dir, cs_data, final, tmp, "Presentación", PRES_THEME, PRES_SECONDS,
-                                                 avance, lambda: self._stop, matar)
+            with cineslide_mcp.Sesion(py, cs_dir, cs_data, lambda: self._stop, matar) as s:
+                if video:
+                    self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
+                    r = s.video(final, tmp, "Presentación", PRES_THEME, PRES_SECONDS, avance)
+                    made = [Path(v) for v in r.get("videos") or [] if Path(v).is_file()]
+                    if not made:
+                        raise RuntimeError("CineSlide no pudo crear el video.")
+                if album and s.puede_album():
+                    self.status.emit(f"CineSlide eligiendo las {ALBUM_FOTOS} mejores fotos para el álbum…")
+                    self.detail.emit("CineSlide: eligiendo las fotos del álbum (la pareja o la quinceañera)")
+                    live.set("pres", "Álbum de fotos")
+                    try:
+                        ra = s.album(final, alb_tmp, ALBUM_FOTOS)   # se arma aparte y se pone en su sitio ya terminado
+                    except Exception as e:  # noqa: BLE001
+                        if self._stop:
+                            raise
+                        ra = {}                                     # el álbum es aparte: los videos se entregan igual
+                        self.detail.emit(f"⚠ Álbum: no se pudo armar ({e}); «Reintentar» desde CineSlide lo vuelve a pedir.")
+                    if alb_tmp.is_dir() and any(alb_tmp.glob("*.jp*g")):
+                        shutil.rmtree(album, ignore_errors=True)
+                        alb_tmp.replace(album)
+                        n = sum(1 for _ in Path(album).glob("*.jp*g"))
+                        self.detail.emit(f"✓ Álbum: {n} fotos en «{Path(album).name}»" + (
+                            f" (solo {n} claras de los protagonistas)" if n < ALBUM_FOTOS else ""))
+                    elif ra:                                        # ninguna clara: el evento sigue (no es un fallo)
+                        self.detail.emit("Álbum: no encontré fotos claras de los protagonistas solos.")
+                    shutil.rmtree(alb_tmp, ignore_errors=True)
+                    if ra.get("segundos") is not None:
+                        self.detail.emit(f"    álbum en {ra['segundos']} s")
         except Exception:
-            import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+            if alb_tmp:
+                shutil.rmtree(alb_tmp, ignore_errors=True)
             if self._stop:
                 raise RuntimeError("Cancelado.")
             raise
-        made = [Path(v) for v in r.get("videos") or [] if Path(v).is_file()]
-        if not made:
-            raise RuntimeError("CineSlide no pudo crear el video.")
-        return made, (r.get("album") or {}).get("carpeta")
+        return made
 
     def _present_script(self, py, cs_dir, cs_data, final, tmp):
         """CineSlide anterior a la 9.89 (sin MCP): cineslide_run.py con el Python de CineSlide, como hasta ahora. → videos."""

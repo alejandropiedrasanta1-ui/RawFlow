@@ -11,6 +11,7 @@ siempre la misma secuencia (doble clic en un paso para desactivarlo):
 4. **Retouch4me** con el preajuste CINEMA de Arams, de `3 Imagen AI` → `4 Fotos finales` (motor directo, sin abrir Arams).
 5. **CineSlide** (tema 4 · Montón de fotos, con tu música y ajustes de CineSlide) →
    `5 Presentación de fotos/Presentación.mp4`. Se hace con el motor de CineSlide, sin abrir su ventana.
+   (Hoy: `4 Presentación de fotos` y, a la par, **`5 Álbum de fotos`** con las 20 mejores; ver más abajo.)
 
     Escritorio/Quinceaños Ana/
         1 Original/              ← RAW (DSC01592.ARW …)
@@ -146,6 +147,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## «5 Álbum de fotos»: lo decide RawFlow (1-dic-2026, después de la 4.51)
+El álbum ya no va dentro de la presentación: es la carpeta **`5 Álbum de fotos`** del evento, a la par de
+`4 Presentación de fotos` y siguiendo el orden de los pasos. **RawFlow decide qué se hace y dónde queda**: en la misma
+sesión MCP (CineSlide arranca una vez, sin ventana) pide el video con `cineslide_crear_video` (sin álbum) y, aparte, las
+**20** mejores fotos de los protagonistas con `cineslide_album` y `carpeta_album` = esa carpeta exacta (CineSlide 9.90;
+con la 9.89 se le pide junto y RawFlow la pone en su sitio). Cada cosa se comprueba aparte (`album_current`): con la
+presentación al día solo se pide el álbum. El álbum se arma en una carpeta oculta y se pone en su sitio ya terminado; si
+falla solo el álbum, los videos se entregan igual con un aviso. El álbum que dejaba la 4.51 en
+`4 Presentación de fotos/Álbum` se mueve solo a `5 Álbum de fotos`. Pruebas 102 y 103 (CineSlide falso que anota cada
+encargo): 94 de 103 bien, 9 saltadas (solo Mac), 0 fallos; `test_duplicados` 48 de 48. Con fotos reales (unos XV, 120
+fotos): 20 elegidas en 6,5 s.
 
 ## CineSlide por MCP y carpeta «Álbum» (1-dic-2026)
 Con **CineSlide 9.89 o más nuevo** RawFlow ya no entra en las funciones internas de CineSlide (`cineslide_run.py` se

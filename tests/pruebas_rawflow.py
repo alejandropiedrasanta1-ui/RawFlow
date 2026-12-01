@@ -3072,12 +3072,17 @@ def p101():
         live.reset()
 
 
-_CINESLIDE_MCP_FALSO = r'''# CineSlide FALSO para las pruebas: habla MCP por stdio como «CineSlide.py --mcp» (9.89+)
-VERSION_MOTOR = "9.89"        # CONTRATO
+_CINESLIDE_MCP_FALSO = r"""# CineSlide FALSO para las pruebas: habla MCP por stdio como «CineSlide.py --mcp» (9.89+)
+VERSION_MOTOR = "9.90"        # CONTRATO
 import json, os, sys
+EXACTA = True                 # 9.90: cineslide_album acepta 'carpeta_album' (la 9.89 no)
 T = {}
+AQUI = os.path.dirname(os.path.abspath(__file__))
 def r(i, res): sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": i, "result": res}) + "\n"); sys.stdout.flush()
 def txt(i, d, err=False): r(i, {"content": [{"type": "text", "text": json.dumps(d)}], "isError": err})
+def anota(nombre, a):
+    with open(os.path.join(AQUI, "llamadas.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps([nombre, a]) + "\n")
 for linea in sys.stdin:
     m = json.loads(linea)
     i, met, p = m.get("id"), m.get("method"), m.get("params") or {}
@@ -3086,9 +3091,15 @@ for linea in sys.stdin:
     if met == "initialize":
         r(i, {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "cineslide"}})
     elif met == "tools/list":
-        r(i, {"tools": [{"name": n, "inputSchema": {}} for n in ("cineslide_crear_video", "cineslide_trabajo", "cineslide_cancelar")]})
+        pa = {"carpeta": {}, "cantidad": {}, "destino": {}, "nombre": {}}
+        if EXACTA:
+            pa["carpeta_album"] = {}
+        r(i, {"tools": [{"name": "cineslide_crear_video", "inputSchema": {"properties": {"carpeta": {}}}},
+                        {"name": "cineslide_trabajo", "inputSchema": {}}, {"name": "cineslide_cancelar", "inputSchema": {}},
+                        {"name": "cineslide_album", "inputSchema": {"properties": pa}}]})
     elif p.get("name") == "cineslide_crear_video":
         a = p["arguments"]
+        anota("video", a)
         T["args"], T["vueltas"] = a, 0
         txt(i, {"id": "v1", "estado": "en cola", "progreso": 0})
     elif p.get("name") == "cineslide_trabajo":
@@ -3102,96 +3113,149 @@ for linea in sys.stdin:
         vids = [os.path.join(s, "%s_%s 2026-12-01 10.00.mp4" % (a["nombre"], k)) for k in ("horizontal", "vertical")]
         for v in vids:
             open(v, "wb").write(b"mp4")
-        alb = os.path.join(s, "Álbum - %s_horizontal 2026-12-01 10.00" % a["nombre"])
-        os.makedirs(alb, exist_ok=True)
+        txt(i, {"id": "v1", "estado": "terminado", "progreso": 100, "resultado": {"videos": vids}})
+    elif p.get("name") == "cineslide_album":
+        a = p["arguments"]
+        anota("album", a)
+        d = a.get("carpeta_album") or os.path.join(a["destino"], "Álbum - " + a["nombre"])
+        os.makedirs(d, exist_ok=True)
         for k in range(3):
-            open(os.path.join(alb, "%02d - foto.jpg" % k), "wb").write(b"jpg")
-        open(os.path.join(s, "args.json"), "w", encoding="utf-8").write(json.dumps(a))
-        txt(i, {"id": "v1", "estado": "terminado", "progreso": 100, "resultado": {"videos": vids, "album": {"carpeta": alb, "fotos": 3}}})
+            open(os.path.join(d, "%02d - foto.jpg" % k), "wb").write(b"jpg")
+        txt(i, {"carpeta": d, "fotos": 3, "segundos": 0.1})
     else:
         txt(i, {"error": "no"}, True)
-'''
+"""
 
 
-@prueba("CineSlide por MCP (1-dic-2026): con CineSlide 9.89+ la presentación se PIDE por su servidor MCP (los dos videos, "
-        "tema 4, 3 s por foto, ocasión automática) y la carpeta «Álbum» que devuelve queda en «4 Presentación de fotos»; "
-        "con un CineSlide anterior (9.86) se sigue usando cineslide_run.py")
+def _cs_falso(tmp: Path, exacta: bool = True) -> Path:
+    cs = tmp / ("cs" if exacta else "cs989")
+    cs.mkdir()
+    t = _CINESLIDE_MCP_FALSO if exacta else _CINESLIDE_MCP_FALSO.replace("EXACTA = True", "EXACTA = False")
+    (cs / "CineSlide.py").write_text(t, encoding="utf-8")
+    return cs
+
+
+def _llamadas(cs: Path) -> list:
+    import json
+    f = cs / "llamadas.jsonl"
+    return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+
+def _present_con(cs: Path, ev: Path):
+    from rawflow import pipeline as pl, programas
+    orig = (programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data)
+    programas.cineslide_python = lambda: Path(sys.executable)
+    programas.cineslide_dir = lambda: cs
+    programas.cineslide_data = lambda: cs / "datos"
+    try:
+        p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 7, off=set())
+        detalles, avances = [], []
+        p.detail.connect(detalles.append)
+        p.progress.connect(avances.append)
+        r = p._present()
+        return r, detalles, avances, p
+    finally:
+        programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data = orig
+
+
+@prueba("CineSlide por MCP (1-dic-2026): con CineSlide 9.89+ RawFlow PIDE la presentación por su servidor MCP (los dos "
+        "videos en «4 Presentación de fotos») y, a la par, las 20 mejores fotos en «5 Álbum de fotos», la carpeta que decide "
+        "RAWFLOW; el álbum que dejaba la 4.51 dentro de la presentación se pasa ahí; con un CineSlide 9.86 se sigue usando "
+        "cineslide_run.py")
 def p102():
     import shutil
     import tempfile
-    from rawflow import cineslide_mcp, pipeline as pl, programas
+    from rawflow import cineslide_mcp, core, pipeline as pl
     tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
     try:
-        viejo, nuevo = tmp / "cs_viejo", tmp / "cs_nuevo"
+        viejo = tmp / "cs_viejo"
         viejo.mkdir()
-        nuevo.mkdir()
         (viejo / "CineSlide.py").write_text('# x\nVERSION_MOTOR = "9.86"        # CONTRATO\n', encoding="utf-8")
-        (nuevo / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO, encoding="utf-8")
+        cs = _cs_falso(tmp)
         assert cineslide_mcp.version(viejo) == (9, 86) and not cineslide_mcp.soporta_mcp(viejo)
-        assert cineslide_mcp.version(nuevo) == (9, 89) and cineslide_mcp.soporta_mcp(nuevo)
+        assert cineslide_mcp.version(cs) == (9, 90) and cineslide_mcp.soporta_mcp(cs)
         assert not cineslide_mcp.soporta_mcp(tmp / "no_existe")
+        assert pl.ALBUM_DIR == "5 Álbum de fotos" and core.is_event_dir("5 Álbum de fotos")
         ev = tmp / "BODA ANA Y LUIS"
         final = pl.deliver_dir(ev, set())
         final.mkdir(parents=True)
         for k in range(4):
             (final / f"f{k}.jpg").write_bytes(b"jpg")
         out = ev / pl.PRES_DIR
-        (out / pl.ALBUM_DIR).mkdir(parents=True)
-        (out / pl.ALBUM_DIR / "de otro evento.jpg").write_bytes(b"x")       # un álbum viejo se reemplaza entero
-        datos = nuevo / "datos"
-        orig = (programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data)
-        programas.cineslide_python = lambda: Path(sys.executable)
-        programas.cineslide_dir = lambda: nuevo
-        programas.cineslide_data = lambda: datos
-        try:
-            p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 7, off=set())
-            detalles, avances = [], []
-            p.detail.connect(detalles.append)
-            p.progress.connect(avances.append)
-            p._present()
-        finally:
-            programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data = orig
-        nombres = sorted(x.name for x in out.iterdir())
-        assert nombres == sorted(["Presentación horizontal.mp4", "Presentación vertical.mp4", pl.ALBUM_DIR]), nombres
-        assert sorted(x.name for x in (out / pl.ALBUM_DIR).iterdir()) == ["00 - foto.jpg", "01 - foto.jpg", "02 - foto.jpg"]
-        assert not list(ev.glob(".presentacion-*")), "quedó la carpeta temporal"
+        (out / "Álbum").mkdir(parents=True)                                 # lo que dejaba la 4.51: se migra y se rehace
+        (out / "Álbum" / "de antes.jpg").write_bytes(b"x")
+        os.utime(out / "Álbum", (1, 1))
+        _r, detalles, avances, p = _present_con(cs, ev)
+        assert sorted(x.name for x in out.iterdir()) == ["Presentación horizontal.mp4", "Presentación vertical.mp4"]
+        alb = ev / pl.ALBUM_DIR
+        assert sorted(x.name for x in alb.iterdir()) == ["00 - foto.jpg", "01 - foto.jpg", "02 - foto.jpg"], list(alb.iterdir())
+        assert not [x for x in ev.iterdir() if x.name.startswith(".")], list(ev.iterdir())   # sin temporales
+        ll = _llamadas(cs)
+        assert [x[0] for x in ll] == ["video", "album"], ll
+        v, a = ll[0][1], ll[1][1]
+        assert v["album"] is False and v["tema"] == "4" and v["segundos_por_foto"] == 3.0 and v["formato"] == "los dos"
+        assert a["carpeta"] == str(final) and a["cantidad"] == 20 and Path(a["carpeta_album"]).parent == ev, a
         assert any("Álbum: 3 fotos" in d for d in detalles) and 0.5 in avances, (detalles, avances)
-        enviados = [x for x in detalles if x.startswith("CineSlide: ")]
-        assert enviados == ["CineSlide: Renderizando"], enviados
+        assert p.summary.get("album") == str(alb)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-@prueba("CineSlide por MCP (1-dic-2026): lo que pide RawFlow es lo de siempre (tema 4, 3 s por foto, los dos formatos, "
-        "ocasión automática) más el álbum, y un error de CineSlide (p. ej. sin licencia) llega claro y sin restos")
+@prueba("CineSlide por MCP (1-dic-2026): video y álbum van APARTE: con la presentación al día solo se pide el álbum; con "
+        "un CineSlide 9.89 (sin carpeta exacta) el álbum se pone igual en «5 Álbum de fotos»; un error de CineSlide (p. ej. "
+        "sin licencia) llega claro y sin restos; y si falla SOLO el álbum, los videos se entregan")
 def p103():
-    import json
     import shutil
     import tempfile
-    from rawflow import cineslide_mcp
+    from rawflow import pipeline as pl
     tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
     try:
-        cs = tmp / "cs"
-        cs.mkdir()
-        (cs / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO, encoding="utf-8")
-        fotos, sal = tmp / "fotos", tmp / "salida"
-        fotos.mkdir()
-        r = cineslide_mcp.crear_presentacion(Path(sys.executable), cs, None, fotos, sal, "Presentación", "4", 3.0,
-                                             lambda f, t: None, lambda: False)
-        a = json.loads((sal / "args.json").read_text(encoding="utf-8"))
-        assert a == {"carpeta": str(fotos), "carpeta_salida": str(sal), "nombre": "Presentación", "tema": "4",
-                     "segundos_por_foto": 3.0, "formato": "los dos", "ocasion": "auto", "album": True}, a
-        assert len(r["videos"]) == 2 and r["album"]["fotos"] == 3
-        # CineSlide que contesta con error (como sin licencia): RuntimeError con su texto
-        (cs / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO.replace(
+        cs = _cs_falso(tmp)
+        ev = tmp / "XV VALERIA"
+        final = pl.deliver_dir(ev, set())
+        final.mkdir(parents=True)
+        for k in range(3):
+            (final / f"f{k}.jpg").write_bytes(b"jpg")
+        time.sleep(0.05)
+        out = ev / pl.PRES_DIR
+        out.mkdir(parents=True)
+        for k in ("horizontal", "vertical"):                                 # presentación ya al día
+            (out / f"Presentación {k}.mp4").write_bytes(b"mp4")
+        _present_con(cs, ev)
+        assert [x[0] for x in _llamadas(cs)] == ["album"], _llamadas(cs)      # solo lo que faltaba
+        assert len(list((ev / pl.ALBUM_DIR).glob("*.jpg"))) == 3
+        r, det, _a, _p = _present_con(cs, ev)                                # ya está todo: no se pide nada
+        assert r == "done" and [x[0] for x in _llamadas(cs)] == ["album"], (r, _llamadas(cs))
+        # CineSlide 9.89 (cineslide_album sin 'carpeta_album'): se le pide junto y RawFlow lo pone en su sitio
+        cs9 = _cs_falso(tmp, exacta=False)
+        shutil.rmtree(ev / pl.ALBUM_DIR)
+        _present_con(cs9, ev)
+        a = _llamadas(cs9)[0][1]
+        assert "carpeta_album" not in a and a["destino"] == str(ev), a
+        assert len(list((ev / pl.ALBUM_DIR).glob("*.jpg"))) == 3
+        assert not [x for x in ev.iterdir() if x.name.startswith((".", "Álbum -"))], list(ev.iterdir())
+        # error de CineSlide en el video (sin licencia): RuntimeError con su texto, sin carpetas a medias
+        mal = tmp / "mal"
+        mal.mkdir()
+        (mal / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO.replace(
             'txt(i, {"id": "v1", "estado": "en cola", "progreso": 0})',
             'txt(i, {"error": "Para crear el video CineSlide necesita una licencia activa"}, True)'), encoding="utf-8")
+        for x in out.glob("*.mp4"):
+            x.unlink()
         try:
-            cineslide_mcp.crear_presentacion(Path(sys.executable), cs, None, fotos, sal, "P", "4", 3.0, lambda f, t: None,
-                                             lambda: False)
+            _present_con(mal, ev)
             raise AssertionError("tenía que fallar")
         except RuntimeError as exc:
             assert "licencia" in str(exc), exc
+        assert not [x for x in ev.iterdir() if x.name.startswith(".")], list(ev.iterdir())
+        # falla SOLO el álbum: los videos se entregan y queda dicho
+        solo = tmp / "solo"
+        solo.mkdir()
+        (solo / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO.replace('anota("album", a)', 'raise SystemExit(3)'),
+                                           encoding="utf-8")
+        shutil.rmtree(ev / pl.ALBUM_DIR)
+        _r, det, _a, _p = _present_con(solo, ev)
+        assert len(list(out.glob("*.mp4"))) == 2 and any("Álbum: no se pudo armar" in d for d in det), det
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
