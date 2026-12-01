@@ -252,6 +252,36 @@ def face_sharpness(crop) -> float:
     return round(float(cv2.Laplacian(g, cv2.CV_32F).var() / (g.var() + 1.0)), 4)
 
 
+def zone_sharpness(img) -> float:
+    """30-nov-2026 (el usuario: «ninguna toma borrosa o desenfocada debe pasar»): nitidez de la zona MÁS nítida de la
+    foto. Una foto buena tiene algo enfocado (una cara, el anillo, una flor); una desenfocada o movida, nada en ninguna
+    parte. Vista previa con el lado largo a 1600 px, rejilla 8×6; en cada casilla con algo de contraste (varianza ≥ 150)
+    varianza del laplaciano / varianza de la casilla; se devuelve la mayor. Medido en «30 nov 2026» (boda de noche):
+    las 23 borrosas sin caras que se habían aprobado (baile y salida con luces desenfocadas, pared inflable) ≤ 0,034;
+    las buenas sin caras (anillos, mesas, detalles) ≥ 0,11. Ver ZONE_BLUR en seleccion.py (solo fotos SIN caras: con
+    texto muy contrastado, una camiseta nítida daba 0,012, y ahí manda la nitidez de la cara)."""
+    import cv2
+    import numpy as np
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    H, W = g.shape[:2]
+    k = 1600.0 / max(H, W)
+    if k < 1:
+        g = cv2.resize(g, (max(1, int(W * k)), max(1, int(H * k))), interpolation=cv2.INTER_AREA)
+    g = g.astype(np.float32)
+    H, W = g.shape[:2]
+    nx, ny = (8, 6) if W >= H else (6, 8)
+    lap = cv2.Laplacian(g, cv2.CV_32F)
+    best = 0.0
+    for i in range(ny):
+        for j in range(nx):
+            sl = (slice(i * H // ny, (i + 1) * H // ny), slice(j * W // nx, (j + 1) * W // nx))
+            tv = float(g[sl].var())
+            if tv < 150:                              # casilla lisa (cielo, pared, negro): no dice nada
+                continue
+            best = max(best, float(lap[sl].var()) / tv)
+    return round(best, 4)
+
+
 def ground_stats(img) -> Dict[str, float]:
     """Para la toma «al piso / al monte» (en Windows no hay etiquetas de escena): «igual» = parte de la rejilla 4×4
     cuyo color medio (Lab) está a < 12 del de la mediana (1 = toda la foto la misma superficie); «verde» = parte de
@@ -499,6 +529,7 @@ class Engine:
         for key in ("lum", "negro", "quemado", "desv", "nit"):
             o[key] = g.get(key, -1.0)
         o.update(ground_stats(img))
+        o["nitz"] = zone_sharpness(big)                     # la zona más nítida (para las fotos sin caras)
         sx, sy = W / img.shape[1], H / img.shape[0]
         caras = []
         raw: list = []
@@ -570,7 +601,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     if not paths:
         return rows
     import threading
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor   # (3.15: el de «concurrent.futures» llega perezoso)
     local = threading.local()
     engines: List[Engine] = []
     lock = threading.Lock()
@@ -749,7 +780,7 @@ def people_overlap(before, after, should_stop: Callable[[], bool] = lambda: Fals
     if not ok or not (d / FACE_ID).exists():
         return None
     import threading
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor   # (3.15: el de «concurrent.futures» llega perezoso)
     local = threading.local()
 
     def faces(path):

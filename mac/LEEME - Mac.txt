@@ -1,0 +1,21 @@
+RAWFLOW PARA MAC
+================
+
+1. Doble clic en «Instalar RawFlow X (Mac).zip»: sale «Instalar RawFlow».
+2. Doble clic en «Instalar RawFlow».
+   Se instala solo en Aplicaciones, se pone en el Dock, se abre RawFlow y el instalador se cierra.
+   No pide nada ni abre la Terminal. Tarda unos segundos.
+
+Si ya tenías RawFlow, se reemplaza (tus ajustes y tus eventos se conservan).
+Si RawFlow estaba abierto, el instalador lo cierra antes; con un evento en marcha no instala: espera a que termine.
+
+Si macOS dice que no puede abrir «Instalar RawFlow» porque no puede comprobar el desarrollador
+(pasa cuando el zip llega por internet, AirDrop o un mensaje):
+   clic derecho sobre «Instalar RawFlow» → «Abrir» → «Abrir».
+   O bien: Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente».
+Solo hace falta la primera vez.
+
+Para quitarlo: arrastra RawFlow de Aplicaciones a la Papelera y sácalo del Dock.
+
+PARA CREAR EL INSTALADOR (quien compila, en un Mac): ./build_mac.sh dentro de «Programa».
+Deja aquí «Instalar RawFlow X (Mac).zip». Solo Mac, sin rehacer lo de Windows: RAWFLOW_WINDOWS=0 ./build_mac.sh

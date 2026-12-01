@@ -24,6 +24,11 @@ aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
 El paso 3 maneja Imagen y Bridge con la pantalla: deja el Mac desbloqueado y no toques nada.
 
 ## Abrir
+**Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con un único archivo, el
+instalador más nuevo (`RawFlow X para Windows (Instalador).exe`; `windows\build_windows.bat` lo deja ahí y manda los
+viejos a la Papelera), y **`PROGRAMA`** con todo lo demás: el código, `Programas para Windows` (DxO, Imagen AI,
+Bridge, Retouch4me, CineSlide), `MAQUINA VIRTUAL MAC` y los LEEME de `windows` y `mac`. Lo de abajo es lo de antes.
+
 Desde 4.26 la carpeta RAWFLOW es como sus hermanas (CINESLIDE, CINECAPTIONS): **`PROGRAMA`** (este código) e
 **`INSTALADORES`** con solo la versión más nueva en **`WINDOWS`** (`RawFlow X para Windows (Instalador).exe` +
 `Programas para Windows`) y **`MAC`** (`Instalar RawFlow X (Mac).zip`). Lo que usa «Instalar máquina virtual» en el
@@ -141,6 +146,17 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## CineSlide por MCP y carpeta «Álbum» (1-dic-2026)
+Con **CineSlide 9.89 o más nuevo** RawFlow ya no entra en las funciones internas de CineSlide (`cineslide_run.py` se
+rompía si CineSlide cambiaba por dentro): abre su servidor MCP (`CineSlide.py --mcp`, sin ventana) y le **pide** la
+presentación con la herramienta `cineslide_crear_video` (tema 4, 3 s por foto, los dos formatos, ocasión automática),
+mirando el avance con `cineslide_trabajo` (`rawflow/cineslide_mcp.py`). CineSlide hace lo mismo que su botón CREAR VIDEO
+(boda o XV con sus textos y su música, nombres y fecha de la intro) y además deja **`4 Presentación de fotos/Álbum`** con
+las mejores fotos de la pareja o de la quinceañera para imprimir (un álbum de antes se reemplaza). Con un CineSlide
+anterior (hoy está instalada la 9.86) se sigue usando `cineslide_run.py` como siempre: la versión se lee de su línea
+`VERSION_MOTOR` antes de nada (pedirle `--mcp` a uno viejo abriría su ventana). Pruebas 102 y 103 (con un CineSlide
+falso que habla MCP): 94 de 103 bien, 9 saltadas (solo Mac), 0 fallos; `test_duplicados` 48 de 48.
 
 ## Candado de Imagen (4.15): nada sin Imagen
 En el evento «14nov 2026 JUTIAPA» (597 fotos) la descarga de ediciones de la tanda 1 falló **dentro
@@ -291,6 +307,35 @@ encuentra por su sitio (entre «Perfiles de IA» y «Social Spotlight»).
 - Claude se queda abierto (y lo que usa por dentro) al empezar un evento, para poder vigilarlo y arreglar fallos.
 - El nombre del proyecto se escribe clicando dentro de su casilla y se comprueba (una vez se creó como «2 DNGs»).
 - Cada vez que algo no aparece en pantalla se guarda una captura en «diagnostico» y el registro dice cuál es.
+
+## Rendimiento, fallos y datos reales (30-nov-2026)
+
+Revisión a partir de `fallos.log`, `tiempos.csv` y medidas del pintado (sin ventanas, con el evento de 838 fotos en marcha).
+
+- **Fallos que estaban pasando.** La consola de Windows escribe en su página de códigos (850 en español) y Python 3.15
+  la leía como UTF-8: «GUID de plan de energía» o «INFORMACIÓN: no hay tareas» hacían fallar la lectura **cada 30 s**
+  (105 veces en un día) y el aviso del plan «Ahorro de energía» no podía salir nunca → `core.TEXT` en todas esas
+  lecturas (powercfg, tasklist, schtasks, PowerShell, nvidia-smi). El doble clic en **Luminar** fallaba (`KeyError: 5`):
+  quedaba apagado en la memoria, encendido en pantalla y sin guardarse; además, apagado seguía sumando su tiempo al
+  total. Un fallo **después del último paso** (revisión final, cerrar apps) señalaba un «paso 8» que no existe y la
+  pantalla de proceso se quedaba puesta para siempre: ahora es del último paso y la pantalla se cierra pase lo que pase.
+- **Pantalla de proceso.** Cada fotograma repinta solo lo que se mueve (≈9 % de la pantalla) y los paneles «EN MARCHA»
+  y «PROBLEMAS» van en la capa guardada (antes se escribían enteros 30 veces por segundo). Medido a 1920×1080:
+  de ≈4,3 a ≈1,2 ms por fotograma; por eso en Windows va a **60 fps gastando menos que antes a 30** (vuelve sola a 30
+  si el equipo va muy cargado). La prueba 101 comprueba, píxel a píxel, que pintar así deja la pantalla idéntica a
+  pintarla entera. `RAWFLOW_PINTAR_TODO=1` vuelve al pintado entero.
+- **Animaciones.** Las dibujadas a mano avanzan con el reloj (no contando vueltas del temporizador) y sus
+  temporizadores son de precisión en Windows (`anim.frame_timer`): el brillo de Empezar, el pulso de «Conecta una
+  memoria», las pastillas y los iconos de los pasos ya no dan tironcitos. La barra pasa de «trabajando» a «con avance»
+  con un fundido; las rayas de «Suelta para añadir» ya no saltan cada 0,4 s; y nada se anima oculto durante el evento.
+- **Datos reales.** Estimaciones comparadas con lo que tardó cada paso en este PC (22 pasos de eventos de 30+ fotos):
+  error medio del 58 % al 13 %. La subida a Imagen ya no se cuenta dos veces en Windows; mover dentro del mismo disco
+  no «tarda» ni infla la velocidad de la tarjeta (37-41 MB/s reales, no 47); la Selección IA usa lo medido más la
+  pausa de «Fotos malas»; un evento raro (Retouch4me con DaVinci abierto) no arrastra la estimación; el punto de
+  partida de Windows son eventos enteros de este PC. Al pasar el ratón por un tiempo se ve de dónde sale («medido 4
+  veces en este equipo; la última: 838 fotos en 38:11»). «Fecha» es el día de las **tomas** (EXIF), no el del archivo.
+  Luminar sale con su nombre en «EN MARCHA». Las pruebas ya no pueden escribir en el `tiempos.csv` de verdad.
+- Pruebas nuevas: 97 (consola en español), 98 (Luminar), 99 (fallo tras el último paso), 100 (estimaciones) y 101.
 
 ## Botones y textos sin saltos (4.27)
 

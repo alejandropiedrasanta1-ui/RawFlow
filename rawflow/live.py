@@ -21,23 +21,33 @@ _eta: Dict[int, Tuple[float, float]] = {}
 _metrics: Dict = {}
 _checks: Dict[int, Tuple[str, str, float]] = {}
 
-ORDER = ("mover", "ia", "dxo", "subida", "imagen", "bridge", "ret", "pres")
+ORDER = ("mover", "ia", "dxo", "subida", "imagen", "bridge", "ret", "lum", "pres")
 NAMES = {"mover": "Memoria", "ia": "Selección IA", "dxo": "DxO PureRAW", "subida": "Subida a Imagen", "imagen": "Imagen AI",
-         "bridge": "Adobe Bridge", "ret": "Retouch4me", "pres": "CineSlide"}
+         "bridge": "Adobe Bridge", "ret": "Retouch4me", "lum": "Luminar Neo", "pres": "CineSlide"}
+_ver = [0]          # sube cada vez que cambia algo de lo que se VE en «EN MARCHA» (carriles o mediciones)
+
+
+def version() -> int:
+    """La pantalla de proceso solo vuelve a dibujar el panel «EN MARCHA» cuando esto cambia (no 30 veces por segundo)."""
+    return _ver[0]
 
 
 def set(lane: str, text: str):  # noqa: A001
     with _lock:
+        old = _lanes.get(lane)
         if text:
             _lanes[lane] = (text, time.monotonic())
         else:
             _lanes.pop(lane, None)
+        if (old[0] if old else "") != (text or ""):
+            _ver[0] += 1
 
 
 def clear(*lanes: str):
     with _lock:
         for k in (lanes or tuple(_lanes)):
-            _lanes.pop(k, None)
+            if _lanes.pop(k, None) is not None:
+                _ver[0] += 1
 
 
 def lanes(max_age: float = 180.0) -> List[Tuple[str, str]]:
@@ -70,6 +80,7 @@ def set_metrics(m: Dict):
     with _lock:
         _metrics.clear()
         _metrics.update(m)
+        _ver[0] += 1
 
 
 def metrics() -> Dict:
@@ -82,6 +93,7 @@ def reset():
         _lanes.clear()
         _eta.clear()
         _metrics.clear()
+        _ver[0] += 1
 
 
 def check(step: int, state: str, text: str):

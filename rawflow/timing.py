@@ -24,23 +24,40 @@ SEED: Dict[str, Tuple[float, float]] = {        # fase: (segundos fijos, segundo
     "ret": (3.0, 58.0),                          # Retouch4me por motor directo (CINEMA: Stray Hairs ~45 s)
     "lum": (60.0, 1.5),                          # Luminar Neo: abrir + catálogo + preajuste + exportar (se aprende)
     "pres": (7.0, 2.5),                          # CineSlide tema 4
+    "sel": (2.0, 0.08),                          # Selección IA (vista previa del RAW con Vision); se aprende
 }
 import sys as _sys
 if _sys.platform == "win32":                    # (4.24) Windows tenía las del Mac: 612 fotos salían ≈14 h 30 y eran ≈5 h.
-    SEED.update({                               # Medido en el PC (i5-12400 + RTX 5070 Ti, 24-nov-2026, NEF):
-        "dxo": (4.0, 4.0),                      # 8 fotos ≈33 s
-        "bridge": (12.0, 2.5),                  # 8 JPEG ≈28-32 s (con abrir Bridge)
-        "ret": (20.0, 16.5),                    # 3 motores a la vez: 16,4 s por foto
+    # 30-nov-2026: punto de partida = lo medido en eventos ENTEROS de este PC (i5-12400 + RTX 5070 Ti, NEF; 5 eventos
+    # de 5 a 838 fotos en tiempos.csv), no en pruebas de 8 fotos: DxO salía a 4 s/foto y en un evento va a 2,3-2,7;
+    # Retouch4me tarda ≈4,5 min en cargar sus modelos (5 fotos: 6 min) y de eso se decían 20 s.
+    SEED.update({
+        "dxo": (15.0, 2.7),                     # 585 fotos 22:52 · 838 fotos 38:10
+        "imagen": (140.0, 1.25),                # subir + editar en la nube + descargar: 211 → 5:51 · 838 → 20:43
+        "bridge": (25.0, 2.3),                  # 211 JPEG 7:53 · 838 JPEG 33:12
+        "ret": (270.0, 15.0),                   # 3 motores a la vez: 211 → 50:38 · 585 → 2 h 26
+        "lum": (150.0, 1.9),                    # 211 → 9:26 · 559 → 20:00
+        "pres": (12.0, 0.25),                   # 211 → 1:00 · 577 → 2:20
+        "sel": (3.0, 0.04),                     # OpenCV, varias a la vez: 435 fotos en 19 s
     })
 MOVE_BPS = 90e6                                  # lectura típica de tarjeta por USB (se aprende)
+MOVE_MAX_BPS = 600e6                             # más rápido que esto no es una copia: es un cambio de carpeta en el
+#                                                  mismo disco (instantáneo) y no dice nada de la tarjeta
 UPLOAD_BPS = 15e6                                 # subida a Imagen (se aprende de cada subida real)
 DNG_PER_RAW = 1.75                                # un DNG de DxO pesa ~1,75× el RAW
+REVIEW_PAUSE = 120.0                              # «Fotos malas» se abre tras la Selección IA y sigue sola a los 2 min
+
+
+_REAL_HIST = HIST
 
 
 def record(phase: str, n: int, nbytes: int, seconds: float):
     """Guarda una medición real."""
     if seconds <= 0.5 or n <= 0:
         return
+    import os
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1" and HIST == _REAL_HIST:
+        return                                       # pruebas (programas simulados): nunca en el historial de verdad
     try:
         HIST.parent.mkdir(parents=True, exist_ok=True)
         new = not HIST.exists()
@@ -67,6 +84,36 @@ def _history() -> Dict[str, List[Tuple[int, int, float]]]:
     return out
 
 
+def _median(xs) -> float:
+    xs = sorted(xs)
+    k = len(xs)
+    return xs[k // 2] if k % 2 else (xs[k // 2 - 1] + xs[k // 2]) / 2.0
+
+
+def _wmedian(pairs) -> float:
+    """Mediana ponderada de [(valor, peso)]."""
+    pairs = sorted(pairs)
+    half, acc = sum(w for _, w in pairs) / 2.0, 0.0
+    for v, w in pairs:
+        acc += w
+        if acc >= half:
+            return v
+    return pairs[-1][0]
+
+
+def _robust_line(pts, low: float = 0.05) -> Tuple[float, float]:
+    """(fijo, por foto) de la recta que mejor explica las mediciones SIN dejarse arrastrar por una rara (Theil-Sen
+    ponderado: la pendiente es la mediana de las pendientes entre cada par de eventos de distinto tamaño, y cada par
+    pesa lo que se diferencian sus tamaños: comparar un evento de 5 fotos con uno de 838 dice mucho más del ritmo por
+    foto que comparar dos pruebas de 5). Con mínimos cuadrados, un solo evento lento —Retouch4me con DaVinci abierto
+    fue a 98 s/foto en vez de 23— movía toda la estimación; así hace falta que la mayoría de lo medido diga lo mismo."""
+    slopes = [((s2 - s1) / (n2 - n1), abs(n2 - n1)) for i, (n1, s1) in enumerate(pts) for n2, s2 in pts[i + 1:]
+              if n2 != n1]
+    spp = max(low, _wmedian(slopes))
+    fixed = max(0.0, _median([s - spp * n for n, s in pts]))
+    return fixed, spp
+
+
 def model(phase: str, hist=None) -> Tuple[float, float, int]:
     """(segundos fijos, segundos por foto, nº de mediciones usadas)."""
     keep = 6 if phase == "ret" else 30               # Retouch4me: el Mac (sin ventilador) se calienta → lo reciente
@@ -74,32 +121,39 @@ def model(phase: str, hist=None) -> Tuple[float, float, int]:
     fixed0, spp0 = SEED[phase]
     if not pts:
         return fixed0, spp0, 0
+    # lo mínimo creíble por foto. Era 0,05 s para todo: la Selección IA va a 0,04 s/foto en este PC y lo medido se
+    # quedaba en ese tope (838 fotos: «45 s» en vez de los 36 reales). Ahora, un cuarto del punto de partida de la fase.
+    low = min(0.05, spp0 * 0.25)
     ns = {n for n, _ in pts}
     if len(ns) >= 2 and max(ns) >= 3 * min(ns):       # tamaños de evento bien distintos: fijo + por foto
-        k = len(pts)
-        mx = sum(n for n, _ in pts) / k
-        my = sum(s for _, s in pts) / k
-        sxx = sum((n - mx) ** 2 for n, _ in pts)
-        spp = sum((n - mx) * (s - my) for n, s in pts) / sxx if sxx else spp0
-        spp = max(0.05, spp)
-        fixed = max(0.0, my - spp * mx)
-        return fixed, spp, k
+        fixed, spp = _robust_line(pts, low)
+        return fixed, spp, len(pts)
     # tamaños parecidos: se mantiene el por-foto conocido y se corrige la parte fija (o al revés si son muchas)
     n = sum(n for n, _ in pts) / len(pts)
     avg = sum(s for _, s in pts) / len(pts)
     if n >= 20:
-        spp = max(0.05, (avg - fixed0) / n)
+        spp = max(low, (avg - fixed0) / n)
         return fixed0, spp, len(pts)
     fixed = avg - spp0 * n
     if fixed < 0:                                    # lo medido es MÁS rápido que el punto de partida: manda lo medido
-        return 0.0, max(0.05, avg / max(1.0, n)), len(pts)   # (antes se quedaba el por-foto de partida, demasiado alto)
+        return 0.0, max(low, avg / max(1.0, n)), len(pts)    # (antes se quedaba el por-foto de partida, demasiado alto)
     return fixed, spp0, len(pts)
 
 
-def _sel_time(n: int) -> float:
-    """Selección IA: Mac ≈0,07 s por foto (vista previa del RAW con Vision); Windows ≈0,17 s (OpenCV), medido con NEF."""
-    import sys
-    return 2.0 + 0.08 * n if sys.platform == "darwin" else 3.0 + 0.04 * n   # (4.26) varias a la vez: 435 en 19 s
+def _sel_time(n: int, hist=None, review: bool = False) -> float:
+    """Selección IA: lo que tarda en mirar las fotos, MEDIDO en este equipo (fase «sel»; sin mediciones aún: Mac ≈0,08 s
+    por foto, Windows ≈0,04). `review`: más la pausa de la ventana «Fotos malas» (se abre sola al acabar y sigue a los
+    2 min si no la tocas; fase «revision»: lo que de verdad se esperó las últimas veces). Antes el paso decía «37 s» y
+    con la pausa eran casi 3 min."""
+    if n <= 0:
+        return 0.0
+    h = hist if hist is not None else _history()
+    f, spp, _ = model("sel", h)
+    t = f + spp * n
+    if review:
+        waits = [s for _, _, s in h.get("revision", [])][-6:]
+        t += _median(waits) if waits else REVIEW_PAUSE
+    return t
 
 
 def _tanda1(n: int) -> int:
@@ -121,7 +175,10 @@ def upload_bps(hist=None) -> float:
 
 
 def _move_bps(hist) -> float:
-    pts = [(b, s) for _, b, s in hist.get("move", []) if b > 200e6][-10:]
+    """Velocidad REAL de copiar de la memoria a este equipo. No cuentan los «movimientos» dentro del mismo disco (una
+    carpeta arrastrada: 11 GB en 8 s): mezclados con las tarjetas (≈40 MB/s) subían la media a 47 MB/s y una tarjeta
+    de 45 GB salía en 16 min cuando tarda 20."""
+    pts = [(b, s) for _, b, s in hist.get("move", []) if b > 200e6 and s > 0 and b / s <= MOVE_MAX_BPS][-10:]
     if not pts:
         return MOVE_BPS
     return sum(b for b, _ in pts) / sum(s for _, s in pts)
@@ -133,7 +190,10 @@ class Estimator:
     def __init__(self, settings=None):
         self.s = settings
 
-    def estimate(self, n: int, nbytes: int) -> List[float]:
+    def estimate(self, n: int, nbytes: int, move_bytes: int = None, review: bool = False) -> List[float]:
+        """`move_bytes`: lo que de verdad hay que COPIAR desde otro disco o memoria (None = todo). Lo que ya está en el
+        disco del evento (una carpeta arrastrada del mismo disco) solo cambia de carpeta: instantáneo.
+        `review`: la Selección IA abrirá la ventana «Fotos malas» (su pausa cuenta en el paso 2)."""
         if n <= 0:
             return [0, 0, 0, 0, 0, 0, 0]
         h = _history()
@@ -150,22 +210,28 @@ class Estimator:
         small = sum(b for _, b, _ in h.get("imagen", [])[-5:]) / max(1, len(h.get("imagen", [])[-5:]))
         upload = max(0.0, dng_bytes - small) / upload_bps(h)
         import sys
-        if sys.platform == "win32" and h.get("imagen") and not h.get("subida"):
-            upload = 0.0             # Windows: lo anotado de Imagen ya lleva la subida (y no sube el DNG entero)
-        sel = _sel_time(n)                               # Selección IA: por foto (vista previa del RAW)
-        est = [max(2.0, nbytes / _move_bps(h)), sel, p("dxo"), p("imagen") + upload + p("bridge"), p("ret"), p("lum"),
-               p("pres")]
+        if sys.platform == "win32":
+            # Windows: lo anotado en «imagen» es el paso ENTERO de su app (subir + editar + descargar; imagen_win.run)
+            # y la app no sube el DNG entero. Sumar además la subida la contaba dos veces: 838 fotos salían en
+            # 1 h 04 y fueron 53:55 (30-nov-2026). Antes solo se quitaba si no había ninguna «subida» anotada… y
+            # imagen_win siempre anota una.
+            upload = 0.0
+        sel = _sel_time(n, h, review)                    # Selección IA: lo medido (+ la pausa de «Fotos malas»)
+        to_copy = nbytes if move_bytes is None else max(0, min(int(move_bytes), int(nbytes)))
+        move = max(2.0, to_copy / _move_bps(h)) if to_copy > 0 else min(30.0, 2.0 + 0.01 * n)   # mismo disco: al momento
+        est = [move, sel, p("dxo"), p("imagen") + upload + p("bridge"), p("ret"), p("lum"), p("pres")]
         k = _tanda1(n)
         if k:       # por tandas: la subida a Imagen va mientras DxO trabaja; después solo la última tanda + Bridge
             f_img, spp_img, _ = model("imagen", h)
             est[3] = f_img + spp_img * k + upload * (k / n) + p("bridge")
         return est
 
-    def estimate_event(self, ev, n: int, nbytes: int, start: int = 0) -> List[float]:
+    def estimate_event(self, ev, n: int, nbytes: int, start: int = 0, move_bytes: int = None,
+                       review: bool = False) -> List[float]:
         """Como estimate(), pero solo con lo que de verdad FALTA en esa carpeta de evento: pasos ya hechos = 0,
         DxO solo los DNG que faltan, Imagen solo Bridge si ya editó, Retouch4me solo las que faltan…"""
         from pathlib import Path
-        est = self.estimate(n, nbytes)
+        est = self.estimate(n, nbytes, move_bytes, review)
         if n <= 0:
             return est
         h = _history()
@@ -192,7 +258,7 @@ class Estimator:
             n_lum = len([q for q in lum.glob("*.jp*g")]) if lum.is_dir() else 0
             if done_dng:                                       # sin DNG aún: lo de estimate() (tandas incluidas)
                 est[2] = p("dxo", pend_dng)
-                est[1] = _sel_time(pend_dng)                  # la Selección IA solo mira las que aún no tienen DNG
+                est[1] = _sel_time(pend_dng, h, review)       # la Selección IA solo mira las que aún no tienen DNG
             if n_img >= n:
                 est[3] = 0.0
             elif (dngs / ".rawflow_imagen_ok").exists():
@@ -217,11 +283,37 @@ class Estimator:
         if phase and (phase == "move" or seconds > 3):      # «ya estaba hecho» no cuenta
             record(phase, n, nbytes, seconds)
 
-    def explain(self, n: int) -> str:
+    def explain(self, n: int = 0) -> str:
         """Texto corto: en qué se basa la estimación."""
         h = _history()
         k = sum(model(ph, h)[2] for ph in SEED)
         return f"según {k} mediciones reales" if k else "según las pruebas de RawFlow"
+
+    STEP_PHASES = (("move",), ("sel",), ("dxo",), ("imagen", "bridge"), ("ret",), ("lum",), ("pres",))
+    PHASE_NAMES = {"move": "Copia de la memoria", "sel": "Selección IA", "dxo": "DxO", "imagen": "Imagen AI",
+                   "bridge": "Bridge", "ret": "Retouch4me", "lum": "Luminar", "pres": "CineSlide"}
+
+    def basis(self) -> List[str]:
+        """Por paso, de dónde sale su tiempo estimado (para verlo al pasar el ratón): cuántas veces se midió en ESTE
+        equipo y cómo fue la última («838 fotos en 38:10»), o que aún es el punto de partida de RawFlow."""
+        h = _history()
+        out = []
+        for phases in self.STEP_PHASES:
+            parts = []
+            for ph in phases:
+                rows = h.get(ph, [])
+                if ph == "move":
+                    rows = [r for r in rows if r[1] > 200e6 and r[2] > 0 and r[1] / r[2] <= MOVE_MAX_BPS]
+                if not rows:
+                    parts.append(f"{self.PHASE_NAMES[ph]}: sin medir aún en este equipo (punto de partida de RawFlow)")
+                    continue
+                k, b, s = rows[-1]
+                last = (f"{b / 1e9:.1f} GB a {b / s / 1e6:.0f} MB/s".replace(".", ",") if ph == "move"
+                        else f"{k:,} fotos en {fmt(s)}")
+                parts.append(f"{self.PHASE_NAMES[ph]}: medido {len(rows)} {'vez' if len(rows) == 1 else 'veces'} "
+                             f"en este equipo (la última: {last})")
+            out.append("\n".join(parts))
+        return out
 
 
 def fmt(sec: float) -> str:

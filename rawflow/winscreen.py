@@ -55,9 +55,131 @@ class _BMI(ctypes.Structure):
                 ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
 
 
+# ---- ventanas de RawFlow que no deben salir en SUS capturas (30-nov-2026, el usuario: «no me deja tomarle captura»
+# a la pantalla de proceso). Antes quedaban fuera de TODA captura (también de las de la persona: Win+Shift+S salía
+# negro). Ahora solo se ocultan durante el instante de cada captura de RawFlow (medido: el cambio vale al momento, 0 ms)
+# y el resto del tiempo se pueden capturar como cualquier ventana.
+_HIDDEN: set = set()
+_CAPLOCK = threading.Lock()
+
+
+def hide_in_captures(hwnd: int) -> None:
+    """Esta ventana de RawFlow no sale en las capturas que hace RawFlow para leer las apps (sí en las de la persona)."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    _HIDDEN.add(int(hwnd))
+    _affinity(int(hwnd), 0)                       # (por si estaba excluida de todas las capturas)
+
+
+def _affinity(hwnd: int, value: int) -> bool:
+    try:
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        return bool(user32.SetWindowDisplayAffinity(hwnd, value))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hide_ours(on: bool) -> None:
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    for h in list(_HIDDEN):
+        if not user32.IsWindow(h):
+            _HIDDEN.discard(h)
+            continue
+        _affinity(h, 0x11 if on else 0)           # WDA_EXCLUDEFROMCAPTURE / WDA_NONE
+
+
+# ---- «Apagar monitores» (30-nov-2026, el usuario: «que se apaguen para ahorrar luz, no un fondo negro; si quiero que
+# vuelvan a prender, presiono Enter»). Se apagan de verdad (SC_MONITORPOWER). Medido ese día: con los monitores
+# apagados Windows sigue dibujando y la captura sale igual; aun así, por prudencia (26-nov-2026: con la pantalla
+# apagada por inactividad Luminar salió en blanco), ANTES de cada captura de RawFlow se encienden y se espera 1,5 s;
+# a los 45 s sin capturas (y sin que la persona toque nada) se vuelven a apagar. Así, en DxO y Retouch4me (horas)
+# quedan apagados, y en Imagen, Bridge y Luminar se encienden solo mientras RawFlow mira. ENTER (de la persona)
+# los enciende y termina el modo. Mover el ratón los enciende (Windows) pero el modo sigue: a los 45 s, otra vez off.
+MON_MODE = [False]          # el modo está puesto
+_MON_DARK = [False]         # ahora mismo apagados por RawFlow
+_MON_NEED = [0.0]           # cuándo fue la última captura de RawFlow (monotonic)
+MON_IDLE_S = 45.0
+WAKE_WAIT_S = 1.5
+
+
+def _monitors_power_off() -> None:
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)      # HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, apagar
+    _MON_DARK[0] = True
+
+
+def _monitors_wake() -> None:
+    """Un movimiento de ratón «quieto» (al mismo sitio) enciende los monitores; luego se espera a que se vean."""
+    if not _MON_DARK[0]:
+        return
+    _MON_DARK[0] = False
+    try:
+        move(*cursor_pos())
+    except Exception:  # noqa: BLE001
+        pass
+    time.sleep(WAKE_WAIT_S)
+
+
+def _enter_from_person() -> bool:
+    if not user32.GetAsyncKeyState(0x0D) & 0x8000:                    # VK_RETURN
+        return False
+    return ((kernel32.GetTickCount() - _OURS[0]) & 0xFFFFFFFF) > 600  # un Enter que acaba de mandar RawFlow no cuenta
+
+
+def monitors_off() -> None:
+    """Pone el modo «monitores apagados» (hasta que la persona pulse Enter o termine el evento)."""
+    if sys.platform != "win32" or MON_MODE[0]:
+        if MON_MODE[0]:
+            _monitors_power_off()
+        return
+    MON_MODE[0] = True
+    _MON_NEED[0] = 0.0
+    threading.Thread(target=_mon_loop, daemon=True, name="monitores-apagados").start()
+    time.sleep(0.4)                                       # (que se suelte el clic del botón: si no, los enciende)
+    _monitors_power_off()
+
+
+def monitors_on() -> None:
+    """Fin del modo: se encienden y se quedan encendidos."""
+    if not MON_MODE[0]:
+        return
+    MON_MODE[0] = False
+    _monitors_wake()
+
+
+def _mon_loop() -> None:
+    while MON_MODE[0]:
+        time.sleep(0.03)                                  # cada 30 ms: una pulsación normal dura ~80-120 ms
+        try:
+            if _enter_from_person():
+                monitors_on()
+                return
+            if (not _MON_DARK[0] and time.monotonic() - _MON_NEED[0] > MON_IDLE_S
+                    and not user_active(int(MON_IDLE_S * 1000))):
+                _monitors_power_off()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -> Tuple[int, int, int, int, bytes]:
     """Captura (x, y, ancho, alto) del escritorio → (x, y, ancho, alto, BGRA de arriba abajo). Con `scale` > 1 la
-    imagen sale ampliada (ancho y alto × scale): la letra pequeña de algunas apps se lee mucho mejor así."""
+    imagen sale ampliada (ancho y alto × scale): la letra pequeña de algunas apps se lee mucho mejor así. Las
+    ventanas de RawFlow (pantalla de proceso, «Parar»…) se ocultan solo durante la captura. Con «Apagar monitores»
+    puesto, antes se encienden (ver MON_MODE)."""
+    if MON_MODE[0]:
+        _MON_NEED[0] = time.monotonic()
+        _monitors_wake()
+    with _CAPLOCK:
+        if _HIDDEN:
+            _hide_ours(True)
+        try:
+            return _capture(rect, scale)
+        finally:
+            if _HIDDEN:
+                _hide_ours(False)
+
+
+def _capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -> Tuple[int, int, int, int, bytes]:
     dpi_aware()
     x, y, sw, sh = rect or virtual_rect()
     w, h = sw * scale, sh * scale
@@ -309,7 +431,10 @@ def set_work(rect: Optional[Tuple[int, int, int, int]], quiet: bool = True) -> N
 # sola al monitor libre, del mismo tamaño (maximizada si lo estaba). Nunca mientras la arrastra con el ratón.
 _AWAY = {"thread": None}
 AWAY_EVERY = 0.5
-NOT_YOURS = ("pureraw", "dxo", "cineslide", "rawflow")          # (además de APP_EXES): del evento o RawFlow misma
+NOT_YOURS = ("pureraw", "dxo", "cineslide", "rawflow",          # (además de APP_EXES): del evento o RawFlow misma
+             # 30-nov-2026: Bridge, abierto ANTES de su paso (mientras Imagen sube), aún no estaba en APP_EXES y se
+             # tomaba por ventana de la persona: se lo llevaba a su monitor libre. Las apps del evento, nunca suyas.
+             "adobe bridge", "imagenai", "luminar", "retouch4me")
 _SHELL_CLASSES = ("progman", "workerw", "shell_traywnd", "shell_secondarytraywnd", "notifyiconoverflowwindow",
                   "windows.ui.core.corewindow", "xamlexplorerhostislandwindow", "topleveldragwindow")
 _SHELL_EXES = ("shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "textinputhost.exe",
@@ -378,10 +503,17 @@ def windows_rect(hwnd) -> Optional[Tuple[int, int, int, int]]:
     return r.left, r.top, r.right - r.left, r.bottom - r.top
 
 
+# 30-nov-2026 (el usuario: «que pueda usar el otro monitor… sin que pase programas a mi monitor derecho»): mover las
+# ventanas de la persona es ahora un interruptor («Mover mis ventanas», en la ventana principal) y viene APAGADO:
+# RawFlow no toca ninguna ventana que no sea de las apps que maneja.
+MOVE_USERS = [False]
+
+
 def _away_loop() -> None:
     while QUIET[0]:
         try:
-            keep_users_away()
+            if MOVE_USERS[0]:
+                keep_users_away()
         except Exception:  # noqa: BLE001
             pass
         time.sleep(AWAY_EVERY)
@@ -584,9 +716,10 @@ def _give_back_loop() -> None:
             _give_back(False)
 
 
-def keep_on_work(exe: str) -> int:
+def keep_on_work(exe: str, maximize: bool = True) -> int:
     """Las ventanas de `exe` que estén fuera del monitor de trabajo (un diálogo que se abrió en el otro, la app
-    recién abierta) se llevan a él. Devuelve cuántas movió."""
+    recién abierta) se llevan a él. Devuelve cuántas movió. Con maximize=False (30-nov-2026: Bridge abriéndose
+    antes de su paso) solo se mueve, sin maximizar: maximizar la activa y le quitaría el teclado a la persona."""
     r = WORK[0]
     if not QUIET[0] or r is None:
         return 0
@@ -600,8 +733,9 @@ def keep_on_work(exe: str) -> int:
         if _inside(r, x + ww / 2, y + hh / 2):
             continue
         big = ww > 900
-        if big:
-            user32.ShowWindow(w["hwnd"], 9)                     # SW_RESTORE (una maximizada no se deja mover)
+        if big:                                                 # una maximizada no se deja mover: se restaura
+            user32.ShowWindow(w["hwnd"], 9 if maximize else 4)  # SW_RESTORE / SW_SHOWNOACTIVATE (sin activarla)
+        big = big and maximize
         nw, nh = min(ww, r[2] - 40), min(hh, r[3] - 40)
         user32.SetWindowPos(w["hwnd"], None, r[0] + (r[2] - nw) // 2, r[1] + (r[3] - nh) // 2, nw, nh,
                             0x0004 | 0x0010)                    # NOZORDER | NOACTIVATE

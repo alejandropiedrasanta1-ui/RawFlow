@@ -87,14 +87,15 @@ def tint_titlebar(w: QWidget, color: str = "") -> None:
         pass
 
 def hide_from_capture(w: QWidget) -> None:
-    """Windows: esta ventana de RawFlow no sale en las capturas de pantalla (sí la ves tú). Así RawFlow puede leer
-    ImagenAI y Bridge, que trabajan DEBAJO de su pantalla de proceso (en Mac lo hace rfui al capturar)."""
+    """Windows: esta ventana de RawFlow no sale en las capturas que hace RawFlow (sí la ves tú). Así RawFlow puede leer
+    ImagenAI y Bridge, que trabajan DEBAJO de su pantalla de proceso (en Mac lo hace rfui al capturar).
+    30-nov-2026: solo en las de RawFlow; tú sí puedes capturarla (Win+Shift+S, Impr Pant)."""
     import sys
     if sys.platform != "win32":
         return
     try:
-        import ctypes
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(w.winId())), 0x11)   # EXCLUDEFROMCAPTURE
+        from . import winscreen
+        winscreen.hide_in_captures(int(w.winId()))
     except Exception:  # noqa: BLE001
         pass
 
@@ -289,40 +290,68 @@ class SwitchButton(QPushButton):
 class SlimProgress(QWidget):
     """Barra de progreso fina con animación suave y modo indeterminado."""
 
+    PERIOD = 1.35                         # s que tarda el brillo en cruzar la barra (modo «trabajando»)
+
     def __init__(self, parent=None, height=8):
         super().__init__(parent)
         self.setFixedHeight(height)
         self._value = 0.0
         self._indeterminate = False
-        self._phase = 0.0
+        self._ind = 0.0                   # 0 = barra con su avance · 1 = brillo que la recorre (se funden, no saltan)
+        import time as _time
+        self._now = _time.monotonic
+        self._t0 = self._now()
         self._anim = QVariantAnimation(self, duration=350,
                                        easingCurve=QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._set_raw)
+        self._mode = QVariantAnimation(self, duration=200, easingCurve=QEasingCurve.Type.OutCubic)
+        self._mode.valueChanged.connect(self._set_ind)
         self._timer = QTimer(self, interval=16, timeout=self._tick)
 
     def _set_raw(self, v):
         self._value = float(v)
         self.update()
 
+    def _set_ind(self, v):
+        self._ind = float(v)
+        if self._ind <= 0.0 and not self._indeterminate:
+            self._timer.stop()
+        self.update()
+
     def setValue(self, v: float, animate=True):  # noqa: N802
         v = max(0.0, min(1.0, v))
-        if animate:
+        if animate and self.isVisible() and not T.reduce_motion():
+            if abs(v - float(self._anim.endValue() or 0.0)) < 1e-6 and self._anim.state() == QVariantAnimation.State.Running:
+                return                    # ya iba hacia ahí: no se vuelve a empezar (el avance llega muchas veces seguidas)
             self._anim.stop()
             self._anim.setStartValue(self._value)
             self._anim.setEndValue(v)
             self._anim.start()
         else:
+            self._anim.stop()
             self._set_raw(v)
 
     def setIndeterminate(self, on: bool):  # noqa: N802
+        on = bool(on)
+        if on == self._indeterminate:     # (se pide en cada aviso de avance: sin cambio no hay nada que hacer)
+            return
         self._indeterminate = on
-        self._timer.start() if on else self._timer.stop()
+        self._mode.stop()
+        if on and self._ind <= 0.0:
+            self._t0 = self._now()        # el brillo entra por la izquierda, no por donde tocara
+        if T.reduce_motion() or not self.isVisible():
+            self._set_ind(1.0 if on else 0.0)
+        else:                             # (30-nov-2026) de «trabajando» a «con avance» y al revés con un fundido corto:
+            self._mode.setStartValue(self._ind)   # antes el brillo desaparecía de golpe y la barra salía ya rellena
+            self._mode.setEndValue(1.0 if on else 0.0)
+            self._mode.start()
+        if on:
+            self._timer.start()
         self.update()
 
     def _tick(self):
         if not self.isVisible():          # ventana escondida durante el proceso: no gastar 60 ticks por segundo
             return
-        self._phase = (self._phase + 0.012) % 1.0
         self.update()
 
     def paintEvent(self, _):  # noqa: N802
@@ -333,9 +362,22 @@ class SlimProgress(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(T.SURFACE_2))
         p.drawRoundedRect(r, rad, rad)
-        if self._indeterminate:
-            w = r.width() * 0.3
-            x = -w + (r.width() + w) * self._phase
+        ind = self._ind
+        if self._value > 0 and ind < 1.0:
+            p.setOpacity(1.0 - ind)
+            fill = QRectF(0, 0, max(r.height(), r.width() * self._value), r.height())
+            g = QLinearGradient(0, 0, fill.width(), 0)
+            g.setColorAt(0, QColor(T.ACCENT_DIM))
+            g.setColorAt(1, QColor(T.ACCENT))
+            p.setBrush(g)
+            p.drawRoundedRect(fill, rad, rad)
+        if ind > 0.0:
+            # el avance sale del RELOJ (no de contar vueltas del temporizador): el brillo cruza siempre a la misma
+            # velocidad, arrancando y frenando suave, aunque la ventana esté ocupada con otra cosa
+            from .anim import smooth
+            ph = smooth(((self._now() - self._t0) / self.PERIOD) % 1.0)
+            w = r.width() * 0.32
+            x = -w + (r.width() + w) * ph
             g = QLinearGradient(x, 0, x + w, 0)
             c = QColor(T.ACCENT)
             c0 = QColor(c)
@@ -346,15 +388,9 @@ class SlimProgress(QWidget):
             path = QPainterPath()
             path.addRoundedRect(r, rad, rad)
             p.setClipPath(path)
+            p.setOpacity(ind)
             p.setBrush(g)
             p.drawRect(QRectF(x, 0, w, r.height()))
-        elif self._value > 0:
-            fill = QRectF(0, 0, max(r.height(), r.width() * self._value), r.height())
-            g = QLinearGradient(0, 0, fill.width(), 0)
-            g.setColorAt(0, QColor(T.ACCENT_DIM))
-            g.setColorAt(1, QColor(T.ACCENT))
-            p.setBrush(g)
-            p.drawRoundedRect(fill, rad, rad)
 
 
 _ICONS: dict = {}
@@ -614,7 +650,8 @@ class DriveCard(QFrame):
             self.update()
 
     def _tick(self):
-        self._phase = (self._phase + 0.01) % 1.0
+        from .anim import smooth                 # con el reloj (no contando vueltas): cruza siempre a la misma velocidad
+        self._phase = smooth(((self._now() - self._born) / 1.5) % 1.0)
         if self.state != "scanning" and not self._animating():
             self._timer.stop()                   # terminó todo: no se repinta más
         self.update()
@@ -853,14 +890,22 @@ class EmptyDrives(QWidget):
         super().__init__(parent)
         self.setMinimumHeight(220)
         self._phase = 0.0
-        self._t = QTimer(self, interval=30, timeout=self._tick)
+        import time as _time
+        from .anim import frame_timer
+        self._now = _time.monotonic
+        self._t0 = self._now()
+        self._t = frame_timer(self, 33, self._tick)   # (de precisión en Windows: el de 30 ms iba a saltos de 31/47 ms)
         self._t.start()
 
     def _tick(self):
         w = self.window()                       # oculta, al fondo o durante un evento: no se anima (CPU y calor)
         if not self.isVisible() or not (w and w.isActiveWindow()):
+            if self._t.interval() != 300:       # …y solo mira de vez en cuando si ya toca volver a animarse
+                self._t.setInterval(300)
             return
-        self._phase = (self._phase + 0.015) % 1.0
+        if self._t.interval() != 33:
+            self._t.setInterval(33)
+        self._phase = ((self._now() - self._t0) * 0.5) % 1.0     # un pulso cada 2 s, medido con el reloj
         self.update()
 
     def paintEvent(self, _):  # noqa: N802
@@ -877,10 +922,11 @@ class EmptyDrives(QWidget):
         import math
         for k in range(2):
             ph = (self._phase + k * 0.5) % 1.0
+            e = 1.0 - (1.0 - ph) ** 2.2             # la onda sale rápida y se va frenando mientras se apaga (tipo sonar)
             col = QColor(T.ACCENT)
-            col.setAlphaF(0.35 * (1 - ph))
+            col.setAlphaF(0.42 * (1 - ph) ** 1.5)
             p.setPen(QPen(col, 1.5))
-            rad = 18 + 26 * ph
+            rad = 14 + 32 * e
             p.drawEllipse(QPointF(c.x(), c.y() - 22), rad, rad)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(T.ACCENT))
@@ -906,6 +952,9 @@ class DropOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAcceptDrops(False)
         self._k, self._target, self._dash = 0.0, 0.0, 0.0
+        import time as _time
+        self._now = _time.monotonic
+        self._last = 0.0
         self._t = QTimer(self, interval=16, timeout=self._tick)
         self.hide()
 
@@ -917,13 +966,22 @@ class DropOverlay(QWidget):
             self.setGeometry(self.parentWidget().rect())
             self.raise_()
             self.show()
+        if not self._t.isActive():
+            self._last = self._now()
         self._t.start()
 
     def _tick(self):
-        # entrar: rápido y frenando (decelera); salir: aún más rápido
-        step = 0.16 if self._target > self._k else 0.22
-        self._k += (self._target - self._k) * step if abs(self._target - self._k) > 0.01 else (self._target - self._k)
-        self._dash = (self._dash + 0.6) % 16
+        import math
+        now = self._now()
+        dt = min(0.1, max(0.0, now - self._last))
+        self._last = now
+        # entrar: rápido y frenando (decelera); salir: aún más rápido. Con el reloj: igual de rápido a 60 que a 30 fps
+        rate = 10.9 if self._target > self._k else 15.5
+        self._k += ((self._target - self._k) * (1.0 - math.exp(-rate * dt)) if abs(self._target - self._k) > 0.01
+                    else (self._target - self._k))
+        # (30-nov-2026) las rayas del marco daban un salto cada 0,4 s: el desfase volvía a empezar en 16 y el dibujo de
+        # la raya mide 11 (6 de raya + 5 de hueco); ahora da la vuelta justo donde se repite y avanza con el reloj
+        self._dash = (self._dash + 37.5 * dt) % 11.0
         if self._k <= 0.001 and self._target == 0.0:
             self._t.stop()
             self.hide()

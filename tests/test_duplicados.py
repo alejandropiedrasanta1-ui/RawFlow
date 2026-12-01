@@ -589,7 +589,10 @@ def banco_descarte():
     # antes 58 / 129 / 114 / 54 / 105.
     # 29-nov-2026 (pedido del usuario): la ÚNICA foto de un momento no se aparta aunque tenga un defecto (keep_unique):
     # antes 47 / 126 / 94 / 47 / 92 (se salvan 48: 24 ojos cerrados, 18 movidas, 4 oscuras, 3 quemadas… en la boda 42).
-    ref = {"20nov_480": 44, "boda14nov_1604": 84, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91}
+    # 30-nov-2026 (pedido del usuario: «ninguna toma borrosa debe pasar»): las movidas ya no se rescatan por ser la única
+    # de su momento ni por ser protagonistas: boda 14 nov 84 → 102 (+18 movidas, las mismas revisadas a ojo el 25-nov).
+    # (Estos datos no traen «nitz»: la regla nueva de la zona más nítida no cambia nada aquí; ver Prueba 96.)
+    ref = {"20nov_480": 44, "boda14nov_1604": 102, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91}
     vistas = {}
     for f in sorted(banco.DATOS.glob("*.jsonl")):
         e = banco.evaluar(banco.cargar(f))
@@ -598,7 +601,12 @@ def banco_descarte():
     assert set(vistas) == set(ref), sorted(vistas)
     b = vistas["boda14nov_1604"]["buenas"]
     sueltas = {k for k, v in b.items() if not v.startswith("repetida")}
-    assert sueltas == {"DSC02296.ARW", "DSC02628.ARW", "DSC02653.ARW"}, sorted(sueltas)    # las 3 con otra casi igual
+    # las 3 con otra casi igual + (30-nov-2026) las 10 «movidas» que la otra IA daba por buenas y que la revisión a ojo
+    # del 25-nov confirmó movidas: antes se salvaban por ser la única de su momento
+    movidas = {"DSC01897.ARW", "DSC02210.ARW", "DSC02211.ARW", "DSC02223.ARW", "DSC02638.ARW", "DSC02643.ARW",
+               "DSC02649.ARW", "DSC02652.ARW", "DSC02712.ARW", "DSC02730.ARW"}
+    assert sueltas == {"DSC02296.ARW", "DSC02628.ARW", "DSC02653.ARW"} | movidas, sorted(sueltas)
+    assert all(b[k].startswith("movida") for k in movidas)
 
 
 @caso

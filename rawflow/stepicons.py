@@ -180,7 +180,8 @@ class StepIcon(QWidget):
         self.anim = False
         self._t0 = 0.0
         self._pop = 1.0
-        self.timer = QTimer(self, interval=33, timeout=self.update)
+        from .anim import frame_timer
+        self.timer = frame_timer(self, 33, self.update)    # (de precisión en Windows: el icono no da tironcitos)
         self.pop_timer = QTimer(self, interval=16, timeout=self._pop_step)
         self._pop_t = 0.0
 
@@ -191,7 +192,7 @@ class StepIcon(QWidget):
         if moving and not self.anim:
             self._t0 = time.monotonic()
         self.anim = moving
-        if moving:
+        if moving and self.isVisible():        # oculto (la ventana, durante el evento): no gira el temporizador
             self.timer.start()
         else:
             self.timer.stop()
@@ -199,6 +200,15 @@ class StepIcon(QWidget):
             self._pop_t = time.monotonic()
             self.pop_timer.start()
         self.update()
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if self.anim:
+            self.timer.start()
+
+    def hideEvent(self, e):  # noqa: N802
+        super().hideEvent(e)
+        self.timer.stop()
 
     def _pop_step(self):
         import time

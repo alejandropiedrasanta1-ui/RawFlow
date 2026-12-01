@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
 
 from . import core
 from . import theme as T
-from .core import STEP_FINAL, STEP_IMG, STEP_PRES, STEP_RET, STEP_SEL
+from .core import STEP_FINAL, STEP_IMG, STEP_LUM, STEP_PRES, STEP_RET, STEP_SEL
 from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, event_root,
                        folders, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
@@ -381,7 +381,7 @@ class StepPill(QFrame):
         # 29-nov-2026: mientras el paso trabaja, un brillo recorre su borde (y el fondo respira un poco)
         import time as _time
         self._clock = _time.monotonic
-        self._sweep = QTimer(self, interval=33, timeout=self.update)
+        self._sweep = anim.frame_timer(self, 33, self.update)   # (de precisión en Windows: sin tironcitos)
         if self.toggleable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.setToolTip("Doble clic: activar o desactivar este paso")
@@ -507,11 +507,22 @@ class StepPill(QFrame):
                            pop=state in ("done", "skip") and was == "run")
         self._pm_ok = True
         self.ico.setVisible(self.width() >= self.WIDE)
-        if state == "run" and not T.reduce_motion():
+        # el brillo del borde solo se anima si la pastilla SE VE: durante el evento la ventana está oculta tras la
+        # pantalla de proceso y el temporizador giraba 30 veces por segundo durante horas para nada (ver showEvent)
+        if state == "run" and not T.reduce_motion() and self.isVisible():
             self._sweep.start()
         else:
             self._sweep.stop()
         self.update()
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if self.state == "run" and not T.reduce_motion():
+            self._sweep.start()
+
+    def hideEvent(self, e):  # noqa: N802
+        super().hideEvent(e)
+        self._sweep.stop()
 
 
 class TimePanel(QFrame):
@@ -558,6 +569,11 @@ class TimePanel(QFrame):
         self.foot.setAlignment(Qt.AlignmentFlag.AlignRight)
         lay.addSpacing(4)
         lay.addWidget(self.foot)
+        self.basis = label("", "faint")             # en qué se basa la estimación («según 43 mediciones reales»)
+        self.basis.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.basis.setStyleSheet(f"color:{T.FAINT}; font-size:11px;")
+        self.basis.hide()
+        lay.addWidget(self.basis)
         self.est = [0.0] * len(STEPS)
         self.start = [0.0] * len(STEPS)
         self.dur: List[float | None] = [None] * len(STEPS)
@@ -598,7 +614,17 @@ class TimePanel(QFrame):
         self._put(self.total, approx(sum(est)))
         self.foot.setText(f"Si empiezas ahora, termina {end_phrase(sum(est))}")
 
+    def set_basis(self, per_step: List[str], summary: str):
+        """De dónde sale cada tiempo (30-nov-2026, «datos más reales»): al pasar el ratón por un paso, cuántas veces se
+        midió en este equipo y cómo fue la última; debajo del total, cuántas mediciones reales hay detrás."""
+        for (name, val), tip in zip(self.rows, per_step):
+            name.setToolTip(tip)
+            val.setToolTip(tip)
+        self.basis.setText(summary[:1].upper() + summary[1:] + " en este equipo" if summary else "")
+        self.basis.setVisible(bool(summary))
+
     def begin_run(self, est: List[float], start_at: int):
+        self.basis.hide()                           # durante el proceso mandan los tiempos reales de cada paso
         self.title.setText("TIEMPO DEL PROCESO")
         self.est = list(est)
         self.dur = [0.0 if i < start_at else None for i in range(len(STEPS))]
@@ -685,6 +711,8 @@ class TimePanel(QFrame):
 
 # ==========================================================================
 class MainWindow(QMainWindow):
+    kind_found = Signal(tuple, dict)      # (tarjetas, resultado de tipo_evento.detect): Boda / XV años, en su hilo
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -736,10 +764,11 @@ class MainWindow(QMainWindow):
         self.mini = MiniPanel()
         self.curtain = Curtain()
         self.mirrored = False
-        from .runscreen import RunScreen, StopButton
+        from .runscreen import MonitorsButton, RunScreen, StopButton
         from .inputlock import InputLock
         self.runscreen = RunScreen(STEPS)
         self.stopbtn = StopButton()                 # «Parar», siempre a mano durante el evento
+        self.monbtn = MonitorsButton()              # «Apagar monitores» (abajo a la derecha; Enter para encenderlos)
         self.stopbtn.stop.connect(self._stop_clicked)
         self.inputlock = InputLock(self)
         self.inputlock.cancel.connect(self._lock_cancel)
@@ -766,6 +795,10 @@ class MainWindow(QMainWindow):
                 autostart.install()
             except Exception:  # noqa: BLE001
                 pass
+        self.kind_found.connect(self._on_kind_found)
+        import threading                            # el modelo de caras, cargado ya (Boda / XV al conectar la memoria)
+        from . import tipo_evento
+        threading.Thread(target=tipo_evento.warm, daemon=True, name="tipo-de-evento-modelo").start()
         self.watcher = DriveWatcher(self)
         self.watcher.changed.connect(self._drives_changed)
         self.watcher.start()
@@ -832,6 +865,16 @@ class MainWindow(QMainWindow):
         self.btn_auto.toggled.connect(self._auto_toggled)
         self._auto_style()
         head.addWidget(self.btn_auto)
+        # 30-nov-2026: «Mover mis ventanas» (apagado): durante el evento, ¿llevar al monitor libre las ventanas TUYAS
+        # que caigan en el de trabajo? Apagado, RawFlow no toca ninguna ventana tuya.
+        self.btn_mine = SwitchButton("Mover mis ventanas")
+        self.btn_mine.setToolTip("Encendido: durante el evento, tus ventanas (Chrome, carpetas…) que caigan en el monitor "
+                                 "de trabajo se llevan al otro. Apagado: RawFlow no toca ninguna ventana tuya.")
+        self.btn_mine.setChecked(self.settings.value("mover_mis_ventanas", False, type=bool))
+        self.btn_mine.toggled.connect(self._mine_toggled)
+        self.btn_mine.setVisible(core.SYSTEM == "Windows")
+        self._mine_toggled(self.btn_mine.isChecked())
+        head.addWidget(self.btn_mine)
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
@@ -841,7 +884,7 @@ class MainWindow(QMainWindow):
         self.btn_vm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_vm.clicked.connect(self._install_vm)
         self.btn_vm.setVisible(core.SYSTEM == "Darwin")
-        for b in (self.btn_auto, self.btn_perms, self.btn_vm):
+        for b in (self.btn_auto, self.btn_mine, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
         head.addWidget(self.btn_vm)
         # Windows: Imagen AI va con clave API (en Mac se maneja su app); aquí se escribe y se elige el perfil
@@ -1569,9 +1612,12 @@ class MainWindow(QMainWindow):
         scanning = any(self.cards[k].selected for k in self.scanners if k in self.cards)
         self.st_count.set_number(len(files), lambda v: f"{int(round(v)):,}")
         self.st_size.set_number(res.total_bytes if files else 0, lambda v: core.human_size(int(v)) if v >= 1 else "—")
-        a, b = res.date_range()
+        a, b = self._shot_dates(files)             # el día de las TOMAS (EXIF), no el del archivo
         fmt = lambda d: QLocale().toString(QDate(d.year, d.month, d.day), "dd MMM")  # noqa: E731
-        self.st_days.value.setText((fmt(a) if a == b else f"{fmt(a)} – {fmt(b)}") if a else "—")
+        days = (fmt(a) if a == b else f"{fmt(a)} – {fmt(b)}") if a else "—"
+        if days != self.st_days.value.text():
+            self.st_days.value.setText(days)
+            anim.fade_in(self.st_days.value, 240, start=0.2)     # como los demás números: no cambia de golpe
         fmts = res.by_format().most_common()
         if fmts != getattr(self, "_fmts", None):           # solo si cambian: rehacerlas siempre las hacía parpadear
             self._fmts = fmts
@@ -1635,8 +1681,10 @@ class MainWindow(QMainWindow):
                     p.set_note("", "")
             self.showing_result = False
             self.timepanel.off = set(self.steps_off)
-            self.timepanel.show_estimate(self._apply_off(self.estimator.estimate(len(files), res.total_bytes),
-                                                         len(files)))
+            est = self.estimator.estimate(len(files), res.total_bytes, move_bytes=self._copy_bytes(files),
+                                          review=self._review_expected())
+            self.timepanel.show_estimate(self._apply_off(est, len(files)))
+            self.timepanel.set_basis(self.estimator.basis(), self.estimator.explain())
         if getattr(self, "showing_result", False) and not self.cards:
             self._left_mode("result")          # deja a la vista los tiempos del último evento
         else:
@@ -1648,16 +1696,83 @@ class MainWindow(QMainWindow):
             self.go.setText((f"Empezar  ·  {n_ev} eventos  ·  {len(files):,} fotos" if n_ev > 1 else
                              f"Empezar  ·  {len(files):,} fotos") if files else "Empezar")
         keys = tuple(sorted(k for k, c in self.cards.items() if c.selected and self.results.get(k)))
+        if files and not scanning and keys:
+            self._detect_kind(keys, files)
         if (self.btn_auto.isChecked() and files and not scanning and not self.countdown_left and not updating
                 and keys and keys != self.autorun_keys):
             self.autorun_keys = keys
             self._begin_countdown()
+
+    # ------------------------------------------------------------ revisión antes de empezar (30-nov-2026)
+    def _precheck(self) -> None:
+        """Lo que se sabe ANTES de empezar y antes se descubría horas después: apps pesadas en la tarjeta gráfica
+        (DaVinci Resolve apareció 8 veces en «problemas.log»: Retouch4me pasa de ~23 s a ~98 s por foto). Solo avisa
+        (en el registro, en «Problemas» y en la barra de estado): no se cierra nada de la persona sin preguntar."""
+        if core.SYSTEM != "Windows" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        import threading
+
+        def work():
+            try:
+                from . import retouch_engine
+                hogs = [a for a, _ in retouch_engine.gpu_hogs() if a != "CineSlide"]
+            except Exception:  # noqa: BLE001
+                hogs = []
+            if hogs:
+                self._log(f"    ⚠ Antes de empezar: {' y '.join(hogs)} {'está' if len(hogs) == 1 else 'están'} abierto "
+                          "y usa la tarjeta gráfica: Retouch4me irá hasta 4 veces más lento. Ciérralo antes del paso 5.")
+        threading.Thread(target=work, daemon=True, name="revision-previa").start()
+
+    # ------------------------------------------------------------ ¿Boda o XV años? (30-nov-2026)
+    def _detect_kind(self, keys: tuple, files) -> None:
+        """Al conectar la memoria (con autoejecutar no da tiempo a elegirlo): mira unas fotos en segundo plano y pone
+        «Boda» o «XV años» delante del nombre. Solo si aún no lleva ninguno (si lo eligió la persona, no se toca) y
+        una vez por memoria. Dudoso: no pone nada."""
+        if keys == getattr(self, "_kind_keys", None) or self._split_kind(self.name_edit.text())[0]:
+            return
+        self._kind_keys = keys
+        self._kind_busy = keys
+        paths = [f.path for f in files]
+        import threading
+
+        def work():
+            try:
+                from . import tipo_evento
+                r = tipo_evento.detect(paths)
+            except Exception as e:  # noqa: BLE001
+                r = {"kind": "", "error": str(e)}
+            self.kind_found.emit(keys, r)
+        threading.Thread(target=work, daemon=True, name="tipo-de-evento").start()
+
+    def _on_kind_found(self, keys: tuple, r: dict) -> None:
+        self._kind_busy = None
+        if keys != getattr(self, "_kind_keys", None) or (self.pipe and self.pipe.isRunning()):
+            return                                          # otra memoria, o el evento ya empezó (la carpeta ya existe)
+        kind = r.get("kind", "")
+        self._log(f"    Tipo de evento: {kind or 'sin decidir'}  (de blanco en {r.get('ratio', 0):.0%} de "
+                  f"{r.get('faces', 0)} fotos con caras · {r.get('photos', 0)} miradas · {r.get('secs', 0)} s)")
+        if kind and not self._split_kind(self.name_edit.text())[0]:
+            focused = self.name_edit.hasFocus()
+            _, rest = self._split_kind(self.name_edit.text())
+            rest = rest if rest.strip() else core.date_name() + " "
+            self.name_edit.setText(f"{kind} - {rest}")
+            if not focused:
+                self.name_edit.clearFocus()
 
     # ------------------------------------------------------------ autoejecutar
     def _auto_style(self):
         # interruptor (estado), no un botón de acción: lo dibuja SwitchButton; el único relleno en lima es «Empezar»
         on = self.btn_auto.isChecked()
         self.btn_auto.setAccessibleName("Autoejecutar: " + ("sí" if on else "no"))
+
+    def _mine_toggled(self, on: bool):
+        self.settings.setValue("mover_mis_ventanas", bool(on))
+        if core.SYSTEM == "Windows":
+            try:
+                from . import winscreen
+                winscreen.MOVE_USERS[0] = bool(on)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _auto_toggled(self, on: bool):
         self.settings.setValue("autorun", on)
@@ -1694,6 +1809,14 @@ class MainWindow(QMainWindow):
         if self.countdown_left > 0:
             self._countdown_tick(cid)
             return
+        # ¿Boda o XV? todavía mirando: se espera un poco (máx. 2 s) para que la carpeta nazca con su nombre
+        if getattr(self, "_kind_busy", None) and getattr(self, "_kind_wait", 0) < 8:
+            self._kind_wait = getattr(self, "_kind_wait", 0) + 1
+            self.countdown_left = 1
+            self.go.setText("Mirando si es boda o XV…")
+            QTimer.singleShot(250, lambda: self._countdown_next(cid))
+            return
+        self._kind_wait = 0
         self.countdown_left = 0
         self.cancel.setText("Cancelar")
         self.cancel.hide()
@@ -1912,6 +2035,44 @@ class MainWindow(QMainWindow):
         if not ok:
             self._notify_done(False, "Copia de seguridad", msg)
 
+    # ------------------------------------------------------------ apagar la PC al terminar (30-nov-2026)
+    def _shutdown_when_idle(self, waited: int = 0):
+        """Espera a que acabe la copia de seguridad (y a que no empiece otro evento) y apaga la PC con 60 s de aviso de
+        Windows. «Cancelar el apagado» lo anula (shutdown /a)."""
+        import subprocess
+        if self.pipe and self.pipe.isRunning():
+            self._log("    «Apagar la PC al terminar»: empezó otro evento; no se apaga.")
+            return
+        if self.backups and waited < 4 * 3600:
+            if waited == 0:
+                self._log("    «Apagar la PC al terminar»: espero a que acabe la copia de seguridad…")
+            QTimer.singleShot(5000, lambda: self._shutdown_when_idle(waited + 5))
+            return
+        if sys.platform != "win32" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        self._log("    Evento terminado: la PC se apaga en 60 s (pulsa «Cancelar el apagado» para que no).")
+        try:
+            subprocess.run(["shutdown", "/s", "/t", "60", "/c", "RawFlow terminó el evento: la PC se apaga en 60 s."],
+                           capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError) as e:
+            self._log(f"    ⚠ No pude programar el apagado: {e}")
+            return
+        box = QMessageBox(QMessageBox.Icon.Information, APP_NAME,
+                          "El evento terminó bien.\n\nLa PC se apagará en 60 segundos.", parent=self)
+        cancel = box.addButton("Cancelar el apagado", QMessageBox.ButtonRole.RejectRole)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+
+        def on_click(b):
+            if b is cancel:
+                subprocess.run(["shutdown", "/a"], capture_output=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self._log("    Apagado cancelado.")
+                self.status.setText("Apagado cancelado.")
+        box.buttonClicked.connect(on_click)
+        self.showNormal()
+        self.raise_()
+        box.show()
+
     # ------------------------------------------------------------ arrastrar carpetas y fotos (sin excepción)
     def _overlay(self, on: bool):
         from .widgets import DropOverlay
@@ -2080,6 +2241,9 @@ class MainWindow(QMainWindow):
     STEP_OFF_TXT = {STEP_SEL: "Selección IA desactivada: todas las fotos pasan por DxO, Imagen y Retouch4me.",
                     STEP_IMG: "Imagen AI desactivado: Bridge exporta los JPEG sin Imagen (a «1 Original/JPEG sin Imagen»).",
                     STEP_RET: "Retouch4me desactivado: las fotos finales salen de Imagen sin retocar.",
+                    # (30-nov-2026) faltaba Luminar: su doble clic fallaba (KeyError: 5 en fallos.log) y el paso quedaba
+                    # apagado en la memoria pero encendido en pantalla y sin guardarse
+                    STEP_LUM: "Luminar desactivado: se entregan las fotos de Retouch4me, sin el ajuste «CINEMA» de Luminar.",
                     STEP_PRES: "CineSlide desactivado: el evento va sin presentación."}
 
     def _toggle_step(self, i: int):
@@ -2096,7 +2260,7 @@ class MainWindow(QMainWindow):
             msg = f"{STEPS[i][0]} activado otra vez."
         else:
             self.steps_off.add(i)
-            msg = self.STEP_OFF_TXT[i]
+            msg = self.STEP_OFF_TXT.get(i) or f"{STEPS[i][0]} desactivado."   # (un paso nuevo sin su frase no falla)
         if not getattr(self, "steps_test", False):       # en una prueba con RAWFLOW_PASOS no se guarda nada
             self.settings.setValue("pasos_apagados", ",".join(STEPS[k][0] for k in sorted(self.steps_off)))
         self.pills[i].set_off(i in self.steps_off)
@@ -2119,9 +2283,48 @@ class MainWindow(QMainWindow):
             est[STEP_IMG] = f + spp * n
         if STEP_RET in self.steps_off:
             est[STEP_RET] = min(est[STEP_RET], 2.0 + 0.05 * n)   # solo copiar las fotos
+        if STEP_LUM in self.steps_off:            # (30-nov-2026) apagado seguía sumando: 838 fotos, 30 min de más en el
+            est[STEP_LUM] = 0.0                   # total y en «termina a las…»
         if STEP_PRES in self.steps_off:
             est[STEP_PRES] = 0.0
         return est
+
+    # ------------------------------------------------------------ datos reales para la estimación (30-nov-2026)
+    def _copy_bytes(self, files) -> int:
+        """Lo que de verdad hay que COPIAR desde otro disco o memoria. Las fotos que ya están en el disco donde se crea
+        el evento (una carpeta arrastrada del mismo disco, un disco de trabajo) solo cambian de carpeta: al momento.
+        Se mira una vez por memoria/carpeta (no por foto) y se recuerda."""
+        from .pipeline import _device_of
+        dev = _device_of(self.base_dir)
+        far = self.__dict__.setdefault("_far_roots", {})
+        total = 0
+        for f in files:
+            k = (f.drive, str(self.base_dir))
+            if k not in far:
+                far[k] = dev is None or _device_of(f.path) != dev
+            if far[k]:
+                total += f.size
+        return total
+
+    def _review_expected(self) -> bool:
+        """¿Se abrirá la ventana «Fotos malas» tras la Selección IA? (su pausa cuenta en el tiempo del paso 2)"""
+        return STEP_SEL not in self.steps_off and bool(getattr(self, "sel_engine", ""))
+
+    @staticmethod
+    def _shot_dates(files):
+        """(primer día, último día) de las TOMAS: la hora que guardó la cámara (ya leída al analizar la memoria); la
+        fecha del archivo solo si esa foto no la trae. Antes el resumen enseñaba la fecha del archivo: fotos copiadas
+        o tocadas después salían con el día de la copia, no el del evento."""
+        import datetime as _dt
+        if not files:
+            return None, None
+        cache = core._SHOT_CACHE
+        ts = [cache.get((f.path, f.size, f.mtime), f.mtime) for f in files]
+        try:
+            return _dt.date.fromtimestamp(min(ts)), _dt.date.fromtimestamp(max(ts))
+        except (OverflowError, OSError, ValueError):       # una hora imposible en el EXIF: la del archivo
+            ts = [f.mtime for f in files]
+            return _dt.date.fromtimestamp(min(ts)), _dt.date.fromtimestamp(max(ts))
 
     # ------------------------------------------------------------ secuencia
     def _updating(self) -> bool:
@@ -2141,6 +2344,7 @@ class MainWindow(QMainWindow):
         if miss:
             QMessageBox.warning(self, APP_NAME, "Para la secuencia completa falta:\n\n• " + "\n• ".join(miss))
             return
+        self._precheck()
         if core.SYSTEM == "Darwin" and IMAGEN_APP.exists():
             from . import imagen, imagen_ui
             if not imagen.get_api_key() and imagen_ui.check_permissions():
@@ -2283,7 +2487,9 @@ class MainWindow(QMainWindow):
                     self.run_bytes += p.stat().st_size
                 except OSError:
                     pass
-        est = self.estimator.estimate_event(event if not files else None, self.run_n, self.run_bytes, start)
+        est = self.estimator.estimate_event(event if not files else None, self.run_n, self.run_bytes, start,
+                                            move_bytes=self._copy_bytes(files) if files else None,
+                                            review=self._review_expected())
         est = self._apply_off(est, self.run_n)
         self._left_mode("run")
         self.timepanel.off = set(self.steps_off)
@@ -2317,9 +2523,11 @@ class MainWindow(QMainWindow):
         self._log(f"=== EVENTO {event}  ({self.run_n} fotos, desde el paso {start + 1})")
         # pantalla completa de proceso (el ratón y el teclado ya NO se bloquean: solo se escucha Esc ×3 para cancelar)
         self.runscreen.target = self._work_screen()            # la pantalla de proceso (Windows con 2+: la izquierda)
+        self.runscreen.problems_path = self.LOG.with_name("problemas.log")   # sus problemas, en vivo (30-nov-2026)
         self.runscreen.open(event.name, f"{self.run_n:,} fotos  ·  {event}", start)
         self.stopbtn.open(self.runscreen.target)
-        for w in (self.runscreen, self.mini, self.curtain, self.stopbtn):     # Windows: no tapan lo que RawFlow lee por debajo
+        self.monbtn.open(self.runscreen.target)
+        for w in (self.runscreen, self.mini, self.curtain, self.stopbtn, self.monbtn):  # Windows: no tapan lo que se lee
             hide_from_capture(w)
         for k in self.steps_off:
             if k >= start:
@@ -2395,6 +2603,8 @@ class MainWindow(QMainWindow):
         hide_from_capture(self.toast)          # Windows: se queda hasta sacar la memoria; que no tape lo que se lee
 
     def _on_step(self, i: int, state: str):
+        if not 0 <= i < len(self.pills):          # (un índice fuera de los 7 pasos jamás debe tumbar la interfaz)
+            return
         self.pills[i].set(state)
         self.runscreen.set_step(i, state)
         if state == "run":                       # pasos que usan GPU / Neural Engine a tope: pantalla en ahorro
@@ -2487,6 +2697,8 @@ class MainWindow(QMainWindow):
 
     @Slot(int, str)
     def _log_step(self, i: int, st: str):
+        if not 0 <= i < len(STEPS):
+            return
         extra = ""
         if st == "run":
             extra = f"  (estimado {fmt(self.timepanel.est[i])}; total que falta {fmt(self.timepanel.left_seconds())})"
@@ -2591,6 +2803,14 @@ class MainWindow(QMainWindow):
         summary = self.pipe.summary if self.pipe else {}
         self.pipe = None
         self.stopbtn.hide()
+        shutdown = self.monbtn.shutdown_after()        # «Apagar la PC al terminar» (se lee antes de cerrar la ventanita)
+        self.monbtn.close_all()                        # (si estaban «apagados», se encienden para ver el final)
+        if shutdown:
+            if err:
+                self._log("    ⚠ «Apagar la PC al terminar»: NO se apaga porque el evento se paró "
+                          + ("(lo cancelaste)." if err == "Cancelado." else "con un error: así puedes reintentar."))
+            else:
+                QTimer.singleShot(4000, self._shutdown_when_idle)    # (tras la pantalla final y la copia de seguridad)
         if sys.platform == "win32":                    # fin del modo tranquilo: el ratón y el teclado, como siempre
             try:
                 from . import winscreen
@@ -2607,31 +2827,38 @@ class MainWindow(QMainWindow):
             self.sampler = None
         self.timepanel.finish(not err)
         ev = Path(event)
-        if err:
-            step = STEPS[summary.get("failed_step", 0)][0]
-            title, text = (("Cancelado", "Puedes reintentar desde donde se quedó.") if err == "Cancelado."
-                           else (f"Se detuvo en «{step}»", err.splitlines()[0][:120]))
-        else:
-            n = len(list(deliver_dir(ev, self.steps_off).glob("*.jp*g")))
-            avisos = summary.get("avisos", [])
-            title = "¡Listo!" if not avisos else "¡Listo, con avisos!"
-            pres = "" if (summary.get("sin_presentacion") or STEP_PRES in getattr(self, "steps_off", ())) else " y la presentación"
-            con_imagen = (summary.get("checks", {}).get(STEP_FINAL, ("", ""))[0] == "ok" and STEP_IMG not in self.steps_off)
-            k = summary.get("descartadas", 0)
-            text = (f"{n:,} fotos finales" + (", todas con Imagen," if con_imagen else "")
-                    + f"{pres} en «{ev.name}»  ·  {self.timepanel.total.text()}"
-                    + (f"  ·  {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''}" if k else ""))
-            if avisos:
-                text += f"  ·  {len(avisos)} aviso{'s' if len(avisos) > 1 else ''}"
-            for a in avisos:
-                self._log("    ⚠ AVISO: " + a)
-        if err != "Cancelado.":                          # (al cancelar tú, no hace falta avisar)
-            self._notify_done(not err, f"{ev.name}: {title}", text)
-        if not err:
-            try:
-                self._start_backup(ev)
-            except Exception as e:  # noqa: BLE001
-                self._log(f"⚠ No se pudo empezar la copia de seguridad ({e})")
+        # (30-nov-2026) Pase lo que pase al redactar el resumen (un disco que ya no está, un dato inesperado), la
+        # pantalla de proceso SIEMPRE se cierra: si esto fallaba a medias se quedaba puesta, tapándolo todo, sin evento.
+        title, text = ("¡Listo!", ev.name) if not err else ("Se detuvo", err.splitlines()[0][:120] if err else "")
+        try:
+            if err:
+                fs = summary.get("failed_step", 0)
+                step = STEPS[fs if isinstance(fs, int) and 0 <= fs < len(STEPS) else len(STEPS) - 1][0]
+                title, text = (("Cancelado", "Puedes reintentar desde donde se quedó.") if err == "Cancelado."
+                               else (f"Se detuvo en «{step}»", err.splitlines()[0][:120]))
+            else:
+                n = len(list(deliver_dir(ev, self.steps_off).glob("*.jp*g")))
+                avisos = summary.get("avisos", [])
+                title = "¡Listo!" if not avisos else "¡Listo, con avisos!"
+                pres = "" if (summary.get("sin_presentacion") or STEP_PRES in getattr(self, "steps_off", ())) else " y la presentación"
+                con_imagen = (summary.get("checks", {}).get(STEP_FINAL, ("", ""))[0] == "ok" and STEP_IMG not in self.steps_off)
+                k = summary.get("descartadas", 0)
+                text = (f"{n:,} fotos finales" + (", todas con Imagen," if con_imagen else "")
+                        + f"{pres} en «{ev.name}»  ·  {self.timepanel.total.text()}"
+                        + (f"  ·  {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''}" if k else ""))
+                if avisos:
+                    text += f"  ·  {len(avisos)} aviso{'s' if len(avisos) > 1 else ''}"
+                for a in avisos:
+                    self._log("    ⚠ AVISO: " + a)
+            if err != "Cancelado.":                          # (al cancelar tú, no hace falta avisar)
+                self._notify_done(not err, f"{ev.name}: {title}", text)
+            if not err:
+                try:
+                    self._start_backup(ev)
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"⚠ No se pudo empezar la copia de seguridad ({e})")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"    ⚠ No pude redactar el resumen del evento ({type(e).__name__}: {e}); el evento sí terminó.")
         self.runscreen.finish(not err, title, text, lambda: self._after_finish(event, err, summary),
                               hold=2.8 if not err else 2.0)
 
@@ -2716,7 +2943,8 @@ class MainWindow(QMainWindow):
         ev = Path(event)
         self._remember_pending(ev, summary.get("failed_step", 0) if err else None)
         if err:
-            self.failed_step = summary.get("failed_step", 0)
+            fs = summary.get("failed_step", 0)
+            self.failed_step = fs if isinstance(fs, int) and 0 <= fs < len(STEPS) else len(STEPS) - 1
             self.retry.setText(f"Reintentar desde el paso {self.failed_step + 1}")
             self.retry.show()
             self.status.setText(f"Se detuvo en «{STEPS[self.failed_step][0]}»: {err.splitlines()[0]}")
@@ -2838,6 +3066,7 @@ class MainWindow(QMainWindow):
         enseña «se cerró inesperadamente»: por eso main() sale sin destruir nada si aún queda alguno."""
         try:
             self.stopbtn.hide()
+            self.monbtn.close_all()
         except (AttributeError, RuntimeError):
             pass
         for t in (getattr(self, "clock", None), getattr(self, "power_timer", None),

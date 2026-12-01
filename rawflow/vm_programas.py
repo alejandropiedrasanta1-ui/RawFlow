@@ -43,6 +43,10 @@ OLD_RAWFLOW_DIR = "RawFlow para Windows"          # antes de 4.17
 def programs_dir(root: Path) -> Path:
     """Los instaladores de los programas que usa RawFlow en Windows (DxO, Imagen AI, Bridge, Retouch4me, CineSlide)."""
     new, old = Path(root) / WIN_DIR / PROGRAMS_DIR, Path(root) / PROGRAMS_DIR
+    # (30-nov-2026) «Instaladores» solo lleva el instalador de RawFlow: los de los programas están en PROGRAMA
+    proj = Path(__file__).resolve().parent.parent / PROGRAMS_DIR
+    if not new.is_dir() and not old.is_dir() and proj.is_dir():
+        return proj
     return old if old.is_dir() and not new.is_dir() else new
 
 

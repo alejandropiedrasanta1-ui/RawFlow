@@ -54,13 +54,15 @@ def _policy() -> object:
 def _task_enabled(path: str, name: str):
     """True/False, o None si esa tarea no existe en este Windows (del XML de la tarea: no depende del idioma)."""
     try:
+        # (página de códigos OEM, como toda la consola de Windows: con «text=True» a secas, Python 3.15 la leía como
+        # UTF-8 y una descripción con acentos dejaba la salida vacía → «in None» → la pregunta no salía nunca)
         r = subprocess.run(["schtasks", "/query", "/tn", path + name, "/xml"], capture_output=True, text=True,
-                           timeout=10, creationflags=_NOWIN)
-    except (OSError, subprocess.SubprocessError):
+                           encoding="oem", errors="replace", timeout=10, creationflags=_NOWIN)
+    except (OSError, subprocess.SubprocessError, LookupError):
         return None
     if r.returncode != 0:
         return None
-    return "<Enabled>false</Enabled>" not in r.stdout
+    return "<Enabled>false</Enabled>" not in (r.stdout or "")
 
 
 def status() -> Dict[str, object]:

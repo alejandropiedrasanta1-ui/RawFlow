@@ -1,0 +1,179 @@
+"""RawFlow ↔ CineSlide por MCP (1-dic-2026, el usuario: «créate un API o un MCP y conéctalo con RawFlow para que RawFlow te
+entienda»).
+
+Desde la 9.89 CineSlide trae su propio servidor MCP («CineSlide.py --mcp»: JSON-RPC por líneas en stdin/stdout). RawFlow ya no
+entra en las funciones internas de CineSlide (cineslide_run.py se rompía si CineSlide cambiaba por dentro): le PIDE el video con
+la herramienta cineslide_crear_video y mira cómo va con cineslide_trabajo. Así CineSlide hace exactamente lo de su botón CREAR
+VIDEO (detecta boda o XV, sus textos y su música, nombres y fecha de la intro) y además deja la carpeta del ÁLBUM con las mejores
+fotos de los protagonistas.
+
+Con un CineSlide anterior a la 9.89 (sin servidor MCP) RawFlow sigue usando cineslide_run.py: pedirle --mcp a uno viejo abriría
+su ventana. La versión se lee de la línea VERSION_MOTOR (también está en el CineSlide protegido).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+MIN_VERSION = (9, 89)
+COLGADO_S = 300            # sin ningún avance en 5 min → se corta (como el vigilante de cineslide_run.py)
+
+
+def version(cs_dir: Optional[Path]) -> Optional[tuple]:
+    """(9, 89) del CineSlide instalado; None si no se puede leer."""
+    try:
+        f = Path(cs_dir) / "CineSlide.py"
+        with open(f, "r", encoding="utf-8", errors="replace") as fh:
+            for i, linea in enumerate(fh):
+                m = re.match(r'^VERSION_MOTOR\s*=\s*"(\d+)\.(\d+)"', linea)
+                if m:
+                    return int(m.group(1)), int(m.group(2))
+                if i > 4000:
+                    break
+    except OSError:
+        pass
+    return None
+
+
+def soporta_mcp(cs_dir: Optional[Path]) -> bool:
+    v = version(cs_dir)
+    return bool(v) and v >= MIN_VERSION
+
+
+class ClienteMCP:
+    """Cliente MCP por stdio, el mínimo que hace falta: initialize, tools/list y tools/call."""
+
+    def __init__(self, py: Path, cs_dir: Path, cwd: Optional[Path] = None, env: Optional[dict] = None):
+        self.p = subprocess.Popen([str(py), str(Path(cs_dir) / "CineSlide.py"), "--mcp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(cwd) if cwd else None,
+                                  env=dict(env or os.environ, PYTHONIOENCODING="utf-8"),
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self._n = 0
+        self._resp: dict = {}
+        self._cv = threading.Condition()
+        self._fin = False
+        threading.Thread(target=self._leer, daemon=True, name="cineslide-mcp").start()
+
+    @property
+    def pid(self) -> int:
+        return self.p.pid
+
+    def _leer(self):
+        for linea in self.p.stdout:
+            try:
+                m = json.loads(linea.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(m, dict) and m.get("id") is not None:
+                with self._cv:
+                    self._resp[m["id"]] = m
+                    self._cv.notify_all()
+        with self._cv:
+            self._fin = True
+            self._cv.notify_all()
+
+    def pedir(self, metodo: str, params: Optional[dict] = None, timeout: float = 60.0) -> dict:
+        with self._cv:
+            self._n += 1
+            i = self._n
+        m = {"jsonrpc": "2.0", "id": i, "method": metodo}
+        if params is not None:
+            m["params"] = params
+        try:
+            self.p.stdin.write((json.dumps(m) + "\n").encode("utf-8"))
+            self.p.stdin.flush()
+        except OSError as exc:
+            raise RuntimeError("CineSlide (MCP) se cerró: %s" % exc)
+        fin = time.monotonic() + timeout
+        with self._cv:
+            while i not in self._resp:
+                if self._fin:
+                    raise RuntimeError("CineSlide (MCP) se cerró sin responder.")
+                resto = fin - time.monotonic()
+                if resto <= 0:
+                    raise TimeoutError("CineSlide (MCP) no respondió a %s en %.0f s." % (metodo, timeout))
+                self._cv.wait(resto)
+            r = self._resp.pop(i)
+        if "error" in r:
+            raise RuntimeError("CineSlide (MCP): %s" % r["error"].get("message"))
+        return r.get("result") or {}
+
+    def notificar(self, metodo: str):
+        try:
+            self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "method": metodo}) + "\n").encode("utf-8"))
+            self.p.stdin.flush()
+        except OSError:
+            pass
+
+    def iniciar(self, timeout: float = 60.0) -> list:
+        """initialize + tools/list: los nombres de las herramientas."""
+        self.pedir("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                  "clientInfo": {"name": "RawFlow", "version": "1"}}, timeout)
+        self.notificar("notifications/initialized")
+        return [h["name"] for h in self.pedir("tools/list", {}, timeout).get("tools", [])]
+
+    def llamar(self, herramienta: str, args: dict, timeout: float = 120.0) -> dict:
+        r = self.pedir("tools/call", {"name": herramienta, "arguments": args}, timeout)
+        txt = "".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
+        try:
+            datos = json.loads(txt) if txt else {}
+        except ValueError:
+            datos = {"texto": txt}
+        if r.get("isError"):
+            raise RuntimeError(str(datos.get("error") or txt or "error de CineSlide"))
+        return datos
+
+    def cerrar(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(5)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+
+
+def crear_presentacion(py: Path, cs_dir: Path, cs_data: Optional[Path], fotos: Path, salida: Path, nombre: str, tema: str,
+                       segundos: float, al_avanzar: Callable[[float, str], None], parar: Callable[[], bool],
+                       matar: Optional[Callable[[int], None]] = None) -> dict:
+    """Pide a CineSlide (por MCP) los dos videos (horizontal y vertical) y el álbum. Devuelve el resultado de cineslide_trabajo
+    ({"videos": [...], "album": {"carpeta", "fotos"}, "ocasion", ...}). Lanza RuntimeError si falla o si se cancela."""
+    c = ClienteMCP(py, cs_dir, cs_data)
+    try:
+        herramientas = c.iniciar()
+        if "cineslide_crear_video" not in herramientas:
+            raise RuntimeError("este CineSlide no tiene la herramienta cineslide_crear_video")
+        t = c.llamar("cineslide_crear_video", {"carpeta": str(fotos), "carpeta_salida": str(salida), "nombre": nombre,
+                                                "tema": str(tema), "segundos_por_foto": segundos, "formato": "los dos",
+                                                "ocasion": "auto", "album": True})
+        ult, visto = (None, None), time.monotonic()
+        while True:
+            if parar():
+                try:
+                    c.llamar("cineslide_cancelar", {"id": t["id"]}, 15)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise RuntimeError("Cancelado.")
+            t = c.llamar("cineslide_trabajo", {"id": t["id"]}, 60)
+            if t["estado"] == "terminado":
+                return t.get("resultado") or {}
+            if t["estado"] in ("error", "cancelado"):
+                raise RuntimeError(t.get("error") or t["estado"])
+            ahora = (t.get("progreso"), t.get("texto"))
+            if ahora != ult:
+                ult, visto = ahora, time.monotonic()
+                al_avanzar(float(t.get("progreso") or 0.0) / 100.0, str(t.get("texto") or ""))
+            elif time.monotonic() - visto > COLGADO_S:
+                raise RuntimeError("CineSlide no avanzó en %d min." % (COLGADO_S // 60))
+            time.sleep(1.0)
+    finally:
+        if c.p.poll() is None and matar is not None and parar():
+            matar(c.pid)                              # cancelado: CineSlide y lo que lanzó (el codificador de video)
+        c.cerrar()

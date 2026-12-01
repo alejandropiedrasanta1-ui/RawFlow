@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -161,6 +162,9 @@ class Screen:
             return
         if self.should_stop():
             raise UIError("Cancelado.")
+        # 30-nov-2026: con la pantalla bloqueada/apagada (4 a. m.) no hay ventana delante y Windows no deja traer
+        # ninguna: se gastaban los 4 intentos en 30 s y el paso 4 acababa en error. Ahora se ESPERA, como al leer.
+        self._wait_unlocked()
         self._fcheck = time.time()
         ws.keep_on_work(self.exe)                  # modo tranquilo: sus ventanas, en el monitor de trabajo
         self._uncover()
@@ -189,12 +193,18 @@ class Screen:
         bucle durante minutos, revisión 26-nov-2026) y UIError. La próxima vez se espera 1,5 s antes de reintentar."""
         self._blind = True
         self._fcheck = time.time()
+        gfw = getattr(ws.user32, "GetForegroundWindow", None)      # (pruebas: Windows simulado sin ella)
+        if gfw and os.environ.get("RAWFLOW_SIN_APPS") != "1" and not gfw():
+            # 30-nov-2026: se bloqueó/apagó la pantalla justo ahora: no es «otra ventana», es esperar a que vuelvas.
+            self._wait_unlocked()
+            raise UIError(f"La pantalla se bloqueó mientras {self.exe[:-4]} trabajaba: ya volvió, sigo.")
         if time.time() - getattr(self, "_diag_front_t", 0.0) > 60:      # una captura por minuto, no una por intento
             self._diag_front_t = time.time()
             diag(self, "no-queda-delante", boxes=[])
         raise UIError(f"No consigo poner {self.exe[:-4]} delante (otra ventana no la deja): no pulso a ciegas.")
 
     def activate(self) -> None:
+        self._wait_unlocked()                             # 30-nov-2026: pantalla bloqueada → esperar, no fallar
         w = self.main_window()
         if not w:
             raise UIError(f"No encuentro la ventana de {self.exe[:-4]}.")
@@ -217,7 +227,8 @@ class Screen:
         """PC bloqueado (Win+L, o la pantalla de inicio de sesión): Windows no deja ver ni tocar las ventanas; no hay
         ventana delante. Se ESPERA a que se desbloquee (antes las lecturas salían en blanco y el paso se perdía tras
         sus reintentos: evento «26 nov 2026», Luminar)."""
-        if os.environ.get("RAWFLOW_SIN_APPS") == "1" or ws.user32.GetForegroundWindow():
+        if (os.environ.get("RAWFLOW_SIN_APPS") == "1" or not hasattr(ws.user32, "GetForegroundWindow")
+                or ws.user32.GetForegroundWindow()):
             return                                  # (pruebas: en un servidor sin escritorio nunca hay ventana delante)
         # 27-nov-2026: al cambiar de ventana Windows dice un instante «ninguna delante» y se tomaba por pantalla
         # bloqueada (evento «26 nov 2026», Luminar). Solo cuenta si sigue así 3 s seguidos.
@@ -227,8 +238,9 @@ class Screen:
             if ws.user32.GetForegroundWindow():
                 return
         t0 = told = time.time()
-        self.log("   (la pantalla está bloqueada o apagada: espero a que vuelvas para seguir con "
-                 f"{self.exe[:-4]})")
+        self.log("   ⚠ Windows está bloqueado (¿Win+L?): espero a que vuelvas para seguir con "
+                 f"{self.exe[:-4]}. Para dejarlo trabajando sin que se vea, usa «Apagar monitores» (abajo a la "
+                 "derecha de la pantalla de RawFlow) en vez de bloquear")
         while not ws.user32.GetForegroundWindow():
             if self.should_stop():
                 raise UIError("Cancelado.")
@@ -1326,6 +1338,28 @@ def clean_exports(out_dir: Path) -> int:
 WARM_DIR = Path(os.environ.get("TEMP") or Path.home()) / "RawFlow calentar Bridge"
 
 
+def _hold_on_work(exe: str, should_stop, seconds: float = 240.0) -> None:
+    """30-nov-2026 (el usuario: «me abrió Bridge en mi ventana derecha y no debe pasar nada a mi ventana derecha»):
+    Windows abre la app recién lanzada donde quiere (a menudo en la pantalla principal, que es la de la persona) y
+    nadie la llevaba al monitor de trabajo hasta su paso. Ahora, en segundo plano y mientras arranca, cada medio
+    segundo sus ventanas vuelven al monitor de trabajo (sin quitarle el teclado a nadie)."""
+    if not ws.QUIET[0] or ws.WORK[0] is None:
+        return
+
+    def loop():
+        t0 = time.time()
+        while time.time() - t0 < seconds and ws.QUIET[0]:
+            try:
+                if should_stop():
+                    return
+                ws.keep_on_work(exe, maximize=False)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.5)
+
+    threading.Thread(target=loop, daemon=True, name=f"{exe}-en-el-monitor-de-trabajo").start()
+
+
 def _warm_bridge(s: Screen, dngs: List[Path]) -> None:
     """27-nov-2026 (más rápido): Bridge se abre ANTES, mientras Imagen edita en la nube, en una carpeta aparte con UNA
     copia de un DNG: arranca y calienta su motor de Camera Raw (en frío, las primeras ~11 fotos salían a 5,5 s en vez
@@ -1340,10 +1374,12 @@ def _warm_bridge(s: Screen, dngs: List[Path]) -> None:
         WARM_DIR.mkdir(parents=True, exist_ok=True)
         src = min(dngs, key=lambda p: p.stat().st_size)
         shutil.copy2(src, WARM_DIR / ("calentar" + src.suffix))
+        ws.APP_EXES.add(BRIDGE_EXE.lower())      # 30-nov-2026: ya es del evento (no «de la persona») desde que se abre
         if not _running(BRIDGE_EXE):
             subprocess.Popen([str(exe), str(WARM_DIR)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
                              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
             s.log("   (Bridge se va abriendo mientras Imagen edita)")
+        _hold_on_work(BRIDGE_EXE, s.should_stop)
     except Exception as e:  # noqa: BLE001
         s.log(f"   (no pude abrir Bridge antes: {e}; se abre después)")
 
@@ -1771,7 +1807,7 @@ def _running(exe: str) -> bool:
     """¿Hay algún proceso con ese nombre?"""
     try:
         r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH", "/FO", "CSV"], capture_output=True,
-                           text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **core.TEXT)
         return exe.lower() in r.stdout.lower()
     except Exception:  # noqa: BLE001
         return False

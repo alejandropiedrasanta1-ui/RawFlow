@@ -22,6 +22,14 @@ import psutil
 
 SYSTEM = platform.system()  # "Darwin", "Windows", "Linux"
 
+# Leer lo que escriben los programas de consola (tasklist, powercfg, schtasks, PowerShell, nvidia-smi…):
+#     subprocess.run([...], capture_output=True, timeout=5, **core.TEXT)
+# En Windows escriben en la página de códigos OEM (850 en español), NO en UTF-8. Con Python 3.15 (UTF-8 por defecto),
+# «text=True» a secas fallaba al leer «GUID de plan de energía» o «INFORMACIÓN: no hay tareas…»: la salida llegaba
+# vacía y el fallo quedaba en fallos.log (30-nov-2026: 105 veces, una cada 30 s; el aviso del plan de energía en
+# «Ahorro» no podía salir nunca). «replace»: un carácter raro jamás tumba la lectura.
+TEXT = {"text": True, "encoding": "oem" if SYSTEM == "Windows" else "utf-8", "errors": "replace"}
+
 # --------------------------------------------------------------------------
 # Formatos RAW de foto (no incluye RAW de video como .braw / .r3d)
 # --------------------------------------------------------------------------
@@ -955,7 +963,7 @@ def win_device_id(root: str) -> str:
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command",
                               f"(Get-Partition -DriveLetter {letter} -ErrorAction Stop | Get-Disk).Path"],
-                             capture_output=True, text=True, timeout=20,
+                             capture_output=True, timeout=20, **TEXT,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
     except Exception:  # noqa: BLE001
         return ""
@@ -1019,7 +1027,7 @@ def low_power_mode() -> bool:
             m = re.search(r"^\s*lowpowermode\s+(\d)", out, re.M)
             return bool(m and m.group(1) == "1")
         if SYSTEM == "Windows":
-            out = subprocess.run(["powercfg", "/getactivescheme"], capture_output=True, text=True, timeout=5,
+            out = subprocess.run(["powercfg", "/getactivescheme"], capture_output=True, timeout=5, **TEXT,
                                  creationflags=0x08000000).stdout.lower()
             return "a1841308-3541-4fab-bc81-f71556f20b4a" in out      # «Economizador / Ahorro de energía»
     except Exception:  # noqa: BLE001

@@ -2712,6 +2712,19 @@ def p93():
     assert all("[26 nov 2026 · paso 6 Luminar]" in x for x in ls), ls
     assert "Se trabó" in ls[0] and "captura del fallo" in ls[1] and "AVISO" in ls[2]
     assert not pr.is_problem("=== FIN OK") and pr.is_problem("=== FIN ERROR: x")
+    # 30-nov-2026: la ventana nueva clasifica cada línea y «Limpiar registro» lo vacía todo (sin que seed lo rellene)
+    k = [pr.parse(x) for x in ls]
+    assert [x["kind"] for x in k] == ["retry", "shot", "warn"], k
+    assert k[0]["msg"] == "No se abrió el selector de carpetas." and k[0]["extra"] == "intento 2 de 3", k[0]
+    assert k[0]["event"] == "26 nov 2026" and k[0]["step"] == "paso 6 Luminar"
+    assert k[1]["shot"] == "20261127-002342-selector-de-carpetas.png"
+    assert pr.parse("2026-11-30 04:12:23  [e · paso 4 Imagen AI]  === FIN ERROR: No va")["kind"] == "error"
+    reg, dg = td.TMP / "registro.log", td.TMP / "diag-limpiar"
+    reg.write_text("2026-11-30 04:12:23  ⚠ algo\n", encoding="utf-8")
+    dg.mkdir(exist_ok=True)
+    (dg / "a.png").write_bytes(b"x")
+    assert pr.clear_all(f, reg, dg, shots=True) == 1 and not list(dg.iterdir())
+    assert pr.read_lines(f) == [] and reg.read_text(encoding="utf-8") == "" and not pr.seed(f, reg)
 
 @prueba("Selección IA (29-nov-2026): los PROTAGONISTAS (la cara que más sale) nunca se apartan por un defecto a solas; "
         "entre repetidas gana la que SONRÍE y mira a cámara; dos cámaras con la misma toma: sobra la peor")
@@ -2798,6 +2811,389 @@ def main() -> int:
     print(f"\n{ok} de {len(PRUEBAS)} pruebas bien" + (f" · {saltadas} saltadas" if saltadas else "")
           + f" · {fallos} fallos")
     return 0 if fallos == 0 else 1
+
+
+@prueba("Selección IA (30-nov-2026, «ninguna borrosa debe pasar»): sin caras y sin NADA nítido se aparta; los novios "
+        "movidos se apartan aunque sean protagonistas y la única foto de su momento; una nítida con cara se queda")
+def p96():
+    from rawflow import seleccion as S
+    rows = []
+    for i in range(30):                                     # un evento normal: fotos nítidas cada 60 s (momentos distintos)
+        c = _cara(x=0.1 + 0.02 * (i % 5))
+        c.update({"px": 200, "nitn": 0.2})
+        rows.append(_foto(f"N{i:02d}.ARW", i * 60.0, 0.6 if i else None, caras=[c], nitz=0.3))
+    rows.append(_foto("BOKEH.ARW", 2000.0, 0.6, caras=[], nitz=0.02, nit=30))           # salida con luces: nada nítido
+    rows.append(_foto("ANILLOS.ARW", 2100.0, 0.6, caras=[], nitz=0.12, nit=60))         # detalle nítido sin caras
+    mov = _cara(x=0.3)
+    mov.update({"px": 160, "nitn": 0.022})
+    mov2 = _cara(x=0.5)
+    mov2.update({"px": 150, "nitn": 0.021})
+    rows.append(_foto("NOVIOS.ARW", 2200.0, 0.6, caras=[mov, mov2], prota_forzar=True))  # única de su momento
+    camiseta = _cara(x=0.6)
+    camiseta.update({"px": 180, "nitn": 0.15})
+    rows.append(_foto("CAMISETA.ARW", 2300.0, 0.6, caras=[camiseta], nitz=0.012))      # cara nítida, zona «baja»: se queda
+    orig = S.protagonists
+    S.protagonists = lambda rs: [r.__setitem__("prota", True) for r in rs if r.get("prota_forzar")] and 1
+    try:
+        d = S.decide(rows)
+    finally:
+        S.protagonists = orig
+    assert d.get("BOKEH.ARW", "").startswith("desenfocada o movida"), d
+    assert d.get("NOVIOS.ARW", "").startswith("movida o desenfocada"), d
+    assert "ANILLOS.ARW" not in d and "CAMISETA.ARW" not in d, d
+    assert not any(k[0] == "N" and k[1:3].isdigit() for k in d), d
+    assert S.kind(d["BOKEH.ARW"]) == "movida"
+
+
+# ======================================================================= revisión del 30-nov-2026 (fallos.log)
+@prueba("Consola de Windows en español (30-nov-2026, 105 fallos en fallos.log): «GUID de plan de energía» o "
+        "«INFORMACIÓN: no hay tareas» llegan en la página de códigos de la consola, no en UTF-8; se leen igual y el "
+        "plan «Ahorro de energía» se detecta", solo_win="powercfg y tasklist son de Windows")
+def p97():
+    cp850 = bytes([71, 85, 73, 68, 32, 100, 101, 32, 112, 108, 97, 110, 32, 100, 101, 32, 101, 110, 101, 114, 103,
+                   0xA1, 97])                                   # «GUID de plan de energía» tal como lo escribe powercfg
+    orig = core.subprocess.run
+    vistos = []
+
+    def falso(cmd, **kw):
+        vistos.append(kw.get("encoding"))
+        return orig([sys.executable, "-c", "import sys; sys.stdout.buffer.write("
+                     + repr(cp850 + b": a1841308-3541-4fab-bc81-f71556f20b4a  (Ahorro de energ\xa1a)") + ")"], **kw)
+    core.subprocess.run = falso
+    try:
+        assert core.low_power_mode() is True                    # antes: la lectura fallaba y siempre decía «no»
+    finally:
+        core.subprocess.run = orig
+    assert vistos == ["oem"], vistos
+    r = orig([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'INFORMACI\\xe0N: no hay tareas')"],
+             capture_output=True, timeout=30, **core.TEXT)
+    assert isinstance(r.stdout, str) and r.stdout.startswith("INFORMACI") and "no hay tareas" in r.stdout, r.stdout
+
+
+@prueba("Doble clic en Luminar (30-nov-2026, «KeyError: 5» en fallos.log): se desactiva sin fallar, se guarda, y "
+        "apagado ya no suma su tiempo al total estimado")
+def p98():
+    from rawflow import app as ra
+
+    class Ajustes(dict):
+        def setValue(self, k, v):
+            self[k] = v
+
+    class Pastilla:
+        off = False
+
+        def set_off(self, v):
+            self.off = v
+
+    class Texto:
+        t = ""
+
+        def setText(self, t):
+            self.t = t
+    w = type("W", (), {})()
+    w.pipe, w.steps_off, w.settings, w.status, w.sel_engine = None, set(), Ajustes(), Texto(), "win"
+    w.pills = [Pastilla() for _ in range(len(ra.STEPS))]
+    w._log = lambda m: None
+    w._update_summary = lambda: None
+    w.STEP_OFF_TXT = ra.MainWindow.STEP_OFF_TXT
+    assert all(i in ra.MainWindow.STEP_OFF_TXT for i in ra.TOGGLEABLE), "cada paso que se apaga tiene su frase"
+    ra.MainWindow._toggle_step(w, core.STEP_LUM)
+    assert w.steps_off == {core.STEP_LUM} and w.pills[core.STEP_LUM].off and "Luminar" in w.status.t, w.status.t
+    assert w.settings["pasos_apagados"] == "Luminar", w.settings
+    est = ra.MainWindow._apply_off(w, [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0], 100)
+    assert est[core.STEP_LUM] == 0.0 and est[core.STEP_PRES] == 70.0, est
+    ra.MainWindow._toggle_step(w, core.STEP_LUM)
+    assert w.steps_off == set() and not w.pills[core.STEP_LUM].off
+
+
+@prueba("Un fallo DESPUÉS del último paso (revisión final, cerrar las apps) no deja la pantalla de proceso puesta para "
+        "siempre: el paso que falla es el último (no un «paso 8» que no existe) y la ventana lo aguanta")
+def p99():
+    import types
+    from rawflow import app as ra
+    from rawflow import pipeline as pl
+    ev = td.fresh("p99")
+    dicho = {"step": [], "fin": []}
+    senal = lambda k: types.SimpleNamespace(emit=lambda *a: dicho[k].append(a))   # noqa: E731
+
+    def falla():
+        raise RuntimeError("la revisión final no pudo leer el disco")
+    nada = lambda *a, **k: None                                                    # noqa: E731
+    falso = types.SimpleNamespace(
+        start_at=len(pl.STEPS), ev_dir=ev, _stop=False, _quitter=None, summary={}, step=senal("step"),
+        finished_all=senal("fin"), detail=types.SimpleNamespace(emit=nada), progress=types.SimpleNamespace(emit=nada),
+        _verify_step=nada, _join_archiver=nada, _audit_imagen=falla, _final_check=nada, _close_apps=nada,
+        _clean_traces=nada, _move=nada, _select=nada, _dxo=nada, _imagen=nada, _retouch=nada, _luminar=nada,
+        _present=nada)
+    pl.Pipeline._run_steps(falso)
+    ultimo = len(pl.STEPS) - 1
+    assert dicho["step"][-1] == (ultimo, "error"), dicho["step"][-3:]
+    assert falso.summary["failed_step"] == ultimo and "revisión final" in dicho["fin"][-1][1], (falso.summary, dicho["fin"])
+    # y la ventana no falla aunque le llegara un paso que no existe
+    w = types.SimpleNamespace(pills=[None] * len(pl.STEPS))
+    ra.MainWindow._on_step(w, len(pl.STEPS), "error")
+    ra.MainWindow._log_step(w, len(pl.STEPS), "error")
+
+
+@prueba("Estimación con datos reales (30-nov-2026): en Windows la subida a Imagen no se cuenta dos veces; lo que ya "
+        "está en el disco del evento no «tarda» en copiarse ni ensucia la velocidad de la tarjeta; la Selección IA "
+        "usa lo medido (más la pausa de «Fotos malas»); y un evento raro no arrastra la estimación")
+def p100():
+    from rawflow import timing
+    hist = td.TMP / "tiempos-p100.csv"
+    hist.write_text(
+        "fecha,fase,fotos,bytes,segundos\n"
+        "2026-11-25 18:46,move,681,33679558144,816.28\n2026-11-26 17:30,move,211,7231228568,3.56\n"
+        "2026-11-26 21:13,move,343,11205705163,8.28\n2026-11-30 03:30,move,917,45166382592,1227.81\n"
+        "2026-11-26 12:45,subida,5,73600767,3.49\n2026-11-26 17:48,subida,211,16845332886,149.54\n"
+        "2026-11-30 08:23,subida,838,59372651772,806.44\n"
+        "2026-11-26 12:46,imagen,5,408893152,152.04\n2026-11-26 17:51,imagen,211,17189115190,350.71\n"
+        "2026-11-30 08:29,imagen,838,59972375528,1243.47\n"
+        "2026-11-26 13:01,bridge,5,408900998,39.66\n2026-11-26 17:59,bridge,211,17189115190,473.36\n"
+        "2026-11-30 09:04,bridge,838,59973690494,1991.56\n"
+        "2026-11-26 10:00,sel,435,0,19.0\n2026-11-30 03:40,sel,838,0,36.0\n2026-11-30 03:43,revision,120,0,121.0\n"
+        "2026-11-20 10:00,ret,200,1,3000\n2026-11-21 10:00,ret,400,1,6000\n2026-11-22 10:00,ret,600,1,9000\n"
+        "2026-11-23 10:00,ret,100,1,1500\n2026-11-24 10:00,ret,500,1,49000\n2026-11-25 10:00,ret,300,1,4500\n",
+        encoding="utf-8")
+    orig = timing.HIST
+    timing.HIST = hist
+    try:
+        h = timing._history()
+        E = timing.Estimator()
+        n, nb = 838, 41_283_834_880
+        est = E.estimate(n, nb)
+        assert len(est) == 7 and all(e > 0 for e in est), est
+        if sys.platform == "win32":                         # lo anotado en «imagen» ya es subir + editar + descargar
+            f_i, s_i, _ = timing.model("imagen", h)
+            f_b, s_b, _ = timing.model("bridge", h)
+            assert abs(est[core.STEP_IMG] - (f_i + s_i * n + f_b + s_b * n)) < 1.0, est
+            assert 0.85 * (1243.47 + 1991.56) < est[core.STEP_IMG] < 1.15 * (1243.47 + 1991.56), est   # lo que tardó
+        bps = timing._move_bps(h)                           # 41 y 37 MB/s; los dos «movimientos» instantáneos no cuentan
+        assert 35e6 < bps < 42e6, bps
+        assert 0.9 * 1227.81 < E.estimate(917, 45_166_382_592)[core.STEP_MOVE] < 1.1 * 1227.81
+        assert E.estimate(343, 11_205_705_163, move_bytes=0)[core.STEP_MOVE] <= 30.0        # mismo disco: al momento
+        assert 30 < timing._sel_time(838, h) < 42, timing._sel_time(838, h)                 # lo medido: 838 en 36 s
+        assert abs(timing._sel_time(838, h, review=True) - timing._sel_time(838, h) - 121.0) < 0.01
+        assert E.estimate(n, nb, review=True)[core.STEP_SEL] > est[core.STEP_SEL] + 100
+        f_r, s_r, k = timing.model("ret", h)               # 5 eventos a 15 s/foto y uno a 98: manda la mayoría
+        assert k == 6 and 14.0 < s_r < 16.0 and f_r < 60, (f_r, s_r, k)
+        assert len(E.basis()) == 7 and "medido 2 veces" in E.basis()[core.STEP_MOVE], E.basis()[core.STEP_MOVE]
+        antes = hist.read_text(encoding="utf-8")
+        timing.HIST = timing._REAL_HIST                     # las pruebas jamás escriben en el historial de verdad
+        real = timing._REAL_HIST.read_bytes() if timing._REAL_HIST.exists() else None
+        timing.record("dxo", 10, 1, 99.0)
+        assert (timing._REAL_HIST.read_bytes() if timing._REAL_HIST.exists() else None) == real
+        timing.HIST = hist
+        timing.record("dxo", 10, 1, 99.0)
+        assert hist.read_text(encoding="utf-8") != antes
+    finally:
+        timing.HIST = orig
+
+
+@prueba("Pantalla de proceso (30-nov-2026): pintar SOLO lo que se mueve deja la pantalla idéntica, píxel a píxel, a "
+        "pintarla entera (entrada, paso en marcha, textos y mediciones que cambian, cambio de paso y final)")
+def p101():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import types
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QApplication, QWidget
+    QApplication.instance() or QApplication([])
+    from rawflow import live, runscreen
+    from rawflow.pipeline import STEPS
+    reloj = [5000.0]
+    orig = (runscreen.time, runscreen.PARTIAL)
+    runscreen.time = types.SimpleNamespace(monotonic=lambda: reloj[0], perf_counter=time.perf_counter,
+                                           strftime=time.strftime, time=time.time)
+    runscreen.PARTIAL = True
+    W, H = 960, 540
+    rs = runscreen.RunScreen(STEPS)
+    try:
+        rs.open("Boda Ana y Luis", "838 fotos", 0)
+        rs.timer.stop()
+        rs.setGeometry(QRect(0, 0, W, H))
+        pedidos = []
+        rs.update = lambda *a: pedidos.append(a[0] if a else None)
+        pantalla = QImage(W, H, QImage.Format.Format_RGB32)
+        pantalla.fill(0)
+        todo, sin = QRegion(QRect(0, 0, W, H)), QWidget.RenderFlag(0)
+        cuenta = {"parcial": 0, "entero": 0}
+
+        def fotograma(dt=0.033):
+            reloj[0] += dt
+            pedidos.clear()
+            rs._frame()
+            reg = todo
+            if pedidos and all(c is not None for c in pedidos):
+                reg = QRegion()
+                for c in pedidos:
+                    reg += c if isinstance(c, QRegion) else QRegion(c)
+            pedidos.clear()
+            rs.render(pantalla, reg.boundingRect().topLeft(), reg, sin)
+            cuenta["parcial" if reg != todo else "entero"] += 1
+            if any(c is None for c in pedidos):             # la capa cambió en un pintado parcial: pide la entera
+                rs.render(pantalla, QPoint(0, 0), todo, sin)
+            ref = QImage(W, H, QImage.Format.Format_RGB32)
+            ref.fill(0)
+            rs.render(ref, QPoint(0, 0), todo, sin)
+            assert ref == pantalla, f"la pantalla no quedó igual en t={reloj[0] - 5000:.2f} s"
+
+        def rato(seg):
+            for _ in range(int(seg / 0.033)):
+                fotograma()
+        live.reset()
+        rato(0.9)
+        rs.set_step(0, "run")
+        rs.set_texts(status="Paso 1 de 7 · Mover…", detail="DSC_0001.NEF  ·  41 MB/s")
+        rs.set_times(["0:02  ·  faltan 20 min"] + ["≈ 3 min"] * 6, "0:02", "faltan 5 h", "termina ≈ 21:10", 0.01)
+        live.set("mover", "41 MB/s  ·  1,2 GB de 45 GB")
+        rato(2.4)
+        for k in range(4):
+            rs.set_texts(detail=f"DSC_{k:04d}.NEF  ·  41 MB/s")
+            rs.set_step_frac(0.1 + k * 0.05)
+            rato(0.3)
+        live.set_metrics({"cpu": 37.0, "gpu": 99, "mem_used": 21.3, "mem_total": 32.0, "mem_pct": 66.0, "up": 1.0,
+                          "down": 0.4, "procs": [], "power": (True, None, None), "ncpu": 12})
+        rato(1.2)
+        rs.set_step(0, "done")
+        rs.set_step(1, "run")
+        rs.set_eco(True)
+        rato(1.4)
+        rs.set_power("Conecta el cargador  ·  batería 41 %")
+        rato(0.3)
+        rs.finish(True, "¡Listo!", "838 fotos finales", lambda: None, hold=99)
+        rato(0.6)
+        assert cuenta["parcial"] > 40 and cuenta["entero"] > 20, cuenta      # se probaron las dos maneras de pintar
+    finally:
+        runscreen.time, runscreen.PARTIAL = orig
+        rs.timer.stop()
+        rs.hide()
+        rs.deleteLater()
+        live.reset()
+
+
+_CINESLIDE_MCP_FALSO = r'''# CineSlide FALSO para las pruebas: habla MCP por stdio como «CineSlide.py --mcp» (9.89+)
+VERSION_MOTOR = "9.89"        # CONTRATO
+import json, os, sys
+T = {}
+def r(i, res): sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": i, "result": res}) + "\n"); sys.stdout.flush()
+def txt(i, d, err=False): r(i, {"content": [{"type": "text", "text": json.dumps(d)}], "isError": err})
+for linea in sys.stdin:
+    m = json.loads(linea)
+    i, met, p = m.get("id"), m.get("method"), m.get("params") or {}
+    if i is None:
+        continue
+    if met == "initialize":
+        r(i, {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "cineslide"}})
+    elif met == "tools/list":
+        r(i, {"tools": [{"name": n, "inputSchema": {}} for n in ("cineslide_crear_video", "cineslide_trabajo", "cineslide_cancelar")]})
+    elif p.get("name") == "cineslide_crear_video":
+        a = p["arguments"]
+        T["args"], T["vueltas"] = a, 0
+        txt(i, {"id": "v1", "estado": "en cola", "progreso": 0})
+    elif p.get("name") == "cineslide_trabajo":
+        T["vueltas"] += 1
+        a = T["args"]
+        if T["vueltas"] < 2:
+            txt(i, {"id": "v1", "estado": "trabajando", "progreso": 50.0, "texto": "Renderizando"})
+            continue
+        s = a["carpeta_salida"]
+        os.makedirs(s, exist_ok=True)
+        vids = [os.path.join(s, "%s_%s 2026-12-01 10.00.mp4" % (a["nombre"], k)) for k in ("horizontal", "vertical")]
+        for v in vids:
+            open(v, "wb").write(b"mp4")
+        alb = os.path.join(s, "Álbum - %s_horizontal 2026-12-01 10.00" % a["nombre"])
+        os.makedirs(alb, exist_ok=True)
+        for k in range(3):
+            open(os.path.join(alb, "%02d - foto.jpg" % k), "wb").write(b"jpg")
+        open(os.path.join(s, "args.json"), "w", encoding="utf-8").write(json.dumps(a))
+        txt(i, {"id": "v1", "estado": "terminado", "progreso": 100, "resultado": {"videos": vids, "album": {"carpeta": alb, "fotos": 3}}})
+    else:
+        txt(i, {"error": "no"}, True)
+'''
+
+
+@prueba("CineSlide por MCP (1-dic-2026): con CineSlide 9.89+ la presentación se PIDE por su servidor MCP (los dos videos, "
+        "tema 4, 3 s por foto, ocasión automática) y la carpeta «Álbum» que devuelve queda en «4 Presentación de fotos»; "
+        "con un CineSlide anterior (9.86) se sigue usando cineslide_run.py")
+def p102():
+    import shutil
+    import tempfile
+    from rawflow import cineslide_mcp, pipeline as pl, programas
+    tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
+    try:
+        viejo, nuevo = tmp / "cs_viejo", tmp / "cs_nuevo"
+        viejo.mkdir()
+        nuevo.mkdir()
+        (viejo / "CineSlide.py").write_text('# x\nVERSION_MOTOR = "9.86"        # CONTRATO\n', encoding="utf-8")
+        (nuevo / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO, encoding="utf-8")
+        assert cineslide_mcp.version(viejo) == (9, 86) and not cineslide_mcp.soporta_mcp(viejo)
+        assert cineslide_mcp.version(nuevo) == (9, 89) and cineslide_mcp.soporta_mcp(nuevo)
+        assert not cineslide_mcp.soporta_mcp(tmp / "no_existe")
+        ev = tmp / "BODA ANA Y LUIS"
+        final = pl.deliver_dir(ev, set())
+        final.mkdir(parents=True)
+        for k in range(4):
+            (final / f"f{k}.jpg").write_bytes(b"jpg")
+        out = ev / pl.PRES_DIR
+        (out / pl.ALBUM_DIR).mkdir(parents=True)
+        (out / pl.ALBUM_DIR / "de otro evento.jpg").write_bytes(b"x")       # un álbum viejo se reemplaza entero
+        datos = nuevo / "datos"
+        orig = (programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data)
+        programas.cineslide_python = lambda: Path(sys.executable)
+        programas.cineslide_dir = lambda: nuevo
+        programas.cineslide_data = lambda: datos
+        try:
+            p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 7, off=set())
+            detalles, avances = [], []
+            p.detail.connect(detalles.append)
+            p.progress.connect(avances.append)
+            p._present()
+        finally:
+            programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data = orig
+        nombres = sorted(x.name for x in out.iterdir())
+        assert nombres == sorted(["Presentación horizontal.mp4", "Presentación vertical.mp4", pl.ALBUM_DIR]), nombres
+        assert sorted(x.name for x in (out / pl.ALBUM_DIR).iterdir()) == ["00 - foto.jpg", "01 - foto.jpg", "02 - foto.jpg"]
+        assert not list(ev.glob(".presentacion-*")), "quedó la carpeta temporal"
+        assert any("Álbum: 3 fotos" in d for d in detalles) and 0.5 in avances, (detalles, avances)
+        enviados = [x for x in detalles if x.startswith("CineSlide: ")]
+        assert enviados == ["CineSlide: Renderizando"], enviados
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("CineSlide por MCP (1-dic-2026): lo que pide RawFlow es lo de siempre (tema 4, 3 s por foto, los dos formatos, "
+        "ocasión automática) más el álbum, y un error de CineSlide (p. ej. sin licencia) llega claro y sin restos")
+def p103():
+    import json
+    import shutil
+    import tempfile
+    from rawflow import cineslide_mcp
+    tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
+    try:
+        cs = tmp / "cs"
+        cs.mkdir()
+        (cs / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO, encoding="utf-8")
+        fotos, sal = tmp / "fotos", tmp / "salida"
+        fotos.mkdir()
+        r = cineslide_mcp.crear_presentacion(Path(sys.executable), cs, None, fotos, sal, "Presentación", "4", 3.0,
+                                             lambda f, t: None, lambda: False)
+        a = json.loads((sal / "args.json").read_text(encoding="utf-8"))
+        assert a == {"carpeta": str(fotos), "carpeta_salida": str(sal), "nombre": "Presentación", "tema": "4",
+                     "segundos_por_foto": 3.0, "formato": "los dos", "ocasion": "auto", "album": True}, a
+        assert len(r["videos"]) == 2 and r["album"]["fotos"] == 3
+        # CineSlide que contesta con error (como sin licencia): RuntimeError con su texto
+        (cs / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO.replace(
+            'txt(i, {"id": "v1", "estado": "en cola", "progreso": 0})',
+            'txt(i, {"error": "Para crear el video CineSlide necesita una licencia activa"}, True)'), encoding="utf-8")
+        try:
+            cineslide_mcp.crear_presentacion(Path(sys.executable), cs, None, fotos, sal, "P", "4", 3.0, lambda f, t: None,
+                                             lambda: False)
+            raise AssertionError("tenía que fallar")
+        except RuntimeError as exc:
+            assert "licencia" in str(exc), exc
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

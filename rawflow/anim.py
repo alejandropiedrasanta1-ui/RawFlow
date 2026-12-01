@@ -2,14 +2,35 @@
 from __future__ import annotations
 
 import math
+import sys
+import time
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
 
 from . import theme as T
 
 _keep = []          # mantener vivas las animaciones en curso
+
+
+def frame_timer(parent, ms: int, slot) -> QTimer:
+    """Temporizador para las animaciones dibujadas a mano (30-nov-2026). En Windows, de PRECISIÓN: el normal va a pasos
+    de 15,6 ms, así que uno de 33 ms salía a 31 o a 47 ms según le tocara y el movimiento daba tironcitos. (Los de 20 ms
+    o menos ya los hace precisos Qt.) Quien anima con él calcula su avance con el RELOJ, no contando vueltas: aunque un
+    fotograma llegue tarde, el movimiento va a la misma velocidad."""
+    t = QTimer(parent)
+    t.setInterval(ms)
+    if sys.platform == "win32":
+        t.setTimerType(Qt.TimerType.PreciseTimer)
+    t.timeout.connect(slot)
+    return t
+
+
+def smooth(x: float) -> float:
+    """0..1 que arranca y frena suave (para barridos que van y vuelven a empezar)."""
+    x = 0.0 if x < 0 else 1.0 if x > 1 else x
+    return x * x * (3.0 - 2.0 * x)
 
 
 def _drop(a):
@@ -87,16 +108,24 @@ def slide_out(w: QWidget, then=None, ms: int = 240):
         except RuntimeError:
             pass
         _drop(old)
-    if T.reduce_motion() or not w.isVisible():
+    try:
+        quiet = T.reduce_motion() or not w.isVisible()
+        if not quiet:
+            eff = QGraphicsOpacityEffect(w)
+            old_eff = w.graphicsEffect()
+            start_op = old_eff.opacity() if isinstance(old_eff, QGraphicsOpacityEffect) else 1.0
+            w.setGraphicsEffect(eff)
+            eff.setOpacity(start_op)
+            h0 = max(1, w.height())
+    except (RuntimeError, TypeError):     # la tarjeta ya no existe (o no es un widget): se quita sin animación. Antes
+        quiet = True                      # el fallo dejaba sin llamar a `then` y la lista no volvía a «Conecta una memoria»
+    if quiet:
         if then:
-            then()
+            try:
+                then()
+            except RuntimeError:          # (la tarjeta ya la borró Qt: no queda nada que quitar)
+                pass
         return
-    eff = QGraphicsOpacityEffect(w)
-    old_eff = w.graphicsEffect()
-    start_op = old_eff.opacity() if isinstance(old_eff, QGraphicsOpacityEffect) else 1.0
-    w.setGraphicsEffect(eff)
-    eff.setOpacity(start_op)
-    h0 = max(1, w.height())
     a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=ms, easingCurve=QEasingCurve.Type.InOutCubic)
 
     def step(v):
@@ -170,8 +199,8 @@ class Glow:
         button.setGraphicsEffect(self.eff)
         self.t = 0.0
         self.level = 0.0                                 # 0 = apagado, 1 = brillo entero (sube y baja suave)
-        self.timer = QTimer(button, interval=33)        # 30 fps: respira suave (≈2,5 ms por fotograma)
-        self.timer.timeout.connect(self._tick)
+        self._last = 0.0
+        self.timer = frame_timer(button, 33, self._tick)   # 30 fps: respira suave (≈2,5 ms por fotograma)
         self.timer.start()
 
     def _tick(self):
@@ -179,12 +208,19 @@ class Glow:
         # (4.26) al perder o recuperar el foco el brillo se apagaba/encendía de golpe: ahora se desvanece (≈0,3 s)
         w = self.b.window()
         on = self.b.isVisible() and self.b.isEnabled() and bool(w and w.isActiveWindow())
+        now = time.monotonic()
+        dt = min(0.1, now - self._last) if self._last else 0.033     # con el reloj: respira al mismo ritmo aunque un
+        self._last = now                                             # fotograma llegue tarde (antes contaba vueltas)
         if not on and self.level <= 0.0:
             if self.eff.blurRadius():
                 self.eff.setBlurRadius(0)
+            if self.timer.interval() != 300:      # apagado (ventana al fondo, botón oculto durante el evento): solo
+                self.timer.setInterval(300)       # mira de vez en cuando, no 30 veces por segundo durante horas
             return
-        self.level = min(1.0, self.level + 0.12) if on else max(0.0, self.level - 0.12)
-        self.t += 0.033
+        if self.timer.interval() != 33:
+            self.timer.setInterval(33)
+        self.level = min(1.0, self.level + dt / 0.28) if on else max(0.0, self.level - dt / 0.28)
+        self.t += dt
         k = 0.5 + 0.5 * math.sin(self.t * 2.4)
         c = QColor(T.ACCENT)
         c.setAlphaF((0.35 + 0.35 * k) * self.level)

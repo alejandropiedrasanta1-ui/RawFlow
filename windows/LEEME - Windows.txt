@@ -1,0 +1,20 @@
+RAWFLOW PARA WINDOWS (PC)
+=========================
+
+1. Copia a la PC el archivo «RawFlow X para Windows (Instalador).exe» (por USB, por ejemplo).
+   Es el ÚNICO archivo de RawFlow que necesita la PC: no hay que descomprimir nada.
+2. En la PC: doble clic → «Siguiente» → «Instalar».
+   Sin internet, sin Python y sin permisos de administrador; tarda menos de un minuto.
+3. RawFlow se abre solo. Después, con su icono del Escritorio o del menú Inicio.
+
+Si Windows avisa «Windows protegió tu PC», pulsa «Más información» → «Ejecutar de todas formas».
+Para actualizar: abre el instalador de la versión nueva (reemplaza la anterior, no duplica nada).
+Para quitarlo: Configuración → Aplicaciones → RawFlow → «Desinstalar» (tus fotos y eventos no se tocan).
+
+PROGRAMAS PARA WINDOWS (los que usa RawFlow; instálalos en la PC si aún no los tiene)
+  1 DxO PureRAW ................... se baja de tu cuenta de DxO (tienda de DxO → «Download»).
+  2 Imagen AI ..................... ImagenAI-…-win.exe
+  3 Adobe Bridge (Creative Cloud) . se instala con Creative Cloud desde tu cuenta de Adobe.
+  4 Retouch4me .................... Retouch4me_Arams_…exe
+  5 CineSlide ..................... Instalar_CineSlide_…_Windows.exe
+RawFlow los encuentra solo; cada uno con su propia licencia.

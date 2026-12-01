@@ -16,9 +16,11 @@ Write-Host "RawFlow $ver · compilación para Windows" -ForegroundColor Yellow
 
 Paso 'Entorno de compilación (.venv-win) con las librerías más nuevas...'
 $vpy = Join-Path $raiz '.venv-win\Scripts\python.exe'
-# Python 3.14 (el mismo que usa RawFlow en el Mac). Con 3.15 las pruebas de mover fotos fallaban hasta blindar una
-# importación; se sigue compilando con 3.14 hasta probar 3.15 en un evento de verdad.
-$pyv = '3.14'
+# Python 3.15 (30-nov-2026, a petición: «Python moderno»). Con 3.15 «from concurrent.futures import ThreadPoolExecutor»
+# llega perezoso y fallaba la Selección IA ('lazy_import' object is not callable): ahora se importa de
+# concurrent.futures.thread. Probado ese día con 3.15.2: las 48 + 96 pruebas, Boda/XV y la Selección IA con fotos reales.
+# (El Mac sigue con 3.14.)
+$pyv = '3.15'
 if ((Test-Path $vpy) -and ((& $vpy -c "import sys; print('%d.%d' % sys.version_info[:2])") -ne $pyv)) {
     Remove-Item -Recurse -Force (Join-Path $raiz '.venv-win')
 }
@@ -93,4 +95,14 @@ if (-not $iscc) { throw 'Falta Inno Setup 6 (https://jrsoftware.org/isdl.php). R
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup terminó con el código $LASTEXITCODE" }
 
 $exe = Get-Item "dist\windows\RawFlow $ver para Windows (Instalador).exe"
+# (30-nov-2026) ..\INSTALADORES lleva SOLO el instalador más nuevo: los viejos (de ahí y de dist\windows) a la Papelera
+$inst = Join-Path (Split-Path -Parent $raiz) 'INSTALADORES'
+if (Test-Path $inst) {
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    Get-ChildItem $inst, 'dist\windows' -File -Filter 'RawFlow * para Windows (Instalador).exe' |
+        Where-Object { $_.FullName -ne $exe.FullName } |
+        ForEach-Object { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($_.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin') }
+    Move-Item -LiteralPath $exe.FullName -Destination $inst -Force
+    $exe = Get-Item (Join-Path $inst $exe.Name)
+}
 Paso ("Listo: {0}  ({1:N0} MB)" -f $exe.FullName, ($exe.Length / 1MB))

@@ -67,6 +67,8 @@ LUM_DIR = core.LUMINAR_SUBFOLDER      # «3 Fotos finales»
 PRES_DIR = core.PRES_SUBFOLDER        # «4 Presentación de fotos»
 CINESLIDE_DIR = Path.home() / "Library/Application Support/CineSlide"
 PRES_THEME = "4"                      # Tema 4 · Montón de fotos
+PRES_SECONDS = 3.0                    # segundos por foto (pedido 26-nov-2026; igual que cineslide_run.py)
+ALBUM_DIR = "Álbum"                   # 1-dic-2026: dentro de «4 Presentación de fotos», las mejores fotos para imprimir
 
 STEPS = [                              # (paso, la carpeta donde deja lo suyo), en el orden de STEP_*
     ("Mover", "→ Original"),
@@ -758,7 +760,7 @@ def _running(*names) -> bool:
     import subprocess
     if core.SYSTEM == "Windows":                     # tasklist: «PureRAW» → PureRAW*.exe
         try:
-            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, **core.TEXT,
                                  timeout=15, creationflags=0x08000000).stdout.lower()
         except Exception:  # noqa: BLE001
             return True                              # sin poder mirar: no cortar el paso por error
@@ -766,6 +768,17 @@ def _running(*names) -> bool:
     if core.SYSTEM != "Darwin":
         return True
     return any(subprocess.run(["pgrep", "-x", n], capture_output=True).returncode == 0 for n in names)
+
+
+def _device_of(path):
+    """El disco (volumen) donde está `path` o, si aún no existe, la carpeta más cercana que sí. None si no se sabe."""
+    p = Path(path)
+    try:
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        return os.stat(p).st_dev
+    except OSError:
+        return None
 
 
 def _bytes(paths) -> int:
@@ -994,8 +1007,12 @@ class Pipeline(QThread):
             except Exception:  # noqa: BLE001
                 pass
             restore_stage_manager()
-            self.step.emit(i, "error")
-            self.summary["failed_step"] = getattr(e, "step", i)   # p. ej. faltan fotos de DxO: reintentar desde DxO
+            # (30-nov-2026) Si falla lo de DESPUÉS del último paso (la revisión final, cerrar las apps, limpiar), `i` ya
+            # vale 7 y no hay paso 8: la ventana fallaba al pintarlo y al escribir «Se detuvo en…», y la pantalla de
+            # proceso se quedaba puesta para siempre. Ese fallo es del último paso que trabajó.
+            last = len(STEPS) - 1
+            self.step.emit(min(i, last), "error")
+            self.summary["failed_step"] = max(0, min(int(getattr(e, "step", i)), last))   # p. ej. faltan fotos de DxO
             self.finished_all.emit(str(self.ev_dir), str(e))
 
     # ---- reparación automática
@@ -1229,6 +1246,66 @@ class Pipeline(QThread):
             raise RuntimeError("No hay fotos finales para la presentación.")
         self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
         tmp = self.ev_dir / (".presentacion-" + str(int(time.time())))
+        cs_data.mkdir(parents=True, exist_ok=True)
+        from . import cineslide_mcp
+        album = None
+        if cineslide_mcp.soporta_mcp(cs_dir):
+            # 1-dic-2026: CineSlide 9.89+ por su servidor MCP (lo mismo que su botón CREAR VIDEO, + la carpeta del álbum)
+            made, album = self._present_mcp(py, cs_dir, cs_data, final, tmp)
+        else:
+            made = self._present_script(py, cs_dir, cs_data, final, tmp)
+        out.mkdir(parents=True, exist_ok=True)
+        for old in out.glob("*.mp4"):                 # los videos de antes (de otras fotos finales) sobran
+            old.unlink(missing_ok=True)
+        for v in made:
+            v.replace(out / pres_name(v, len(made)))
+        import shutil
+        if album and Path(album).is_dir():            # 1-dic-2026: «Álbum» con las mejores fotos de los protagonistas
+            dest = out / ALBUM_DIR
+            shutil.rmtree(dest, ignore_errors=True)
+            Path(album).replace(dest)
+            self.detail.emit(f"✓ Álbum: {sum(1 for _ in dest.glob('*.jp*g'))} fotos en «{PRES_DIR}/{ALBUM_DIR}»")
+        shutil.rmtree(tmp, ignore_errors=True)
+        self.summary["presentation"] = str(out)
+        self.detail.emit(f"✓ Presentación en «{PRES_DIR}»")
+
+    def _present_mcp(self, py, cs_dir, cs_data, final, tmp):
+        """(1-dic-2026) Los dos videos y el álbum pidiéndoselos a CineSlide por MCP (cineslide_mcp). → (videos, carpeta del álbum)."""
+        from . import cineslide_mcp
+        t_pres, last = time.monotonic(), [""]
+
+        def avance(f, txt):
+            self.progress.emit(f)
+            el = time.monotonic() - t_pres
+            if f >= 0.04 and el > 5:                      # lo que falta según el avance real de CineSlide
+                live.set_eta(STEP_PRES, el / f - el)
+            if txt and txt != last[0]:
+                self.detail.emit(f"CineSlide: {txt}")
+                live.set("pres", txt)
+                last[0] = txt
+
+        def matar(pid):
+            try:
+                import psutil
+                _kill_tree(psutil.Process(pid))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            r = cineslide_mcp.crear_presentacion(py, cs_dir, cs_data, final, tmp, "Presentación", PRES_THEME, PRES_SECONDS,
+                                                 avance, lambda: self._stop, matar)
+        except Exception:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+            if self._stop:
+                raise RuntimeError("Cancelado.")
+            raise
+        made = [Path(v) for v in r.get("videos") or [] if Path(v).is_file()]
+        if not made:
+            raise RuntimeError("CineSlide no pudo crear el video.")
+        return made, (r.get("album") or {}).get("carpeta")
+
+    def _present_script(self, py, cs_dir, cs_data, final, tmp):
+        """CineSlide anterior a la 9.89 (sin MCP): cineslide_run.py con el Python de CineSlide, como hasta ahora. → videos."""
         import sys
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
         script = next((p for p in (base / "rawflow/cineslide_run.py", Path(__file__).with_name("cineslide_run.py"))
@@ -1300,15 +1377,7 @@ class Pipeline(QThread):
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
             raise RuntimeError("CineSlide no pudo crear el video" + (f": {locals().get('last_err', '')}" or "."))
-        out.mkdir(parents=True, exist_ok=True)
-        for old in out.glob("*.mp4"):                 # los videos de antes (de otras fotos finales) sobran
-            old.unlink(missing_ok=True)
-        for v in made:
-            v.replace(out / pres_name(v, len(made)))
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
-        self.summary["presentation"] = str(out)
-        self.detail.emit(f"✓ Presentación en «{PRES_DIR}»")
+        return made
 
     # ---- candado de Imagen (JUTIAPA, 22-nov-2026: 120 fotos llegaron a Retouch4me y a las finales sin Imagen)
     @staticmethod
@@ -1673,6 +1742,18 @@ class Pipeline(QThread):
 
         copiar = [f for f in self.files if f.drive in getattr(self, "copy_roots", ())]
         mover = [f for f in self.files if f.drive not in getattr(self, "copy_roots", ())]
+        # Para aprender la velocidad REAL de copia solo cuenta lo que viene de OTRO disco (la memoria, o una carpeta
+        # arrastrada de otro disco). Lo que ya está en el disco del evento solo cambia de carpeta (11 GB en 8 s): anotado
+        # como «copia» inflaba la velocidad y las tarjetas se estimaban un 20 % más rápidas de lo que son (30-nov-2026).
+        dev, lejos_de = _device_of(raw), {}
+
+        def lejos(f) -> bool:
+            if f.drive not in lejos_de:
+                lejos_de[f.drive] = (f.drive in getattr(self, "copy_roots", ()) or dev is None
+                                     or _device_of(f.path) != dev)
+            return lejos_de[f.drive]
+        slow = [f for f in self.files if lejos(f)]
+        self.work[STEP_MOVE] = (len(slow), sum(f.size for f in slow))
 
         def pasada(grupo, move, cb):
             return core.move_files_parallel(grupo, raw, cb, self.stopped, move=move) if grupo else core.CopyStats()
@@ -1770,7 +1851,11 @@ class Pipeline(QThread):
             self.status.emit(f"Selección IA: separando {n_new:,} fotos en buenas y malas…")
             self.progress.emit(0.0)
             live.set("ia", f"analizando {n_new:,} fotos" + (" con la IA del Mac" if motor == "mac" else ""))
+            t_sel = time.monotonic()
             dec = seleccion.run(raw, rf, done, self.detail.emit, self.stopped, self.progress.emit)
+            if n_new and not self._stop:               # lo que tardó de verdad en mirarlas (sin la pausa de revisión):
+                from .timing import record             # así su estimación sale de este equipo, no de un número fijo
+                record("sel", n_new, 0, time.monotonic() - t_sel)
         except Exception as e:  # noqa: BLE001
             if self._stop or str(e) == "Cancelado.":
                 raise RuntimeError("Cancelado.")
@@ -1807,6 +1892,8 @@ class Pipeline(QThread):
                 raise RuntimeError("Cancelado.")
             if time.monotonic() - t0 > self.REVIEW_MAX:
                 break
+        from .timing import record                     # la pausa real: cuenta en el tiempo estimado del paso 2
+        record("revision", len(dec), 0, time.monotonic() - t0)
         quedan = {p.name for p, _ in seleccion.bad_photos(raw)}
         back = [k for k in dec if k not in quedan]
         if back:

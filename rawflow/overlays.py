@@ -58,8 +58,8 @@ class EjectToast(QWidget):
         self.done_t = 0.0
         self._closing = False
         self.resize(900, 400)                          # (place() lo ajusta a la pantalla)
-        self.tick = QTimer(self, interval=40)          # ~25 fps mientras está en pantalla (es grande: no gastar)
-        self.tick.timeout.connect(self._tick)
+        from .anim import frame_timer                  # ~30 fps y de precisión en Windows (a 40 ms del temporizador
+        self.tick = frame_timer(self, 33, self._tick)  # normal salía a 31 o a 47 ms y la memoria subía a tirones)
         self.poll = QTimer(self, interval=600)         # ¿sigue puesta?
         self.poll.timeout.connect(self._check)
         self.setWindowOpacity(0.0)
@@ -294,10 +294,16 @@ class MiniPanel(QWidget):
         self.title, self.sub, self.right = "", "", ""
         self.frac = -1.0
         self.phase = 0.0
-        self.timer = QTimer(self, interval=60, timeout=self._spin)
+        self.t0 = time.monotonic()
+        from .anim import frame_timer
+        self.timer = frame_timer(self, 33, self._spin)
 
     def _spin(self):
-        self.phase = (self.phase + 0.02) % 1.0
+        if 0 <= self.frac <= 1:                        # con avance conocido la barra no se mueve sola: nada que repintar
+            return
+        x = ((time.monotonic() - self.t0) / 3.0) % 1.0      # va y vuelve suave, con el reloj (antes, a saltos de 60 ms)
+        from .anim import smooth
+        self.phase = smooth(2 * x if x < 0.5 else 2 * (1 - x))
         self.update()
 
     def place(self):

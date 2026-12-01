@@ -5,16 +5,18 @@ arreglarlo, sin buscar en las miles de líneas del registro."""
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import List
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QDialog, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QPushButton,
+                               QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import theme as T
 
@@ -194,80 +196,485 @@ class ProblemsButton(QWidget):
         p.end()
 
 
+# ---------------------------------------------------------------------------------------------- ventana «Problemas»
+# 30-nov-2026 (a petición): más clara. Cada problema es una fila con su tipo (Error / Reintento / Aviso / Captura),
+# la hora, el paso y el texto limpio; agrupados por evento; filtros por tipo y buscador; y «Limpiar registro…».
+
+_MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+_RETRY_RE = re.compile(r"Se trabó \((.*)\)\.?\s*Reparando(?:…|\.\.\.)?\s*intento (\d+) de (\d+)", re.S)
+WARN = "#FFB547"
+INFO = "#7AB8FF"
+KINDS = {                                    # tipo: (etiqueta, color)
+    "error": ("Error", T.DANGER),
+    "retry": ("Reintento", WARN),
+    "warn": ("Aviso", INFO),
+    "shot": ("Captura", T.MUTED),
+}
+_FILTERS = (("all", "Todo"), ("error", "Errores"), ("retry", "Reintentos"), ("warn", "Avisos"), ("shot", "Capturas"))
+R_KIND, R_DATA, R_SHOT = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1, Qt.ItemDataRole.UserRole + 2
+_SHOT_EXT = (".png", ".jpg", ".txt")
+
+
+def parse(line: str) -> dict:
+    """«2026-11-30 04:12:23  [30 nov 2026 · paso 4 Imagen AI]  texto» → sus partes, el tipo y el texto limpio."""
+    stamp, rest = line[:19], line[19:].strip()
+    where = ""
+    if rest.startswith("[") and "]" in rest:
+        where, rest = rest[1:rest.index("]")], rest[rest.index("]") + 1:].strip()
+    event, _, step = where.partition(" · ")
+    if not step and event.startswith("paso "):
+        event, step = "", event
+    kind, msg, extra, shot = "warn", rest, "", ""
+    if rest.startswith("=== FIN ERROR"):
+        kind, msg = "error", rest.split(":", 1)[1].strip() if ":" in rest else "El evento terminó con error"
+        extra = "el evento se paró aquí"
+    elif rest.startswith("[paso") and rest.endswith("] error"):
+        kind, msg = "error", "El paso terminó con error"
+    elif rest.startswith("✗"):
+        kind, msg = "error", rest[1:].strip()
+    elif "captura del fallo:" in rest:
+        kind = "shot"
+        shot = rest.split("captura del fallo:", 1)[1].strip().split(" ")[0]
+        msg, extra = "Captura de la pantalla en el momento del fallo", shot
+    elif (rest.startswith("Se trabó") or "Reparando" in rest or "reintento" in rest.lower() or "lo repito" in rest
+          or "otra vez" in rest or "vuelvo a pedirlo" in rest):
+        kind = "retry"
+        m = _RETRY_RE.match(rest)
+        if m:
+            msg, extra = m.group(1).strip(), f"intento {m.group(2)} de {m.group(3)}"
+    elif rest.startswith("⚠"):
+        msg = rest.lstrip("⚠").strip()
+    msg = msg.strip()
+    if msg.startswith("(") and msg.endswith(")"):
+        msg = msg[1:-1].strip()
+    if msg[:1].islower():
+        msg = msg[0].upper() + msg[1:]
+    try:
+        y, mo, d = int(stamp[:4]), int(stamp[5:7]), int(stamp[8:10])
+        date = f"{d} {_MESES[mo - 1]}" + ("" if y == time.localtime().tm_year else f" {y}")
+    except (ValueError, IndexError):
+        date = stamp[:10]
+    return {"stamp": stamp, "time": stamp[11:19], "date": date, "event": event, "step": step, "kind": kind,
+            "msg": msg, "extra": extra, "shot": shot, "raw": line}
+
+
+def clear_all(path: Path, log_path: Path, diag_dir: Path, shots: bool = True) -> int:
+    """«Limpiar registro»: vacía problemas.log y registro.log (no se borran: si faltara problemas.log, seed() lo
+    volvería a llenar con lo de registro.log), borra sus copias «.anterior.log» y, si se pide, las capturas de
+    «diagnostico». Las fotos, los eventos y los ajustes no se tocan. Devuelve cuántas capturas se borraron."""
+    path, log_path, diag_dir = Path(path), Path(log_path), Path(diag_dir)
+    for f in (path, log_path):
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("", encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            f.with_suffix(".anterior.log").unlink(missing_ok=True)
+        except OSError:
+            pass
+    n = 0
+    if shots and diag_dir.is_dir():
+        for f in diag_dir.iterdir():
+            if f.is_file() and f.suffix.lower() in _SHOT_EXT:
+                try:
+                    f.unlink()
+                    n += 1
+                except OSError:
+                    pass
+    return n
+
+
+def _tint(color: str, alpha: float) -> QColor:
+    c = QColor(color)
+    c.setAlphaF(alpha)
+    return c
+
+
+class _RowDelegate(QStyledItemDelegate):
+    """Pinta las filas: barra de color, hora y fecha, etiqueta del tipo, paso, texto y «Ver captura»."""
+    PAD, TIME_W, SHOT_W = 14, 92, 118
+
+    def __init__(self, view: QListWidget, open_shot):
+        super().__init__(view)
+        self.view, self.open_shot = view, open_shot
+        base = QFont(view.font())
+        self.f_msg = QFont(base)
+        self.f_msg.setPixelSize(13)
+        self.f_time = QFont(base)
+        self.f_time.setPixelSize(13)
+        self.f_time.setWeight(QFont.Weight.DemiBold)
+        self.f_small = QFont(base)
+        self.f_small.setPixelSize(11)
+        self.f_badge = QFont(base)
+        self.f_badge.setPixelSize(10)
+        self.f_badge.setWeight(QFont.Weight.Bold)
+        self.f_badge.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.6)
+        self.f_head = QFont(base)
+        self.f_head.setPixelSize(14)
+        self.f_head.setWeight(QFont.Weight.Bold)
+
+    def _msg_rect(self, r: QRect, d: dict) -> QRect:
+        x0 = r.x() + self.PAD + self.TIME_W
+        right = r.right() - self.PAD - (self.SHOT_W if d.get("shot") else 0)
+        return QRect(x0, r.y() + 36, max(120, right - x0), 10_000)
+
+    def _shot_rect(self, r: QRect) -> QRect:
+        return QRect(r.right() - self.PAD - self.SHOT_W + 14, r.y() + (r.height() - 28) // 2, self.SHOT_W - 14, 28)
+
+    def sizeHint(self, option, index):  # noqa: N802
+        w = self.view.viewport().width()
+        if index.data(R_KIND) == "header":
+            return QSize(w, 48 if index.row() else 34)
+        d = index.data(R_DATA) or {}
+        mr = self._msg_rect(QRect(0, 0, w, 100), d)
+        h = QFontMetrics(self.f_msg).boundingRect(mr, int(Qt.TextFlag.TextWordWrap), d.get("msg", "")).height()
+        return QSize(w, max(66, 36 + h + 16))
+
+    def paint(self, p: QPainter, option, index):
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = option.rect
+        if index.data(R_KIND) == "header":
+            self._paint_header(p, r, index.data(R_DATA) or {})
+            p.restore()
+            return
+        d = index.data(R_DATA) or {}
+        label, col = KINDS.get(d.get("kind"), KINDS["warn"])
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        sel = bool(option.state & QStyle.StateFlag.State_Selected)
+        card = QRectF(r.adjusted(1, 3, -1, -3))
+        p.setPen(QPen(QColor(T.BORDER_HI if (hover or sel) else T.BORDER), 1))
+        p.setBrush(QColor(T.SURFACE_2 if (hover or sel) else T.SURFACE))
+        p.drawRoundedRect(card, 10, 10)
+        p.setPen(Qt.PenStyle.NoPen)                                   # barra de color a la izquierda
+        p.setBrush(QColor(col))
+        p.drawRoundedRect(QRectF(card.x() + 7, card.y() + 11, 3, card.height() - 22), 1.5, 1.5)
+        x = r.x() + self.PAD + 8                                      # hora y fecha
+        p.setFont(self.f_time)
+        p.setPen(QColor(T.TEXT))
+        p.drawText(QRect(x, r.y() + 12, self.TIME_W, 18), int(Qt.AlignmentFlag.AlignLeft), d.get("time", ""))
+        p.setFont(self.f_small)
+        p.setPen(QColor(T.FAINT))
+        p.drawText(QRect(x, r.y() + 32, self.TIME_W, 16), int(Qt.AlignmentFlag.AlignLeft), d.get("date", ""))
+        x0 = r.x() + self.PAD + self.TIME_W                           # tipo · paso · detalle
+        p.setFont(self.f_badge)
+        bw = QFontMetrics(self.f_badge).horizontalAdvance(label.upper()) + 18
+        badge = QRectF(x0, r.y() + 12, bw, 18)
+        p.setPen(QPen(_tint(col, 0.45), 1))
+        p.setBrush(_tint(col, 0.12))
+        p.drawRoundedRect(badge, 9, 9)
+        p.setPen(QColor(col))
+        p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), label.upper())
+        meta = " · ".join(x for x in (d.get("step", ""), d.get("extra", "") if d.get("kind") != "shot" else "") if x)
+        if meta:
+            p.setFont(self.f_small)
+            p.setPen(QColor(T.MUTED))
+            mw = max(10, r.right() - self.PAD - (self.SHOT_W if d.get("shot") else 0) - int(badge.right()) - 10)
+            p.drawText(QRect(int(badge.right()) + 10, r.y() + 12, mw, 18),
+                       int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                       QFontMetrics(self.f_small).elidedText(meta, Qt.TextElideMode.ElideRight, mw))
+        p.setFont(self.f_msg)                                         # texto
+        p.setPen(QColor(T.TEXT if d.get("kind") != "shot" else T.MUTED))
+        mr = self._msg_rect(r, d)
+        p.drawText(QRect(mr.x(), mr.y(), mr.width(), max(10, r.bottom() - mr.y())), int(Qt.TextFlag.TextWordWrap),
+                   d.get("msg", ""))
+        if d.get("shot"):                                             # «Ver captura»
+            sr = QRectF(self._shot_rect(r))
+            ok = bool(index.data(R_SHOT))
+            p.setPen(QPen(QColor(T.BORDER_HI if ok else T.BORDER), 1))
+            p.setBrush(QColor("#2A2F3B" if (ok and hover) else T.SURFACE_2))
+            p.drawRoundedRect(sr, 8, 8)
+            p.setFont(self.f_small)
+            p.setPen(QColor(T.TEXT if ok else T.FAINT))
+            p.drawText(sr, int(Qt.AlignmentFlag.AlignCenter), "Ver captura" if ok else "Ya no está")
+        p.restore()
+
+    def _paint_header(self, p: QPainter, r: QRect, d: dict):
+        y = r.bottom() - 26
+        p.setFont(self.f_head)
+        p.setPen(QColor(T.TEXT))
+        title = d.get("event") or "Sin evento"
+        tw = QFontMetrics(self.f_head).horizontalAdvance(title)
+        p.drawText(QRect(r.x() + 4, y, tw + 4, 22), int(Qt.AlignmentFlag.AlignVCenter), title)
+        p.setFont(self.f_small)
+        p.setPen(QColor(T.FAINT))
+        p.drawText(QRect(r.x() + tw + 18, y, max(10, r.width() - tw - 22), 22), int(Qt.AlignmentFlag.AlignVCenter),
+                   d.get("summary", ""))
+
+    def editorEvent(self, event, model, option, index):  # noqa: N802
+        if (event.type() == QEvent.Type.MouseButtonRelease and index.data(R_KIND) != "header"
+                and index.data(R_SHOT) and self._shot_rect(option.rect).contains(event.position().toPoint())):
+            self.open_shot(index.data(R_SHOT))
+            return True
+        return super().editorEvent(event, model, option, index)
+
+
+class _ConfirmClear(QDialog):
+    """Confirmación de «Limpiar registro…»: qué se vacía, que no se deshace y que las fotos no se tocan."""
+
+    def __init__(self, n_problems: int, n_shots: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Limpiar registro")
+        self.setStyleSheet(f"QDialog {{ background: {T.SURFACE}; }}")
+        self.setMinimumWidth(480)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(26, 24, 26, 20)
+        lay.setSpacing(10)
+        t = QLabel("¿Limpiar el registro completo?")
+        t.setStyleSheet(f"font-size: 17px; font-weight: 700; color: {T.TEXT};")
+        lay.addWidget(t)
+        b = QLabel(f"Se vacían la lista de problemas ({n_problems}) y el registro completo (registro.log). "
+                   "No se puede deshacer.<br><br>Tus fotos, tus eventos y tus ajustes no se tocan.")
+        b.setWordWrap(True)
+        b.setStyleSheet(f"color: {T.MUTED}; font-size: 13px;")
+        lay.addWidget(b)
+        self.shots = QCheckBox(f"Borrar también las capturas de fallos ({n_shots})")
+        self.shots.setChecked(n_shots > 0)
+        self.shots.setEnabled(n_shots > 0)
+        lay.addSpacing(4)
+        lay.addWidget(self.shots)
+        lay.addSpacing(12)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        no = QPushButton("Cancelar")
+        no.clicked.connect(self.reject)
+        yes = QPushButton("Limpiar todo")
+        yes.setStyleSheet(f"QPushButton {{ background: {T.DANGER}; color: #1A0A0A; border: none; font-weight: 700;"
+                          f" padding: 9px 18px; border-radius: 10px; }} QPushButton:hover {{ background: #FF8585; }}")
+        yes.clicked.connect(self.accept)
+        row.addWidget(no)
+        row.addWidget(yes)
+        lay.addLayout(row)
+        no.setDefault(True)
+        no.setFocus()
+
+
 class ProblemsDialog(QDialog):
-    """Lista de problemas (lo más nuevo arriba). Doble clic en uno con captura la abre; «Copiar» deja todo en el
-    portapapeles para pegarlo y arreglarlo."""
+    """Lista de problemas (lo más nuevo arriba, agrupado por evento). Filtros por tipo y buscador; «Ver captura»
+    (o doble clic) abre la captura del fallo; «Copiar» deja lo que se ve en el portapapeles; «Limpiar registro…»
+    lo vacía todo tras confirmarlo."""
 
     def __init__(self, path: Path, log_path: Path, diag_dir: Path, parent=None):
         super().__init__(parent)
         self.path, self.log_path, self.diag_dir = Path(path), Path(log_path), Path(diag_dir)
+        self.lines: List[str] = []
+        self.kind = "all"
         self.setWindowTitle("RawFlow · Problemas")
-        self.resize(980, 560)
-        self.setStyleSheet(f"QDialog {{ background: {T.BG}; }}"
-                           f"QListWidget {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 12px;"
-                           f" padding: 6px; font-size: 12px; }}"
-                           f"QListWidget::item {{ padding: 5px 6px; border-bottom: 1px solid {T.BORDER}; }}"
-                           f"QListWidget::item:selected {{ background: {T.SURFACE_2}; color: {T.TEXT}; }}")
+        self.resize(1020, 660)
+        self.setMinimumSize(660, 440)
+        self.setStyleSheet(
+            f"QDialog {{ background: {T.BG}; }}"
+            f"QListWidget {{ background: transparent; border: none; }}"
+            f"QListWidget::item {{ border: none; background: transparent; }}"
+            f"QLineEdit#search {{ font-size: 13px; padding: 7px 12px; border-radius: 14px; min-width: 240px; }}"
+            f"#danger {{ background: transparent; border: 1px solid rgba(255,107,107,0.4); color: {T.DANGER}; }}"
+            f"#danger:hover {{ background: rgba(255,107,107,0.10); border-color: rgba(255,107,107,0.7); }}"
+            f"#danger:disabled {{ color: {T.FAINT}; border-color: {T.BORDER}; }}")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 18)
-        lay.setSpacing(12)
+        lay.setContentsMargins(24, 20, 24, 18)
+        lay.setSpacing(14)
+
+        top = QHBoxLayout()
+        tl = QVBoxLayout()
+        tl.setSpacing(2)
+        title = QLabel("Problemas")
+        title.setStyleSheet(f"font-size: 20px; font-weight: 800; color: {T.TEXT};")
         self.head = QLabel()
-        self.head.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {T.TEXT};")
-        lay.addWidget(self.head)
-        sub = QLabel("Cada reintento, fallo o aviso de los pasos, con el evento y el paso donde pasó. "
-                     "Doble clic en uno con 📷 para ver la captura del fallo.")
-        sub.setWordWrap(True)
-        sub.setStyleSheet(f"color: {T.MUTED};")
-        lay.addWidget(sub)
+        self.head.setStyleSheet(f"color: {T.MUTED}; font-size: 13px;")
+        tl.addWidget(title)
+        tl.addWidget(self.head)
+        top.addLayout(tl, 1)
+        self.search = QLineEdit(objectName="search")
+        self.search.setPlaceholderText("Buscar evento, paso o texto…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply_filter)
+        top.addWidget(self.search, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(top)
+
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.chips = {}
+        for key, txt in _FILTERS:
+            b = QPushButton(txt, objectName="chipButton")
+            b.setCheckable(True)
+            b.setFixedHeight(28)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._set_kind(k))
+            self.group.addButton(b)
+            self.chips[key] = (b, txt)
+            chips.addWidget(b)
+        self.chips["all"][0].setChecked(True)
+        chips.addStretch(1)
+        hint = QLabel("Lo más nuevo arriba")
+        hint.setStyleSheet(f"color: {T.FAINT}; font-size: 12px;")
+        chips.addWidget(hint)
+        lay.addLayout(chips)
+
         self.list = QListWidget()
-        self.list.setWordWrap(True)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.verticalScrollBar().setSingleStep(20)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setResizeMode(QListView.ResizeMode.Adjust)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list.setMouseTracking(True)
+        self.list.setItemDelegate(_RowDelegate(self.list, lambda p: _open_path(Path(p))))
         self.list.itemDoubleClicked.connect(self._open_item)
         lay.addWidget(self.list, 1)
+        self.empty = QLabel()
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setStyleSheet(f"color: {T.MUTED}; font-size: 14px; background: {T.SURFACE};"
+                                 f" border: 1px dashed {T.BORDER}; border-radius: 14px; padding: 40px;")
+        lay.addWidget(self.empty, 1)
+
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background: {T.BORDER};")
+        lay.addWidget(line)
         row = QHBoxLayout()
-        for txt, fn in (("Copiar todo", self._copy), ("Abrir capturas", lambda: _open_path(self.diag_dir)),
+        row.setSpacing(8)
+        self.copy_btn = QPushButton("Copiar todo")
+        self.copy_btn.clicked.connect(self._copy)
+        row.addWidget(self.copy_btn)
+        for txt, fn in (("Abrir capturas", lambda: _open_path(self.diag_dir)),
                         ("Abrir registro completo", lambda: _open_path(self.log_path))):
             b = QPushButton(txt)
             b.clicked.connect(fn)
             row.addWidget(b)
-        row.addStretch(1)
         self.copied = QLabel("")
-        self.copied.setStyleSheet(f"color: {T.OK};")
+        self.copied.setStyleSheet(f"color: {T.OK}; padding-left: 6px;")
         row.addWidget(self.copied)
+        row.addStretch(1)
+        self.clear_btn = QPushButton("Limpiar registro…", objectName="danger")
+        self.clear_btn.setToolTip("Vacía la lista de problemas y el registro completo (pide confirmación)")
+        self.clear_btn.clicked.connect(self._clear)
+        row.addWidget(self.clear_btn)
         close = QPushButton("Cerrar")
         close.clicked.connect(self.accept)
         row.addWidget(close)
         lay.addLayout(row)
         self.reload()
+        self.list.setFocus()                       # (el buscador no se enciende solo al abrir)
 
+    # ---- datos
     def reload(self) -> None:
-        lines = read_lines(self.path)
-        self.lines = lines
+        self.lines = read_lines(self.path)
+        rows = [parse(x) for x in self.lines]
+        counts = {k: sum(1 for d in rows if d["kind"] == k) for k in KINDS}
+        n = len(rows)
+        if n:
+            last = rows[-1]
+            ne = counts["error"]
+            self.head.setText(f"{n} registrado{'s' if n != 1 else ''} · el último: {last['date']}, {last['time'][:5]}"
+                              + (f" · {ne} error{'es' if ne != 1 else ''}" if ne else ""))
+        else:
+            self.head.setText("Nada registrado")
+        for key, (b, txt) in self.chips.items():
+            c = n if key == "all" else counts.get(key, 0)
+            b.setText(f"{txt}  {c}")
+            if key == "error":
+                b.setProperty("tone", "bad" if c else "")
+                b.style().unpolish(b)
+                b.style().polish(b)
         self.list.clear()
-        self.head.setText(f"{len(lines)} problema{'s' if len(lines) != 1 else ''} registrado{'s' if len(lines) != 1 else ''}"
-                          if lines else "Sin problemas registrados")
-        for ln in reversed(lines):
-            shot = self._shot(ln)
-            it = QListWidgetItem(("📷  " if shot else "") + ln)
-            if shot:
-                it.setData(Qt.ItemDataRole.UserRole, str(shot))
-            if "Se trabó" in ln or "FIN ERROR" in ln or "] error" in ln:
-                it.setForeground(QColor(T.DANGER))
-            self.list.addItem(it)
+        groups: List[tuple] = []                   # (evento, [filas]): lo más nuevo arriba
+        for d in reversed(rows):
+            if not groups or groups[-1][0] != d["event"]:
+                groups.append((d["event"], []))
+            groups[-1][1].append(d)
+        for ev, ds in groups:
+            h = QListWidgetItem()
+            h.setFlags(Qt.ItemFlag.NoItemFlags)
+            ne = sum(1 for d in ds if d["kind"] == "error")
+            span = ds[0]["date"] if ds[-1]["date"] == ds[0]["date"] else f"{ds[-1]['date']} – {ds[0]['date']}"
+            h.setData(R_KIND, "header")
+            h.setData(R_DATA, {"event": ev, "summary": f"{len(ds)} problema{'s' if len(ds) != 1 else ''}"
+                               + (f" · {ne} error{'es' if ne != 1 else ''}" if ne else "") + f" · {span}"})
+            self.list.addItem(h)
+            for d in ds:
+                it = QListWidgetItem()
+                it.setData(R_KIND, d["kind"])
+                it.setData(R_DATA, d)
+                shot = self._shot_path(d["shot"])
+                if shot:
+                    it.setData(R_SHOT, str(shot))
+                it.setToolTip(d["raw"])
+                self.list.addItem(it)
+        self.clear_btn.setEnabled(bool(n) or self._n_shots() > 0)
+        self._apply_filter()
 
-    def _shot(self, line: str):
-        if "captura del fallo:" not in line:
+    def _shot_path(self, name: str):
+        if not name:
             return None
-        name = line.split("captura del fallo:", 1)[1].strip().split(" ")[0]
         p = self.diag_dir / name
         return p if p.exists() else None
 
+    def _n_shots(self) -> int:
+        try:
+            return sum(1 for f in self.diag_dir.iterdir() if f.is_file() and f.suffix.lower() in _SHOT_EXT)
+        except OSError:
+            return 0
+
+    # ---- filtros
+    def _set_kind(self, k: str) -> None:
+        self.kind = k
+        self._apply_filter()
+
+    def _visible_lines(self) -> List[str]:
+        out = []
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.data(R_KIND) != "header" and not it.isHidden():
+                out.append(it.data(R_DATA)["raw"])
+        return list(reversed(out))
+
+    def _apply_filter(self, *_):
+        q = self.search.text().strip().lower()
+        header, shown, total = None, 0, 0
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.data(R_KIND) == "header":
+                if header is not None:
+                    header.setHidden(shown == 0)
+                header, shown = it, 0
+                continue
+            d = it.data(R_DATA)
+            ok = (self.kind == "all" or d["kind"] == self.kind) and (not q or q in d["raw"].lower())
+            it.setHidden(not ok)
+            shown += ok
+            total += ok
+        if header is not None:
+            header.setHidden(shown == 0)
+        has = total > 0
+        self.list.setVisible(has)
+        self.empty.setVisible(not has)
+        self.empty.setText("✓  Todo en orden\n\nNo hay reintentos, fallos ni avisos registrados." if not self.lines
+                           else "Nada coincide con el filtro.")
+        filtered = self.kind != "all" or bool(q)
+        self.copy_btn.setText(f"Copiar {total} visible{'s' if total != 1 else ''}" if filtered else "Copiar todo")
+        self.copy_btn.setEnabled(has)
+
+    # ---- acciones
     def _open_item(self, it: QListWidgetItem) -> None:
-        p = it.data(Qt.ItemDataRole.UserRole)
+        p = it.data(R_SHOT)
         if p:
             _open_path(Path(p))
 
     def _copy(self) -> None:
-        QApplication.clipboard().setText("\n".join(self.lines))
+        QApplication.clipboard().setText("\n".join(self._visible_lines()))
         self.copied.setText("Copiado ✓")
         QTimer.singleShot(2500, lambda: self.copied.setText(""))
+
+    def _clear(self) -> None:
+        d = _ConfirmClear(len(self.lines), self._n_shots(), self)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        n = clear_all(self.path, self.log_path, self.diag_dir, shots=d.shots.isChecked())
+        self.search.clear()
+        self.chips["all"][0].setChecked(True)
+        self.kind = "all"
+        self.reload()
+        self.copied.setText("Registro limpio ✓" + (f" · {n} capturas borradas" if n else ""))
+        QTimer.singleShot(3500, lambda: self.copied.setText(""))

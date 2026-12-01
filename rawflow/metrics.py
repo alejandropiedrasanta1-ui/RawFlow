@@ -18,6 +18,9 @@ PROGRAMS = (
     ("Adobe Bridge", ("adobe bridge", "bridge.app")),
     ("Retouch4me", ("retouch4me",)),
     ("CineSlide", ("application support/cineslide", "\\cineslide\\")),      # Mac · Windows (Program Files\CineSlide)
+    ("Luminar Neo", ("luminar",)),             # (30-nov-2026) paso 6: no salía en «Usan el equipo» mientras trabajaba
+    ("DaVinci Resolve", ("resolve.exe", "\\davinci resolve\\", "/davinci resolve")),   # tarjeta gráfica: frena a
+    #                                            Retouch4me hasta ×4; que se vea si está gastando mientras hay evento
     ("RawFlow", ("rawflow",)),
     ("Spotlight", ("mdworker", "mds_stores")),
 )
@@ -37,7 +40,7 @@ def gpu_info() -> Dict[str, object]:
         return {}
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
-                            "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+                            "--format=csv,noheader,nounits"], capture_output=True, timeout=5, **core.TEXT,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         _NO_NVIDIA[0] = True

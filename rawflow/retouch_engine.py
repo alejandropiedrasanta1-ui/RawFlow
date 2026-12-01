@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from . import live
+from . import core, live
 from .core import STEP_RET
 
 if sys.platform == "win32":             # Windows: mismo Arams (1.10), mismo motor y misma base de datos; cambian las rutas
@@ -503,14 +503,14 @@ def gpu_hogs() -> List[Tuple[str, float]]:
         return []
     try:
         r = subprocess.run(["nvidia-smi", "--query-compute-apps=process_name,used_memory", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, timeout=5,
+                           capture_output=True, timeout=5, **core.TEXT,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        t = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
+        t = (subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=10, **core.TEXT,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout or "").lower()
     except (OSError, subprocess.SubprocessError):
         return []
     mb: Dict[str, float] = {}
-    for line in r.stdout.splitlines():                 # (con WDDM la memoria por app suele salir «[N/A]»)
+    for line in (r.stdout or "").splitlines():         # (con WDDM la memoria por app suele salir «[N/A]»)
         name, _, used = line.rpartition(",")
         try:
             mb[Path(name.strip()).name.lower()] = float(used)
@@ -536,9 +536,9 @@ def _gpu_free_mb() -> Optional[float]:
     """Memoria libre de la tarjeta NVIDIA (MB), o None si no hay nvidia-smi."""
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, timeout=5,
+                           capture_output=True, timeout=5, **core.TEXT,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        vals = [float(x) for x in r.stdout.split() if x.strip()]
+        vals = [float(x) for x in (r.stdout or "").split() if x.strip()]
         return max(vals) if r.returncode == 0 and vals else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None

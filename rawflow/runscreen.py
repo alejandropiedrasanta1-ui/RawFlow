@@ -7,13 +7,14 @@ inputlock.py solo escucha «Esc tres veces» para cancelar. Todo se dibuja a man
 from __future__ import annotations
 
 import math
+import os
 import sys
 import time
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient)
+                           QPixmap, QRadialGradient, QRegion)
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from . import stepicons
@@ -34,6 +35,17 @@ if sys.platform == "win32":
     ECO_MS = 33
 # En ahorro, ¿siguen el cometa, las ondas y el giro? En Windows sí (procesador, no tarjeta); en el Mac no.
 ECO_ANIM = sys.platform == "win32"
+# 30-nov-2026 («que no tenga nada lagueado»): en Windows cada fotograma repinta SOLO lo que se mueve (el punto del logo,
+# el anillo, el paso en marcha y el texto que cambia: ≈9 % de la pantalla) y los paneles «EN MARCHA» y «PROBLEMAS» van
+# en la capa guardada (antes se volvían a escribir enteros 30 veces por segundo). La pantalla entera se repinta cuando
+# algo cambia de verdad (un texto, un paso, el segundero). Medido a 1920×1080: de ≈6,7 ms a ≈1,5 ms por fotograma.
+# En el Mac se sigue pintando entera (allí las regiones parciales cerraban RawFlow: ver _frame).
+# RAWFLOW_PINTAR_TODO=1 vuelve a pintar la pantalla entera en cada fotograma.
+PARTIAL = sys.platform == "win32" and os.environ.get("RAWFLOW_PINTAR_TODO") != "1"
+# Con el fotograma así de barato, en Windows va a 60 fps gastando MENOS que antes a 30 (el cometa y las ondas dejan de
+# dar saltitos). Si el equipo va muy cargado y pintar pasa de SLOW s, vuelve a 30 fps; al aliviarse (FAST s), a 60.
+FAST_MS = 16 if PARTIAL else FRAME_MS
+FAST, SLOW = 0.0030, 0.0055
 
 
 def _ease(x: float) -> float:
@@ -79,8 +91,13 @@ class RunScreen(QWidget):
             self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._boost = 0.0                 # hasta cuándo va fluida aunque esté en ahorro (al cambiar de paso)
         self._last_paint = 0.0
+        self._cost, self._fast = 0.0, False     # lo que cuesta pintar (media) y si va a 60 fps (solo Windows)
         self.timer.timeout.connect(self._frame)
         self._full_t = 0.0
+        # 30-nov-2026 (a petición): los problemas de ESTE evento, en vivo, en la pantalla grande (bajo «EN MARCHA»)
+        self.problems_path = None          # problemas.log (lo pone la ventana principal)
+        self.problems: List[dict] = []
+        self._prob_since, self._prob_t, self._prob_size = "", 0.0, -1
 
     def set_eco(self, on: bool):
         """Modo ahorro: mientras Retouch4me/DxO/CineSlide usan la tarjeta gráfica al 100 %, la pantalla de RawFlow
@@ -111,17 +128,60 @@ class RunScreen(QWidget):
         """Cada fotograma repinta solo lo que se mueve; la pantalla entera, 1 vez por segundo o en fundidos."""
         now = time.monotonic()
         self._fade(now)
+        self._poll_problems(now)
         fading = now - self.t0 < 0.5 or (self.fin is not None)
-        if self.eco:                      # en ahorro, 1 fps; pero el cambio de paso (✓ que se dibuja, tramo que avanza)
-            want = FRAME_MS if (fading or now < self._boost) else ECO_MS     # se ve fluido ~1 s y vuelve a ahorro
-            if self.timer.interval() != want:
-                self.timer.setInterval(want)
-        if self.eco and not fading:
-            self.update()
-            return
-        # pantalla entera cada fotograma (la base va en caché). Repintar solo regiones parciales hacía que
+        if FAST_MS != FRAME_MS:           # Windows: 60 fps mientras pintar sea barato; 30 si el equipo va muy cargado
+            if self._fast and self._cost > SLOW:
+                self._fast = False
+            elif not self._fast and 0.0 < self._cost < FAST:
+                self._fast = True
+        normal = FAST_MS if self._fast else FRAME_MS
+        if self.eco and not (fading or now < self._boost):   # en ahorro, 1 fps en el Mac; el cambio de paso (✓ que se
+            want = normal if ECO_ANIM else ECO_MS            # dibuja, tramo que avanza) se ve fluido ~1 s y vuelve
+        else:
+            want = normal
+        if self.timer.interval() != want:
+            self.timer.setInterval(want)
+        if PARTIAL and self.fin is None and self._base is not None:
+            animating, key = self._snapshot(now)
+            if not animating and key == self._base_key:      # nada cambió en la capa guardada: solo lo que se mueve
+                self.update(self._moving(now))
+                return
+        # pantalla entera (la base va en caché). En el Mac SIEMPRE entera: repintar solo regiones parciales hacía que
         # macOS cerrara RawFlow al alternar ahorro/normal (QBackingStore::flush con una región a medias).
         self.update()
+
+    def _snapshot(self, now: float):
+        """(¿se anima algo de la capa guardada?, clave de lo que enseña). Mientras la clave no cambie y nada de la capa
+        se anime, la capa guardada sirve tal cual."""
+        from . import live
+        t = now - self.t0
+        animating = (self.fin is not None or t < 0.6
+                     or any(c and now - c < 0.8 for c in self.changed) or abs(self.overall - self.shown) > 0.002)
+        key = (self.width(), self.height(), tuple(self.state), tuple(self.times), self.left, self.elapsed, self.end,
+               self.status, self.detail, self.ev_name, self.subtitle, self.esc, round(self.shown, 3), int(t),
+               round(self.step_frac, 2), self.power, now - self.detail_t < 0.45, live.version(),
+               len(self.problems), self._prob_size, bool(self.problems_path))
+        return animating, key
+
+    def _moving(self, now: float) -> QRegion:
+        """Lo que se mueve en cada fotograma (fuera de la capa guardada): el punto del logo, el cometa y la punta del
+        anillo, el paso en marcha (icono, arco, ondas y la luz que le llega) y, mientras cambia, el renglón de detalle."""
+        W, H = self.width(), self.height()
+        cx, cy, R = W / 2, H * 0.43, min(W, H) * 0.165
+        m = 26                                             # la punta del anillo late hasta 18 px por fuera
+        reg = QRegion(QRect(28, 32, 36, 36))
+        reg += QRect(int(cx - R - m), int(cy - R - m), int(2 * R + 2 * m) + 2, int(2 * R + 2 * m) + 2)
+        xs, y = self._step_xy(W, H)
+        r = self.NODE_R + 40                               # las ondas llegan a NODE_R + 33 (+ el trazo)
+        for i, st in enumerate(self.state):
+            if st == "run":
+                reg += QRect(int(xs[i] - r), int(y - r), 2 * r + 2, 2 * r + 2)
+                if i:
+                    reg += QRect(int(xs[i - 1]), int(y - 10), int(xs[i] - xs[i - 1]) + 2, 20)
+        if now - self.detail_t < 0.5:
+            reg += QRect(0, int(H * 0.875) + 14, W, 58)
+        return reg
 
     # ------------------------------------------------------------- control
     def open(self, event: str, subtitle: str, start_at: int = 0):
@@ -135,8 +195,11 @@ class RunScreen(QWidget):
         self.step_frac, self._base = -1.0, None
         self.eco = self._rm = T.reduce_motion()          # «Reducir movimiento» de macOS: sin animaciones
         self._closing, self._op = False, -1.0
+        self._cost, self._fast = 0.0, False
         self.timer.setInterval(ECO_MS if self.eco else FRAME_MS)
         self.t0 = time.monotonic()
+        self.problems, self._prob_size, self._prob_t = [], -1, 0.0
+        self._prob_since = time.strftime("%Y-%m-%d %H:%M:%S")     # solo los de este evento
         scr = getattr(self, "target", None) or QGuiApplication.primaryScreen()     # la pantalla de la ventana de RawFlow
         self.setGeometry(scr.geometry())
         self.setWindowOpacity(0.0)
@@ -201,6 +264,7 @@ class RunScreen(QWidget):
 
     # ------------------------------------------------------------- dibujo
     def paintEvent(self, e):  # noqa: N802
+        t_paint = time.perf_counter()
         now = time.monotonic()
         t = now - self.t0
         dt = min(1.0, now - self._last_paint) if self._last_paint else 0.066
@@ -208,16 +272,18 @@ class RunScreen(QWidget):
         self.shown += (self.overall - self.shown) * (1 - math.exp(-2.5 * dt))   # igual de suave a 30 fps que a 1 fps
 
         W, H = self.width(), self.height()
-        # capa base (todo lo que no se mueve a cada fotograma): se rehace solo si algo cambió
-        animating = (self.fin is not None or t < 0.6 or now - self.detail_t < 0.45
-                     or any(c and now - c < 0.8 for c in self.changed) or abs(self.overall - self.shown) > 0.002)
-        key = (W, H, tuple(self.state), tuple(self.times), self.left, self.elapsed, self.end, self.status,
-               self.detail, self.ev_name, self.subtitle, self.esc, round(self.shown, 3), int(t),
-               round(self.step_frac, 2), self.power)
+        # capa base (todo lo que no se mueve a cada fotograma): se rehace solo si algo cambió. El renglón de detalle,
+        # mientras cambia (0,45 s), se pinta aparte (abajo): antes cada cambio de texto rehacía la capa entera en cada
+        # fotograma durante ese rato, y con un paso que cuenta fotos («266 de 838…») era casi todo el tiempo.
+        animating, key = self._snapshot(now)
         if animating or self._base is None or key != self._base_key:
             self._base, self._base_key = self._render_base(W, H, t, now), key
+            if PARTIAL and not (e.region().rectCount() == 1 and e.rect().contains(self.rect())):
+                self.update()             # la capa cambió justo en un pintado parcial: el siguiente, la pantalla entera
         p = QPainter(self)
         p.drawPixmap(0, 0, self._base)
+        if not self.fin and now - self.detail_t < 0.45:
+            self._detail_lines(p, W, H, now)
         # lo que se mueve: punto del logo, cometa del anillo y ondas del paso actual
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         still = self.eco and not (ECO_ANIM and not self._rm)    # en Windows el ahorro no para las animaciones
@@ -240,9 +306,9 @@ class RunScreen(QWidget):
             self._bursts(p, W, H, now)
         elif self.fin and self.fin[0]:
             self._confetti(p, W, H, cx, cy, now - self.fin[3])
-        if not self.fin:
-            self._live_panel(p, W, H, cx, cy, R)
-        self._checks_panel(p, W, H, cx, cy, R, now)
+        p.end()
+        c = time.perf_counter() - t_paint                  # lo que costó pintar (media móvil): decide 60 o 30 fps
+        self._cost = c if self._cost <= 0.0 else self._cost + (c - self._cost) * 0.08
 
     def _render_base(self, W, H, t, now) -> QPixmap:
         dpr = self.devicePixelRatioF()
@@ -282,6 +348,12 @@ class RunScreen(QWidget):
             self._esc_hint(p, W, H)
         if self.fin:
             self._final(p, cx, cy, R, now)
+        # los paneles, en la capa guardada: solo cambian cuando llega una medición o un problema nuevo (la clave de la
+        # capa lleva live.version() y cuántos problemas hay), no 30 veces por segundo
+        if not self.fin:
+            self._live_panel(p, W, H, cx, cy, R)
+        # 30-nov-2026 (el usuario): «quita COMPROBADO y pasa los problemas a la izquierda»
+        self._left_problems(p, W, H, cx, cy, R)
         p.end()
         return pm
 
@@ -369,6 +441,121 @@ class RunScreen(QWidget):
         p.setFont(f)
         p.drawText(QRectF(r.left() + 42, r.top(), r.width() - 54, r.height()), Qt.AlignmentFlag.AlignVCenter,
                    QFontMetrics(f).elidedText(self.power, Qt.TextElideMode.ElideRight, int(r.width() - 54)))
+
+    # ---- problemas de este evento (30-nov-2026)
+    def _poll_problems(self, now: float) -> None:
+        """Cada 2 s, si problemas.log cambió, se releen los de este evento (sin las capturas: solo ruido aquí)."""
+        if not self.problems_path or now - self._prob_t < 2.0:
+            return
+        self._prob_t = now
+        try:
+            size = self.problems_path.stat().st_size if self.problems_path.exists() else 0
+        except OSError:
+            size = 0
+        if size == self._prob_size:
+            return
+        self._prob_size = size
+        try:
+            from .problemas import parse, read_lines
+            self.problems = [d for d in (parse(x) for x in read_lines(self.problems_path) if x[:19] >= self._prob_since)
+                             if d["kind"] != "shot"]
+        except Exception:  # noqa: BLE001
+            self.problems = []
+
+    PROB_ROW = 46
+
+    def _problems_h(self, rows: int) -> float:
+        return 48 + (rows * self.PROB_ROW if rows else 34) + 12
+
+    def _problems_panel(self, p: QPainter, x0: float, y: float, w: float, rows: int):
+        """PROBLEMAS: los últimos de este evento (lo más nuevo arriba), con su hora, paso y tipo en color."""
+        from .problemas import KINDS
+        ps = self.problems
+        n = {k: sum(1 for d in ps if d["kind"] == k) for k in ("error", "retry", "warn")}
+        r = QRectF(x0, y, w, self._problems_h(rows))
+        p.setPen(QPen(_col(T.DANGER, 0.55) if n["error"] else _col(T.BORDER_HI, 0.8), 1))
+        p.setBrush(_col(T.SURFACE, 0.78))
+        p.drawRoundedRect(r, 18, 18)
+        p.setPen(QColor(T.FAINT))
+        p.setFont(self._f(11.5, QFont.Weight.Bold, spacing=2))
+        p.drawText(QRectF(r.left() + 20, r.top() + 14, w - 40, 18), Qt.AlignmentFlag.AlignLeft, "PROBLEMAS")
+        parts = [(f"{n['error']} error{'es' if n['error'] != 1 else ''}", T.DANGER) if n["error"] else None,
+                 (f"{n['retry']} reintento{'s' if n['retry'] != 1 else ''}", KINDS["retry"][1]) if n["retry"] else None,
+                 (f"{n['warn']} aviso{'s' if n['warn'] != 1 else ''}", KINDS["warn"][1]) if n["warn"] else None]
+        parts = [x for x in parts if x] or [("ninguno  ✓", T.OK)]
+        fs = self._f(12.5, QFont.Weight.DemiBold)
+        fm = QFontMetrics(fs)
+        p.setFont(fs)
+        xr = r.right() - 20
+        for k, (txt, col) in enumerate(reversed(parts)):        # contadores a la derecha, cada uno en su color
+            tw = fm.horizontalAdvance(txt)
+            p.setPen(QColor(col))
+            p.drawText(QRectF(xr - tw, r.top() + 12, tw + 2, 20), Qt.AlignmentFlag.AlignVCenter, txt)
+            xr -= tw
+            if k < len(parts) - 1:
+                p.setPen(QColor(T.FAINT))
+                xr -= fm.horizontalAdvance("  ·  ")
+                p.drawText(QRectF(xr, r.top() + 12, fm.horizontalAdvance("  ·  ") + 2, 20),
+                           Qt.AlignmentFlag.AlignVCenter, "  ·  ")
+        yy = r.top() + 46
+        if not ps:
+            p.setFont(self._f(13))
+            p.setPen(QColor(T.MUTED))
+            p.drawText(QRectF(r.left() + 20, yy, w - 40, 26), Qt.AlignmentFlag.AlignVCenter,
+                       "Todo va bien en este evento")
+            return
+        f_t, f_s, f_m = self._f(13, QFont.Weight.DemiBold, tnum=True), self._f(12), self._f(13)
+        for d in list(reversed(ps))[:rows]:
+            label, col = KINDS.get(d["kind"], KINDS["warn"])
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(col))
+            p.drawEllipse(QPointF(r.left() + 26, yy + 10), 4, 4)
+            tx = r.left() + 40
+            p.setFont(f_t)
+            p.setPen(QColor(T.TEXT))
+            hm = d["time"][:5]
+            p.drawText(QRectF(tx, yy, 60, 20), Qt.AlignmentFlag.AlignVCenter, hm)
+            sx = tx + QFontMetrics(f_t).horizontalAdvance(hm) + 12
+            p.setFont(self._f(10.5, QFont.Weight.Bold, spacing=0.8))
+            lab = label.upper()
+            lw = QFontMetrics(self._f(10.5, QFont.Weight.Bold, spacing=0.8)).horizontalAdvance(lab) + 14
+            badge = QRectF(sx, yy + 2, lw, 17)
+            p.setPen(QPen(_col(col, 0.45), 1))
+            p.setBrush(_col(col, 0.12))
+            p.drawRoundedRect(badge, 8.5, 8.5)
+            p.setPen(QColor(col))
+            p.drawText(badge, Qt.AlignmentFlag.AlignCenter, lab)
+            meta = " · ".join(x for x in (d["step"], d["extra"]) if x)
+            if meta:
+                mx = badge.right() + 10
+                mw = int(r.right() - 20 - mx)
+                p.setFont(f_s)
+                p.setPen(QColor(T.FAINT))
+                p.drawText(QRectF(mx, yy, mw, 20), Qt.AlignmentFlag.AlignVCenter,
+                           QFontMetrics(f_s).elidedText(meta, Qt.TextElideMode.ElideRight, mw))
+            p.setFont(f_m)
+            p.setPen(QColor(T.MUTED if d["kind"] != "error" else T.TEXT))
+            mw = int(r.right() - 20 - tx)
+            p.drawText(QRectF(tx, yy + 21, mw, 20), Qt.AlignmentFlag.AlignVCenter,
+                       QFontMetrics(f_m).elidedText(d["msg"], Qt.TextElideMode.ElideRight, mw))
+            yy += self.PROB_ROW
+
+    def _left_problems(self, p: QPainter, W, H, cx, cy, R):
+        """PROBLEMAS a la izquierda del anillo (donde estaba COMPROBADO), centrado en vertical; sin pisar el nombre
+        del evento ni la fila de pasos (si no caben, se enseñan menos filas)."""
+        if not self.problems_path:
+            return
+        x1 = cx - R - 56
+        w = min(540.0, x1 - 36)
+        if w < 300:
+            return
+        top_min, bottom_max = H * 0.085 + 104, self._step_xy(W, H)[1] - 64
+        rows = min(7, len(self.problems))
+        while rows > 1 and self._problems_h(rows) > bottom_max - top_min:
+            rows -= 1
+        h = self._problems_h(rows)
+        top = max(top_min, min(cy - h / 2, bottom_max - h))
+        self._problems_panel(p, x1 - w, top, w, rows)
 
     def _live_panel(self, p: QPainter, W, H, cx, cy, R):
         """EN MARCHA: qué programa trabaja y a qué ritmo (subida en MB/s…), y cuánto se usa del Mac."""
@@ -751,7 +938,14 @@ class RunScreen(QWidget):
         fm = p.fontMetrics()
         p.drawText(QRectF(0, y, W, 26), Qt.AlignmentFlag.AlignCenter,
                    fm.elidedText(self.status, Qt.TextElideMode.ElideRight, int(W * 0.8)))
+        if now - self.detail_t >= 0.45:                    # quieto: va en la capa guardada; cambiando, se pinta aparte
+            self._detail_lines(p, W, H, now)
+
+    def _detail_lines(self, p: QPainter, W, H, now):
+        """El renglón de detalle: el texto anterior sube y se va mientras el nuevo entra (0,35 s)."""
+        y = H * 0.875
         f = _ease((now - self.detail_t) / 0.35)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         p.setFont(self._f(14))
         fm = p.fontMetrics()
         for txt, a, dy in ((self.old_detail, 1 - f, -10 * f), (self.detail, f, 10 * (1 - f))):
@@ -786,6 +980,99 @@ class RunScreen(QWidget):
         p.setFont(self._f(15))
         p.drawText(QRectF(0, H * 0.875 + 34, self.width(), 24), Qt.AlignmentFlag.AlignCenter,
                    p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, wmax))
+
+
+class MonitorsButton(QWidget):
+    """«Apagar monitores», abajo a la DERECHA de la pantalla de proceso (el «Parar» va a la izquierda). Ventanita aparte
+    (la pantalla de proceso no recibe clics), sin coger el foco; los clics de RawFlow que caigan aquí van a la app de
+    debajo (winscreen.AVOID)."""
+
+    def __init__(self):
+        flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                 | Qt.WindowType.WindowDoesNotAcceptFocus)
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.btn = QPushButton("⏻  Apagar monitores")
+        self.btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn.setMinimumSize(210, 48)
+        self.btn.setToolTip("Apaga los monitores (ahorra luz) mientras RawFlow sigue trabajando; se encienden solos un "
+                            "momento cuando RawFlow tiene que mirar Imagen, Bridge o Luminar.\nPulsa ENTER para "
+                            "encenderlos.\n"
+                            "No uses Win+L: con Windows bloqueado RawFlow no puede manejar Imagen, Bridge ni Luminar.")
+        self.btn.setStyleSheet(                            # fondo SÓLIDO: lo transparente de una ventana así no recibe clics
+            f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.TEXT}; "
+            f"border-radius: 12px; font-weight: 600; font-size: 15px; padding: 0 18px; }}"
+            f"QPushButton:hover {{ background: {T.SURFACE_2}; border-color: {T.ACCENT}; }}")
+        self.btn.clicked.connect(self._off)
+        # 30-nov-2026 (el usuario: «un botón de apagar la PC por completo cuando termine el proceso»): interruptor;
+        # empieza APAGADO en cada evento. Solo apaga si el evento termina BIEN (y tras la copia de seguridad).
+        self.pc = QPushButton()
+        self.pc.setCheckable(True)
+        self.pc.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.pc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pc.setMinimumSize(210, 48)
+        self.pc.setToolTip("Encendido: cuando el evento termine BIEN (y acabe la copia de seguridad), la PC se apaga "
+                           "sola con 60 s de aviso que puedes cancelar.\nSi el evento se para con un error, NO se apaga "
+                           "(para que puedas reintentar).")
+        self.pc.setStyleSheet(
+            f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.MUTED}; "
+            f"border-radius: 12px; font-weight: 600; font-size: 14px; padding: 0 18px; }}"
+            f"QPushButton:hover {{ background: {T.SURFACE_2}; }}"
+            f"QPushButton:checked {{ color: {T.ACCENT_INK}; background: {T.ACCENT}; border-color: {T.ACCENT}; }}")
+        self.pc.toggled.connect(self._pc_text)
+        self._pc_text(False)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addWidget(self.pc)
+        lay.addWidget(self.btn)
+
+    def _pc_text(self, on: bool):
+        self.pc.setText("✓  Apagar la PC al terminar" if on else "○  Apagar la PC al terminar")
+
+    def shutdown_after(self) -> bool:
+        return self.pc.isChecked()
+
+    def open(self, screen=None):
+        """Abajo a la derecha de `screen` (la pantalla de proceso)."""
+        self.pc.setChecked(False)                          # cada evento empieza sin apagar la PC
+        self.adjustSize()
+        g = (screen or QGuiApplication.primaryScreen()).geometry()
+        self.move(g.right() - self.width() - 28, g.bottom() - self.height() - 28)
+        self.show()
+        self.raise_()
+        set_level(self, LEVEL_MAIN + 1)
+        import sys
+        if sys.platform == "win32":
+            try:
+                from . import winscreen
+                hwnd = int(self.winId())
+                if hwnd not in winscreen.AVOID:
+                    winscreen.AVOID.append(hwnd)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _off(self):
+        """Apaga los monitores de verdad (winscreen.monitors_off: se encienden solos cuando RawFlow tiene que mirar la
+        pantalla, y con ENTER se encienden y se quedan así)."""
+        import sys
+        import threading
+        if sys.platform != "win32":
+            return
+        from . import winscreen
+        threading.Thread(target=winscreen.monitors_off, daemon=True, name="apagar-monitores").start()
+
+    def close_all(self):
+        import sys
+        if sys.platform == "win32":
+            try:
+                from . import winscreen
+                winscreen.monitors_on()
+            except Exception:  # noqa: BLE001
+                pass
+        self.hide()
 
 
 class StopButton(QWidget):

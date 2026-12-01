@@ -242,8 +242,26 @@ BLUR_NORM = 0.05         # Windows: la cara más nítida con «nitn» (seleccion
 #                          desenfocada. 26-nov-2026, el usuario: «dejaste pasar fotos borrosas». Revisadas a ojo las 447
 #                          buenas con cara de «25 nov 2026»: las 18 por debajo de 0,05 eran borrosas o blandas; por
 #                          encima empiezan las nítidas (0,058 en adelante)
+ZONE_BLUR = 0.04         # Windows, fotos SIN caras medibles: la zona más nítida («nitz», seleccion_win.zone_sharpness)
+#                          por debajo = desenfocada o movida (borrosas ≤ 0,034; buenas sin caras ≥ 0,11: «30 nov 2026»)
+ZONE_MAX_SHARE = 0.15    # si saltara en más del 15 % del evento, algo no cuadra con esa cámara: no se aplica
+BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
+
+
+def _zone_blur(r: dict) -> str:
+    """30-nov-2026: sin ninguna cara que se pueda medir y sin NADA nítido en la foto (ni una zona): desenfocada o
+    movida. Así caen las de los novios bailando o saliendo con las luces desenfocadas (tan borrosas que ni se les
+    encuentra la cara) y la pared o el inflable de cerca. Solo Windows mide «nitz»."""
+    z = r.get("nitz")
+    if z is None or float(z) < 0:
+        return ""
+    if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
+        return ""                                          # con cara: manda la nitidez de la cara (_defect)
+    if float(z) < ZONE_BLUR:
+        return "desenfocada o movida: no hay nada nítido en ninguna parte de la foto"
+    return ""
 
 
 def _hugging(fs: List[dict]) -> bool:
@@ -744,9 +762,16 @@ def decide(rows: List[dict]) -> Dict[str, str]:
                if r["foto"] not in accidental and r["foto"] not in soft and (why := _defect(r, face_med))}
     if len(defects) > max(3, int(DEFECT_MAX_SHARE * n)):
         defects = {}
+    zone = {r["foto"]: why for r in ok_rows if r["foto"] not in accidental and r["foto"] not in soft
+            and r["foto"] not in defects and (why := _zone_blur(r))}
+    if len(zone) > max(3, int(ZONE_MAX_SHARE * n)):
+        zone = {}
+    defects.update(zone)
     prota = {r["foto"] for r in ok_rows if r.get("prota")}  # protagonistas: nunca por un defecto a solas (solo
     soft = {k: v for k, v in soft.items() if k not in prota}        # repetidas claras o con la de al lado casi igual)
-    defects = {k: v for k, v in defects.items() if k not in prota}
+    # 30-nov-2026 (el usuario: «ninguna toma borrosa debe pasar»): una foto movida o desenfocada se aparta aunque
+    # salgan los protagonistas (antes se quedaban los novios borrosos)
+    defects = {k: v for k, v in defects.items() if k not in prota or v.startswith(BLUR_WHY)}
     shut = {k: v for k, v in defects.items() if v.startswith("ojos cerrados")}   # al final: si hay una toma gemela,
     defects = {k: v for k, v in defects.items() if k not in shut}                # su motivo («en A1… está bien») vale más
     lone = {**accidental, **soft, **defects}
@@ -840,7 +865,10 @@ def keep_unique(rows: List[dict], out: Dict[str, str]) -> List[str]:
     return keep
 
 
-NOT_A_MOMENT = ("toma negra", "toma blanca", "toma al piso", "toma fallida")
+# Tomas que nunca se rescatan para que «un momento tenga foto»: las accidentales y, desde el 30-nov-2026 (el usuario:
+# «verifica que ninguna toma borrosa o desenfocada pase»), las movidas o desenfocadas. Antes, en «30 nov 2026», de 73
+# fotos con las caras movidas se quedaron 47 por ser «la única de su momento». Siguen en «Fotos malas» para recuperarlas.
+NOT_A_MOMENT = ("toma negra", "toma blanca", "toma al piso", "toma fallida") + BLUR_WHY
 
 
 def moments(rows: List[dict]) -> List[List[int]]:
