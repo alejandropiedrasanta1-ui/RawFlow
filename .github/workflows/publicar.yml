@@ -1,4 +1,4 @@
-# Compila RawFlow para Windows y para Mac y publica la versión en «Releases».
+# Compila RawFlow para Windows y publica la versión en «Releases» (Mac ya no, desde el 1-dic-2026).
 # RawFlow instalada mira ahí la última versión y ofrece actualizarse sola (rawflow/update.py).
 #
 # Para publicar una versión nueva:
@@ -46,39 +46,11 @@ jobs:
           path: salida/*.exe
           if-no-files-found: error
 
-  mac:
-    name: Mac (instalador de un clic)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.14'
-      - name: Carpetas de los programas (vacías, solo para las pruebas)
-        # Las pruebas simulan DxO, Imagen, Bridge y Retouch4me, pero RawFlow comprueba que estén «instalados»
-        # (que exista su .app en Aplicaciones). En este servidor no lo están: se crean sus carpetas vacías.
-        run: |
-          sudo mkdir -p "/Applications/ImagenAI.app" "/Applications/Retouch4me Arams.app" \
-                        "/Applications/Adobe Bridge 2026/Adobe Bridge 2026.app" \
-                        "/Applications/PureRAW 6/DxO PureRAW 6.app"
-      - name: Compilar RawFlow.app y «Instalar RawFlow.app»
-        env:
-          RAWFLOW_WINDOWS: '0'
-        run: bash build_mac.sh
-      - name: Nombre sin espacios para publicar
-        run: |
-          VER=$(python3 -c "import re; print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', open('rawflow/__init__.py').read()).group(1))")
-          mkdir -p salida
-          cp "dist/Instalar RawFlow (Mac).zip" "salida/RawFlow-$VER-Mac.zip"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: mac
-          path: salida/*.zip
-          if-no-files-found: error
+  # 1-dic-2026 (el usuario: «RawFlow en Mac ya no se usa»): sin compilación de Mac; se publica solo Windows.
 
   publicar:
     name: Publicar la versión
-    needs: [windows, mac]
+    needs: [windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -101,4 +73,4 @@ jobs:
           ls -la salida
           gh release create "$GITHUB_REF_NAME" salida/* \
             --title "RawFlow $VER" \
-            --notes "RawFlow $VER para Windows y Mac. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+            --notes "RawFlow $VER para Windows. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
