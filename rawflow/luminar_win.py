@@ -4,7 +4,7 @@
   2. «Añadir carpeta con imágenes» (Ctrl+Mayús+N) → la carpeta «1 Original/Retouch4me» del evento;
   3. a una foto, el preajuste «CINEMA AJUSTE» (Mis preajustes); Acciones → Ajustes → Copiar ajustes; todas
      seleccionadas → Pegar ajustes;
-  4. Exportar → «JPEG · 100 % de calidad» → carpeta «3 Fotos finales» (mismos nombres: 1.jpg, 2.jpg…).
+  4. Exportar → «JPEG · 100 % de calidad» → carpeta «2 Fotos finales» (mismos nombres: 1.jpg, 2.jpg…).
 
 Luminar no tiene línea de comandos: se maneja su ventana leyendo la pantalla (OCR de Windows) y con clics, como
 Bridge e Imagen en imagen_win. Las fotos nunca se tocan: Luminar solo lee «1 Original/Retouch4me» y escribe en la nueva.
@@ -297,7 +297,7 @@ def _wait_update(s, log: Log) -> None:
     """Espera a que Luminar se actualice solo (como mucho 15 min) en vez de pelear con su ventana."""
     from . import imagen_win as iw
     log("Luminar se está actualizando solo: espero a que termine y lo abro otra vez…")
-    t0, seen = time.time(), False
+    t0, seen, quiet = time.time(), False, None
     while time.time() - t0 < 900:
         if s.should_stop():
             raise iw.UIError("Cancelado.")
@@ -305,8 +305,12 @@ def _wait_update(s, log: Log) -> None:
         seen = seen or now
         if seen and not now:
             break
-        if not seen and not _updating(s):            # (la ventana se fue sin instalador: nada más que esperar)
-            return
+        if not seen and not _updating(s):            # (la ventana se fue sin instalador: nada más que esperar…)
+            quiet = quiet or time.time()
+            if time.time() - quiet > 20:             # (revisión) …pero 20 s seguidos: al pulsar «Instalar» Luminar se
+                return                               # cierra un momento ANTES de que salga su instalador
+        else:
+            quiet = None
         time.sleep(3)
     else:
         raise iw.UIError("La actualización de Luminar no terminó en 15 min: instálala a mano y reanuda.")
@@ -415,11 +419,14 @@ def _name_typed(path: Path, boxes) -> bool:
         # (26-nov-2026, prueba de 5 fotos: se escribió bien pero el OCR leyó «RawFIow» —I por l— y se daba por mal
         # escrito; las letras que el OCR confunde valen igual)
         t = iw.norm(t)
-        for a, b in (("l", "i"), ("1", "i"), ("|", "i"), ("0", "o")):
+        for a, b in (("l", "i"), ("1", "i"), ("|", "i"), ("0", "o"), ("–", "-"), ("—", "-")):
             t = t.replace(a, b)
-        return t.strip()
-    want = canon(path.stem[:12])
-    return bool(want) and any(want in canon(b["t"]) for b in boxes)
+        # (4-dic-2026, prueba real de 10 fotos: «Boda - 4 dic…» bien escrito, el OCR leyó «Boda- 4 dic» y se
+        # reintentaba el paso entero: los espacios no cuentan)
+        return "".join(t.split())
+    # el principio O el final del nombre: con una ruta larga el campo enseña solo una parte
+    wants = {w for w in (canon(path.stem[:12]), canon(path.stem[-12:])) if w}
+    return any(w in canon(b["t"]) for b in boxes for w in wants)
 
 
 def _save_as(s, path: Path) -> None:

@@ -264,8 +264,11 @@ class Estimator:
                 est[3] = 0.0
             elif (dngs / ".rawflow_imagen_ok").exists():
                 est[3] = p("bridge", n)                       # Imagen ya editó: solo falta Bridge
-            est[4] = p("ret", max(0, n - n_fin))
-            est[5] = 0.0 if n_fin and n_lum >= n_fin else est[5]
+            # (revisión 4-dic) con Luminar desactivado, Retouch4me deja las suyas en «2 Fotos finales»: ahí se cuentan
+            lum_off = 5 in off or core.SYSTEM == "Darwin"      # (en el Mac no hay Luminar)
+            est[4] = p("ret", max(0, n - (n_lum if lum_off else n_fin)))
+            ret_runs = est[4] > 0
+            est[5] = 0.0 if n_fin and n_lum >= n_fin and not ret_runs else est[5]
             # (26-nov-2026: «cualquier .mp4» daba la presentación por hecha y CineSlide salía «estimado 0 s» aunque
             # hubiera que rehacerla; ahora, la misma comprobación que el paso: los dos videos y al día)
             try:
@@ -275,10 +278,11 @@ class Estimator:
                 pass
             # 4-dic-2026 (prueba real desde el paso 6): con Luminar por hacer, sus fotos aún no existen: la presentación
             # se rehará y JPEGmini tendrá TODAS las nuevas (antes salían «estimado 0 s» los dos, mirando las viejas)
-            lum_runs = 5 not in off and est[5] > 0
-            est[6] = 0.0 if has_pres and not lum_runs else est[6]
-            if len(est) > 7 and lum_runs:
-                est[7] = p("mini", max(n_fin, n_lum) or n)
+            lum_runs = not lum_off and est[5] > 0
+            redo = lum_runs or (lum_off and ret_runs)           # fotos finales nuevas: presentación y JPEGmini, todo
+            est[6] = 0.0 if has_pres and not redo else est[6]
+            if len(est) > 7 and redo:
+                est[7] = p("mini", n)
             elif len(est) > 7 and (n_lum or n_fin):            # JPEGmini: solo las finales que aún no pasaron
                 from . import jpegmini_win
                 k = len(jpegmini_win.pending(lum if n_lum else fin))

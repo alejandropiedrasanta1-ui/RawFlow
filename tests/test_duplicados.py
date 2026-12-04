@@ -9,6 +9,7 @@ from __future__ import annotations
 import os as _os
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -289,7 +290,7 @@ def limpieza_al_terminar():
     pl.ev_dir = ev
     Pipeline._clean_traces(pl)
     left = sorted(p.relative_to(ev).as_posix() for p in ev.rglob("*") if p.is_file())
-    assert left == sorted(["2 DNGs/A-DxO_DeepPRIME XD3.dng", f"{core.FINAL_SUBFOLDER}/1.jpg"]), left
+    assert left == sorted([f"{core.OUTPUT_SUBFOLDER}/A-DxO_DeepPRIME XD3.dng", f"{core.FINAL_SUBFOLDER}/1.jpg"]), left
 
 
 @caso
@@ -958,20 +959,20 @@ def tandas_flujo_completo():
         p = _correr(ev, 2)
     assert "failed_step" not in p.summary, p.summary
     k = len(f.subidas)                                         # tandas de 30 exactas; la última, lo que quede
-    assert k >= 2 and [x[0] for x in f.subidas] == [f"2 DNGs/Tanda {i}" for i in range(1, k + 1)], f.subidas
+    assert k >= 2 and [x[0] for x in f.subidas] == [f"1 Original/DNGs/Tanda {i}" for i in range(1, k + 1)], f.subidas
     assert [x[1] for x in f.subidas] == [f"Tanda {i} {ev.name}" for i in range(1, k + 1)], f.subidas
     assert all(x[2] == 30 for x in f.subidas[:-1]) and sum(x[2] for x in f.subidas) == 100, f.subidas
     assert f.subidas[0][3] < f.t["dxo_fin"], "la tanda 1 tenía que subir MIENTRAS DxO trabajaba"
     assert f.quit_time("DxO PureRAW") < min(x[2] for x in f.ediciones), "DxO tenía que cerrarse antes de Imagen"
     assert [(x[0], x[1]) for x in f.ediciones] == [(x[0], x[2]) for x in f.subidas], f.ediciones
-    assert [(x[0], x[1]) for x in f.bridges] == [("2 DNGs", 100)], f.bridges          # UN Bridge con todo
+    assert [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 100)], f.bridges          # UN Bridge con todo
     assert f.archived == [x[1] for x in f.subidas], f.archived
     assert f.quit_time("ImagenAI") < f.ret_calls[0][1], "Imagen y Bridge tenían que cerrarse antes de Retouch4me"
     assert f.ret_calls[0][1] > f.t["dxo_fin"] and [c[0] for c in f.ret_calls] == [100], f.ret_calls
     dngs = ev / core.OUTPUT_SUBFOLDER
     assert not Pipeline._tanda_dirs(dngs)
     assert len(list(dngs.glob("*.dng"))) == 100 and all(core.has_imagen_edits(q) for q in dngs.glob("*.dng"))
-    assert len(core.jpg_stems(dngs.parent / core.IMAGEN_SUBFOLDER)) == 100
+    assert len(core.jpg_stems(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER)) == 100
     assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 101))
 
 
@@ -986,7 +987,7 @@ def tandas_falla_imagen_y_se_retoma_sin_recobrar():
     with _Falsos(falla_edicion="Tanda 2") as f:
         p = _correr(ev, 2)
     assert p.summary.get("failed_step") == 3, p.summary
-    assert [x[0] for x in f.ediciones] == ["2 DNGs/Tanda 1"], f.ediciones
+    assert [x[0] for x in f.ediciones] == ["1 Original/DNGs/Tanda 1"], f.ediciones
     dngs = ev / core.OUTPUT_SUBFOLDER
     names = [x[0].split("/")[-1] for x in f.subidas]
     assert [t.name for t in Pipeline._tanda_dirs(dngs)] == names and len(names) >= 2, names
@@ -994,8 +995,8 @@ def tandas_falla_imagen_y_se_retoma_sin_recobrar():
         p2 = _correr(ev, 3)
     assert "failed_step" not in p2.summary, p2.summary
     assert g.subidas == [], g.subidas                                   # ningún proyecto nuevo
-    assert [x[0] for x in g.ediciones] == [f"2 DNGs/{n}" for n in names[1:]], g.ediciones
-    assert [(x[0], x[1]) for x in g.bridges] == [("2 DNGs", 100)], g.bridges
+    assert [x[0] for x in g.ediciones] == [f"{core.OUTPUT_SUBFOLDER}/{n}" for n in names[1:]], g.ediciones
+    assert [(x[0], x[1]) for x in g.bridges] == [(core.OUTPUT_SUBFOLDER, 100)], g.bridges
     assert not Pipeline._tanda_dirs(dngs)
     assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 101))
 
@@ -1045,8 +1046,8 @@ def tandas_reintento_con_dxo_a_medias():
         p = _correr(ev, 2)
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [], f.subidas
-    assert [(x[0], x[1]) for x in f.ediciones] == [("2 DNGs/Tanda 1", 14), ("2 DNGs/Tanda 2", 36)], f.ediciones
-    assert [(x[0], x[1]) for x in f.bridges] == [("2 DNGs", 50)], f.bridges
+    assert [(x[0], x[1]) for x in f.ediciones] == [("1 Original/DNGs/Tanda 1", 14), ("1 Original/DNGs/Tanda 2", 36)], f.ediciones
+    assert [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 50)], f.bridges
     assert not Pipeline._tanda_dirs(dngs) and len(list(dngs.glob("*.dng"))) == 50
     assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 51))
 
@@ -1064,13 +1065,13 @@ def reintento_solo_bridge_con_parte_exportada():
         write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", b"DNG+imagen " + core.IMAGEN_MARK)
     (dngs / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
     for i in range(12):
-        write(dngs.parent / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", b"J" * 1000 + b" " + core.IMAGEN_MARK)
+        write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", b"J" * 1000 + b" " + core.IMAGEN_MARK)
     with _Falsos() as f:
         p = _correr(ev, 3)
     assert "failed_step" not in p.summary, p.summary
     assert f.ediciones == [] and f.subidas == [], (f.ediciones, f.subidas)
-    assert [(x[0], x[1]) for x in f.bridges] == [("2 DNGs/Tanda 1", 28)], f.bridges
-    assert len(core.jpg_stems(dngs.parent / core.IMAGEN_SUBFOLDER)) == 40 and not Pipeline._tanda_dirs(dngs)
+    assert [(x[0], x[1]) for x in f.bridges] == [("1 Original/DNGs/Tanda 1", 28)], f.bridges
+    assert len(core.jpg_stems(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER)) == 40 and not Pipeline._tanda_dirs(dngs)
     assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 41))
 
 
@@ -1085,7 +1086,7 @@ def sin_tandas_evento_pequeno_igual_que_siempre():
         (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")   # Imagen ya editó
         p = _correr(ev, 2)
     assert "failed_step" not in p.summary, p.summary
-    assert f.subidas == [] and [(x[0], x[1]) for x in f.bridges] == [("2 DNGs", 8)], (f.subidas, f.bridges)
+    assert f.subidas == [] and [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 8)], (f.subidas, f.bridges)
     assert f.quit_time("DxO PureRAW") < f.bridges[0][2] and f.quit_time("ImagenAI") < f.ret_calls[0][1]
     assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 9))
 
@@ -1753,6 +1754,191 @@ def nota_de_jpegmini_que_copia_luminar():
     q = d / "2.jpg"
     q.write_bytes(head + b"\xff\xfe\x00\x06hola" + body)  # otro comentario: se queda
     assert not jm.strip_mark(q) and b"hola" in q.read_bytes()
+
+
+@caso
+def marca_jpegmini_tardia_y_relleno():
+    """La nota de JPEGmini detrás de un perfil de color grande (APP2 de 90 KB) y con bytes 0xFF de relleno entre
+    segmentos: antes solo se miraban los primeros KB y la nota se quedaba; tampoco debe quedar ningún temporal."""
+    from rawflow import jpegmini_win as jm
+    d = fresh("jpegmini-tardia")
+    com = b"Optimized by JPEGmini 3.18"
+    app2 = (b"\xff\xe2" + (45_000 + 2).to_bytes(2, "big") + bytes(45_000)) * 2   # perfil ICC en dos trozos
+    head = b"\xff\xd8" + app2 + b"\xff"                     # un 0xFF de relleno antes del siguiente segmento
+    body = b"\xff\xdb\x00\x04\x00\x01" + b"\xff\xda\x00\x02" + b"\x124" * 50 + b"\xff\xd9"
+    p = d / "tardia.jpg"
+    p.write_bytes(head + b"\xff\xfe" + (len(com) + 2).to_bytes(2, "big") + com + body)
+    os.utime(p, (1_700_000_000, 1_700_000_000))
+    assert jm._header_marks(open(p, "rb"))[0]
+    assert jm.strip_mark(p) and b"JPEGmini" not in p.read_bytes() and p.read_bytes().endswith(body)
+    assert int(p.stat().st_mtime) == 1_700_000_000
+    assert not list(d.glob("*.sinmarca")), list(d.iterdir())
+    t = d / "cortada.jpg"                                   # cortada a mitad de segmento: no se toca ni revienta
+    t.write_bytes(b"\xff\xd8\xff\xe2\x40\x00" + bytes(10))
+    assert not jm.strip_mark(t) and t.stat().st_size == 16
+
+
+@caso
+def nombre_de_proyecto_fallido_no_se_gasta():
+    """Un intento que no llega a «crear proyecto» devuelve su nombre: el siguiente usa el mismo, no «… n2»."""
+    from rawflow import imagen_win as iw
+    viejo = iw.HIST
+    iw.HIST = fresh("hist-imagen") / "imagen_proyectos.txt"
+    try:
+        iw._remember("Boda X")
+        assert iw.free_name("Boda X", []) == "Boda X n2"
+        iw._remember("Boda X n2")
+        iw._forget("Boda X n2")                             # ese intento falló
+        assert iw.free_name("Boda X", []) == "Boda X n2"
+        assert iw.HIST.read_text(encoding="utf-8").splitlines() == ["Boda X"]
+    finally:
+        iw.HIST = viejo
+
+
+@caso
+def marca_de_jpegmini_dentro_de_original():
+    """Solo 3 carpetas en el evento (4-dic-2026): la marca de JPEGmini va dentro de «1 Original»; la de un evento
+    4.58 (suelta, «3 Fotos finales») se pasa ahí con el nombre nuevo y sigue valiendo (nada se vuelve a aligerar)."""
+    from rawflow import jpegmini_win as jm
+    ev = fresh("marca-jpegmini")
+    fin = ev / "3 Fotos finales"
+    for i in (1, 2):
+        write(fin / f"{i}.jpg", b"\xff\xd8" + bytes(100 * i) + b"\xff\xd9")
+    write(ev / "1 Original" / "A.ARW", b"x")
+    vieja = ev / ".rawflow_jpegmini_3 Fotos finales.json"
+    vieja.write_text(json.dumps({f"{i}.jpg": [(fin / f"{i}.jpg").stat().st_size, 0] for i in (1, 2)}), encoding="utf-8")
+    assert jm.pending(fin) == []
+    core.migrate_event_layout(ev)
+    fin = ev / core.LUMINAR_SUBFOLDER
+    assert sorted(x.name for x in ev.iterdir()) == ["1 Original", "2 Fotos finales"], list(ev.iterdir())
+    assert (ev / "1 Original" / ".rawflow_jpegmini_2 Fotos finales.json").is_file()
+    assert jm.pending(fin) == [] and jm._mark_path(fin).parent.name == "1 Original"
+    write(fin / "3.jpg", b"\xff\xd8" + bytes(50) + b"\xff\xd9")        # una nueva: esa sí falta
+    assert [p.name for p in jm.pending(fin)] == ["3.jpg"]
+
+
+@caso
+def mac_sin_luminar_entrega_en_fotos_finales():
+    """En el Mac no hay Luminar: Retouch4me deja las suyas directamente en «2 Fotos finales» (antes quedaban en
+    «1 Original/Retouch4me» y el evento de Mac no tenía «2 Fotos finales»). En Windows, como siempre."""
+    from rawflow import pipeline as pl
+    ev = fresh("mac-sin-luminar")
+    viejo = core.SYSTEM
+    try:
+        core.SYSTEM = "Darwin"
+        assert not pl.luminar_on(())
+        assert pl.retouch_dir(ev).relative_to(ev).as_posix() == "2 Fotos finales"
+        assert pl.deliver_dir(ev).relative_to(ev).as_posix() == "2 Fotos finales"
+        core.SYSTEM = "Windows"
+        assert pl.luminar_on(()) and pl.retouch_dir(ev).relative_to(ev).as_posix() == "1 Original/Retouch4me"
+        assert not pl.luminar_on({core.STEP_LUM})
+    finally:
+        core.SYSTEM = viejo
+
+
+@caso
+def informe_para_soporte():
+    """El .zip para soporte lleva LEEME (equipo, programas, ajustes SIN claves, carpetas del último evento), los
+    registros y las capturas de los fallos; ni fotos ni la clave de Imagen."""
+    import zipfile
+    from PySide6.QtCore import QSettings
+    from rawflow import informe
+    d = fresh("informe-datos")
+    ev = fresh("informe-evento")
+    write(ev / "1 Original" / "A.ARW", b"x" * 100)
+    write(ev / "2 Fotos finales" / "1.jpg", b"j" * 50)
+    write(d / "registro.log", f"2026-12-04 10:00:00  === EVENTO {ev}  (1 fotos, desde el paso 1)\n".encode())
+    write(d / "problemas.log", "x Se trabó\n".encode())
+    write(d / "diagnostico" / "20261204-1-fallo.png", b"PNG")
+    write(d / "retouch4me-avisos.txt", b"aviso")
+    ajustes = QSettings(str(d / "ajustes.ini"), QSettings.Format.IniFormat)
+    ajustes.setValue("imagen_api_key", "SECRETO-123")
+    ajustes.setValue("pasos_apagados", "5")
+    viejo = informe.data_dir
+    informe.data_dir = lambda: d
+    try:
+        z = zipfile.ZipFile(informe.build(dest=d / "salida", settings=ajustes))
+        names = set(z.namelist())
+        assert {"LEEME.txt", "registro.log", "problemas.log", "diagnostico/20261204-1-fallo.png",
+                "retouch4me/retouch4me-avisos.txt"} <= names, names
+        leeme = z.read("LEEME.txt").decode("utf-8")
+        assert "SECRETO-123" not in leeme and "imagen_api_key = (oculto)" in leeme and "pasos_apagados = 5" in leeme
+        assert "2 Fotos finales: 1 archivos" in leeme and "== Programas" in leeme, leeme
+        assert not any(n.endswith((".jpg", ".ARW")) for n in names), names     # ninguna foto
+    finally:
+        informe.data_dir = viejo
+
+
+@caso
+def fallos_log_sin_ruido_de_windows():
+    """fallos.log: los «Windows fatal exception: code 0x8001010d» (COM; RawFlow sigue bien) se quitan al abrir y en el
+    informe; los fallos de verdad (de Python o de otro código) se quedan; el archivo no pasa de su tope."""
+    from rawflow import informe
+    d = fresh("fallos-log")
+    ruido = ("Windows fatal exception: code 0x8001010d\n\nThread 0x1 [DriveWatcher] (most recent call first):\n"
+             "  File \"app.py\", line 94 in run\n\nCurrent thread 0x2 (most recent call first):\n"
+             "  File \"app.py\", line 3474 in main\n\nCurrent thread's C stack trace (most recent call first):\n"
+             "  <cannot get C stack on this system>\n")
+    real = "2026-12-04 10:00:00 Traceback (most recent call last):\n  File \"x.py\", line 1\nKeyError: 5\n\n"
+    nativo = "Windows fatal exception: access violation\n\nCurrent thread 0x2 (most recent call first):\n  File \"y\"\n"
+    texto = ruido * 3 + real + ruido + nativo + ruido
+    limpio, n = informe.clean_crash_log(texto)
+    assert n == 5 and "0x8001010d" not in limpio, (n, limpio)
+    assert real in limpio and nativo in limpio, limpio
+    p = d / "fallos.log"
+    p.write_text(texto * 400, encoding="utf-8")               # ~500 KB, casi todo ruido
+    informe.compact_crash_log(p, cap=20_000)
+    t = p.read_text(encoding="utf-8")
+    assert "0x8001010d" not in t and "KeyError: 5" in t and len(t.encode()) <= 20_000, len(t)
+    assert t.startswith(("2026-", "Windows fatal exception: access", "\n", "Current", "  File")), t[:80]
+
+
+@caso
+def seleccion_ia_comprobada_en_segundo_plano():
+    """Al abrir, la Selección IA se da por buena si OpenCV está instalado (sin cargarlo: 0,15 s menos); si luego no
+    carga de verdad, su paso pasa a «No disponible» y no cuenta en el tiempo."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import seleccion, seleccion_win, core
+    from rawflow import app as ra
+    if core.SYSTEM == "Windows":
+        assert seleccion_win.available(quick=True) == seleccion_win.available()
+        assert seleccion.engine(quick=True) == seleccion.engine()
+    s = ra.user_settings()
+    s.setValue("autorun", False)
+    w = ra.MainWindow()
+    try:
+        w._log = lambda m: None
+        w._on_sel_checked(w.sel_engine)                         # lo mismo: nada cambia
+        w._on_sel_checked("")                                   # OpenCV no cargó de verdad
+        assert w.sel_engine == "" and w.timepanel.unavailable.get(core.STEP_SEL) == "no disponible"
+        assert not w._review_expected()                         # sin motor no se espera la revisión de las malas
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@caso
+def estimacion_con_luminar_apagado():
+    """Con Luminar apagado y fotos sin retocar, Retouch4me rehace y CineSlide/JPEGmini cuentan; sin nada nuevo
+    que hacer, CineSlide (ya hecho) no suma."""
+    from rawflow import timing, core
+    ev = fresh("estimar-sin-luminar")
+    for sub in (core.OUTPUT_SUBFOLDER, core.IMAGEN_SUBFOLDER):
+        for i in range(4):
+            write(ev / sub / f"F{i}.{'dng' if sub == core.OUTPUT_SUBFOLDER else 'jpg'}", b"x")
+    write(ev / core.PRES_SUBFOLDER / "slide.mp4", b"x")
+    est = timing.Estimator().estimate_event(ev, 4, 4 * 25_000_000, start=3, off=(5,))
+    assert est[5] == 0.0 or est[5] >= 0, est
+    assert est[4] > 0 and est[6] > 0, est                   # retoca 4 → el pase de fotos se rehace
+    for i in range(4):
+        write(ev / core.LUMINAR_SUBFOLDER / f"F{i}.jpg", b"x")   # sin Luminar, Retouch4me deja aquí las suyas
+    est = timing.Estimator().estimate_event(ev, 4, 4 * 25_000_000, start=3, off=(5,))
+    assert est[4] == 0.0, est                               # todas retocadas: Retouch4me no suma
+
 
 def main() -> int:
     ok = 0

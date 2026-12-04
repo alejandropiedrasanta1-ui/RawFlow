@@ -709,7 +709,7 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str):
     boxes = s.ocr()
     paths = [b["t"] for b in boxes if "/" in b["t"] and ("users" in norm(b["t"]) or "dngs" in norm(b["t"]))]
     if paths and not any(n in norm(t) for t in paths for n in _dest_names(dng_dir)):
-        raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{dng_dir.parent.name}».")
+        raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{core.event_of_dngs(dng_dir).name}».")
 
 
 def _wait_uploads_idle(s: Screen, max_s: int = 600):
@@ -844,10 +844,9 @@ def dxo_modules_dialog(log: Log, should_stop=lambda: False) -> Optional[str]:
 
 def _dest_names(dng_dir: Path) -> List[str]:
     """Lo que tiene que verse en la ruta de descarga de Imagen: el nombre del evento y, si es una tanda
-    («2 DNGs/Tanda 2»), también vale el de la tanda (la ruta larga puede salir cortada por el medio)."""
-    if dng_dir.name.startswith("Tanda ") and dng_dir.parent.parent != dng_dir.parent:
-        return [norm(dng_dir.parent.parent.name), norm(dng_dir.name)]
-    return [norm(dng_dir.parent.name)]
+    («1 Original/DNGs/Tanda 2»), también vale el de la tanda (la ruta larga puede salir cortada por el medio)."""
+    ev = norm(core.event_of_dngs(dng_dir).name)
+    return [ev, norm(dng_dir.name)] if dng_dir.name.startswith("Tanda ") else [ev]
 
 
 def _edits_in_one(p: Path) -> bool:

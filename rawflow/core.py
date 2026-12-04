@@ -299,11 +299,12 @@ class ScanResult:
 
 EVENT_DIRS = ("1 original", "2 dngs", "3 imagen ai", "3 jpeg sin imagen", "4 fotos finales", "5 fotos finales luminar",
               "5 presentaci", "6 presentaci", "fotos buenas", "fotos malas",
-              "3 fotos finales", "4 presentaci", "5 álbum")   # carpetas de un evento de RawFlow (también las de antes)
+              "3 fotos finales", "4 presentaci", "5 álbum",
+              "2 fotos finales", "3 presentaci", "dngs")         # carpetas de un evento de RawFlow (también las de antes)
 
 
 def is_event_dir(name: str) -> bool:
-    """¿Es una de las carpetas de un evento ya hecho («1 Original», «2 DNGs»…)?"""
+    """¿Es una de las carpetas de un evento ya hecho («1 Original», «2 Fotos finales»…)?"""
     import unicodedata
     n = unicodedata.normalize("NFC", name).lower()
     return any(n.startswith(e) for e in EVENT_DIRS)
@@ -1116,32 +1117,46 @@ STEP_FINAL = 8                               # la revisión final (panel COMPROB
 RAW_SUBFOLDER = "1 Original"                 # 1 Mover: los RAW
 GOOD_SUBFOLDER = "Fotos buenas"              # 2 Selección IA: dentro de «1 Original», las que siguen el proceso
 BAD_SUBFOLDER = "Fotos malas"                #   … y las apartadas (con su motivo en «motivos.txt»; nunca se borran)
-OUTPUT_SUBFOLDER = "2 DNGs"                  # DxO
-# 27-nov-2026 (4.38, orden pedido): en el evento solo 1 Original · 2 DNGs · 3 Fotos finales · 4 Presentación de fotos.
-# Lo intermedio (Imagen y Retouch4me) va DENTRO de «1 Original», junto a «Fotos buenas» y «Fotos malas».
+# 4-dic-2026 (4.59, orden pedido): en el evento SOLO 1 Original · 2 Fotos finales · 3 Presentación de fotos. Todo lo
+# intermedio (DNG de DxO, Imagen y Retouch4me) va DENTRO de «1 Original», junto a «Fotos buenas» y «Fotos malas».
+# (27-nov-2026, 4.38-4.58: 1 Original · 2 DNGs · 3 Fotos finales · 4 Presentación de fotos; se migra solo)
+OUTPUT_SUBFOLDER = "1 Original/DNGs"         # DxO
 IMAGEN_SUBFOLDER = "1 Original/Imagen AI"    # Imagen + Bridge: JPEG con las ediciones de Imagen
 JPEG_SIN_SUBFOLDER = "1 Original/JPEG sin Imagen"   # si Imagen está desactivado (doble clic): Bridge tal cual
-FINAL_SUBFOLDER = "1 Original/Retouch4me"    # Retouch4me retoca las de Imagen (con Luminar desactivado: «3 Fotos finales»)
-LUMINAR_SUBFOLDER = "3 Fotos finales"        # Luminar Neo: «CINEMA» a las de Retouch4me → las que se entregan
-PRES_SUBFOLDER = "4 Presentación de fotos"   # CineSlide (4.23-4.37: «6 …»; hasta 4.22: «5 …»; se migran)
-ALBUM_SUBFOLDER = "5 Álbum de fotos"         # CineSlide (1-dic-2026): las 20 mejores de los protagonistas, para imprimir
-#                                              (con la 4.51 quedaba en «4 Presentación de fotos/Álbum»: se migra)
+FINAL_SUBFOLDER = "1 Original/Retouch4me"    # Retouch4me retoca las de Imagen (con Luminar desactivado: «2 Fotos finales»)
+LUMINAR_SUBFOLDER = "2 Fotos finales"        # Luminar Neo: «CINEMA» a las de Retouch4me; luego JPEGmini, en su sitio → se entregan
+PRES_SUBFOLDER = "3 Presentación de fotos"   # CineSlide (4.38-4.58: «4 …»; 4.23-4.37: «6 …»; hasta 4.22: «5 …»; se migran)
+ALBUM_SUBFOLDER = "5 Álbum de fotos"         # (1-dic → 4-dic-2026) el álbum de CineSlide: ya NO se hace (pedido); la carpeta
+#                                              de un evento viejo se deja como está
+
+
+def event_of_dngs(dngs) -> Path:
+    """La carpeta del evento a partir de la de sus DNG («<evento>/1 Original/DNGs» o una tanda dentro). (4-dic-2026:
+    con los DNG dentro de «1 Original», `dngs.parent` ya NO es el evento.)"""
+    d = Path(dngs)
+    if d.name.startswith("Tanda "):
+        d = d.parent
+    for _ in Path(OUTPUT_SUBFOLDER).parts:
+        d = d.parent
+    return d
 
 
 def migrate_event_layout(ev) -> List[str]:
-    """Eventos de versiones anteriores → el orden de 4.38 (1 Original · 2 DNGs · 3 Fotos finales · 4 Presentación de
-    fotos; Imagen y Retouch4me dentro de «1 Original»). Solo cambia carpetas de sitio (renombrar: instantáneo): no
+    """Eventos de versiones anteriores → el orden de 4.59 (1 Original · 2 Fotos finales · 3 Presentación de fotos;
+    DNG, Imagen y Retouch4me dentro de «1 Original»). Solo cambia carpetas de sitio (renombrar: instantáneo): no
     copia ni borra ninguna foto. Si ya existen las dos, junta lo que falte en la nueva. Devuelve lo que movió."""
     ev = Path(ev)
-    moves = [(ev / "6 Presentación de fotos", ev / PRES_SUBFOLDER),          # 4.23-4.37
+    moves = [(ev / "2 DNGs" / "Imagen AI", ev / IMAGEN_SUBFOLDER),           # antes de 4.15
+             (ev / "2 DNGs" / "JPEG sin Imagen", ev / JPEG_SIN_SUBFOLDER),
+             (ev / "2 DNGs", ev / OUTPUT_SUBFOLDER),                         # 4.38-4.58 → dentro de «1 Original»
+             (ev / "6 Presentación de fotos", ev / PRES_SUBFOLDER),          # 4.23-4.37
              (ev / "5 Presentación de fotos", ev / PRES_SUBFOLDER),          # hasta 4.22
-             (ev / PRES_SUBFOLDER / "Álbum", ev / ALBUM_SUBFOLDER),          # 4.51: el álbum dentro de la presentación
+             (ev / "4 Presentación de fotos", ev / PRES_SUBFOLDER),          # 4.38-4.58
              (ev / "4 Fotos finales", ev / FINAL_SUBFOLDER),                 # Retouch4me (4.15-4.37) → «1 Original»
-             (ev / "5 Fotos finales Luminar", ev / LUMINAR_SUBFOLDER),       # Luminar (4.23-4.37) → «3 Fotos finales»
+             (ev / "3 Fotos finales", ev / LUMINAR_SUBFOLDER),               # 4.38-4.58
+             (ev / "5 Fotos finales Luminar", ev / LUMINAR_SUBFOLDER),       # Luminar (4.23-4.37)
              (ev / "3 Imagen AI", ev / IMAGEN_SUBFOLDER),
-             (ev / "3 JPEG sin Imagen", ev / JPEG_SIN_SUBFOLDER),
-             (ev / OUTPUT_SUBFOLDER / "Imagen AI", ev / IMAGEN_SUBFOLDER),   # antes de 4.15
-             (ev / OUTPUT_SUBFOLDER / "JPEG sin Imagen", ev / JPEG_SIN_SUBFOLDER)]
+             (ev / "3 JPEG sin Imagen", ev / JPEG_SIN_SUBFOLDER)]
     done = []
     for old, new in moves:
         try:
@@ -1163,6 +1178,22 @@ def migrate_event_layout(ev) -> List[str]:
             done.append(f"«{old.relative_to(ev).as_posix()}» → «{new.relative_to(ev).as_posix()}»")
         except OSError:
             pass
+    # (4-dic-2026) la marca de JPEGmini («.rawflow_jpegmini_<carpeta>.json») iba suelta en el evento: pasa dentro de
+    # «1 Original» y, si su carpeta cambió de nombre («3 Fotos finales» → «2 Fotos finales»), con el nombre nuevo; si
+    # no, JPEGmini volvería a pasar las fotos ya aligeradas
+    nuevo = {"3 Fotos finales": LUMINAR_SUBFOLDER, "5 Fotos finales Luminar": LUMINAR_SUBFOLDER}
+    if (ev / RAW_SUBFOLDER).is_dir():
+        for f in ev.glob(".rawflow_jpegmini_*.json"):
+            carpeta = f.name[len(".rawflow_jpegmini_"):-len(".json")]
+            dest = ev / RAW_SUBFOLDER / f".rawflow_jpegmini_{nuevo.get(carpeta, carpeta)}.json"
+            try:
+                if dest.exists():
+                    f.unlink()
+                else:
+                    os.rename(f, dest)
+                done.append(f"«{f.name}» → «{dest.relative_to(ev).as_posix()}»")
+            except OSError:
+                pass
     return done
 
 

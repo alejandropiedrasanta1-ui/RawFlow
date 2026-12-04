@@ -63,12 +63,18 @@ def _models_dir() -> Path:
     return MODELS
 
 
-def available() -> Tuple[bool, str]:
-    """¿Se puede analizar en este equipo? (OpenCV instalado y los modelos en su sitio)"""
+def available(quick: bool = False) -> Tuple[bool, str]:
+    """¿Se puede analizar en este equipo? (OpenCV instalado y los modelos en su sitio). «quick»: sin cargar OpenCV,
+    solo si está (al abrir RawFlow: cargarlo en la ventana tardaba 0,15 s, más en frío; se carga de verdad aparte)."""
     try:
-        import cv2 as _c  # noqa: F401
-        import numpy as _n  # noqa: F401
-        del _c, _n
+        if quick:
+            from importlib.util import find_spec
+            if find_spec("cv2") is None or find_spec("numpy") is None:
+                raise ImportError("cv2")
+        else:
+            import cv2 as _c  # noqa: F401
+            import numpy as _n  # noqa: F401
+            del _c, _n
     except Exception as e:  # noqa: BLE001
         return False, f"falta OpenCV ({type(e).__name__})"
     d = _models_dir()

@@ -96,6 +96,37 @@ def read_lines(path: Path) -> List[str]:
         return []
 
 
+def reveal(p: Path) -> None:
+    """Enseña el archivo seleccionado en el Explorador / Finder."""
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(p)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(p)])
+        else:
+            _open_path(p.parent)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def make_report(parent=None, dest=None) -> "Path | None":
+    """Crea el informe para soporte (informe.py), lo enseña y devuelve su ruta (None si no se pudo)."""
+    from . import informe
+    settings = getattr(parent, "settings", None)
+    if settings is None and parent is not None and parent.parent() is not None:
+        settings = getattr(parent.parent(), "settings", None)
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        p = informe.build(dest=dest, settings=settings)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        QApplication.restoreOverrideCursor()
+    if os.environ.get("RAWFLOW_SIN_APPS") != "1":
+        reveal(p)
+    return p
+
+
 def _open_path(p: Path) -> None:
     try:
         if sys.platform == "win32":
@@ -470,7 +501,9 @@ class ProblemsDialog(QDialog):
             f"QLineEdit#search {{ font-size: 13px; padding: 7px 12px; border-radius: 14px; min-width: 240px; }}"
             f"#danger {{ background: transparent; border: 1px solid rgba(255,107,107,0.4); color: {T.DANGER}; }}"
             f"#danger:hover {{ background: rgba(255,107,107,0.10); border-color: rgba(255,107,107,0.7); }}"
-            f"#danger:disabled {{ color: {T.FAINT}; border-color: {T.BORDER}; }}")
+            f"#danger:disabled {{ color: {T.FAINT}; border-color: {T.BORDER}; }}"
+            # (4-dic-2026) del alto de los demás botones de la fila: con el «primary» grande salía cortado
+            f"#primary {{ padding: 7px 16px; font-size: 13px; border-radius: 10px; }}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 18)
         lay.setSpacing(14)
@@ -535,6 +568,12 @@ class ProblemsDialog(QDialog):
         lay.addWidget(line)
         row = QHBoxLayout()
         row.setSpacing(8)
+        # (4-dic-2026) un .zip con todo lo necesario para arreglar un fallo sin estar delante (ver informe.py)
+        self.report_btn = QPushButton("Crear informe para soporte", objectName="primary")
+        self.report_btn.setToolTip("Deja en el Escritorio un .zip con los registros, las capturas de los fallos y los "
+                                   "datos del equipo (sin fotos ni claves). Mándalo a quien te ayuda con RawFlow.")
+        self.report_btn.clicked.connect(self._report)
+        row.addWidget(self.report_btn)
         self.copy_btn = QPushButton("Copiar todo")
         self.copy_btn.clicked.connect(self._copy)
         row.addWidget(self.copy_btn)
@@ -555,6 +594,11 @@ class ProblemsDialog(QDialog):
         close.clicked.connect(self.accept)
         row.addWidget(close)
         lay.addLayout(row)
+        for i in range(row.count()):               # ningún botón se recorta («r informe para sop» a 900 px)
+            b = row.itemAt(i).widget()
+            if isinstance(b, QPushButton):
+                b.setMinimumWidth(b.sizeHint().width())
+        self.setMinimumWidth(max(660, lay.totalMinimumSize().width()))
         self.reload()
         self.list.setFocus()                       # (el buscador no se enciende solo al abrir)
 
@@ -661,6 +705,14 @@ class ProblemsDialog(QDialog):
         p = it.data(R_SHOT)
         if p:
             _open_path(Path(p))
+
+    def _report(self) -> None:
+        p = make_report(self)
+        self.copied.setStyleSheet(f"color: {T.OK if p else T.DANGER}; padding-left: 6px;")
+        self.copied.setText("✓ Informe en el Escritorio" if p else "No se pudo crear el informe")
+        self.copied.setToolTip(str(p) if p else "")     # (el nombre entero empujaba los botones de la fila)
+        self.last_report = p
+        QTimer.singleShot(6000, lambda: self.copied.setText(""))
 
     def _copy(self) -> None:
         QApplication.clipboard().setText("\n".join(self._visible_lines()))

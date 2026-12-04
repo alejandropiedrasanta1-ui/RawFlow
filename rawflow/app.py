@@ -739,6 +739,7 @@ class TimePanel(QFrame):
 # ==========================================================================
 class MainWindow(QMainWindow):
     kind_found = Signal(tuple, dict)      # (tarjetas, resultado de tipo_evento.detect): Boda / XV años, en su hilo
+    sel_checked = Signal(str)             # el motor de la Selección IA, comprobado de verdad (OpenCV cargado), en su hilo
 
     def __init__(self):
         super().__init__()
@@ -823,9 +824,9 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 pass
         self.kind_found.connect(self._on_kind_found)
+        self.sel_checked.connect(self._on_sel_checked)
         import threading                            # el modelo de caras, cargado ya (Boda / XV al conectar la memoria)
-        from . import tipo_evento
-        threading.Thread(target=tipo_evento.warm, daemon=True, name="tipo-de-evento-modelo").start()
+        threading.Thread(target=self._warm, daemon=True, name="tipo-de-evento-modelo").start()
         self.watcher = DriveWatcher(self)
         self.watcher.changed.connect(self._drives_changed)
         self.watcher.start()
@@ -915,7 +916,14 @@ class MainWindow(QMainWindow):
         self.btn_imagen.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_imagen.clicked.connect(self._config_imagen)
         self.btn_imagen.setVisible(core.SYSTEM != "Darwin")
-        for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_imagen):
+        # (4-dic-2026) si algo falla (sobre todo en el Mac): un .zip con todo para arreglarlo sin estar delante
+        self.btn_report = QPushButton("Crear informe para soporte", objectName="chipButton")
+        self.btn_report.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_report.setToolTip("Deja en el Escritorio un .zip con los registros, las capturas de los fallos y los "
+                                   "datos del equipo (sin fotos ni claves). Mándalo a quien te ayuda con RawFlow.")
+        self.btn_report.clicked.connect(self._make_report)
+        for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_imagen,
+                  self.btn_report):
             w.setFixedHeight(28)
         # 4-dic-2026 (lobby, propuesta 2): los ajustes y los pasos van al menú del engranaje; aquí solo el aviso de
         # pasos apagados («7 pasos · sin Luminar», para que no se olvide) y el botón ⚙.
@@ -1148,16 +1156,39 @@ class MainWindow(QMainWindow):
             self.pills.append(p)
             leg.addWidget(p)
         from . import seleccion
-        self.sel_engine = seleccion.engine()       # «mac» (IA de Apple), «win» (OpenCV, dentro de RawFlow) o «»
-        if not self.sel_engine:                    # este equipo no puede analizar las fotos: se dice, no «≈ 0 s»
-            self.pills[STEP_SEL].set_unavailable("No disponible", "La Selección IA no puede analizar las fotos en este "
-                                                 "equipo (falta su motor): todas las fotos pasan a DxO.")
-            self.timepanel.unavailable = {STEP_SEL: "no disponible"}
+        self.sel_engine = seleccion.engine(quick=True)   # «mac» (IA de Apple), «win» (OpenCV, dentro de RawFlow) o «»
+        self._sel_unavailable()                          # (OpenCV se carga de verdad en segundo plano: _check_sel)
         self.activity = ActivityView()             # lo que RawFlow va haciendo (también en registro.log)
         leg.addWidget(self.activity)
         self._build_menu()
         self._update_dest()
         self._sync_kind(self.name_edit.text())
+        self._sync_menu()
+
+    def _sel_unavailable(self):
+        """Este equipo no puede analizar las fotos: se dice en su paso, no «≈ 0 s»."""
+        if not self.sel_engine:
+            self.pills[STEP_SEL].set_unavailable("No disponible", "La Selección IA no puede analizar las fotos en este "
+                                                 "equipo (falta su motor): todas las fotos pasan a DxO.")
+            self.timepanel.unavailable = {STEP_SEL: "no disponible"}
+
+    def _warm(self):
+        """En segundo plano al abrir: OpenCV cargado de verdad (¿hay Selección IA?) y el modelo de caras listo."""
+        from . import seleccion, tipo_evento
+        try:
+            self.sel_checked.emit(seleccion.engine())
+        except RuntimeError:                         # la ventana ya se cerró
+            return
+        tipo_evento.warm()
+
+    @Slot(str)
+    def _on_sel_checked(self, eng: str):
+        if eng == self.sel_engine:
+            return
+        self.sel_engine = eng
+        if not eng:
+            self._log("⚠ Selección IA: OpenCV no carga en este equipo; todas las fotos pasan a DxO.")
+        self._sel_unavailable()
         self._sync_menu()
 
     KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple", "Otro": "ph.star"}
@@ -1264,7 +1295,7 @@ class MainWindow(QMainWindow):
             bl.addSpacing(8)
         sep()
         bl.addWidget(label("AJUSTES", "sectionTitle"))
-        for group in ((self.btn_auto, self.btn_mine), (self.btn_imagen, self.btn_perms, self.btn_vm)):
+        for group in ((self.btn_auto, self.btn_mine), (self.btn_imagen, self.btn_perms, self.btn_vm), (self.btn_report,)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila
             r.setSpacing(8)
             for w in group:
@@ -1327,6 +1358,14 @@ class MainWindow(QMainWindow):
     def _off_names(self) -> List[str]:
         return [STEPS[k][0] for k in sorted(self.steps_off)]
 
+    def _make_report(self):
+        from .problemas import make_report
+        p = make_report(self)
+        self._log(f"Informe para soporte: «{p}»" if p else "⚠ No se pudo crear el informe para soporte.")
+        if p:
+            self.btn_report.setText("✓ Informe en el Escritorio")
+            QTimer.singleShot(5000, lambda: self.btn_report.setText("Crear informe para soporte"))
+
     def _sync_menu(self):
         """Interruptores = pasos guardados; resumen en el menú y aviso junto al engranaje si hay alguno apagado."""
         running = bool(self.pipe and self.pipe.isRunning())
@@ -1335,7 +1374,8 @@ class MainWindow(QMainWindow):
             sw.setChecked(i not in self.steps_off)
             sw._step(1.0 if i not in self.steps_off else 0.0)
             sw.blockSignals(False)
-            gone = i == STEP_SEL and not getattr(self, "sel_engine", "x")    # este equipo no puede (falta su motor)
+            gone = ((i == STEP_SEL and not getattr(self, "sel_engine", "x"))  # este equipo no puede (falta su motor)
+                    or (i == STEP_LUM and core.SYSTEM == "Darwin"))         # Luminar: solo en Windows
             if gone:
                 sw.blockSignals(True)
                 sw.setChecked(False)
@@ -2171,7 +2211,7 @@ class MainWindow(QMainWindow):
             d = Path(self.base_dir) / f"{core.clean_name(self.name_edit.text()) or core.date_name()} - Evento 1…{n}"
         self.dest_label.setText(str(d))
         self.tree.setText("Dentro:   " + "   ·   ".join(
-            (core.RAW_SUBFOLDER, core.OUTPUT_SUBFOLDER, core.LUMINAR_SUBFOLDER)      # (4.38: lo intermedio, en «1 Original»)
+            (core.RAW_SUBFOLDER, core.LUMINAR_SUBFOLDER)      # (4.59: solo 3 carpetas; lo intermedio, en «1 Original»)
             + ((PRES_DIR,) if STEP_PRES not in self.steps_off else ())))
 
     KINDS = ("Boda", "XV años")
@@ -2525,7 +2565,7 @@ class MainWindow(QMainWindow):
             est[STEP_IMG] = f + spp * n
         if STEP_RET in self.steps_off:
             est[STEP_RET] = min(est[STEP_RET], 2.0 + 0.05 * n)   # solo copiar las fotos
-        if STEP_LUM in self.steps_off:            # (30-nov-2026) apagado seguía sumando: 838 fotos, 30 min de más en el
+        if STEP_LUM in self.steps_off or core.SYSTEM == "Darwin":   # (Mac: sin Luminar) (30-nov-2026) apagado seguía sumando: 838 fotos, 30 min de más en el
             est[STEP_LUM] = 0.0                   # total y en «termina a las…»
         if STEP_PRES in self.steps_off:
             est[STEP_PRES] = 0.0
@@ -3200,8 +3240,16 @@ class MainWindow(QMainWindow):
             self.retry.setText(f"Reintentar desde el paso {self.failed_step + 1}")
             self.retry.show()
             self.status.setText(f"Se detuvo en «{STEPS[self.failed_step][0]}»: {err.splitlines()[0]}")
-            if err != "Cancelado.":
-                QMessageBox.warning(self, APP_NAME, f"Paso {self.failed_step + 1} ({STEPS[self.failed_step][0]}):\n\n{err}")
+            if err != "Cancelado.":            # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
+                box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME,
+                                  f"Paso {self.failed_step + 1} ({STEPS[self.failed_step][0]}):\n\n{err}", parent=self)
+                rep = box.addButton("Crear informe para soporte", QMessageBox.ButtonRole.ActionRole)
+                rep.setToolTip("Un .zip en el Escritorio con los registros y las capturas del fallo (sin fotos ni "
+                               "claves): mándalo a quien te ayuda con RawFlow.")
+                box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Ok))
+                box.exec()
+                if box.clickedButton() is rep:
+                    self._make_report()
         else:
             _, _, img, _ = folders(ev, STEP_IMG not in self.steps_off, self.steps_off)
             final = deliver_dir(ev, self.steps_off)
@@ -3221,7 +3269,7 @@ class MainWindow(QMainWindow):
                                 + (f" · {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''} "
                                    "en «1 Original/Fotos malas»" + (f" ({por})" if por else "") if k else "")
                                 + (f" · desactivado: {', '.join(off)}" if off else ""))
-            self.detail.setText(f"{core.RAW_SUBFOLDER} · {core.OUTPUT_SUBFOLDER} · {final.name} ({n})"
+            self.detail.setText(f"{core.RAW_SUBFOLDER} · {final.name} ({n})"
                                 + (f" · {PRES_DIR}" if STEP_PRES not in self.steps_off else ""))
             core.reveal_in_file_manager(ev)
             if avisos:                          # el evento terminó entero; esto es lo que no salió perfecto
@@ -3385,6 +3433,8 @@ def _crash_guard():
                        else "AppData/Roaming/RawFlow")
     try:
         d.mkdir(parents=True, exist_ok=True)
+        from .informe import compact_crash_log
+        compact_crash_log(d / "fallos.log")                       # sin el ruido de Windows y como mucho 1 MB
         f = open(d / "fallos.log", "a", encoding="utf-8")         # abierto toda la vida de la app (faulthandler)
         faulthandler.enable(file=f)
     except Exception:  # noqa: BLE001

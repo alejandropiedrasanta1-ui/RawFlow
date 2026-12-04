@@ -1,28 +1,29 @@
 # RawFlow
 
 Conectas la memoria (o arrastras una carpeta) → escribes el evento → pulsas **Empezar**. RawFlow hace
-siempre la misma secuencia (doble clic en un paso para desactivarlo):
+siempre la misma secuencia (en ⚙ › Pasos de este evento se apaga un paso):
 
-1. **Mover** los RAW de la memoria (o de una carpeta arrastrada) a `1 Original` (copia nativa, verifica y borra de la memoria;
-   varias memorias a la vez; al final las expulsa).
-2. **DxO PureRAW** con el preajuste CINEMA → `2 DNGs`.
-3. **Imagen AI** edita los DNG; Bridge exporta JPEG calidad máxima → `3 Imagen AI`
-   (todas con las ediciones de Imagen: se comprueba foto a foto).
-4. **Retouch4me** con el preajuste CINEMA de Arams, de `3 Imagen AI` → `4 Fotos finales` (motor directo, sin abrir Arams).
-5. **CineSlide** (tema 4 · Montón de fotos, con tu música y ajustes de CineSlide) →
-   `5 Presentación de fotos/Presentación.mp4`. Se hace con el motor de CineSlide, sin abrir su ventana.
-   (Hoy: `4 Presentación de fotos` y, a la par, **`5 Álbum de fotos`** con las 20 mejores; ver más abajo.)
+1. **Mover** los RAW de la memoria (o de una carpeta arrastrada) a `1 Original` (copia nativa, verifica y borra de la
+   memoria; varias memorias a la vez; al final las expulsa).
+2. **Selección IA** aparta las malas (desenfocadas, ojos cerrados, repetidas) en `1 Original/Fotos malas`, con su motivo.
+3. **DxO PureRAW** con el preajuste CINEMA → `1 Original/DNGs`.
+4. **Imagen AI** edita los DNG; Bridge exporta JPEG calidad máxima → `1 Original/Imagen AI` (comprobadas foto a foto).
+5. **Retouch4me** (preajuste CINEMA, motor directo) → `1 Original/Retouch4me`.
+6. **Luminar Neo** («CINEMA») → **`2 Fotos finales`** (1.jpg, 2.jpg… en el orden en que se tomaron).
+7. **CineSlide** (tema 4 · Montón de fotos) → **`3 Presentación de fotos`**: `Presentación horizontal.mp4` y `vertical`.
+8. **JPEGmini** aligera las de `2 Fotos finales` y **las reemplaza en su sitio** (mismos nombres y fechas, −60/−77 %).
 
-    Escritorio/Quinceaños Ana/
-        1 Original/              ← RAW (DSC01592.ARW …)
-        2 DNGs/                  ← DNG de DxO, con la edición de Imagen dentro
-        3 Imagen AI/             ← JPEG con las ediciones de Imagen (lo que retoca Retouch4me)
-        4 Fotos finales/         ← 1.jpg, 2.jpg, 3.jpg… retocadas por Retouch4me (en el orden en que se tomaron)
-        5 Presentación de fotos/ ← Presentación.mp4 (CineSlide, tema 4)
+**Desde el 4-dic-2026 (pedido) el evento tiene SOLO 3 carpetas** — todo lo intermedio va dentro de `1 Original`, y ya
+no se hace álbum:
+
+    Escritorio/Boda Ana y Luis/
+        1 Original/              ← los RAW + Fotos buenas · Fotos malas · DNGs · Imagen AI · Retouch4me
+        2 Fotos finales/         ← lo que se entrega: pasadas por todo, Luminar y al final JPEGmini
+        3 Presentación de fotos/ ← los dos videos de CineSlide
 
 Si un paso falla, **Reintentar desde el paso N** sigue desde ahí con la misma carpeta (RawFlow lo recuerda
 aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
-El paso 3 maneja Imagen y Bridge con la pantalla: deja el Mac desbloqueado y no toques nada.
+El paso 4 maneja Imagen y Bridge con la pantalla: deja el equipo desbloqueado y no toques nada.
 
 ## Abrir
 **Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con el instalador más nuevo
@@ -53,16 +54,10 @@ Requiere Python 3.9 o más nuevo (en Windows instálalo desde python.org marcand
 *Add python.exe to PATH*).
 
 ## Cómo funciona
-Cada paso deja lo suyo en una carpeta numerada del evento, en el orden en que trabajan (4.15):
-
-    Escritorio/<evento>/1 Original/               ← Mover: los RAW
-    Escritorio/<evento>/2 DNGs/                   ← DxO
-    Escritorio/<evento>/3 Imagen AI/              ← Imagen + Bridge: JPEG con las ediciones de Imagen
-    Escritorio/<evento>/4 Fotos finales/          ← Retouch4me retoca las de «3 Imagen AI» (1.jpg, 2.jpg…)
-    Escritorio/<evento>/5 Presentación de fotos/  ← CineSlide
-
-Un evento de antes («2 DNGs/Imagen AI», «3 Fotos finales», «4 Presentación de fotos») se reordena solo
-la primera vez que RawFlow lo toca: solo cambia carpetas de sitio, no copia ni borra ninguna foto.
+Cada paso deja lo suyo dentro de la carpeta del evento (ver arriba: solo `1 Original` · `2 Fotos finales` ·
+`3 Presentación de fotos`). Un evento de antes («2 DNGs», «3 Fotos finales», «4 Presentación de fotos», o los de
+4.14-4.37) se reordena solo la primera vez que RawFlow lo toca: solo cambia carpetas de sitio, no copia ni borra
+ninguna foto. Si tenía `5 Álbum de fotos`, esa carpeta se queda como estaba.
 
 1. **Memorias conectadas:** aparece una tarjeta por cada USB, SD, CFexpress o disco
    externo. Se analiza al instante. Toca una tarjeta para excluirla.
@@ -150,6 +145,82 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.60 (4-dic-2026): Mac a la par, informe para soporte, más rápido
+- **Informe para soporte**: botón «Crear informe para soporte» en ⚙ (Ajustes), en la ventana **Problemas** y en el
+  aviso de error cuando un evento se detiene. Deja en el Escritorio `Informe RawFlow X fecha.zip` (≈1 s) y lo enseña;
+  mandándolo se puede ver qué pasó sin estar delante del equipo, también en el Mac. Lleva `LEEME.txt` (versión;
+  macOS o Windows, procesador, memoria, discos libres, pantallas; Python y librerías; programas encontrados y si
+  están listos; en el Mac los permisos; los ajustes de RawFlow con las claves ocultas; las carpetas del último evento
+  con cuántos archivos y cuánto pesan), el final de `registro.log` y `problemas`, `fallos`, `acciones`, las capturas
+  de los fallos (7 días), en el Mac los informes de cierre de macOS (`DiagnosticReports`), y los registros de
+  JPEGmini y Retouch4me. **Ni fotos ni claves**; nada sale del equipo solo (`rawflow/informe.py`).
+- **`fallos.log` limpio**: Windows anotaba como «Windows fatal exception: code 0x8001010d» avisos de COM que no son
+  fallos (RawFlow sigue bien): 84 en una semana tapaban los de verdad. Se quitan al abrir RawFlow y en el informe
+  (los 174 errores de Python reales se quedan) y el archivo no pasa de 1 MB.
+- **Mac a la par de Windows**:
+  - Luminar Neo solo existe en Windows (RawFlow lo maneja por la pantalla): en el Mac su paso sale «no disponible
+    aquí» y Retouch4me deja las fotos **directamente en `2 Fotos finales`**. Antes, en el Mac, las fotos finales se
+    quedaban escondidas en `1 Original/Retouch4me` y el evento no tenía `2 Fotos finales`; el tiempo estimado
+    contaba un Luminar que nunca corría.
+  - **JPEGmini Pro 5 en el Mac** (`/Applications/JPEGmini Pro 5.app`): se abre en segundo plano con la carpeta, se
+    cierra al terminar y su registro va al informe. (Hecho a la par del de Windows; falta probarlo en un Mac.)
+  - **Se publica para Mac con cada versión**: GitHub compila Windows y Mac, pasa las pruebas en los dos y publica los
+    dos instaladores; la RawFlow del Mac se actualiza sola, como la de Windows.
+- **Más rápido al abrir**: OpenCV (Selección IA) ya no se carga en la ventana, va en segundo plano; si al cargar no
+  funcionara, el paso pasa solo a «No disponible». Ventana 0,38 → 0,32 s, arranque entero 0,72 s (medido sin
+  ventana). Medido también: lo periódico de la ventana tarda 2-4 ms cada 15 s. Lo largo de un evento son los
+  programas (838 fotos: Retouch4me 51 min, Luminar 33 min, JPEGmini 6:30, CineSlide 5:26).
+- **Interfaz**: en Problemas el botón nuevo salía cortado («r informe para sop») con la ventana a 900 px: ahora va
+  del alto de los demás, ningún botón se recorta y la ventana no se estrecha por debajo de lo que caben; tras crear el
+  informe dice «✓ Informe en el Escritorio» (el nombre largo empujaba los botones).
+- **Al día**: Python 3.15.2 también en GitHub (compilaba con 3.14), PySide6 6.12.1, PyInstaller 6.22.3, numpy 2.5.5,
+  OpenCV 5.1.0.95, psutil 7.2.2, QtAwesome 1.4.2 y las acciones de GitHub (checkout v7, setup-python v7, artifacts
+  v7/v8): todo en su última versión (`pip list --outdated` vacío).
+- Pruebas nuevas: `mac_sin_luminar_entrega_en_fotos_finales`, `informe_para_soporte`,
+  `fallos_log_sin_ruido_de_windows`, `seleccion_ia_comprobada_en_segundo_plano`.
+
+## Solo 3 carpetas en el evento (4.59, 4-dic-2026, pedido)
+`1 Original` (RAW + Fotos buenas · Fotos malas · DNGs · Imagen AI · Retouch4me) · `2 Fotos finales` · `3 Presentación
+de fotos`. Sin álbum. La marca de JPEGmini (qué fotos ya pasó) también va dentro de `1 Original`: suelta, en Windows
+se veía como un archivo más. Los eventos de antes se reordenan solos (y su marca pasa con el nombre nuevo de la
+carpeta: nada se vuelve a aligerar). Cuatro sitios suponían que la carpeta de los DNG cuelga del evento
+(`dngs.parent`): tandas de Imagen (Mac), apartadas y la comprobación de la carpeta de descarga de Imagen; ahora usan
+`core.event_of_dngs`. Prueba real de cero con 10 RAW: **FIN OK**, los 8 pasos, el evento con solo esas 3 carpetas.
+Eventos reales reordenados y pasados por JPEGmini (desde el paso 8): **30 nov 2026** (838 fotos) 12,92 → 3,44 GB
+(−73 %, 15,8 → 4,2 MB por foto, 6,5 min, mismas fechas); **26 nov 2026** (343) ya estaba aligerado: JPEGmini contestó
+«already 343», sin cambios. La revisión decía «sin presentación» con los videos ahí (de antes de las fotos finales):
+ahora dice eso, «la presentación es de antes de las fotos finales».
+
+**JPEGmini Pro 5, medido foto a foto** (las mismas 9, tal como las entrega Luminar → después de JPEGmini, en su sitio):
+
+| Foto | Luminar | JPEGmini | Ahorro |
+|---|---|---|---|
+| 1.jpg | 14,52 MB | 5,38 MB | −63 % |
+| 2.jpg | 10,80 MB | 3,08 MB | −72 % |
+| 3.jpg | 16,55 MB | 3,67 MB | −78 % |
+| 4.jpg | 20,53 MB | 4,16 MB | −80 % |
+| 5.jpg | 16,14 MB | 4,07 MB | −75 % |
+| 6.jpg | 15,62 MB | 2,67 MB | −83 % |
+| 7.jpg | 13,03 MB | 1,99 MB | −85 % |
+| 8.jpg | 12,98 MB | 2,94 MB | −77 % |
+| 9.jpg | 17,05 MB | 4,20 MB | −75 % |
+| **Total** | **137,2 MB** | **32,2 MB** | **−77 %** (media 15,3 → 3,6 MB por foto, 7 s las 9) |
+
+## Prueba real de 10 fotos y arreglos (4.59, 4-dic-2026)
+Evento «Boda - 4 dic 2026 Prueba real» (10 RAW), los 8 pasos con los programas de verdad: **FIN OK**.
+Selección IA 9 buenas · 1 mala (2:11) · DxO 9 DNG (40 s) · Imagen 9 de 9 + Bridge · Retouch4me 9 (3:03, con
+DaVinci abierto) · Luminar 9 (1:36) · CineSlide 2 videos, 41 MB (22 s) · JPEGmini 0,14 → 0,03 GB (−77 %, 8 s).
+Lo que la prueba encontró y quedó arreglado:
+- **Imagen 27.10** llama ahora al último paso «Herramientas de IA» (título partido en dos líneas): el paso 4 se
+  paraba siempre ahí. Se espera «Recomendadas» (solo sale en ese paso) y el botón vale aunque se lea partido.
+- Cada intento de Imagen que fallaba **gastaba un nombre** de proyecto: el bueno salía «… n5». Ahora se devuelve.
+- **Luminar «Guardar como»**: el nombre estaba bien escrito, pero el OCR leía «Boda- 4 dic» (sin un espacio) y el
+  paso 6 se reintentaba hasta fallar. Los espacios ya no cuentan, y vale también el final del nombre.
+- Revisión de código: JPEGmini quita su nota aunque vaya detrás de un perfil de color grande, sin dejar temporales
+  y sin cambiar la fecha de las fotos (también si se cancela); la estimación con Luminar apagado cuenta bien
+  Retouch4me, CineSlide y JPEGmini; Luminar espera 20 s antes de dar por hecha una actualización que no se ve;
+  el resumen ya no dice «omitido en este equipo» cuando lo que pasa es que no había fotos finales.
+
 ## Pantalla de inicio (4.59, 4-dic-2026)
 Al abrir RawFlow solo se ve **«¿Cómo se llama el evento?»** con una barra que lleva el nombre y, a la par, el
 tipo de evento (Boda · XV años · Otro), y debajo **Empezar**. La fila de abajo resume la memoria: fotos, tamaño y
@@ -179,8 +250,8 @@ tiempo estimado.
 ## Instalador de Mac (4.59, 4-dic-2026)
 **`INSTALADORES/Instalar RawFlow X (Mac).zip`**: se descomprime y doble clic en «Instalar RawFlow»: copia RawFlow a
 Aplicaciones (reemplaza la anterior; ajustes y eventos se conservan), lo pone en el Dock, lo abre y el instalador se
-cierra solo (`mac/instalar.sh`). Se compila en GitHub (Actions → «Compilar y publicar» → «Run workflow»: trabajo
-«Mac», solo a mano, no publica nada) o en un Mac con `build_mac.sh`. Ahora la app de Mac lleva dentro las fuentes
+cierra solo (`mac/instalar.sh`). Se compila en GitHub con cada versión (desde la 4.60 se publica junto al de
+Windows; «Run workflow» a mano compila los dos sin publicar) o en un Mac con `build_mac.sh`. Ahora la app de Mac lleva dentro las fuentes
 Inter (antes faltaban). Compilada en GitHub va sin firma de Apple: la primera vez, clic derecho → Abrir.
 
 ## Instalador de Windows (4.59, 4-dic-2026)
@@ -288,7 +359,7 @@ marcan, 12 ya se apartaban por movidas. Tiempo: 58 s frente a 55 s (CLIP a 3,7 m
 Probado y **descartado**: la nota de belleza de LAION (no separa las movidas de las buenas; entre repetidas coincide
 con la elección 9 de 22 veces) y las frases «alguien tapa la cámara» (marcaba 236 buenas).
 
-## «5 Álbum de fotos»: lo decide RawFlow (1-dic-2026, después de la 4.51)
+## «5 Álbum de fotos» (1-dic-2026; QUITADO el 4-dic-2026: el evento va con solo 3 carpetas)
 El álbum ya no va dentro de la presentación: es la carpeta **`5 Álbum de fotos`** del evento, a la par de
 `4 Presentación de fotos` y siguiendo el orden de los pasos. **RawFlow decide qué se hace y dónde queda**: en la misma
 sesión MCP (CineSlide arranca una vez, sin ventana) pide el video con `cineslide_crear_video` (sin álbum) y, aparte, las
@@ -336,9 +407,9 @@ Al acabar cada paso, RawFlow revisa **su carpeta** (no lo que dice el programa) 
 - Al arrastrar algo encima de la ventana: «Suelta para añadir». Las transiciones duran ≤ 0,5 s y con «Reducir
   movimiento» de macOS no hay animaciones.
 
-## Pasos activados / desactivados (4.15): doble clic
-Doble clic en **Imagen AI**, **Retouch4me** o **CineSlide** lo desactiva (gris, «–», *Desactivado*);
-otro doble clic lo activa. Se recuerda para los próximos eventos.
+## Pasos activados / desactivados (4.15; en la 4.59, en ⚙)
+En **⚙ › Pasos de este evento** se apaga o enciende **Selección IA**, **Imagen AI**, **Retouch4me**, **Luminar**,
+**CineSlide** o **JPEGmini** (el doble clic en su paso sigue valiendo). Se recuerda para los próximos eventos.
 - Imagen desactivado: no se sube nada; Bridge exporta los DNG tal cual a `3 JPEG sin Imagen`
   (nunca a «3 Imagen AI»).
 - Retouch4me desactivado: las fotos finales son los JPEG del paso 3, numerados.

@@ -808,6 +808,16 @@ def free_name(base: str, visible: List[str]) -> str:
     return name
 
 
+def _forget(name: str) -> None:
+    """Quita de la lista un nombre que se apuntó pero cuyo proyecto NO llegó a crearse (4-dic-2026: cada intento
+    fallido gastaba un nombre y el proyecto bueno salía «… n5» sin haber «n2»…«n4» en Imagen)."""
+    try:
+        lines = HIST.read_text(encoding="utf-8").splitlines()
+        HIST.write_text("".join(f"{line}\n" for line in lines if _key(line) != _key(name)), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _remember(name: str) -> None:
     try:
         HIST.parent.mkdir(parents=True, exist_ok=True)
@@ -988,12 +998,17 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
         _tap_next(s)                                          # «Siguiente»
         s.wait("Perfil IA", "Selección con IA", timeout=30)
         _tap_next(s)
-        s.wait("Herramientas seleccionadas", "Herramientas IA", timeout=30)
-        s.tap("crear proyecto", timeout=10, pick=-1, after=2.5)
+        # Imagen 27.10 (4-dic-2026) llama a este paso «Herramientas de IA», con el título partido en dos líneas
+        # («Herramientas» / «IA»): con los textos viejos el paso 4 se paraba siempre aquí. «Herramientas de IA» no
+        # sirve de señal (sale en la barra de pasos desde el principio); «Recomendadas» solo está en este paso.
+        s.wait("Herramientas seleccionadas", "Herramientas IA", "Recomendadas", timeout=30)
+        # el botón a veces se lee partido («crear» · «royecto»): si no sale entero, vale «crear» (el de más abajo)
+        s.tap("crear proyecto", "crear", timeout=10, pick=-1, after=2.5)
     except UIError:
         # No se llegó a pulsar «Crear proyecto»: ese proyecto NO existe. Sin borrar la marca, cada reintento lo
         # buscaba en la lista, no lo encontraba y el evento se quedaba sin salida hasta borrar el archivo a mano.
         pfile.unlink(missing_ok=True)
+        _forget(project)
         raise
     pfile.write_text(project, encoding="utf-8")
     log(f"Imagen: subiendo y editando «{project}»…")
@@ -1166,10 +1181,11 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
         s.wait("Tus fotos siguen", "Descargar ediciones", timeout=20)
     boxes = s.ocr()
     paths = [q["t"] for q in boxes if "\\" in q["t"] and (":" in q["t"] or "dngs" in norm(q["t"]))]
-    want = [norm(dng_dir.parent.name), norm(dng_dir.name)]
+    ev = core.event_of_dngs(dng_dir)                   # (4-dic-2026: los DNG van en «<evento>/1 Original/DNGs»)
+    want = [norm(ev.name), norm(dng_dir.name)]
     if paths and not any(n in norm(t) for t in paths for n in want):
         s.esc()
-        raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{dng_dir.parent.name}».")
+        raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{ev.name}».")
 
 
 def _download_button(s: Screen, boxes) -> Optional[dict]:

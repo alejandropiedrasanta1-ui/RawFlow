@@ -68,7 +68,7 @@ def con_dng_y_jpg(ev: Path, n: int, jpg: bool = True):
     for i in range(n):
         td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", DNG_IMAGEN)
         if jpg:
-            td.write(dngs.parent / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", JPG_IMAGEN)
+            td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", JPG_IMAGEN)
     (dngs / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
     return dngs
 
@@ -122,7 +122,7 @@ def p01():
     files = [td.raw(card, f"DSC{1000 + i}.ARW", i) for i in range(12)]
     from rawflow.pipeline import Pipeline
     with td._Falsos() as f:
-        (ev / core.OUTPUT_SUBFOLDER).mkdir()
+        (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
         (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
         p = Pipeline(ev, files, DXO, "CINEMA", [], 0)
         p._run_steps()
@@ -158,7 +158,7 @@ def p05():
     llamadas = []
     with td._Falsos() as f:
         dxo_que_falla(f, {"dsc1003"}, llamadas)
-        (ev / core.OUTPUT_SUBFOLDER).mkdir()
+        (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
         (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
         p = td._correr(ev, 2)
     assert "failed_step" not in p.summary, p.summary
@@ -187,7 +187,7 @@ def p06():
         f._set(imagen_ui, "run", bridge_sin_una)
         p = td._correr(ev, 3)
     assert p.summary.get("failed_step") == core.STEP_IMG, p.summary          # se para en Imagen
-    assert len(intentos) >= 2 and any(s.startswith("2 DNGs/Tanda") for s in intentos[1:]), intentos  # reintenta la que falta
+    assert len(intentos) >= 2 and any(s.startswith("1 Original/DNGs/Tanda") for s in intentos[1:]), intentos  # reintenta la que falta
     assert not finales(ev), finales(ev)                                      # nada se entrega a medias
 
 
@@ -360,7 +360,7 @@ def p18():
     from rawflow.pipeline import Pipeline
     try:
         with td._Falsos():
-            (ev / core.OUTPUT_SUBFOLDER).mkdir()
+            (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
             (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
             p = Pipeline(ev, files, DXO, "CINEMA", [], 0)
             p._run_steps()
@@ -425,11 +425,11 @@ def p20():
 def p21():
     ev = td._evento_tandas(6)
     dngs = con_dng_y_jpg(ev, 6)
-    (dngs.parent / core.IMAGEN_SUBFOLDER / "DSC1004.jpg").unlink()             # se perdió un JPEG antes de Retouch4me
+    (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / "DSC1004.jpg").unlink()             # se perdió un JPEG antes de Retouch4me
     with td._Falsos() as f:
         p = td._correr(ev, 4)
     assert "failed_step" not in p.summary, p.summary
-    assert [(x[0].split("/")[0], x[1]) for x in f.bridges] == [("2 DNGs", 1)], f.bridges
+    assert [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 1)], f.bridges
     assert finales(ev) == list(range(1, 7))
 
 
@@ -837,7 +837,7 @@ def p39():
     logs.mkdir(parents=True)
     log_f = logs / "renderer.2026-11-22.log"
     log_f.write_text("inicio\n", encoding="utf-8")
-    d = base / "Boda Ñandú" / "2 DNGs" / "Tanda 1"            # con acentos: la ruta se compara bien
+    d = base / "Boda Ñandú" / "1 Original" / "DNGs" / "Tanda 1"            # con acentos: la ruta se compara bien
     for i in range(3):
         td.write(d / f"DSC{i}-DxO_DeepPRIME XD3.dng", dng_xmp(False))
 
@@ -897,7 +897,7 @@ def p39():
         p.set(iu, "dismiss_crash_dialogs", lambda: None)
         p.set(iu, "imagen_edit", lambda *a, **k: False)       # «terminó» pero no escribió nada
         try:
-            iu.edit_only(base / "Boda Ñandú", "2 DNGs/Tanda 1", lambda m: None)
+            iu.edit_only(base / "Boda Ñandú", "1 Original/DNGs/Tanda 1", lambda m: None)
             raise AssertionError("dio por hecha una tanda sin ediciones")
         except iu.UIError:
             pass
@@ -905,7 +905,7 @@ def p39():
         (d / ".rawflow_imagen_ok").write_text("ok")          # una marca vieja que miente: se vuelve a pedir
         pedidas = []
         p.set(iu, "imagen_edit", lambda *a, **k: pedidas.append(1) or [q.write_bytes(dng_xmp(True)) for q in d.glob("*.dng")] and False)
-        iu.edit_only(base / "Boda Ñandú", "2 DNGs/Tanda 1", lambda m: None)
+        iu.edit_only(base / "Boda Ñandú", "1 Original/DNGs/Tanda 1", lambda m: None)
         assert pedidas == [1] and (d / ".rawflow_imagen_ok").exists() and not core.without_imagen(d.glob("*.dng"))
 
 
@@ -914,7 +914,7 @@ def p39():
 def p40():
     from rawflow import imagen_ui as iu
     ev = td.fresh("p40")
-    d = ev / "2 DNGs"
+    d = ev / core.OUTPUT_SUBFOLDER
     td.write(d / "A-DxO_DeepPRIME XD3.dng", dng_xmp(True))
     td.write(d / "B-DxO_DeepPRIME XD3.dng", dng_xmp(False))      # la de JUTIAPA: sin ediciones
     (d / ".rawflow_imagen_ok").write_text("ok")
@@ -926,7 +926,7 @@ def p40():
         p.set(iu, "bridge_export", lambda s, dd, out, n: exports.append(n))
         p.set(iu, "imagen_edit", lambda *a, **k: ediciones.append(1))
         try:
-            iu._run(ev, "2 DNGs", lambda m: None, lambda: False, "Bodas", ev / core.IMAGEN_SUBFOLDER, False, None)
+            iu._run(ev, core.OUTPUT_SUBFOLDER, lambda m: None, lambda: False, "Bodas", ev / core.IMAGEN_SUBFOLDER, False, None)
             raise AssertionError("exportó sin Imagen")
         except iu.UIError as e:
             assert "sin Imagen" in str(e), e
@@ -941,7 +941,7 @@ def p40():
             (out / "B.jpg").write_bytes(jpeg_xmp("B.NEF", False))   # Bridge la sacó sin los ajustes
         p.set(iu, "bridge_export", export)
         try:
-            iu._run(ev, "2 DNGs", lambda m: None, lambda: False, "Bodas", ev / core.IMAGEN_SUBFOLDER, False, None)
+            iu._run(ev, core.OUTPUT_SUBFOLDER, lambda m: None, lambda: False, "Bodas", ev / core.IMAGEN_SUBFOLDER, False, None)
             raise AssertionError("dejó un JPEG sin Imagen")
         except iu.UIError as e:
             assert "sin las ediciones de Imagen" in str(e), e
@@ -954,7 +954,7 @@ def p41():
     from rawflow import retouch_engine as re_
     ev = td._evento_tandas(6)
     dngs = con_dng_y_jpg(ev, 6)
-    (dngs.parent / core.IMAGEN_SUBFOLDER / "DSC1002.jpg").write_bytes(b"J" * 1000)         # exportada sin Imagen…
+    (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / "DSC1002.jpg").write_bytes(b"J" * 1000)         # exportada sin Imagen…
     (dngs / "DSC1002-DxO_DeepPRIME XD3.dng").write_bytes(b"DNG")     # …porque su DNG no tenía las ediciones
     vistos = []
     with td._Falsos() as f:
@@ -967,7 +967,7 @@ def p41():
         p = td._correr(ev, 4)                                         # «Reintentar desde el paso 4»
     assert "failed_step" not in p.summary, p.summary
     assert vistos and all(v == [] for v in vistos), vistos
-    assert [(e[0], e[1]) for e in f.ediciones] == [("2 DNGs/Tanda 1", 1)], f.ediciones   # solo esa, por Imagen
+    assert [(e[0], e[1]) for e in f.ediciones] == [("1 Original/DNGs/Tanda 1", 1)], f.ediciones   # solo esa, por Imagen
     fin = list((ev / core.FINAL_SUBFOLDER).glob("*.jpg"))
     assert finales(ev) == list(range(1, 7)) and not core.without_imagen(fin)
 
@@ -984,7 +984,7 @@ def p42():
     for i in range(8):
         con = i >= 2                                                    # DSC1000 y DSC1001: sin Imagen
         td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", DNG_IMAGEN if con else b"DNG")
-        td.write(dngs.parent / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", con))
+        td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", con))
         td.write(fin / f"{i + 1}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", con, extra=b"RETOCADA"))
     antes = {n: (fin / f"{n}.jpg").read_bytes() for n in range(3, 9)}
     viejo = t0 + 3600                                                   # todo se hizo hace una hora
@@ -1006,7 +1006,7 @@ def p42():
         f._set(pl.Pipeline, "_present", present)
         p = td._correr(ev, 3)
     assert "failed_step" not in p.summary, p.summary
-    assert [(e[0], e[1]) for e in f.ediciones] == [("2 DNGs/Tanda 1", 2)], f.ediciones
+    assert [(e[0], e[1]) for e in f.ediciones] == [("1 Original/DNGs/Tanda 1", 2)], f.ediciones
     assert [c[0] for c in f.ret_calls] == [2], f.ret_calls              # Retouch4me SOLO con esas 2
     assert finales(ev) == list(range(1, 9)), finales(ev)
     assert all((fin / f"{n}.jpg").read_bytes() == antes[n] for n in range(3, 9))   # las buenas, intactas
@@ -1030,7 +1030,7 @@ def p43():
     logs = d / "logs"
     logs.mkdir()
     f = logs / "renderer.2026-11-22.log"
-    carpeta = d / "Boda Ñandú" / "2 DNGs" / "Tanda 1"
+    carpeta = d / "Boda Ñandú" / "1 Original" / "DNGs" / "Tanda 1"
     f.write_text("antes\n", encoding="utf-8")
     with _Parches() as p:
         p.set(iu, "IMAGEN_LOGS", logs)
@@ -1051,7 +1051,7 @@ def p44():
     ev = td._evento_tandas(3)
     dngs, fin = ev / core.OUTPUT_SUBFOLDER, ev / core.FINAL_SUBFOLDER
     for i in range(3):
-        td.write(dngs.parent / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True))
+        td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True))
         td.write(fin / f"{i + 1}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True))
     p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 0)
     p._imagen_app = lambda: True                                        # Imagen por su app (Mac o Windows)
@@ -1100,7 +1100,7 @@ def p45():
         p, estados = _correr_off(ev, 2, {3})
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
-    assert exportadas == [("2 DNGs", Path(core.JPEG_SIN_SUBFOLDER).name)], exportadas
+    assert exportadas == [(core.OUTPUT_SUBFOLDER, Path(core.JPEG_SIN_SUBFOLDER).name)], exportadas
     dngs = ev / core.OUTPUT_SUBFOLDER
     assert not (ev / core.IMAGEN_SUBFOLDER).exists() and len(list((ev / core.JPEG_SIN_SUBFOLDER).glob("*.jpg"))) == 40
     assert (3, "off") in estados and [c[0] for c in f.ret_calls] == [40], (estados, f.ret_calls)
@@ -1118,7 +1118,7 @@ def p46():
     assert f.ret_calls == [] and (4, "off") in estados, (f.ret_calls, estados)
     fin = ev / core.FINAL_SUBFOLDER
     assert finales(ev) == list(range(1, 6)) and all(q.read_bytes() == JPG_IMAGEN for q in fin.glob("*.jpg"))
-    assert not core.without_imagen(fin.glob("*.jpg")) and len(list((dngs.parent / core.IMAGEN_SUBFOLDER).glob("*.jpg"))) == 5
+    assert not core.without_imagen(fin.glob("*.jpg")) and len(list((core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).glob("*.jpg"))) == 5
 
 
 @prueba("Doble clic · CineSlide desactivado: sin video (y sin tocar CineSlide); el resto del evento, igual")
@@ -1243,7 +1243,7 @@ def p51():
         td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", td._mini_dng())      # DNG completo de verdad
     assert pl.resume_step(ev) == (3, "JPEG")
     for i in range(3):
-        td.write(dngs.parent / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", JPG_IMAGEN)
+        td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", JPG_IMAGEN)
     assert pl.resume_step(ev) == (4, "fotos finales")
     for i in range(3):
         td.write(ev / core.FINAL_SUBFOLDER / f"{i + 1}.jpg", JPG_IMAGEN)
@@ -1309,7 +1309,7 @@ def p53():
     dngs, fin = ev / core.OUTPUT_SUBFOLDER, ev / core.FINAL_SUBFOLDER
     for i in range(6):
         td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", DNG_IMAGEN)
-        td.write(dngs.parent / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True))
+        td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True))
         td.write(fin / f"{i + 1}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True, extra=b"RETOCADA"))
     (fin / "4.jpg").unlink()
     with td._Falsos() as f:
@@ -1319,50 +1319,63 @@ def p53():
     assert finales(ev) == list(range(1, 7)) and core.source_stem(fin / "3.jpg") == "dsc1002"
 
 
-@prueba("Carpetas del evento (4.38): 1 Original · 2 DNGs · 3 Fotos finales · 4 Presentación de fotos; Imagen AI y "
-        "Retouch4me dentro de «1 Original»; un evento de antes se reordena solo (solo cambia carpetas de sitio: ni copia ni borra)")
+@prueba("Carpetas del evento (4.59, pedido 4-dic-2026): SOLO 1 Original · 2 Fotos finales · 3 Presentación de fotos; "
+        "DNG, Imagen AI y Retouch4me dentro de «1 Original»; un evento de antes (4.14, 4.22, 4.23-4.37, 4.38-4.58) se "
+        "reordena solo (solo cambia carpetas de sitio: ni copia ni borra)")
 def p54():
     from rawflow import pipeline as pl
     ev = td._evento_tandas(3)
     sale = lambda q: q.relative_to(ev).as_posix()                       # noqa: E731
     with td._Falsos() as f:
         f._set(core, "SYSTEM", "Windows")
-        assert [sale(x) for x in pl.folders(ev)] == ["1 Original", "2 DNGs", "1 Original/Imagen AI", "1 Original/Retouch4me"]
-        assert sale(pl.folders(ev, True, {core.STEP_LUM})[3]) == "3 Fotos finales"     # sin Luminar: directo a las finales
-    assert pl.PRES_DIR == "4 Presentación de fotos" and pl.LUM_DIR == "3 Fotos finales" and sale(pl.folders(ev, False)[2]) == "1 Original/JPEG sin Imagen"
-    dngs = ev / core.OUTPUT_SUBFOLDER                       # evento hecho con 4.14
+        assert [sale(x) for x in pl.folders(ev)] == ["1 Original", "1 Original/DNGs", "1 Original/Imagen AI",
+                                                     "1 Original/Retouch4me"]
+        assert sale(pl.folders(ev, True, {core.STEP_LUM})[3]) == "2 Fotos finales"     # sin Luminar: directo a las finales
+    assert pl.PRES_DIR == "3 Presentación de fotos" and pl.LUM_DIR == "2 Fotos finales" and sale(pl.folders(ev, False)[2]) == "1 Original/JPEG sin Imagen"
+    assert core.event_of_dngs(ev / core.OUTPUT_SUBFOLDER) == ev and core.event_of_dngs(ev / core.OUTPUT_SUBFOLDER / "Tanda 2") == ev
+    dngs = ev / "2 DNGs"                                    # evento hecho con 4.14: «2 DNGs/Imagen AI»
     viejas = {}
     for i in range(3):
-        td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", td._mini_dng())
+        viejas[f"d{i}"] = td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", td._mini_dng())
         viejas[f"j{i}"] = td.write(dngs / "Imagen AI" / f"DSC{1000 + i}.jpg", JPG_IMAGEN)
     viejas["v"] = td.write(ev / "6 Presentación de fotos" / "Presentación.mp4", b"MP4")
     inodos = {k: os.stat(q).st_ino for k, q in viejas.items()}
     core.migrate_event_layout(ev)
     nombres = sorted(x.name for x in ev.iterdir() if not x.name.startswith("."))
-    assert nombres == ["1 Original", "2 DNGs", "4 Presentación de fotos"], nombres
-    assert not (dngs / "Imagen AI").exists()
+    assert nombres == ["1 Original", "3 Presentación de fotos"], nombres
     nuevos = {f"j{i}": ev / "1 Original" / "Imagen AI" / f"DSC{1000 + i}.jpg" for i in range(3)}
-    nuevos["v"] = ev / "4 Presentación de fotos" / "Presentación.mp4"
+    nuevos.update({f"d{i}": ev / "1 Original" / "DNGs" / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng" for i in range(3)})
+    nuevos["v"] = ev / "3 Presentación de fotos" / "Presentación.mp4"
     assert all(os.stat(nuevos[k]).st_ino == inodos[k] for k in nuevos)  # los mismos archivos: nada copiado ni borrado
     assert core.migrate_event_layout(ev) == []                          # otra vez: nada que hacer
     td.write(dngs / "Imagen AI" / "DSC9999.jpg", JPG_IMAGEN)            # restos en el sitio viejo: se juntan
     assert core.migrate_event_layout(ev) and (ev / "1 Original" / "Imagen AI" / "DSC9999.jpg").exists()
-    assert not (dngs / "Imagen AI").exists() and len(list((ev / "1 Original" / "Imagen AI").glob("*.jpg"))) == 4
+    assert not dngs.exists() and len(list((ev / "1 Original" / "Imagen AI").glob("*.jpg"))) == 4
     # evento hecho con 4.23-4.37: 3 Imagen AI · 4 Fotos finales · 5 Fotos finales Luminar · 6 Presentación de fotos
     ev2 = td._evento_tandas(2)
     old = {"3 Imagen AI/a.jpg": "1 Original/Imagen AI/a.jpg", "4 Fotos finales/1.jpg": "1 Original/Retouch4me/1.jpg",
-           "5 Fotos finales Luminar/1.jpg": "3 Fotos finales/1.jpg",
-           "6 Presentación de fotos/Presentación.mp4": "4 Presentación de fotos/Presentación.mp4"}
+           "5 Fotos finales Luminar/1.jpg": "2 Fotos finales/1.jpg",
+           "6 Presentación de fotos/Presentación.mp4": "3 Presentación de fotos/Presentación.mp4"}
     ino = {k: os.stat(td.write(ev2 / k, b"X" + k.encode())).st_ino for k in old}
     core.migrate_event_layout(ev2)
     assert all(os.stat(ev2 / v).st_ino == ino[k] for k, v in old.items())
     assert sorted(x.name for x in ev2.iterdir() if not x.name.startswith(".")) == [
-        "1 Original", "3 Fotos finales", "4 Presentación de fotos"]
+        "1 Original", "2 Fotos finales", "3 Presentación de fotos"]
     ev3 = td._evento_tandas(2)                                          # evento hecho con 4.22: «5 Presentación»
     v = td.write(ev3 / "5 Presentación de fotos" / "Presentación.mp4", b"MP4")
     ino = os.stat(v).st_ino
     core.migrate_event_layout(ev3)
-    assert os.stat(ev3 / "4 Presentación de fotos" / "Presentación.mp4").st_ino == ino and not (ev3 / "5 Presentación de fotos").exists()
+    assert os.stat(ev3 / "3 Presentación de fotos" / "Presentación.mp4").st_ino == ino and not (ev3 / "5 Presentación de fotos").exists()
+    ev4 = td._evento_tandas(2)                                          # 4.38-4.58: 2 DNGs · 3 Fotos finales · 4 Presentación
+    old = {"2 DNGs/A-DxO_DeepPRIME XD3.dng": "1 Original/DNGs/A-DxO_DeepPRIME XD3.dng",
+           "2 DNGs/.rawflow_imagen_ok": "1 Original/DNGs/.rawflow_imagen_ok",
+           "3 Fotos finales/1.jpg": "2 Fotos finales/1.jpg",
+           "4 Presentación de fotos/Presentación horizontal.mp4": "3 Presentación de fotos/Presentación horizontal.mp4"}
+    ino = {k: os.stat(td.write(ev4 / k, b"X" + k.encode())).st_ino for k in old}
+    core.migrate_event_layout(ev4)
+    assert all(os.stat(ev4 / v).st_ino == ino[k] for k, v in old.items())
+    assert sorted(x.name for x in ev4.iterdir() if not x.name.startswith(".")) == [
+        "1 Original", "2 Fotos finales", "3 Presentación de fotos"]
 
 
 @prueba("Comprobado: al acabar cada paso se revisa SU carpeta (fotos, DNG completos, con Imagen una a una, retocadas) "
@@ -1387,7 +1400,7 @@ def p55():
     assert set(live.checks()) >= {0, 1, 2, 3, 4, core.STEP_FINAL}
     ev2 = td._evento_tandas(4)                                        # una foto SIN Imagen: se ve como aviso
     d2 = con_dng_y_jpg(ev2, 4)
-    (d2.parent / core.IMAGEN_SUBFOLDER / "DSC1001.jpg").write_bytes(b"J" * 1000)
+    (core.event_of_dngs(d2) / core.IMAGEN_SUBFOLDER / "DSC1001.jpg").write_bytes(b"J" * 1000)
     q = Pipeline(ev2, [], DXO, "CINEMA", [], 0)
     q._imagen_app = lambda: True                                      # Imagen por su app (Mac o Windows)
     vistos.clear()
@@ -1969,7 +1982,7 @@ def p70():
     espera = iw.NAME_STAY
     try:
         iw.NAME_STAY = 0.0
-        iw._type_name(s, caja("Nombra tu proyecto", 1146, 660, 144), Path("C:/eventos/25 nov 2026/2 DNGs"), nombre)
+        iw._type_name(s, caja("Nombra tu proyecto", 1146, 660, 144), Path("C:/eventos/25 nov 2026/1 Original/DNGs"), nombre)
     finally:
         iw.NAME_STAY = espera
     assert hecho == [("clic en", "Por ejennplc: acdas 2024, Tonn", 695), ("teclas", "ctrl+a"), ("escribe", nombre),
@@ -2026,7 +2039,7 @@ def p71():
         b = iw._download_button(f, [q for q in dialogo if q["t"] not in ("Desca", "ar ediciones")])   # ni a trozos
         assert 1883 < b["x"] + b["w"] / 2 < 2087 and 835 < b["y"] + b["h"] / 2 < 869, b       # …por su sitio
         assert iw._download_button(f, [caja("Descargar ediciones", 1354, 578)]) is None        # sin diálogo: nada
-        res = iw._await_download(f, Path("C:/e/2 DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
+        res = iw._await_download(f, Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
         assert res[0] == "SUCCESS" and hecho == [("Descargar ediciones", 847)] and time.time() - t0 < 10, (res, hecho)
 
         # 3) proyecto «Lista para reseña» y el botón rojo sin leer: se pulsa en la columna «Siguiente paso», en su fila
@@ -2047,7 +2060,7 @@ def p71():
                             click_box=lambda b, after=0: clics.append((round(b["x"] + b["w"] / 2), round(b["y"] + b["h"] / 2))))
         g.inside = lambda b, r: iw.Screen.inside(g, b, r)
         try:
-            iw._open_download_dialog(g, Path("C:/e/25 nov 2026/2 DNGs"), "25 nov 2026 n2")
+            iw._open_download_dialog(g, Path("C:/e/25 nov 2026/1 Original/DNGs"), "25 nov 2026 n2")
         except Abierto:
             pass
         assert len(clics) == 1 and 3132 < clics[0][0] < 3352 and 215 < clics[0][1] < 245, clics   # dentro del botón
@@ -2360,7 +2373,7 @@ def p82():
         # 1) «a» ya traía ediciones de antes (falta solo «b»): antes NUNCA se volvía a pulsar
         iw.core.without_imagen = lambda d: [Path("b.dng")] if Path("b.dng") in list(d) else []
         iw.download_result = lambda mark, d: ("SUCCESS", 2, 2, "") if hecho else None
-        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/2 DNGs"), (Path("x.log"), 0), dngs)
+        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), dngs)
         assert res[0] == "SUCCESS" and len(hecho) == 1, (res, hecho)
         # 2) el botón solo se lee ampliado ×2: antes la escala no cambiaba si no se pulsaba
         hecho.clear()
@@ -2370,7 +2383,7 @@ def p82():
             escalas.append(scale)
             return list(dialogo) if scale == 2 else []
         t0 = time.time()
-        res = iw._await_download(falso(solo_x2), Path("C:/e/2 DNGs"), (Path("x.log"), 0), dngs)
+        res = iw._await_download(falso(solo_x2), Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), dngs)
         assert res[0] == "SUCCESS" and len(hecho) == 1 and 2 in escalas and time.time() - t0 < 15, (res, hecho, escalas)
         # 3) nunca arranca: RETAP_MAX pulsaciones de más y se da por fallido AL MOMENTO (no los 5 min del límite),
         #    devolviendo el fallo para que _download_edits haga sus reintentos (revisión 26-nov-2026: con UIError se
@@ -2378,7 +2391,7 @@ def p82():
         hecho.clear()
         iw.download_result = lambda mark, d: None
         t0 = time.time()
-        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/2 DNGs"), (Path("x.log"), 0), dngs)
+        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), dngs)
         assert res and res[0] == "NO_ARRANCA" and "Descargar ediciones" in res[1], res
         assert len(hecho) == 2 and time.time() - t0 < 20, (hecho, time.time() - t0)
     finally:
@@ -2512,6 +2525,12 @@ def p86():
     assert lw._name_typed(p, [caja("Nombre de archivo:"), caja("E:\\Eventos\\BODA JOSE MARIA.luminar")])
     assert lw._name_typed(p, [caja("boda josé maría")])
     assert not lw._name_typed(p, [caja("Nombre de archivo:"), caja("Catálogo sin título")])
+    # 4-dic-2026 (prueba real): el OCR se come un espacio («Boda- 4 dic») o confunde l/I; y con la ruta larga el
+    # campo solo enseña el final
+    q = Path("C:/Users/x/Pictures/Catálogos Luminar RawFlow/Boda - 4 dic 2026 Prueba real.luminarneo")
+    assert lw._name_typed(q, [caja("Luminar RawFIow\\Boda- 4 dic 2026 Prueba real.luminarneo")])
+    assert lw._name_typed(q, [caja("…2026 Prueba reaI.luminarneo")])
+    assert not lw._name_typed(q, [caja("Boda - 3 dic 2026 Otra.luminarneo")])
 
 
 @prueba("Imagen (Windows): un anuncio encima («Un año de Limitless: −30 %… Black Friday», prueba de 5 fotos del "
@@ -3158,10 +3177,9 @@ def _present_con(cs: Path, ev: Path):
         programas.cineslide_python, programas.cineslide_dir, programas.cineslide_data = orig
 
 
-@prueba("CineSlide por MCP (1-dic-2026): con CineSlide 9.89+ RawFlow PIDE la presentación por su servidor MCP (los dos "
-        "videos en «4 Presentación de fotos») y, a la par, las 20 mejores fotos en «5 Álbum de fotos», la carpeta que decide "
-        "RAWFLOW; el álbum que dejaba la 4.51 dentro de la presentación se pasa ahí; con un CineSlide 9.86 se sigue usando "
-        "cineslide_run.py")
+@prueba("CineSlide por MCP (1-dic-2026; 4-dic-2026 sin álbum, pedido): con CineSlide 9.89+ RawFlow PIDE la presentación por "
+        "su servidor MCP (los dos videos en «3 Presentación de fotos») y NADA más: ni álbum ni otra carpeta en el evento; "
+        "con un CineSlide 9.86 se sigue usando cineslide_run.py")
 def p102():
     import shutil
     import tempfile
@@ -3175,35 +3193,27 @@ def p102():
         assert cineslide_mcp.version(viejo) == (9, 86) and not cineslide_mcp.soporta_mcp(viejo)
         assert cineslide_mcp.version(cs) == (9, 90) and cineslide_mcp.soporta_mcp(cs)
         assert not cineslide_mcp.soporta_mcp(tmp / "no_existe")
-        assert pl.ALBUM_DIR == "5 Álbum de fotos" and core.is_event_dir("5 Álbum de fotos")
         ev = tmp / "BODA ANA Y LUIS"
         final = pl.deliver_dir(ev, set())
         final.mkdir(parents=True)
         for k in range(4):
             (final / f"f{k}.jpg").write_bytes(b"jpg")
         out = ev / pl.PRES_DIR
-        (out / "Álbum").mkdir(parents=True)                                 # lo que dejaba la 4.51: se migra y se rehace
-        (out / "Álbum" / "de antes.jpg").write_bytes(b"x")
-        os.utime(out / "Álbum", (1, 1))
         _r, detalles, avances, p = _present_con(cs, ev)
         assert sorted(x.name for x in out.iterdir()) == ["Presentación horizontal.mp4", "Presentación vertical.mp4"]
-        alb = ev / pl.ALBUM_DIR
-        assert sorted(x.name for x in alb.iterdir()) == ["00 - foto.jpg", "01 - foto.jpg", "02 - foto.jpg"], list(alb.iterdir())
-        assert not [x for x in ev.iterdir() if x.name.startswith(".")], list(ev.iterdir())   # sin temporales
+        assert not [x for x in ev.iterdir() if "lbum" in x.name or x.name[:1] in "45"], list(ev.iterdir())   # sin álbum
         ll = _llamadas(cs)
-        assert [x[0] for x in ll] == ["video", "album"], ll
-        v, a = ll[0][1], ll[1][1]
+        assert [x[0] for x in ll] == ["video"], ll                          # sin álbum
+        v = ll[0][1]
         assert v["album"] is False and v["tema"] == "4" and v["segundos_por_foto"] == 3.0 and v["formato"] == "los dos"
-        assert a["carpeta"] == str(final) and a["cantidad"] == 20 and Path(a["carpeta_album"]).parent == ev, a
-        assert any("Álbum: 3 fotos" in d for d in detalles) and 0.5 in avances, (detalles, avances)
-        assert p.summary.get("album") == str(alb)
+        assert not any("lbum" in d for d in detalles) and 0.5 in avances, (detalles, avances)
+        assert "album" not in p.summary
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-@prueba("CineSlide por MCP (1-dic-2026): video y álbum van APARTE: con la presentación al día solo se pide el álbum; con "
-        "un CineSlide 9.89 (sin carpeta exacta) el álbum se pone igual en «5 Álbum de fotos»; un error de CineSlide (p. ej. "
-        "sin licencia) llega claro y sin restos; y si falla SOLO el álbum, los videos se entregan")
+@prueba("CineSlide por MCP (1-dic-2026): con la presentación al día no se pide nada; un error de CineSlide (p. ej. sin "
+        "licencia) llega claro y sin restos")
 def p103():
     import shutil
     import tempfile
@@ -3221,19 +3231,9 @@ def p103():
         out.mkdir(parents=True)
         for k in ("horizontal", "vertical"):                                 # presentación ya al día
             (out / f"Presentación {k}.mp4").write_bytes(b"mp4")
-        _present_con(cs, ev)
-        assert [x[0] for x in _llamadas(cs)] == ["album"], _llamadas(cs)      # solo lo que faltaba
-        assert len(list((ev / pl.ALBUM_DIR).glob("*.jpg"))) == 3
         r, det, _a, _p = _present_con(cs, ev)                                # ya está todo: no se pide nada
-        assert r == "done" and [x[0] for x in _llamadas(cs)] == ["album"], (r, _llamadas(cs))
-        # CineSlide 9.89 (cineslide_album sin 'carpeta_album'): se le pide junto y RawFlow lo pone en su sitio
-        cs9 = _cs_falso(tmp, exacta=False)
-        shutil.rmtree(ev / pl.ALBUM_DIR)
-        _present_con(cs9, ev)
-        a = _llamadas(cs9)[0][1]
-        assert "carpeta_album" not in a and a["destino"] == str(ev), a
-        assert len(list((ev / pl.ALBUM_DIR).glob("*.jpg"))) == 3
-        assert not [x for x in ev.iterdir() if x.name.startswith((".", "Álbum -"))], list(ev.iterdir())
+        assert r == "done" and _llamadas(cs) == [], (r, _llamadas(cs))
+        assert not (ev / pl.ALBUM_DIR).exists()
         # error de CineSlide en el video (sin licencia): RuntimeError con su texto, sin carpetas a medias
         mal = tmp / "mal"
         mal.mkdir()
@@ -3248,14 +3248,6 @@ def p103():
         except RuntimeError as exc:
             assert "licencia" in str(exc), exc
         assert not [x for x in ev.iterdir() if x.name.startswith(".")], list(ev.iterdir())
-        # falla SOLO el álbum: los videos se entregan y queda dicho
-        solo = tmp / "solo"
-        solo.mkdir()
-        (solo / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO.replace('anota("album", a)', 'raise SystemExit(3)'),
-                                           encoding="utf-8")
-        shutil.rmtree(ev / pl.ALBUM_DIR)
-        _r, det, _a, _p = _present_con(solo, ev)
-        assert len(list(out.glob("*.mp4"))) == 2 and any("Álbum: no se pudo armar" in d for d in det), det
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

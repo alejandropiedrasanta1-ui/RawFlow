@@ -1,4 +1,9 @@
-"""Paso 8 · JPEGmini Pro 5 (Windows): las fotos finales pesan menos, en su misma carpeta, sin crear otra.
+"""Paso 8 · JPEGmini Pro 5 (Windows y Mac): las fotos finales pesan menos, en su misma carpeta, sin crear otra.
+
+Mac (4-dic-2026, «que Mac tenga todo lo que tiene Windows»): la misma app (Electron) con los mismos archivos en
+~/Library/Application Support/JPEGmini Pro 5 (presets.json, state.json, logs/…jsonl); se le pasa la carpeta con
+`open -g -a` (como soltarla en su icono, sin ponerla delante) y se cierra con «quit». Mismo registro, mismas
+comprobaciones: si algo no cuadra, el paso para con su motivo y el informe para soporte lo lleva.
 
 4-dic-2026, pedido del usuario: «después de CineSlide, un paso extra con JPEGmini Pro: se arrastran las fotos finales
 de Luminar y las reemplaza con menos tamaño». Lo mismo que arrastrarlas, sin ratón: JPEGmini abre lo que recibe al
@@ -29,6 +34,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
 EXE = "JPEGmini Pro 5.exe"
+MAC_NAME = "JPEGmini Pro 5"              # el proceso y la app en el Mac («JPEGmini Pro 5.app»)
 MARK = ".rawflow_jpegmini_{}.json"       # junto a la carpeta (la de entrega queda limpia): {nombre: [bytes, mtime]}
 START_TIMEOUT = 120.0                    # s hasta `session.started` (arrancar + licencia; el 4-dic: 3-6 s)
 STALL_TIMEOUT = 180.0                    # s sin ninguna línea nueva mientras optimiza = trabado
@@ -42,10 +48,22 @@ class JPEGminiError(RuntimeError):
 
 
 def _appdata() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "JPEGmini Pro 5"
     return Path(os.environ.get("APPDATA", str(Path.home() / "AppData/Roaming"))) / "JPEGmini Pro 5"
 
 
+def _mac_app() -> Optional[Path]:
+    for root in (Path("/Applications"), Path.home() / "Applications"):
+        for name in (f"{MAC_NAME}.app", "JPEGmini Pro.app"):
+            if (root / name).is_dir():
+                return root / name
+    return None
+
+
 def app_path() -> Optional[Path]:
+    if sys.platform == "darwin":
+        return _mac_app()
     """El .exe de JPEGmini Pro 5 (se instala por usuario en %LOCALAPPDATA%\\Programs\\jpegmini-pro-5)."""
     roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
              Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
@@ -60,8 +78,8 @@ def app_path() -> Optional[Path]:
 
 def available() -> Tuple[bool, str]:
     """(se puede usar, por qué no). En pruebas (RAWFLOW_SIN_APPS=1) nunca se abre."""
-    if sys.platform != "win32":
-        return False, "solo en Windows"
+    if sys.platform not in ("win32", "darwin"):
+        return False, "solo en Windows y Mac"
     if os.environ.get("RAWFLOW_SIN_APPS") == "1":
         return False, "desactivado en pruebas"
     if app_path() is None:
@@ -99,15 +117,25 @@ def _jpgs(folder: Path) -> List[Path]:
     return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg") and not p.name.startswith("."))
 
 
-def _mark_path(folder: Path) -> Path:
+def _old_mark_path(folder: Path) -> Path:
     return folder.parent / MARK.format(folder.name)
 
 
+def _mark_path(folder: Path) -> Path:
+    """(4-dic-2026, pedido: el evento con SOLO 3 carpetas) la marca va dentro de «1 Original»; suelta junto a las
+    carpetas se veía en Windows como un archivo más del evento. Fuera de un evento, junto a la carpeta, como antes."""
+    from . import core
+    inner = folder.parent / core.RAW_SUBFOLDER
+    return inner / MARK.format(folder.name) if inner.is_dir() else _old_mark_path(folder)
+
+
 def _read_mark(folder: Path) -> dict:
-    try:
-        return json.loads(_mark_path(folder).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    for f in (_mark_path(folder), _old_mark_path(folder)):        # (la de antes de 4.59, suelta en el evento)
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def pending(folder: Path) -> List[Path]:
@@ -163,15 +191,28 @@ class _Tail:
 
 
 def _running() -> bool:
+    want = (MAC_NAME if sys.platform == "darwin" else EXE).lower()
     try:
         import psutil
-        return any((p.info.get("name") or "").lower() == EXE.lower() for p in psutil.process_iter(["name"]))
+        return any((p.info.get("name") or "").lower() == want for p in psutil.process_iter(["name"]))
     except Exception:  # noqa: BLE001
         return False
 
 
 def close(wait: float = 20.0) -> None:
     """Cierra JPEGmini (como su X; si no sale, a la fuerza: ya terminó su trabajo)."""
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(["/usr/bin/osascript", "-e", f'tell application "{MAC_NAME}" to quit'], capture_output=True,
+                           timeout=15)
+        except Exception:  # noqa: BLE001
+            pass
+        t0 = time.time()
+        while _running() and time.time() - t0 < wait:
+            time.sleep(0.5)
+        if _running():
+            subprocess.run(["/usr/bin/pkill", "-x", MAC_NAME], capture_output=True)
+        return
     nw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         subprocess.run(["taskkill", "/IM", EXE], capture_output=True, timeout=15, creationflags=nw)
@@ -199,21 +240,62 @@ def _is_jpeg(p: Path) -> bool:
         return False
 
 
+def _header_marks(f) -> Tuple[bool, int]:
+    """Recorre los segmentos de la cabecera (hasta FFDA, donde empieza la imagen) leyendo solo lo necesario.
+    → (¿hay un comentario FFFE con «JPEGmini»?, bytes de cabecera)."""
+    f.seek(0)
+    if f.read(2) != b"\xff\xd8":
+        return False, 0
+    pos, hit = 2, False
+    while True:
+        h = f.read(4)
+        if len(h) < 4 or h[0] != 0xFF:
+            return hit, pos
+        m = h[1]
+        if m == 0xFF:                                     # relleno 0xFF: se salta un byte
+            f.seek(pos + 1)
+            pos += 1
+            continue
+        if m == 0xDA:
+            return hit, pos
+        seg_len = int.from_bytes(h[2:4], "big")
+        if seg_len < 2:
+            return hit, pos
+        if m == 0xFE:
+            body = f.read(seg_len - 2)
+            if b"JPEGmini" in body:
+                hit = True
+        else:
+            f.seek(pos + 2 + seg_len)
+        pos += 2 + seg_len
+
+
 def strip_mark(p: Path) -> bool:
     """Quita la nota «Optimized by JPEGmini…» (un comentario JPEG, FFFE) de una foto, sin tocar la imagen ni su fecha.
     4-dic-2026 (prueba real): Luminar COPIA esa nota de la foto de origen a la que exporta; si la de Retouch4me ya
     había pasado por JPEGmini (evento terminado con Luminar desactivado y reanudado con él), JPEGmini daba la nueva
-    por «ya optimizada» y la dejaba en 11 MB (−0 %). Devuelve si la quitó."""
+    por «ya optimizada» y la dejaba en 11 MB (−0 %). Devuelve si la quitó.
+    (revisión) La nota se busca en TODA la cabecera (antes solo en los primeros 64 KB: con un EXIF o ICC grande se
+    escapaba) y la foto solo se lee entera si la tiene; si no se puede reemplazar, no queda ningún «.sinmarca»."""
+    tmp = p.with_name(p.name + ".sinmarca")
     try:
-        data = p.read_bytes()
-        if data[:2] != b"\xff\xd8" or b"JPEGmini" not in data[:65536]:
+        with open(p, "rb") as f:
+            hit, _ = _header_marks(f)
+        if not hit:
             return False
+        data = p.read_bytes()
         out, i, cut = bytearray(data[:2]), 2, False
         while i + 4 <= len(data) and data[i] == 0xFF:
             m = data[i + 1]
+            if m == 0xFF:                                 # relleno
+                out += data[i:i + 1]
+                i += 1
+                continue
             if m == 0xDA:                                 # empieza la imagen: lo demás, tal cual
                 break
             seg_len = int.from_bytes(data[i + 2:i + 4], "big")
+            if seg_len < 2:
+                break
             seg = data[i:i + 2 + seg_len]
             if m == 0xFE and b"JPEGmini" in seg:
                 cut = True
@@ -224,12 +306,15 @@ def strip_mark(p: Path) -> bool:
             return False
         out += data[i:]
         st = p.stat()
-        tmp = p.with_name(p.name + ".sinmarca")
         tmp.write_bytes(bytes(out))
         os.replace(tmp, p)
         os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
         return True
     except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
 
@@ -253,8 +338,11 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
     n = len(fotos)
     tail = _Tail(dt.datetime.now(dt.timezone.utc))
     t0 = time.monotonic()
-    subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                     close_fds=True)
+    if sys.platform == "darwin":                      # como soltar la carpeta en su icono, sin ponerla delante
+        subprocess.Popen(["/usr/bin/open", "-g", "-a", str(exe), str(folder)], close_fds=True)
+    else:
+        subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                         close_fds=True)
     started = finished = None
     done = 0
     last = time.monotonic()
@@ -287,6 +375,11 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
                 raise JPEGminiError(f"JPEGmini lleva 3 min sin avanzar ({done} de {n} fotos).")
             time.sleep(0.3)
     finally:
+        if finished is None:                       # cortado o parado: que JPEGmini no reemplace nada más después
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                pass
         # fechas de antes (también si se cortó: las que ya reemplazó quedan bien fechadas)
         for p in fotos:
             s = before[p.name]
@@ -312,6 +405,8 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
         mark[p.name] = [st.st_size, st.st_mtime]
     try:
         _mark_path(folder).write_text(json.dumps(mark, ensure_ascii=False), encoding="utf-8")
+        if _mark_path(folder) != _old_mark_path(folder):
+            _old_mark_path(folder).unlink(missing_ok=True)     # la suelta de antes, ya pasada dentro
     except OSError:
         pass
     return {"n": n, "optimized": int(finished.get("optimized", 0)), "already": int(finished.get("already", 0)),

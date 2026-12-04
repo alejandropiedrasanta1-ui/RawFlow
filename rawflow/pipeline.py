@@ -57,18 +57,18 @@ def not_installed(why: str) -> bool:
 DXO_EXES = ("pureraw", "dxo pureraw")   # .exe de DxO PureRAW (en minúsculas): sus ventanas van minimizadas
 
 RAW_DIR = core.RAW_SUBFOLDER          # "1 Original"
-DNG_DIR = core.OUTPUT_SUBFOLDER       # "2 DNGs"
+DNG_DIR = core.OUTPUT_SUBFOLDER       # «1 Original/DNGs» (4.38-4.58: «2 DNGs»)
 IMAGEN_DIR = core.IMAGEN_SUBFOLDER    # «1 Original/Imagen AI» (4.15-4.37: «3 Imagen AI»)
 JPEG_SIN_DIR = core.JPEG_SIN_SUBFOLDER  # «1 Original/JPEG sin Imagen», si Imagen está DESACTIVADO (doble clic en su paso)
 from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_MOVE, STEP_PRES, STEP_RET, STEP_SEL  # noqa: E402
 TOGGLEABLE = (STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # con doble clic (Mover y DxO, siempre)
-FINAL_DIR = core.FINAL_SUBFOLDER      # «1 Original/Retouch4me» (con Luminar desactivado: «3 Fotos finales»)
-LUM_DIR = core.LUMINAR_SUBFOLDER      # «3 Fotos finales»
-PRES_DIR = core.PRES_SUBFOLDER        # «4 Presentación de fotos»
+FINAL_DIR = core.FINAL_SUBFOLDER      # «1 Original/Retouch4me» (con Luminar desactivado: «2 Fotos finales»)
+LUM_DIR = core.LUMINAR_SUBFOLDER      # «2 Fotos finales» (luego JPEGmini las aligera en su sitio)
+PRES_DIR = core.PRES_SUBFOLDER        # «3 Presentación de fotos»
 CINESLIDE_DIR = Path.home() / "Library/Application Support/CineSlide"
 PRES_THEME = "4"                      # Tema 4 · Montón de fotos
 PRES_SECONDS = 3.0                    # segundos por foto (pedido 26-nov-2026; igual que cineslide_run.py)
-ALBUM_DIR = core.ALBUM_SUBFOLDER      # «5 Álbum de fotos» (1-dic-2026): las mejores fotos de los protagonistas
+ALBUM_DIR = core.ALBUM_SUBFOLDER      # (1-dic → 4-dic-2026) el álbum ya NO se pide (pedido: solo 3 carpetas)
 ALBUM_FOTOS = 20                      # cuántas (pedido del usuario)
 
 STEPS = [                              # (paso, la carpeta donde deja lo suyo), en el orden de STEP_*
@@ -78,8 +78,8 @@ STEPS = [                              # (paso, la carpeta donde deja lo suyo), 
     ("Imagen AI", "→ Imagen AI"),
     ("Retouch4me", "→ Retouch4me"),        # (4.38: dentro de «1 Original»)
     ("Luminar", "→ Fotos finales"),
-    ("CineSlide", "→ Presentación · Álbum"),        # 1-dic-2026: también «5 Álbum de fotos»
-    ("JPEGmini", "→ Fotos ligeras"),                 # 4-dic-2026: las mismas fotos, reemplazadas, pesando menos
+    ("CineSlide", "→ Presentación"),                # (4-dic-2026: sin álbum)
+    ("JPEGmini", "→ Fotos finales ligeras"),         # 4-dic-2026: las mismas fotos, reemplazadas, pesando menos
 ]
 
 
@@ -93,15 +93,16 @@ def deliver_dir(ev: Path, off=()) -> Path:
 
 
 def luminar_on(off=()) -> bool:
-    """¿Este evento pasa por Luminar? (no desactivado en ⚙ › Pasos de este evento). En el Mac, donde ese paso no
-    existe, las de Retouch4me se quedan en «1 Original/Retouch4me» y son las que se entregan (deliver_dir)."""
-    return STEP_LUM not in set(off)
+    """¿Este evento pasa por Luminar? (no desactivado en ⚙ › Pasos de este evento). En el Mac ese paso no existe:
+    Retouch4me deja las suyas directamente en «2 Fotos finales», como con Luminar desactivado. (4-dic-2026: antes
+    quedaban en «1 Original/Retouch4me» y en el Mac no había «2 Fotos finales»: lo que se entrega, escondido)."""
+    return STEP_LUM not in set(off) and core.SYSTEM != "Darwin"
 
 
 def retouch_dir(ev: Path, off=()) -> Path:
-    """Donde deja Retouch4me sus fotos: «1 Original/Retouch4me» si luego va Luminar; si no, directamente «3 Fotos
+    """Donde deja Retouch4me sus fotos: «1 Original/Retouch4me» si luego va Luminar; si no, directamente «2 Fotos
     finales» (pedido 27-nov-2026). Si Luminar se desactivó con el retoque ya hecho en «1 Original/Retouch4me» (y
-    «3 Fotos finales» vacía), se usa esa: nunca se repiten horas de Retouch4me por eso."""
+    «2 Fotos finales» vacía), se usa esa: nunca se repiten horas de Retouch4me por eso."""
     ev = Path(ev)
     inner = ev / FINAL_DIR
     if luminar_on(off):
@@ -112,7 +113,7 @@ def retouch_dir(ev: Path, off=()) -> Path:
 
 
 def pres_name(v: Path, n: int) -> str:
-    """Nombre del video en «4 Presentación de fotos»: «Presentación horizontal.mp4» / «Presentación vertical.mp4»."""
+    """Nombre del video en «3 Presentación de fotos»: «Presentación horizontal.mp4» / «Presentación vertical.mp4»."""
     s = v.stem.lower()                    # CineSlide añade la fecha: «Presentación_horizontal 2026-11-26 08.00»
     for k in ("horizontal", "vertical"):
         if k in s:
@@ -1265,7 +1266,7 @@ class Pipeline(QThread):
     # ---- 7
     def _present(self):
         """CineSlide (tema 4) con las fotos finales (las de Luminar si ese paso está activo) →
-        <evento>/4 Presentación de fotos/Presentación.mp4."""
+        <evento>/3 Presentación de fotos/Presentación horizontal.mp4 y vertical. (4-dic-2026: sin álbum, pedido)."""
         import subprocess
         if STEP_PRES in self.off:
             self.detail.emit("CineSlide desactivado: este evento va sin presentación.")
@@ -1282,13 +1283,11 @@ class Pipeline(QThread):
             return "skip"
         cs_dir, cs_data = programas.cineslide_dir(), programas.cineslide_data()
         from . import cineslide_mcp
-        core.migrate_event_layout(self.ev_dir)         # 4.51 dejaba el álbum dentro de la presentación: a «5 Álbum de fotos»
-        alb = self.ev_dir / ALBUM_DIR
+        core.migrate_event_layout(self.ev_dir)         # eventos de antes: «4 Presentación de fotos» → «3 …»
         mcp = cineslide_mcp.soporta_mcp(cs_dir)
         pres_ok = presentation_current(out, final)
-        alb_ok = album_current(alb, final) or not mcp  # el álbum lo hace CineSlide 9.89+ (por MCP)
-        if pres_ok and alb_ok:
-            self.detail.emit("La presentación ya estaba hecha." + (" El álbum también." if mcp else ""))
+        if pres_ok:
+            self.detail.emit("La presentación ya estaba hecha.")
             return "done"
         if not pres_ok and out.is_dir() and any(out.glob("*.mp4")):
             self.detail.emit("Las fotos finales cambiaron después del video: rehago la presentación.")
@@ -1303,14 +1302,12 @@ class Pipeline(QThread):
         import shutil
         made = []
         if mcp:
-            # 1-dic-2026: CineSlide 9.89+ por su servidor MCP, sin ventana. RAWFLOW decide qué se hace y dónde queda: el
-            # video en «4 Presentación de fotos» y, a la par, las 20 mejores en «5 Álbum de fotos» (cada una aparte: si ya
-            # está una, solo se hace la otra)
-            made = self._present_mcp(py, cs_dir, cs_data, final, tmp, video=not pres_ok, album=None if alb_ok else alb)
+            # 1-dic-2026: CineSlide 9.89+ por su servidor MCP, sin ventana; RawFlow decide dónde queda: los dos videos en
+            # «3 Presentación de fotos». (4-dic-2026, pedido: solo 3 carpetas en el evento → ya no se pide el álbum)
+            made = self._present_mcp(py, cs_dir, cs_data, final, tmp, video=True, album=None)
         else:
             self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
             made = self._present_script(py, cs_dir, cs_data, final, tmp)
-            self.detail.emit("Álbum de fotos: necesita CineSlide 9.89 o más nuevo (se hace solo al actualizar CineSlide).")
         if made:
             out.mkdir(parents=True, exist_ok=True)
             for old in out.glob("*.mp4"):             # los videos de antes (de otras fotos finales) sobran
@@ -1320,8 +1317,6 @@ class Pipeline(QThread):
             self.detail.emit(f"✓ Presentación en «{PRES_DIR}»")
         shutil.rmtree(tmp, ignore_errors=True)
         self.summary["presentation"] = str(out)
-        if alb.is_dir():
-            self.summary["album"] = str(alb)
 
     def _present_mcp(self, py, cs_dir, cs_data, final, tmp, video=True, album=None):
         """(1-dic-2026) Le pide a CineSlide por MCP (una sola sesión, sin ventana) lo que falte: los dos videos (→ en `tmp`) y/o
@@ -1751,6 +1746,9 @@ class Pipeline(QThread):
                            "videos al día")
                 elif state == "skip" and not fin:
                     res = ("off", "omitido en este equipo", "omitido")
+                elif vids:                             # (4-dic-2026) hay videos, pero de ANTES de las fotos finales
+                    res = ("warn", "la presentación es de antes de las fotos finales: «Reintentar» desde CineSlide la "
+                                   "rehace", "video viejo")
                 else:
                     res = ("warn", "sin presentación: «Reintentar» desde CineSlide", "sin video")
             elif i == STEP_MINI:
@@ -1758,8 +1756,9 @@ class Pipeline(QThread):
                 st = self.summary.get("jpegmini") or {}
                 if STEP_MINI in self.off:
                     res = ("off", "desactivado · las fotos finales quedan a tamaño completo", "sin JPEGmini")
-                elif state == "skip":
-                    res = ("off", "omitido en este equipo", "omitido")
+                elif state == "skip":                  # (4-dic) sin fotos finales no es «de este equipo»
+                    hay = final.is_dir() and any(final.glob("*.jp*g"))
+                    res = ("off", "omitido en este equipo" if hay else "sin fotos finales que aligerar", "omitido")
                 else:
                     from . import jpegmini_win
                     falta = len(jpegmini_win.pending(final))
@@ -2184,7 +2183,7 @@ class Pipeline(QThread):
         """Fotos por tanda si este evento sube a Imagen por tandas mientras DxO trabaja; 0 = todo seguido. Solo en un
         evento nuevo (sin DNG, sin JPEG de Imagen, sin tandas a medias), en Mac con Imagen por su app."""
         from . import imagen
-        img = dngs.parent / IMAGEN_DIR
+        img = self.ev_dir / IMAGEN_DIR
         if STEP_IMG in self.off:                       # Imagen desactivado: nada que subir
             return 0
         if core.SYSTEM != "Darwin" or not Path("/Applications/ImagenAI.app").exists() or imagen.get_api_key():
@@ -2243,14 +2242,15 @@ class Pipeline(QThread):
 
     @staticmethod
     def _pending_dngs(dngs: Path, img: "Path | None" = None) -> List[Path]:
-        """DNG de «2 DNGs» que aún no tienen su JPEG de Imagen/Bridge en «Imagen AI» (sin las apartadas)."""
-        have = core.jpg_stems(img if img is not None else dngs.parent / IMAGEN_DIR)
-        skip = core.apartadas(dngs.parent)
+        """DNG de «1 Original/DNGs» que aún no tienen su JPEG de Imagen/Bridge en «Imagen AI» (sin las apartadas)."""
+        ev = core.event_of_dngs(dngs)
+        have = core.jpg_stems(img if img is not None else ev / IMAGEN_DIR)
+        skip = core.apartadas(ev)
         return sorted(q for q in dngs.glob("*.dng") if core.dng_base(q) not in have and core.dng_base(q) not in skip)
 
     @staticmethod
     def _new_tanda(dngs: Path, files: List[Path]) -> Path:
-        """«2 DNGs/Tanda N» con enlaces a esos DNG (instantáneo, no ocupa disco). Imagen trabaja ahí.
+        """«1 Original/DNGs/Tanda N» con enlaces a esos DNG (instantáneo, no ocupa disco). Imagen trabaja ahí.
         N nunca se repite en el evento (ni en los reintentos): cada tanda es un proyecto distinto en Imagen."""
         import shutil
         cnt = dngs / ".rawflow_tandas"

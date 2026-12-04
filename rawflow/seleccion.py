@@ -98,16 +98,16 @@ DETAIL = {"jewelry", "ring", "flower", "bouquet", "flower_arrangement", "cake", 
 
 
 # ------------------------------------------------------------------------------------------------- análisis
-def engine() -> str:
+def engine(quick: bool = False) -> str:
     """Con qué se miden las fotos en este equipo: «mac» (Vision, por rfui), «win» (OpenCV, seleccion_win) o «» (no se
-    puede: la Selección IA queda apagada y pasan todas las fotos)."""
+    puede: la Selección IA queda apagada y pasan todas las fotos). «quick»: sin cargar OpenCV (al abrir RawFlow)."""
     from . import core
     if core.SYSTEM == "Darwin":
         return "mac"
     if core.SYSTEM == "Windows":
         try:
             from . import seleccion_win
-            return "win" if seleccion_win.available()[0] else ""
+            return "win" if seleccion_win.available(quick)[0] else ""
         except Exception:  # noqa: BLE001
             return ""
     return ""

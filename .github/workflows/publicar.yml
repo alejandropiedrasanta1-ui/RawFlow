@@ -1,4 +1,4 @@
-# Compila RawFlow para Windows y publica la versión en «Releases» (Mac ya no, desde el 1-dic-2026).
+# Compila RawFlow para Windows y Mac y publica la versión en «Releases» con los dos instaladores (Mac de nuevo, 4.60).
 # RawFlow instalada mira ahí la última versión y ofrece actualizarse sola (rawflow/update.py).
 #
 # Para publicar una versión nueva:
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -46,17 +46,15 @@ jobs:
           path: salida/*.exe
           if-no-files-found: error
 
-  # 1-dic-2026: «RawFlow en Mac ya no se usa» → no se publica para Mac. 4-dic-2026: se puede volver a compilar a mano
-  # (Actions → «Run workflow»): deja «Instalar RawFlow X (Mac).zip» como artifact, sin publicar nada.
+  # 4-dic-2026 (4.60): el Mac vuelve a publicarse con cada versión (antes, desde el 1-dic, solo a mano).
   mac:
     name: Mac (instalador de un clic)
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - name: Carpetas de los programas (vacías, solo para las pruebas)
         # Las pruebas simulan DxO, Imagen, Bridge y Retouch4me, pero RawFlow comprueba que estén «instalados»
         # (que exista su .app en Aplicaciones). En este servidor no lo están: se crean sus carpetas vacías.
@@ -83,7 +81,7 @@ jobs:
 
   publicar:
     name: Publicar la versión
-    needs: [windows]
+    needs: [windows, mac]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -99,6 +97,8 @@ jobs:
             echo "La etiqueta es $GITHUB_REF_NAME pero rawflow/__init__.py dice $VER: no se publica."; exit 1
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
+      - name: Nombre sin espacios para el instalador del Mac (GitHub cambia espacios y paréntesis)
+        run: mv salida/*Mac*.zip "salida/RawFlow-$VER-Mac.zip"
       - name: Crear la versión con sus instaladores
         env:
           GH_TOKEN: ${{ github.token }}
@@ -106,4 +106,4 @@ jobs:
           ls -la salida
           gh release create "$GITHUB_REF_NAME" salida/* \
             --title "RawFlow $VER" \
-            --notes "RawFlow $VER para Windows. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+            --notes "RawFlow $VER para Windows y Mac. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
