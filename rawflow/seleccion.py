@@ -210,6 +210,8 @@ def _accidental(r: dict) -> str:
     if same is not None and float(same) >= GROUND_SAME and (
             float(r.get("verde", 0)) >= GROUND_GREEN or float(r.get("desv", 99)) < 20):
         return "toma al piso, al monte o a la pared (sin nadie: toda la foto es el mismo suelo)"
+    if float(r.get("clip_suelo") or 0) >= CLIP_FLOOR:      # Windows con CLIP (Tráiler automático)
+        return "toma al piso (sin nadie: la IA solo ve el suelo)"
     return ""
 
 
@@ -245,6 +247,18 @@ BLUR_NORM = 0.05         # Windows: la cara más nítida con «nitn» (seleccion
 ZONE_BLUR = 0.04         # Windows, fotos SIN caras medibles: la zona más nítida («nitz», seleccion_win.zone_sharpness)
 #                          por debajo = desenfocada o movida (borrosas ≤ 0,034; buenas sin caras ≥ 0,11: «30 nov 2026»)
 ZONE_MAX_SHARE = 0.15    # si saltara en más del 15 % del evento, algo no cuadra con esa cámara: no se aplica
+# (3-dic-2026, el usuario: «mejora el modelo de selección, aprovecha las IAs de Cinema Tráiler») CLIP L/14 de Tráiler
+# automático (rawflow/clip_win.py), solo Windows y solo si está en el equipo. Medido con las 917 fotos de «30 nov 2026»:
+CLIP_BLUR = 0.85         # CLIP dice «borrosa» con ≥ 0,85 Y la zona más nítida (nitz) por debajo de CLIP_NITZ: movida o
+CLIP_NITZ = 0.07         # desenfocada AUNQUE se encuentre una cara (a veces YuNet ve una cara «nítida» en una foto
+#                          borrosa). De las 14 que lo cumplían, 12 ya se apartaban por movidas y las otras 2 eran los
+#                          novios desenfocados (DSC04959, DSC04675); la buena más cercana: 0,80 con nitz 0,099. Solo con
+#                          CLIP no basta: a 224 px no distingue el bokeh de lo movido (por eso va con nitz)
+CLIP_FLOOR = 0.95        # sin nadie y CLIP ve «el suelo» con ≥ 0,95: toma al piso. Probado en 5 eventos (2509 fotos):
+#                          las dos al suelo de verdad dan 0,959 y 0,987 (ladrillos; piso verde con un zapato); las
+#                          buenas de la pista LED del XV «26 nov» llegan a 0,909 (con caras: nunca se apartan, pero el
+#                          margen es por si no se les ve la cara). La nota de belleza de LAION se probó y NO sirve aquí: no separa las movidas
+#                          de las buenas y entre repetidas acierta menos que lo de ahora (9 de 22)
 BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
@@ -257,6 +271,8 @@ def _zone_blur(r: dict) -> str:
     z = r.get("nitz")
     if z is None or float(z) < 0:
         return ""
+    if float(r.get("clip_borrosa") or 0) >= CLIP_BLUR and float(z) < CLIP_NITZ:     # 3-dic-2026: con CLIP, aunque
+        return "desenfocada o movida: la IA la ve borrosa y no hay nada nítido"     # haya cara
     if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
         return ""                                          # con cara: manda la nitidez de la cara (_defect)
     if float(z) < ZONE_BLUR:

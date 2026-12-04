@@ -165,6 +165,7 @@ class Screen:
         # 30-nov-2026: con la pantalla bloqueada/apagada (4 a. m.) no hay ventana delante y Windows no deja traer
         # ninguna: se gastaban los 4 intentos en 30 s y el paso 4 acababa en error. Ahora se ESPERA, como al leer.
         self._wait_unlocked()
+        self._wait_prompt()
         self._fcheck = time.time()
         ws.keep_on_work(self.exe)                  # modo tranquilo: sus ventanas, en el monitor de trabajo
         self._uncover()
@@ -205,6 +206,7 @@ class Screen:
 
     def activate(self) -> None:
         self._wait_unlocked()                             # 30-nov-2026: pantalla bloqueada → esperar, no fallar
+        self._wait_prompt()                               # 4-dic-2026: aviso de Windows encima → esperar
         w = self.main_window()
         if not w:
             raise UIError(f"No encuentro la ventana de {self.exe[:-4]}.")
@@ -222,6 +224,28 @@ class Screen:
         if getattr(self, "_blind", False):
             self.front(force=True)
 
+    def _wait_prompt(self) -> None:
+        """4-dic-2026 (prueba real de 10 fotos): un aviso «Seguridad de Windows» (el firewall preguntando por otro
+        programa) se queda encima de todo y cierra al instante el menú de Luminar: 3 intentos, «No encuentro
+        "Archivo"» y el evento parado, dos veces. Es de seguridad (RawFlow no lo contesta): lo dice y ESPERA."""
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        prompt = ws.system_prompt()
+        if not prompt:
+            return
+        self.log(f"   ⚠ Hay un aviso de Windows encima de todo («{prompt}», p. ej. el firewall preguntando por un "
+                 f"programa): respóndelo y RawFlow sigue solo con {self.exe[:-4]}")
+        t0 = told = time.time()
+        while ws.system_prompt():
+            if self.should_stop():
+                raise UIError("Cancelado.")
+            if time.time() - told > 300:
+                told = time.time()
+                self.log(f"   (sigo esperando a que respondas el aviso de Windows · {int((told - t0) // 60)} min)")
+            time.sleep(2)
+        self.log(f"   ✓ aviso de Windows respondido: sigo con {self.exe[:-4]}")
+        time.sleep(1.5)                             # (que se redibujen las ventanas)
+
     # ---- leer
     def _wait_unlocked(self) -> None:
         """PC bloqueado (Win+L, o la pantalla de inicio de sesión): Windows no deja ver ni tocar las ventanas; no hay
@@ -238,10 +262,15 @@ class Screen:
             if ws.user32.GetForegroundWindow():
                 return
         t0 = told = time.time()
-        self.log("   ⚠ Windows está bloqueado (¿Win+L?): espero a que vuelvas para seguir con "
-                 f"{self.exe[:-4]}. Para dejarlo trabajando sin que se vea, usa «Apagar monitores» (abajo a la "
-                 "derecha de la pantalla de RawFlow) en vez de bloquear")
-        while not ws.user32.GetForegroundWindow():
+        prompt = ws.system_prompt()
+        if prompt:                                  # 4-dic-2026: no es la pantalla bloqueada; es un aviso de Windows
+            self.log(f"   ⚠ Hay un aviso de Windows delante («{prompt}», p. ej. el firewall preguntando por un "
+                     f"programa): respóndelo y RawFlow sigue solo con {self.exe[:-4]}")
+        else:
+            self.log("   ⚠ Windows está bloqueado (¿Win+L?): espero a que vuelvas para seguir con "
+                     f"{self.exe[:-4]}. Para dejarlo trabajando sin que se vea, usa «Apagar monitores» (abajo a la "
+                     "derecha de la pantalla de RawFlow) en vez de bloquear")
+        while not ws.user32.GetForegroundWindow() or (prompt and ws.system_prompt()):
             if self.should_stop():
                 raise UIError("Cancelado.")
             if time.time() - told > 300:

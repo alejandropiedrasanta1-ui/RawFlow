@@ -274,6 +274,44 @@ def _open(s, log: Log) -> None:
     ws.activate(w["hwnd"], maximize=True, primary=True)
     s.wait("Exportar", "Añadir fotos", timeout=90)    # la interfaz ya responde
     time.sleep(6)                                    # (y termina de cargar el catálogo anterior)
+    if _updating(s) and not getattr(s, "_lum_updated", False):
+        _wait_update(s, log)
+        s._lum_updated = True
+        _open(s, log)
+
+
+UPDATER = "Luminar_Installer.exe"
+
+
+def _updating(s) -> bool:
+    """4-dic-2026 (prueba real): Luminar abrió con su actualización bajándose («Descargando actualización…» y luego
+    «Listo para instalar», una ventana que tapa todo y no se cierra con Esc): el menú no se abría (3 fallos). Al
+    acabar de bajar se instala SOLA (Luminar_Installer.exe cierra Luminar y lo vuelve a abrir, ~1 min)."""
+    try:
+        return any(s.find(t, boxes=s.ocr()) for t in ("Descargando actualiz", "Listo para instalar"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _wait_update(s, log: Log) -> None:
+    """Espera a que Luminar se actualice solo (como mucho 15 min) en vez de pelear con su ventana."""
+    from . import imagen_win as iw
+    log("Luminar se está actualizando solo: espero a que termine y lo abro otra vez…")
+    t0, seen = time.time(), False
+    while time.time() - t0 < 900:
+        if s.should_stop():
+            raise iw.UIError("Cancelado.")
+        now = iw._running(UPDATER)
+        seen = seen or now
+        if seen and not now:
+            break
+        if not seen and not _updating(s):            # (la ventana se fue sin instalador: nada más que esperar)
+            return
+        time.sleep(3)
+    else:
+        raise iw.UIError("La actualización de Luminar no terminó en 15 min: instálala a mano y reanuda.")
+    log(f"   ✓ Luminar actualizado en {int(time.time() - t0)} s")
+    time.sleep(5)
 
 
 def _menu(s, *path: str, then: str = "") -> None:
@@ -282,14 +320,45 @@ def _menu(s, *path: str, then: str = "") -> None:
     Modo tranquilo (26-nov-2026): todo el recorrido cuenta como UNA acción (el teclado no se devuelve a mitad, que
     cerraría el menú) y el cursor se queda en el menú hasta el final (si volviera a su sitio tras cada clic, el
     submenú no se abriría); al acabar vuelve a donde lo tenía la persona."""
+    from . import imagen_win as iw
     from . import winscreen as ws
-    ws.begin_action(s.should_stop)
-    try:
-        _menu_walk(s, path, then)
-    finally:
-        ws.end_action()
-        if not getattr(s, "_hold", 0):        # (dentro de s.holding(): el cursor sigue en el menú hasta el final)
-            ws.restore_cursor()
+    told = 0.0
+    for attempt in range(MENU_USER_TRIES):
+        ws.begin_action(s.should_stop)
+        try:
+            _menu_walk(s, path, then)
+            return
+        except iw.UIError:
+            if attempt == MENU_USER_TRIES - 1 or not _user_closed_menu():
+                raise
+        finally:
+            ws.end_action()
+            if not getattr(s, "_hold", 0):    # (dentro de s.holding(): el cursor sigue en el menú hasta el final)
+                ws.restore_cursor()
+        # 4-dic-2026 (prueba real de 10 fotos, con la persona usando el PC): el menú de Luminar es suyo (no de
+        # Windows) y se cierra en cuanto otra ventana coge el foco; un clic de la persona en otro sitio a mitad del
+        # recorrido = «No encuentro "Archivo"/"Catálogo"», 3 intentos y evento parado. Eso no es un fallo de
+        # Luminar: se espera a que la persona pare un momento y se repite, sin gastar los intentos del paso.
+        if time.time() - told > 120:
+            told = time.time()
+            s.log("   (Luminar necesita unos segundos sin que uses ratón ni teclado para abrir su menú: en cuanto "
+                  "pares un momento, sigo)")
+        t0 = time.time()
+        while ws.user_active(MENU_IDLE_MS) and time.time() - t0 < 600:
+            if s.should_stop():
+                raise iw.UIError("Cancelado.")
+            time.sleep(0.3)
+
+
+MENU_USER_TRIES = 15        # menús cerrados porque la persona usaba el PC (modo tranquilo) antes de darlo por perdido
+MENU_IDLE_MS = 2500         # quieta este rato antes de volver a abrir el menú
+
+
+def _user_closed_menu() -> bool:
+    """¿El menú falló porque la persona estaba usando el PC (modo tranquilo: tocó ratón o teclado en los últimos
+    10 s)? Solo eso: otra causa (un aviso, Luminar colgado) sigue fallando como siempre, sin esperas largas."""
+    from . import winscreen as ws
+    return bool(ws.QUIET[0]) and ws.user_active(10000)
 
 
 def _menu_walk(s, path, then: str) -> None:

@@ -1,7 +1,8 @@
 # Compila RawFlow para Windows y crea su instalador:
 #   dist\windows\RawFlow\RawFlow.exe                             (el programa; no necesita Python)
-#   dist\windows\RawFlow <versión> para Windows (Instalador).exe (lo único que hay que llevar a la PC)
-# Necesita: Python 3.14 (py) e Inno Setup 6 (https://jrsoftware.org/isdl.php). Las librerías se bajan solas, las últimas.
+#   ..\INSTALADORES\RawFlow <versión> para Windows (Instalador).exe  (lo único que hay que llevar a la PC)
+# Necesita: Python 3.15 (py) e Inno Setup 6.6 o más nuevo (modo oscuro del asistente; https://jrsoftware.org/isdl.php).
+# Las librerías se bajan solas, las últimas.
 # No toca dist\RawFlow ni build\RawFlow (son los del Mac).
 
 $ErrorActionPreference = 'Stop'
@@ -78,7 +79,7 @@ $qm = Join-Path $raiz '.venv-win\Lib\site-packages\PySide6\translations\qtbase_e
 & $vpy -m PyInstaller --noconfirm --clean --windowed --name RawFlow --log-level WARN `
     --icon "$raiz\rawflow\RawFlow.ico" --version-file $vi `
     --distpath 'dist\windows' --workpath 'build\windows\work' --specpath 'build\windows' `
-    --add-data "$raiz\rawflow\cineslide_run.py;rawflow" --add-data "$raiz\rawflow\r4m_worker.js;rawflow" `
+    --add-data "$raiz\rawflow\cineslide_run.py;rawflow" --add-data "$raiz\rawflow\clip_run.py;rawflow" --add-data "$raiz\rawflow\r4m_worker.js;rawflow" `
     --add-data "$qm;PySide6/translations" `
     --add-data "$raiz\rawflow\fonts;rawflow/fonts" --collect-data qtawesome --hidden-import qtawesome `
     --add-data "$raiz\rawflow\modelos;rawflow/modelos" --hidden-import cv2 --hidden-import numpy `

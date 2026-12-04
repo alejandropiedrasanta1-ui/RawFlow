@@ -59,15 +59,80 @@ def hacer_bmp(destino: Path, ancho: int, alto: int, lado: int, fondo: str, icon_
     img.save(str(destino), "BMP")
 
 
+PASOS = ("Mover", "Selección IA", "DxO PureRAW", "Imagen AI", "Retouch4me", "Luminar", "CineSlide", "JPEGmini")
+
+
+def _fuentes():
+    """Inter (la de RawFlow) para que el instalador se vea como la app."""
+    from PySide6.QtGui import QFontDatabase
+    for f in sorted((RAIZ / "rawflow" / "fonts").glob("*.[ot]tf")):
+        QFontDatabase.addApplicationFont(str(f))
+
+
+def hacer_lateral(destino: Path, ancho: int, alto: int, version: str, icon_pixmap) -> None:
+    """(4-dic-2026) Imagen lateral del asistente, con el aspecto de RawFlow: fondo oscuro con un brillo lima suave,
+    el icono, «RAWFLOW», la versión y los 8 pasos. Se dibuja a 2× (pantallas HiDPI); Inno la reduce si hace falta."""
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QFont, QPen, QRadialGradient
+    from rawflow import theme as T
+    s = ancho / 164.0                                   # 164 px es el ancho lógico de la imagen en Inno
+    img = QImage(ancho, alto, QImage.Format.Format_RGB32)
+    img.fill(QColor(T.BG))
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    g = QRadialGradient(QPointF(ancho * 0.5, alto * 0.30), ancho * 0.95)
+    brillo = QColor(T.ACCENT)
+    brillo.setAlpha(46)
+    g.setColorAt(0.0, brillo)
+    g.setColorAt(1.0, QColor(0, 0, 0, 0))
+    p.fillRect(img.rect(), g)
+    lado = int(58 * s)
+    p.drawPixmap(int((ancho - lado) / 2), int(30 * s), icon_pixmap(lado))
+
+    def texto(y, t, px, peso, color, esp=0.0):
+        f = QFont("Inter")
+        f.setPixelSize(int(px * s))
+        f.setWeight(peso)
+        if esp:
+            f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, esp * s)
+        p.setFont(f)
+        p.setPen(QColor(color))
+        p.drawText(QRectF(0, y * s, ancho, px * 1.6 * s), Qt.AlignmentFlag.AlignHCenter, t)
+
+    texto(98, "RAWFLOW", 16, QFont.Weight.Bold, T.TEXT, 2.6)
+    texto(120, f"versión {version}", 9, QFont.Weight.DemiBold, T.MUTED)
+    p.setPen(QPen(QColor(T.BORDER), max(1, int(s))))
+    p.drawLine(int(32 * s), int(146 * s), int(ancho - 32 * s), int(146 * s))
+    y = 158
+    for i, nombre in enumerate(PASOS, 1):
+        f = QFont("Inter")
+        f.setPixelSize(int(9.5 * s))
+        f.setWeight(QFont.Weight.Bold)
+        p.setFont(f)
+        p.setPen(QColor(T.ACCENT))
+        p.drawText(QRectF(34 * s, y * s, 16 * s, 14 * s), Qt.AlignmentFlag.AlignLeft, str(i))
+        f.setWeight(QFont.Weight.Medium)
+        p.setFont(f)
+        p.setPen(QColor(T.TEXT))
+        p.drawText(QRectF(50 * s, y * s, ancho, 14 * s), Qt.AlignmentFlag.AlignLeft, nombre)
+        y += 15
+    texto(alto / s - 24, "De la memoria a la entrega", 8, QFont.Weight.Medium, T.FAINT)
+    p.end()
+    img.save(str(destino), "BMP")
+
+
 def main() -> int:
     app = QGuiApplication.instance() or QGuiApplication(["icono", "-platform", "offscreen"])  # noqa: F841
+    from rawflow import __version__
     from rawflow import theme as T
     from rawflow.widgets import icon_pixmap
+    _fuentes()
     hacer_ico(RAIZ / "rawflow" / "RawFlow.ico", icon_pixmap)
     out = RAIZ / "build" / "windows"
     out.mkdir(parents=True, exist_ok=True)
-    hacer_bmp(out / "wizard.bmp", 328, 628, 220, T.BG, icon_pixmap)          # 2× (pantallas HiDPI)
-    hacer_bmp(out / "wizard_s.bmp", 110, 110, 110, "#ffffff", icon_pixmap)   # cabecera clara del asistente
+    hacer_lateral(out / "wizard.bmp", 328, 628, __version__, icon_pixmap)   # 2× (pantallas HiDPI)
+    hacer_bmp(out / "wizard_s.bmp", 110, 110, 92, "#2B2B2B", icon_pixmap)   # esquina: el gris del modo oscuro de Inno
     print("Icono:", RAIZ / "rawflow" / "RawFlow.ico", "·", len(TAMANOS), "tamaños")
     return 0
 

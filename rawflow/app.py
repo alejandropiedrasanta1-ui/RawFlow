@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Dict, List
 
-from PySide6.QtCore import (QDate, QEasingCurve, QLocale, QRectF, QSettings, Qt, QThread, QTimer, QVariantAnimation,
+from PySide6.QtCore import (QDate, QEasingCurve, QEvent, QLocale, QRectF, QSettings, Qt, QThread, QTimer, QVariantAnimation,
                             Signal, Slot)
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
 
 from . import core
 from . import theme as T
-from .core import STEP_FINAL, STEP_IMG, STEP_LUM, STEP_PRES, STEP_RET, STEP_SEL
+from .core import STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
 from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, event_root,
                        folders, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
@@ -180,6 +180,29 @@ class ScanWorker(QThread):
 # ==========================================================================
 # Piezas
 # ==========================================================================
+# 4-dic-2026 · lobby (propuesta 2): nombre y tipo en UNA barra redonda; menú ⚙ con los pasos y los ajustes
+LOBBY_QSS = f"""
+QFrame#lobbyBar {{ background: {T.SURFACE_2}; border: 2px solid {T.BORDER}; border-radius: 42px; }}
+QFrame#lobbyBar[focus="true"] {{ border: 2px solid {T.ACCENT}; }}
+QLineEdit#lobbyName {{ background: transparent; border: none; padding: 0 4px; color: {T.TEXT};
+    font-size: 26px; font-weight: 600; }}
+QLineEdit#lobbyName:disabled {{ color: {T.MUTED}; }}
+QPushButton#kindPill {{ background: transparent; border: 1px solid transparent; border-radius: 31px;
+    padding: 0 22px; color: {T.TEXT}; font-size: 15px; font-weight: 600; }}
+QPushButton#kindPill:hover {{ background: #222631; }}
+QPushButton#kindPill:focus {{ border: 1px solid {T.BORDER_HI}; }}
+QPushButton#kindPill:checked {{ background: {T.ACCENT}; color: {T.ACCENT_INK}; }}
+QPushButton#kindPill:disabled {{ color: {T.FAINT}; }}
+QPushButton#kindPill:checked:disabled {{ background: {T.ACCENT_DIM}; color: {T.ACCENT_INK}; }}
+QFrame#lobbyMenu {{ background: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; border-radius: 16px; }}
+QFrame#lobbyMenu QLabel {{ background: transparent; }}
+"""
+GEAR_QSS = f"""
+QPushButton#gearButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 20px; }}
+QPushButton#gearButton:hover {{ border-color: {T.BORDER_HI}; background: #222631; }}
+"""
+
+
 def panel() -> QFrame:
     f = QFrame()
     f.setObjectName("panel")
@@ -322,7 +345,7 @@ def _mix(a: QColor, b: QColor, k: float) -> QColor:
 
 
 STEP_ICONS = ("ph.download-simple", "ph.sparkle", "ph.aperture", "ph.magic-wand", "ph.user-focus", "ph.sun-horizon",
-              "ph.play-circle")      # uno por paso (4.24: faltaba el de Luminar y CineSlide se quedaba sin icono)
+              "ph.play-circle", "ph.arrows-in")      # uno por paso (4.24: faltaba el de Luminar y CineSlide se quedaba sin icono)
 
 
 class StepPill(QFrame):
@@ -337,6 +360,7 @@ class StepPill(QFrame):
               "error": ("rgba(255,107,107,0.10)", "rgba(255,107,107,0.5)", T.DANGER)}
 
     WIDE = 150                                     # más estrecha que esto: sin icono (el texto tiene prioridad)
+    TIGHT = 118                                    # y más que esto: sin el círculo del número
     ICON_IDLE = "#5B606B"                          # icono en espera: discreto pero visible (antes casi no se veía)
 
     def __init__(self, n: int, title: str, sub: str):
@@ -411,6 +435,9 @@ class StepPill(QFrame):
         super().resizeEvent(e)
         self.ico.setVisible(self._pm_ok and self.width() >= self.WIDE)
         compact = self.width() < self.WIDE
+        # 4-dic-2026 (8 pasos con JPEGmini): a 1280 cada paso mide ~99 px y se leía «Selecci…», «JPEGm…». Muy
+        # estrecho: sin el círculo del número (el orden ya se ve) y el nombre cabe entero.
+        self.num.setVisible(self.width() >= self.TIGHT)
         if compact != self._compact:               # estrecha: menos margen y sin «→», así cabe «Fotos buenas»
             self._compact = compact                # entero (antes «→ Fotos bue…» con la ventana a 1440)
             self.lay.setContentsMargins(*((6, 9, 2, 9) if compact else (8, 9, 6, 9)))
@@ -626,7 +653,7 @@ class TimePanel(QFrame):
     def begin_run(self, est: List[float], start_at: int):
         self.basis.hide()                           # durante el proceso mandan los tiempos reales de cada paso
         self.title.setText("TIEMPO DEL PROCESO")
-        self.est = list(est)
+        self.est = (list(est) + [0.0] * len(STEPS))[:len(STEPS)]   # (una estimación de antes, con un paso menos, no falla)
         self.dur = [0.0 if i < start_at else None for i in range(len(STEPS))]
         # cada evento mide desde cero: con las horas de inicio del evento anterior, al reintentar los pasos ya hechos
         # salían con «✓ 15:00» (el rato desde entonces) y ese tiempo falso se guardaba como medición real
@@ -641,7 +668,7 @@ class TimePanel(QFrame):
                 self.rows[i][1].setText("desactivado")
             else:
                 self._style(i, "done" if i < start_at else "wait")
-                self.rows[i][1].setText("—" if i < start_at else approx(est[i]))
+                self.rows[i][1].setText("—" if i < start_at else approx(self.est[i]))
         self.tick()
 
     def step(self, i: int, state: str):
@@ -864,7 +891,6 @@ class MainWindow(QMainWindow):
             self.btn_auto.setChecked(True)
         self.btn_auto.toggled.connect(self._auto_toggled)
         self._auto_style()
-        head.addWidget(self.btn_auto)
         # 30-nov-2026: «Mover mis ventanas» (apagado): durante el evento, ¿llevar al monitor libre las ventanas TUYAS
         # que caigan en el de trabajo? Apagado, RawFlow no toca ninguna ventana tuya.
         self.btn_mine = SwitchButton("Mover mis ventanas")
@@ -874,27 +900,38 @@ class MainWindow(QMainWindow):
         self.btn_mine.toggled.connect(self._mine_toggled)
         self.btn_mine.setVisible(core.SYSTEM == "Windows")
         self._mine_toggled(self.btn_mine.isChecked())
-        head.addWidget(self.btn_mine)
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
         self.btn_perms.setVisible(core.SYSTEM == "Darwin")
-        head.addWidget(self.btn_perms)
         self.btn_vm = QPushButton("Instalar máquina virtual", objectName="chipButton")   # secundario: el lima es de «Empezar»
         self.btn_vm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_vm.clicked.connect(self._install_vm)
         self.btn_vm.setVisible(core.SYSTEM == "Darwin")
         for b in (self.btn_auto, self.btn_mine, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
-        head.addWidget(self.btn_vm)
         # Windows: Imagen AI va con clave API (en Mac se maneja su app); aquí se escribe y se elige el perfil
         self.btn_imagen = QPushButton("Imagen AI", objectName="chipButton")
         self.btn_imagen.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_imagen.clicked.connect(self._config_imagen)
         self.btn_imagen.setVisible(core.SYSTEM != "Darwin")
-        head.addWidget(self.btn_imagen)
         for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_imagen):
             w.setFixedHeight(28)
+        # 4-dic-2026 (lobby, propuesta 2): los ajustes y los pasos van al menú del engranaje; aquí solo el aviso de
+        # pasos apagados («7 pasos · sin Luminar», para que no se olvide) y el botón ⚙.
+        self.steps_note = label("", "faint")
+        self.steps_note.setStyleSheet(f"color:{T.ACCENT}; font-size:12px; font-weight:600;")
+        self.steps_note.hide()
+        head.addWidget(self.steps_note)
+        head.addSpacing(4)
+        self.btn_gear = QPushButton("", objectName="gearButton")
+        self.btn_gear.setFixedSize(40, 40)
+        self.btn_gear.setStyleSheet(GEAR_QSS)
+        self.btn_gear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_gear.setToolTip("Pasos de este evento y ajustes")
+        set_button_icon(self.btn_gear, "ph.gear-six", T.TEXT, 20)
+        self.btn_gear.clicked.connect(self._open_menu)
+        head.addWidget(self.btn_gear)
         outer.addLayout(head)
 
         body = QHBoxLayout()
@@ -941,45 +978,80 @@ class MainWindow(QMainWindow):
         self.time_fill.hide()
         self.time_sep.hide()
         self.timepanel.hide()
+        self.left_panel = left                     # (lobby) solo a la vista con 2 o más memorias: para elegir cuáles
+        left.hide()
         body.addWidget(left)
 
+        # 4-dic-2026 · LOBBY (propuesta 2 elegida por el usuario): solo la pregunta, el nombre con el tipo de evento a la
+        # par en UNA barra, y Empezar. Los pasos y los ajustes van al menú ⚙ (arriba); durante el evento manda la
+        # pantalla de proceso (número gigante). Lo de antes (resumen, pastillas, actividad) sigue vivo pero oculto
+        # en self._legacy: el resto del programa lo sigue usando igual.
         right = QVBoxLayout()
-        right.setSpacing(18)
+        right.setSpacing(0)
         body.addLayout(right, 1)
+        self._legacy = QWidget(root)
+        self._legacy.hide()
+        leg = QVBoxLayout(self._legacy)
+        right.addStretch(3)
+        self.lobby_title = title = QLabel(self.LOBBY_TITLE)
+        title.setFont(font(36, QFont.Weight.Bold))
+        title.setStyleSheet(f"color:{T.TEXT}; font-size:38px; font-weight:700; background:transparent;")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)                     # un nombre de evento largo no ensancha la ventana
+        right.addWidget(title)
+        right.addSpacing(6)
+        self.lobby_sub = sub = label(self.LOBBY_SUB, "muted")
+        sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(sub)
+        right.addSpacing(30)
 
-        # --- evento
-        ev = panel()
-        el = QVBoxLayout(ev)
-        el.setContentsMargins(24, 20, 24, 20)
-        el.setSpacing(10)
-        el.addWidget(label("EVENTO", "sectionTitle"))
-        row = QHBoxLayout()
-        row.setSpacing(12)
+        self.lobby_bar = QFrame(objectName="lobbyBar")
+        self.lobby_bar.setFixedHeight(84)
+        self.lobby_bar.setMaximumWidth(1040)
+        self.lobby_bar.setStyleSheet(LOBBY_QSS)
+        bl = QHBoxLayout(self.lobby_bar)
+        bl.setContentsMargins(30, 11, 11, 11)
+        bl.setSpacing(6)
         self.name_edit = QLineEdit(core.date_name() + " ")
-        self.name_edit.setObjectName("eventName")   # el título del trabajo: más grande que un campo cualquiera
+        self.name_edit.setObjectName("lobbyName")
+        self.name_edit.setFont(font(26, QFont.Weight.DemiBold))
         self.name_edit.setAcceptDrops(False)        # soltar una carpeta encima no escribe su ruta en el nombre
         self.auto_name = core.date_name()          # se actualiza solo si cambia el día y no lo editaste
         self.name_edit.setPlaceholderText(core.date_name())
-        self.name_edit.setToolTip("Ya lleva la fecha de hoy. Puedes añadir algo (ej. «Boda Ana») o empezar así.")
+        self.name_edit.setToolTip("Ya lleva la fecha de hoy. Puedes añadir algo (ej. «Ana y Luis») o empezar así.")
         if os.environ.get("RAWFLOW_EVENTO", "").strip():          # prueba: nombre del evento (no se guarda)
             self.name_edit.setText(os.environ["RAWFLOW_EVENTO"].strip())
         self.name_edit.textChanged.connect(self._update_dest)
         self.name_edit.textChanged.connect(self._sync_kind)
         self.name_edit.returnPressed.connect(lambda: self.go.isEnabled() and self._start())
-        row.addWidget(self.name_edit, 1)
-        # 29-nov-2026 (pedido): «Boda» / «XV años» junto al nombre: lo pone delante («Boda - 29 nov 2026») y así se
-        # llama también la carpeta. Otra vez = se quita; el otro = se cambia.
+        self.name_edit.installEventFilter(self)    # la barra se ilumina mientras se escribe (ver eventFilter)
+        bl.addWidget(self.name_edit, 1)
+        div = QFrame()
+        div.setFixedSize(1, 46)
+        div.setStyleSheet(f"background:{T.BORDER};")
+        bl.addWidget(div, 0, Qt.AlignmentFlag.AlignVCenter)
+        bl.addSpacing(6)
+        # 29-nov-2026 (pedido): «Boda» / «XV años» ponen el tipo delante («Boda - 29 nov 2026») y así se llama también
+        # la carpeta. 4-dic-2026: «Otro» = sin tipo delante. Siempre hay uno encendido.
         self.kind_btns = {}
-        for kind, ico in (("Boda", "ph.heart"), ("XV años", "ph.crown-simple")):
-            b = QPushButton(kind, objectName="chipButton")
+        for kind in ("Boda", "XV años", "Otro"):
+            b = QPushButton(kind, objectName="kindPill")
             b.setCheckable(True)
-            b.setFixedHeight(36)
+            b.setFixedHeight(62)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            set_button_icon(b, ico, T.MUTED, 14)
-            b.setToolTip(f"Pone «{kind} - » delante del nombre (y de la carpeta del evento). Otra vez: se quita.")
-            b.clicked.connect(lambda on, k=kind: self._set_kind(k if on else ""))
-            row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
+            b.setFont(font(15, QFont.Weight.DemiBold))
+            set_button_icon(b, self.KIND_ICONS[kind], T.MUTED, 15)
+            b.setToolTip("Sin tipo delante del nombre." if kind == "Otro" else
+                         f"Pone «{kind} - » delante del nombre (y de la carpeta del evento).")
+            b.clicked.connect(lambda _on, k=kind: self._kind_clicked(k))
+            bl.addWidget(b)
             self.kind_btns[kind] = b
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self.lobby_bar, 12)
+        row.addStretch(1)
+        right.addLayout(row)
         # Botón sutil «2 eventos» (pedido del usuario): sin pulsarlo, todo es UN evento. Pulsado, RawFlow separa y
         # la detección (horas + caras) dice DÓNDE. Si la detección ve dos eventos claros, se ilumina: «¿2 eventos?».
         self.multi_event = False
@@ -992,20 +1064,217 @@ class MainWindow(QMainWindow):
                                    "su carpeta. Si no lo pulsas, todo es un solo evento.")
         self.btn_events.toggled.connect(self._events_toggled)
         self.btn_events.hide()
-        row.addWidget(self.btn_events, 0, Qt.AlignmentFlag.AlignVCenter)
-        el.addLayout(row)
+        right.addSpacing(12)
+        right.addWidget(self.btn_events, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addSpacing(22)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(10)
+        brow.addStretch(1)
+        self.run_spacer = QWidget(self._legacy)    # (de antes: durante el proceso ya no hace falta)
+        self.run_spacer.hide()
+        self.go = RippleButton("Empezar", objectName="primary")      # con onda al pulsar
+        self.go.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.go.setMinimumHeight(64)
+        self.go.setMinimumWidth(380)
+        self.go.setStyleSheet("font-size:17px; font-weight:700;")
+        self.go.clicked.connect(self._start)
+        self.go_glow = anim.Glow(self.go)
+        brow.addWidget(self.go)
+        self.retry = QPushButton("Reintentar")
+        set_button_icon(self.retry, "ph.arrow-counter-clockwise", T.TEXT, 16)
+        self.retry.setMinimumHeight(64)
+        self.retry.clicked.connect(self._retry)
+        self.retry.hide()
+        self.retry.installEventFilter(self)        # al salir o irse, el lobby se recoloca (_sync_actions)
+        brow.addWidget(self.retry)
+        self.open_btn = QPushButton("Abrir carpeta")
+        set_button_icon(self.open_btn, "ph.folder-open", T.TEXT, 16)
+        self.open_btn.setMinimumHeight(64)
+        self.open_btn.clicked.connect(lambda: self.last_event and core.reveal_in_file_manager(self.last_event))
+        self.open_btn.hide()
+        self.open_btn.installEventFilter(self)
+        brow.addWidget(self.open_btn)
+        self.bad_btn = QPushButton("Fotos malas")               # ver lo que apartó la Selección IA y recuperar
+        set_button_icon(self.bad_btn, "ph.image", T.TEXT, 16)
+        self.bad_btn.setMinimumHeight(64)
+        self.bad_btn.clicked.connect(self._review_bad)
+        self.bad_btn.hide()
+        brow.addWidget(self.bad_btn)
+        self.cancel = QPushButton("Cancelar", objectName="danger")
+        set_button_icon(self.cancel, "ph.x", T.DANGER, 15)
+        self.cancel.setMinimumHeight(64)
+        self.cancel.setMinimumWidth(150)
+        self.cancel.clicked.connect(self._cancel)
+        self.cancel.hide()
+        brow.addWidget(self.cancel)
+        brow.addStretch(1)
+        right.addLayout(brow)
+        right.addSpacing(16)
+        self.status = StatusLabel("Conecta una memoria o arrastra una carpeta de fotos para empezar.")
+        self.status.setObjectName("muted")
+        self.status.setStyleSheet("font-size:14px;")
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.fade_changes = True            # cada mensaje nuevo entra con un fundido corto
+        right.addWidget(self.status)
+        self.detail = ElidedLabel("", mode=Qt.TextElideMode.ElideRight)
+        self.detail.setStyleSheet(f"color:{T.MUTED}; font-weight:600; padding-top:4px;")   # lobby: secundario
+        self.detail.setFont(font(12.5, QFont.Weight.DemiBold, tnum=True))
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(self.detail)
+        right.addSpacing(8)
+        self.progress = SlimProgress()
+        self.progress.setFixedWidth(380)
+        self.progress.hide_idle = True             # vacía no se ve (antes quedaba una pista gris bajo Empezar)
+        right.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addStretch(4)
+
+        # --- lo de antes, oculto (lo siguen usando la estimación, los registros y las pruebas)
+        self.st_count = Stat("fotos RAW", reserve="8,888")
+        self.st_size = Stat("en total", reserve="888.8 MB")
+        self.st_days = Stat("fecha", reserve="88 sep")
+        for w in (self.st_count, self.st_size, self.st_days):
+            leg.addWidget(w)
+        fmt_box = QWidget()
+        self.fmt_row = QHBoxLayout(fmt_box)
+        self.fmt_row.addStretch(1)
+        leg.addWidget(fmt_box)
+        self.pills: List[StepPill] = []
+        for i, (t, sub_) in enumerate(STEPS, 1):
+            p = StepPill(i, t, sub_)
+            p.setProperty("n", i)
+            p.double_clicked.connect(self._toggle_step)
+            p.set_off(i - 1 in self.steps_off)
+            self.pills.append(p)
+            leg.addWidget(p)
+        from . import seleccion
+        self.sel_engine = seleccion.engine()       # «mac» (IA de Apple), «win» (OpenCV, dentro de RawFlow) o «»
+        if not self.sel_engine:                    # este equipo no puede analizar las fotos: se dice, no «≈ 0 s»
+            self.pills[STEP_SEL].set_unavailable("No disponible", "La Selección IA no puede analizar las fotos en este "
+                                                 "equipo (falta su motor): todas las fotos pasan a DxO.")
+            self.timepanel.unavailable = {STEP_SEL: "no disponible"}
+        self.activity = ActivityView()             # lo que RawFlow va haciendo (también en registro.log)
+        leg.addWidget(self.activity)
+        self._build_menu()
+        self._update_dest()
+        self._sync_kind(self.name_edit.text())
+        self._sync_menu()
+
+    KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple", "Otro": "ph.star"}
+    LOBBY_TITLE = "¿Cómo se llama el evento?"
+    LOBBY_SUB = "Así se llamará la carpeta"
+
+    def _sync_actions(self):
+        """(4-dic-2026) Con un evento de RawFlow delante (arrastrado, fallado o recién terminado) la acción es
+        «Seguir / Revisar / Reintentar» o, si terminó bien, «Abrir carpeta»: ese botón ocupa el sitio de Empezar (que
+        no sirve) y el título dice qué evento es, en vez de pedir un nombre que no se va a usar. Con fotos nuevas que
+        empezar, vuelve el lobby normal."""
+        if self.pipe is not None and self.pipe.isRunning():
+            return                                  # durante el proceso manda la pantalla de proceso
+        import re
+        prim = (self.retry if self.retry.isVisibleTo(self) else
+                self.open_btn if self.open_btn.isVisibleTo(self) else None)
+        scanning = any(self.cards[k].selected for k in getattr(self, "scanners", {}) if k in self.cards)
+        ev_mode = prim is not None and not self.go.isEnabled() and not scanning   # (leyendo una memoria: sin parpadeo)
+        self.go.setVisible(not ev_mode)
+        self.lobby_bar.setVisible(not ev_mode)
+        icons = {self.retry: "ph.arrow-counter-clockwise", self.open_btn: "ph.folder-open", self.bad_btn: "ph.image"}
+        for b in (self.retry, self.open_btn, self.bad_btn):
+            main = ev_mode and b is prim
+            b.setObjectName("primary" if main else "")
+            b.setMinimumWidth(380 if main else 0)
+            b.setStyleSheet("font-size:17px; font-weight:700;" if main else
+                            "font-size:14px; font-weight:600;" if ev_mode else "")
+            set_button_icon(b, icons[b], T.ACCENT_INK if main else T.TEXT, 17 if main else 16)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        if ev_mode and prim is self.retry:          # el nombre ya está en el título: «Revisar», «Seguir desde el paso 5»
+            full = self.retry.text()
+            short = re.sub(r"\s*«[^»]*»", "", full)
+            if short != full:
+                self.retry.setText(short)
+                self.retry.setToolTip(full)
+                self._retry_full = (short, full)
+        elif getattr(self, "_retry_full", None):   # al lado de Empezar vuelve a decir de qué evento es
+            short, full = self._retry_full
+            if self.retry.text() == short:
+                self.retry.setText(full)
+            self._retry_full = None
+        ev = getattr(self, "last_event", None)
+        if ev_mode and ev:
+            self.lobby_title.setText(f"«{Path(ev).name}»")
+            done = prim is self.open_btn
+            self.lobby_sub.setText("✓ Terminado" if done else "Evento de RawFlow")
+            self.lobby_sub.setStyleSheet(f"color:{T.ACCENT if done else T.MUTED}; font-size:15px; "
+                                         f"font-weight:{600 if done else 400}; background:transparent;")
+        else:
+            self.lobby_title.setText(self.LOBBY_TITLE)
+            self.lobby_sub.setText(self.LOBBY_SUB)
+            self.lobby_sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
+
+    # ------------------------------------------------------------ menú ⚙: pasos y ajustes (4-dic-2026)
+    def _build_menu(self):
+        """Menú que se abre bajo el engranaje: los pasos de este evento (interruptores; Mover y DxO, siempre) y los
+        ajustes que antes llenaban la barra de arriba y la caja del evento (carpeta, copia, Autoejecutar…)."""
+        m = self.menu = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        ml = QVBoxLayout(m)
+        ml.setContentsMargins(0, 0, 0, 0)
+        box = QFrame(objectName="lobbyMenu")
+        box.setStyleSheet(LOBBY_QSS)
+        ml.addWidget(box)
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(22, 18, 22, 18)
+        bl.setSpacing(6)
+        bl.addWidget(label("PASOS DE ESTE EVENTO", "sectionTitle"))
+        bl.addSpacing(4)
+        self.menu_switches = {}
+        for i, (name, _sub) in enumerate(STEPS):
+            r = QHBoxLayout()
+            r.setContentsMargins(0, 0, 0, 0)
+            r.setSpacing(10)
+            num = label(str(i + 1), "faint")          # el número del paso, como en la pantalla de proceso
+            num.setFixedWidth(14)
+            num.setStyleSheet("font-weight:700;")
+            r.addWidget(num)
+            n = QLabel(name)
+            n.setMinimumHeight(30)
+            n.setFont(font(14, QFont.Weight.DemiBold))
+            r.addWidget(n, 1)
+            if i in TOGGLEABLE:
+                sw = SwitchButton("")
+                sw.setFixedSize(52, 28)
+                sw.toggled.connect(lambda on, k=i: self._menu_step(k, on))
+                r.addWidget(sw)
+                self.menu_switches[i] = (sw, n)
+            else:
+                r.addWidget(label("siempre", "faint"))
+            bl.addLayout(r)
+        self.menu_sum = label("", "faint")
+        self.menu_sum.setStyleSheet(f"font-weight:600;")
+        bl.addSpacing(4)
+        bl.addWidget(self.menu_sum)
+
+        def sep():
+            f = QFrame()
+            f.setFixedHeight(1)
+            f.setStyleSheet(f"background:{T.BORDER};")
+            bl.addSpacing(8)
+            bl.addWidget(f)
+            bl.addSpacing(8)
+        sep()
+        bl.addWidget(label("AJUSTES", "sectionTitle"))
+        for group in ((self.btn_auto, self.btn_mine), (self.btn_imagen, self.btn_perms, self.btn_vm)):
+            r = QHBoxLayout()                       # chips en dos filas, no una por fila
+            r.setSpacing(8)
+            for w in group:
+                r.addWidget(w)
+            r.addStretch(1)
+            bl.addLayout(r)
+        sep()
+        bl.addWidget(label("CARPETA DEL EVENTO", "sectionTitle"))
         drow = QHBoxLayout()
         drow.setSpacing(8)
-        drow.setContentsMargins(2, 2, 0, 0)
-        fic = QLabel()
-        fic.setFixedWidth(17)
-        fic.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pm = icon_pixmap_named("ph.folder-simple", T.FAINT, 15)
-        if pm is not None:
-            fic.setPixmap(pm)
-        else:
-            fic.setText("→")
-        drow.addWidget(fic)
         self.dest_label = PathLabel()               # …\Escritorio\ atenuado + «23 nov 2026 Boda» resaltado
         drow.addWidget(self.dest_label, 1)
         b = QPushButton("Cambiar", objectName="ghost")
@@ -1014,23 +1283,14 @@ class MainWindow(QMainWindow):
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(self._choose_base)
         drow.addWidget(b)
-        el.addLayout(drow)
+        bl.addLayout(drow)
         self.tree = label("", "faint")              # las carpetas que se crean dentro
-        self.tree.setContentsMargins(2 + 17 + 8, 0, 0, 0)   # alineado con la ruta: margen + icono + separación
-        el.addWidget(self.tree)
+        self.tree.setWordWrap(True)
+        bl.addWidget(self.tree)
         brow = QHBoxLayout()                        # copia de seguridad de lo que se entrega (26-nov-2026)
         brow.setSpacing(8)
-        brow.setContentsMargins(2, 0, 0, 0)
-        bic = QLabel()
-        bic.setFixedWidth(17)
-        bic.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pm = icon_pixmap_named("ph.copy", T.FAINT, 15)
-        if pm is not None:
-            bic.setPixmap(pm)
-        else:
-            bic.setText("⧉")
-        brow.addWidget(bic)
         self.backup_label = label("", "faint")
+        self.backup_label.setWordWrap(True)
         brow.addWidget(self.backup_label, 1)
         self.backup_btn = QPushButton("Copia", objectName="ghost")
         set_button_icon(self.backup_btn, "ph.copy", T.MUTED)
@@ -1039,112 +1299,72 @@ class MainWindow(QMainWindow):
         self.backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.backup_btn.clicked.connect(self._choose_backup)
         brow.addWidget(self.backup_btn)
-        el.addLayout(brow)
+        bl.addLayout(brow)
         self._update_backup_label()
-        right.addWidget(ev)
+        m.setFixedWidth(self.MENU_W)
 
-        # --- resumen
-        sm = panel()
-        sl = QVBoxLayout(sm)
-        sl.setContentsMargins(24, 20, 24, 20)
-        sl.setSpacing(12)
-        sl.addWidget(label("PARA PROCESAR", "sectionTitle"))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(36)
-        self.st_count = Stat("fotos RAW", reserve="8,888")
-        self.st_size = Stat("en total", reserve="888.8 MB")
-        self.st_days = Stat("fecha", reserve="88 sep")
-        for i, w in enumerate((self.st_count, self.st_size, self.st_days)):
-            grid.addWidget(w, 0, i)
-        grid.setColumnStretch(3, 1)
-        sl.addLayout(grid)
-        fmt_box = QWidget()                        # (4.26) guarda su alto sin chips: los números no saltan al quitarlas
-        fmt_box.setFixedHeight(24)
-        self.fmt_row = QHBoxLayout(fmt_box)
-        self.fmt_row.setContentsMargins(0, 0, 0, 0)
-        self.fmt_row.setSpacing(6)
-        self.fmt_row.addStretch(1)
-        sl.addWidget(fmt_box)
-        right.addWidget(sm)
+    MENU_W = 480
 
-        # --- acción
-        ac = panel()
-        al = QVBoxLayout(ac)
-        al.setContentsMargins(24, 20, 24, 22)
-        al.setSpacing(12)
-        steps = QHBoxLayout()
-        steps.setSpacing(6)
-        self.pills: List[StepPill] = []
-        for i, (t, sub) in enumerate(STEPS, 1):
-            p = StepPill(i, t, sub)
-            p.setProperty("n", i)
-            p.double_clicked.connect(self._toggle_step)
-            p.set_off(i - 1 in self.steps_off)
-            self.pills.append(p)
-            steps.addWidget(p, 1)
-        from . import seleccion
-        self.sel_engine = seleccion.engine()       # «mac» (IA de Apple), «win» (OpenCV, dentro de RawFlow) o «»
-        if not self.sel_engine:                    # este equipo no puede analizar las fotos: se dice, no «≈ 0 s»
-            self.pills[STEP_SEL].set_unavailable("No disponible", "La Selección IA no puede analizar las fotos en este "
-                                                 "equipo (falta su motor): todas las fotos pasan a DxO.")
-            self.timepanel.unavailable = {STEP_SEL: "no disponible"}
-        al.addLayout(steps)
-        self.progress = SlimProgress()
-        al.addWidget(self.progress)
-        self.status = StatusLabel("Conecta una memoria o arrastra una carpeta de fotos para empezar.")
-        self.status.setObjectName("muted")
-        self.status.setFont(font(13, QFont.Weight.Medium))
-        self.status.fade_changes = True            # cada mensaje nuevo entra con un fundido corto
-        al.addWidget(self.status)
-        self.detail = ElidedLabel("", mode=Qt.TextElideMode.ElideRight)
-        self.detail.setStyleSheet(f"color:{T.ACCENT}; font-weight:600;")
-        self.detail.setFont(font(12.5, QFont.Weight.DemiBold, tnum=True))
-        al.addWidget(self.detail)
+    def _open_menu(self):
+        self._sync_menu()
+        m = self.menu
+        m.layout().activate()                       # los textos que se parten en dos líneas cuentan en la altura
+        m.setFixedHeight(max(m.sizeHint().height(), m.layout().totalHeightForWidth(self.MENU_W)))
+        g = self.btn_gear.mapToGlobal(self.btn_gear.rect().bottomRight())
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        x = max(scr.left() + 8, min(g.x() - m.width(), scr.right() - m.width() - 8))
+        y = g.y() + 8
+        if y + m.height() > scr.bottom() - 8:      # no cabe debajo: arriba del todo de la pantalla, entero
+            y = max(scr.top() + 8, scr.bottom() - 8 - m.height())
+        self.menu.move(x, y)
+        self.menu.show()
 
-        al.addSpacing(8)
-        self.activity = ActivityView()             # lo que RawFlow va haciendo; llena el hueco y deja «Empezar» abajo
-        al.addWidget(self.activity, 1)
-        al.addSpacing(4)
-        brow = QHBoxLayout()
-        brow.setSpacing(10)
-        self.run_spacer = QWidget()                # durante el proceso: «Cancelar» compacto a la derecha, no a lo ancho
-        self.run_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.run_spacer.hide()
-        brow.addWidget(self.run_spacer, 1)
-        self.go = RippleButton("Empezar", objectName="primary")      # con onda al pulsar
-        self.go.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.go.setMinimumHeight(56)
-        self.go.clicked.connect(self._start)
-        self.go_glow = anim.Glow(self.go)
-        brow.addWidget(self.go, 1)
-        self.retry = QPushButton("Reintentar")
-        set_button_icon(self.retry, "ph.arrow-counter-clockwise", T.TEXT, 16)
-        self.retry.setMinimumHeight(56)
-        self.retry.clicked.connect(self._retry)
-        self.retry.hide()
-        brow.addWidget(self.retry)
-        self.open_btn = QPushButton("Abrir carpeta")
-        set_button_icon(self.open_btn, "ph.folder-open", T.TEXT, 16)
-        self.open_btn.setMinimumHeight(56)
-        self.open_btn.clicked.connect(lambda: self.last_event and core.reveal_in_file_manager(self.last_event))
-        self.open_btn.hide()
-        brow.addWidget(self.open_btn)
-        self.bad_btn = QPushButton("Fotos malas")               # ver lo que apartó la Selección IA y recuperar
-        set_button_icon(self.bad_btn, "ph.image", T.TEXT, 16)
-        self.bad_btn.setMinimumHeight(56)
-        self.bad_btn.clicked.connect(self._review_bad)
-        self.bad_btn.hide()
-        brow.addWidget(self.bad_btn)
-        self.cancel = QPushButton("Cancelar", objectName="danger")
-        set_button_icon(self.cancel, "ph.x", T.DANGER, 15)
-        self.cancel.setMinimumHeight(56)
-        self.cancel.setMinimumWidth(150)
-        self.cancel.clicked.connect(self._cancel)
-        self.cancel.hide()
-        brow.addWidget(self.cancel)
-        al.addLayout(brow)
-        right.addWidget(ac, 1)                     # llena el alto: la columna derecha ya no deja media pantalla vacía
-        self._update_dest()
+    def _menu_step(self, i: int, on: bool):
+        if (i in self.steps_off) == on:            # el interruptor y lo guardado no coinciden: se cambia el paso
+            self._toggle_step(i)
+        self._sync_menu()
+
+    def _off_names(self) -> List[str]:
+        return [STEPS[k][0] for k in sorted(self.steps_off)]
+
+    def _sync_menu(self):
+        """Interruptores = pasos guardados; resumen en el menú y aviso junto al engranaje si hay alguno apagado."""
+        running = bool(self.pipe and self.pipe.isRunning())
+        for i, (sw, n) in getattr(self, "menu_switches", {}).items():
+            sw.blockSignals(True)
+            sw.setChecked(i not in self.steps_off)
+            sw._step(1.0 if i not in self.steps_off else 0.0)
+            sw.blockSignals(False)
+            gone = i == STEP_SEL and not getattr(self, "sel_engine", "x")    # este equipo no puede (falta su motor)
+            if gone:
+                sw.blockSignals(True)
+                sw.setChecked(False)
+                sw._step(0.0)
+                sw.blockSignals(False)
+            sw.setEnabled(not running and not gone)
+            n.setText(STEPS[i][0] + ("  · no disponible aquí" if gone else ""))
+            n.setStyleSheet(f"color:{T.FAINT if i in self.steps_off or gone else T.TEXT};")
+        off = self._off_names()
+        n_on = len(STEPS) - len(off)
+        note = f"{n_on} pasos · sin {', '.join(off)}" if off else ""
+        if hasattr(self, "steps_note"):
+            fm = self.steps_note.fontMetrics()      # junto al ⚙: nunca ensancha la barra de arriba
+            self.steps_note.setText(fm.elidedText(note, Qt.TextElideMode.ElideRight, 320))
+            self.steps_note.setToolTip(note)
+            self.steps_note.setVisible(bool(off))
+        if hasattr(self, "menu_sum"):
+            tot = getattr(self, "_lobby_total", 0.0)
+            self.menu_sum.setText((note or f"Los {len(STEPS)} pasos") + (f"  ·  {approx(tot)}" if tot else ""))
+            self.menu_sum.setStyleSheet(f"color:{T.ACCENT if off else T.MUTED}; font-weight:600;")
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if obj in (getattr(self, "retry", None), getattr(self, "open_btn", None)) and ev.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            QTimer.singleShot(0, self._sync_actions)
+        if obj is getattr(self, "name_edit", None) and ev.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self.lobby_bar.setProperty("focus", ev.type() == QEvent.Type.FocusIn)
+            self.lobby_bar.style().unpolish(self.lobby_bar)
+            self.lobby_bar.style().polish(self.lobby_bar)
+        return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------ apps necesarias
     def _missing_apps(self) -> List[str]:
@@ -1610,6 +1830,7 @@ class MainWindow(QMainWindow):
         files = self._selected_files()
         res = core.ScanResult(files)
         scanning = any(self.cards[k].selected for k in self.scanners if k in self.cards)
+        self._lobby_total = 0.0                    # (lo pone abajo el resumen de UN evento; si no, el menú no da hora)
         self.st_count.set_number(len(files), lambda v: f"{int(round(v)):,}")
         self.st_size.set_number(res.total_bytes if files else 0, lambda v: core.human_size(int(v)) if v >= 1 else "—")
         a, b = self._shot_dates(files)             # el día de las TOMAS (EXIF), no el del archivo
@@ -1660,7 +1881,15 @@ class MainWindow(QMainWindow):
                     self.status.setToolTip("La memoria trae varios eventos (hay horas sin fotos entre ellos): cada "
                                            "uno va a su carpeta y se hacen uno detrás de otro.")
                 else:
-                    self.status.setText("Escribe el nombre del evento y pulsa Empezar.")
+                    tot = sum(self._apply_off(self.estimator.estimate(
+                        len(files), res.total_bytes, move_bytes=self._copy_bytes(files),
+                        review=self._review_expected()), len(files)))
+                    self._lobby_total = tot
+                    src = (" + ".join(c.drive.label or c.drive.mountpoint for c in self.cards.values() if c.selected)
+                           if len(self.cards) <= 2 else f"{len(self.cards)} memorias")
+                    self.status.setText(f"{src}  ·  {len(files):,} fotos  ·  {core.human_size(res.total_bytes)}  ·  "
+                                        f"{approx(tot)}")
+                    self.status.setToolTip("Escribe el nombre del evento, elige el tipo y pulsa Empezar.")
                 self._update_dest()
         if hasattr(self, "btn_events"):
             if not self.cards and self.btn_events.isChecked():   # sin memorias: la próxima empieza como UN evento
@@ -1685,6 +1914,10 @@ class MainWindow(QMainWindow):
                                           review=self._review_expected())
             self.timepanel.show_estimate(self._apply_off(est, len(files)))
             self.timepanel.set_basis(self.estimator.basis(), self.estimator.explain())
+        if not files:
+            self._lobby_total = 0.0
+        self._sync_menu()
+        QTimer.singleShot(0, self._sync_actions)   # (Empezar se enciende/apaga más abajo)
         if getattr(self, "showing_result", False) and not self.cards:
             self._left_mode("result")          # deja a la vista los tiempos del último evento
         else:
@@ -1954,6 +2187,11 @@ class MainWindow(QMainWindow):
                 return k, ""
         return "", text
 
+    def _kind_clicked(self, kind: str):
+        """Clic en Boda / XV años / Otro: ese tipo y SIEMPRE uno encendido (un segundo clic no apaga los tres)."""
+        self._set_kind("" if kind == "Otro" else kind)
+        self._sync_kind(self.name_edit.text())
+
     def _set_kind(self, kind: str):
         _, rest = self._split_kind(self.name_edit.text())
         rest = rest if rest.strip() else core.date_name() + " "
@@ -1965,10 +2203,10 @@ class MainWindow(QMainWindow):
         """El botón encendido es el que está escrito delante del nombre (si lo escribes o lo borras a mano, también)."""
         kind, _ = self._split_kind(text)
         for k, b in getattr(self, "kind_btns", {}).items():
-            on = k == kind
+            on = k == (kind or "Otro")                 # (4-dic-2026) «Otro» = sin tipo delante
             if b.isChecked() != on:
                 b.setChecked(on)
-            set_button_icon(b, {"Boda": "ph.heart", "XV años": "ph.crown-simple"}[k], T.ACCENT if on else T.MUTED, 14)
+            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if on else T.MUTED, 15)
 
     def _choose_base(self):
         d = QFileDialog.getExistingDirectory(self, "¿Dónde crear la carpeta del evento?", self.base_dir)
@@ -2156,7 +2394,9 @@ class MainWindow(QMainWindow):
             self.status.setText(f"«{ev.name}» está terminado. «Revisar» comprueba foto a foto que todo lleve Imagen "
                                 "y rehace solo lo que no esté bien.")
         self.retry.show()
+        self._retry_full = None                    # texto nuevo: nada que devolver del evento de antes
         self._show_bad_btn(ev)
+        self._sync_actions()                       # otro evento arrastrado encima: título y botón, del nuevo
         self._log(f"Evento arrastrado: {ev} → paso {step + 1}" + (f" (falta {falta})" if falta else " (revisar)"))
 
     # ------------------------------------------------------------ fotos malas (Selección IA)
@@ -2213,6 +2453,7 @@ class MainWindow(QMainWindow):
             self.status.setText(f"{dlg.restored} foto(s) recuperada(s) en «1 Original/Fotos buenas». Pulsa «Procesar» "
                                 "y pasan por DxO, Imagen y Retouch4me (solo esas); no se vuelven a apartar.")
             self._log(f"Fotos malas: {dlg.restored} recuperada(s) en «{self.last_event}»")
+        self._sync_actions()                       # el botón grande y el título, con el texto nuevo
 
     # ------------------------------------------------------------ pasos activados / desactivados (doble clic)
     def _load_steps_off(self) -> set:
@@ -2244,7 +2485,8 @@ class MainWindow(QMainWindow):
                     # (30-nov-2026) faltaba Luminar: su doble clic fallaba (KeyError: 5 en fallos.log) y el paso quedaba
                     # apagado en la memoria pero encendido en pantalla y sin guardarse
                     STEP_LUM: "Luminar desactivado: se entregan las fotos de Retouch4me, sin el ajuste «CINEMA» de Luminar.",
-                    STEP_PRES: "CineSlide desactivado: el evento va sin presentación."}
+                    STEP_PRES: "CineSlide desactivado: el evento va sin presentación.",
+                    STEP_MINI: "JPEGmini desactivado: las fotos finales se entregan a tamaño completo."}
 
     def _toggle_step(self, i: int):
         """Doble clic en un paso: lo activa o lo desactiva (se recuerda para los próximos eventos)."""
@@ -2266,7 +2508,7 @@ class MainWindow(QMainWindow):
         self.pills[i].set_off(i in self.steps_off)
         if hasattr(self, "tree"):
             self._update_dest()                          # carpetas del evento en la vista previa
-        self._log(f"Paso {i + 1} ({STEPS[i][0]}): {'desactivado' if i in self.steps_off else 'activado'} con doble clic")
+        self._log(f"Paso {i + 1} ({STEPS[i][0]}): {'desactivado' if i in self.steps_off else 'activado'}")
         self._update_summary()
         if i == STEP_SEL and not getattr(self, "sel_engine", "x"):   # aquí no hay motor: se recuerda igual, pero se dice
             msg = "La Selección IA no está disponible en este equipo: todas las fotos pasan a DxO."
@@ -2287,6 +2529,8 @@ class MainWindow(QMainWindow):
             est[STEP_LUM] = 0.0                   # total y en «termina a las…»
         if STEP_PRES in self.steps_off:
             est[STEP_PRES] = 0.0
+        if STEP_MINI in self.steps_off and len(est) > STEP_MINI:
+            est[STEP_MINI] = 0.0
         return est
 
     # ------------------------------------------------------------ datos reales para la estimación (30-nov-2026)
@@ -2489,7 +2733,7 @@ class MainWindow(QMainWindow):
                     pass
         est = self.estimator.estimate_event(event if not files else None, self.run_n, self.run_bytes, start,
                                             move_bytes=self._copy_bytes(files) if files else None,
-                                            review=self._review_expected())
+                                            review=self._review_expected(), off=set(self.steps_off))
         est = self._apply_off(est, self.run_n)
         self._left_mode("run")
         self.timepanel.off = set(self.steps_off)
@@ -2578,6 +2822,11 @@ class MainWindow(QMainWindow):
             self.timepanel.show()
         if was != (not cards):                     # la columna cambia de forma: entra con un fundido, no de golpe
             anim.fade_in(self.timepanel, 280, start=0.15)
+        # 4-dic-2026 (lobby): la columna de memorias solo sale con 2 o más (para elegir cuáles); con una o ninguna, el
+        # lobby va solo. Durante y después del evento, los tiempos los da la pantalla de proceso.
+        if hasattr(self, "left_panel"):
+            off_card = any(not c.selected for c in self.cards.values())
+            self.left_panel.setVisible(cards and (n > 1 or off_card))
 
     @Slot(str)
     def _eject_toast(self, data: str):
@@ -2846,6 +3095,9 @@ class MainWindow(QMainWindow):
                 text = (f"{n:,} fotos finales" + (", todas con Imagen," if con_imagen else "")
                         + f"{pres} en «{ev.name}»  ·  {self.timepanel.total.text()}"
                         + (f"  ·  {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''}" if k else ""))
+                jm = summary.get("jpegmini") or {}
+                if jm.get("bytes_in") and jm.get("bytes_out", 0) < jm["bytes_in"]:   # (4-dic-2026) cuánto se ahorró
+                    text += f"  ·  −{100 * (1 - jm['bytes_out'] / jm['bytes_in']):.0f} % de peso con JPEGmini"
                 if avisos:
                     text += f"  ·  {len(avisos)} aviso{'s' if len(avisos) > 1 else ''}"
                 for a in avisos:

@@ -888,6 +888,24 @@ def type_text(text: str, delay: float = 0.004, guard=None) -> None:
 
 
 # ------------------------------------------------------------------ ventanas
+SYSTEM_PROMPTS = ("pickerhost.exe", "consent.exe", "credentialuibroker.exe")
+
+
+def system_prompt() -> str:
+    """El título de un aviso de Windows que espera respuesta y se queda delante de todo («Seguridad de Windows»: el
+    firewall pregunta si deja entrar a un programa; el control de cuentas…), o ''.
+    4-dic-2026 (prueba real de 10 fotos): uno así, abierto por otro programa desde las 00:34, cerraba al instante el
+    menú de Luminar (3 intentos, «No encuentro "Archivo"», evento parado) y luego RawFlow decía «Windows está
+    bloqueado (¿Win+L?)». RawFlow no lo contesta (es de seguridad): lo dice y espera a que lo contestes."""
+    try:
+        for w in windows():
+            if (w.get("exe") or "").lower() in SYSTEM_PROMPTS:
+                return w.get("title") or "aviso de Windows"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def windows(title_part: str = "", exe: str = "") -> List[dict]:
     """Ventanas visibles de primer nivel cuyo título contiene `title_part` y/o cuyo programa es `exe` (p. ej.
     «ImagenAI.exe»): [{"hwnd", "title", "pid", "exe", "rect": (x, y, w, h)}], la de delante primero."""

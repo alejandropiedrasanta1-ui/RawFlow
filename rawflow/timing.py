@@ -25,6 +25,7 @@ SEED: Dict[str, Tuple[float, float]] = {        # fase: (segundos fijos, segundo
     "lum": (60.0, 1.5),                          # Luminar Neo: abrir + catálogo + preajuste + exportar (se aprende)
     "pres": (7.0, 2.5),                          # CineSlide tema 4
     "sel": (2.0, 0.08),                          # Selección IA (vista previa del RAW con Vision); se aprende
+    "mini": (8.0, 0.55),                         # JPEGmini Pro 5 (4-dic-2026, Windows: 343 → 2:57 · 10 → 9-16 s)
 }
 import sys as _sys
 if _sys.platform == "win32":                    # (4.24) Windows tenía las del Mac: 612 fotos salían ≈14 h 30 y eran ≈5 h.
@@ -219,7 +220,7 @@ class Estimator:
         sel = _sel_time(n, h, review)                    # Selección IA: lo medido (+ la pausa de «Fotos malas»)
         to_copy = nbytes if move_bytes is None else max(0, min(int(move_bytes), int(nbytes)))
         move = max(2.0, to_copy / _move_bps(h)) if to_copy > 0 else min(30.0, 2.0 + 0.01 * n)   # mismo disco: al momento
-        est = [move, sel, p("dxo"), p("imagen") + upload + p("bridge"), p("ret"), p("lum"), p("pres")]
+        est = [move, sel, p("dxo"), p("imagen") + upload + p("bridge"), p("ret"), p("lum"), p("pres"), p("mini")]
         k = _tanda1(n)
         if k:       # por tandas: la subida a Imagen va mientras DxO trabaja; después solo la última tanda + Bridge
             f_img, spp_img, _ = model("imagen", h)
@@ -227,7 +228,7 @@ class Estimator:
         return est
 
     def estimate_event(self, ev, n: int, nbytes: int, start: int = 0, move_bytes: int = None,
-                       review: bool = False) -> List[float]:
+                       review: bool = False, off=()) -> List[float]:
         """Como estimate(), pero solo con lo que de verdad FALTA en esa carpeta de evento: pasos ya hechos = 0,
         DxO solo los DNG que faltan, Imagen solo Bridge si ya editó, Retouch4me solo las que faltan…"""
         from pathlib import Path
@@ -272,14 +273,23 @@ class Estimator:
                 has_pres = has_pres and presentation_current(pres, lum if n_lum else fin)
             except Exception:  # noqa: BLE001
                 pass
-            est[6] = 0.0 if has_pres else est[6]
+            # 4-dic-2026 (prueba real desde el paso 6): con Luminar por hacer, sus fotos aún no existen: la presentación
+            # se rehará y JPEGmini tendrá TODAS las nuevas (antes salían «estimado 0 s» los dos, mirando las viejas)
+            lum_runs = 5 not in off and est[5] > 0
+            est[6] = 0.0 if has_pres and not lum_runs else est[6]
+            if len(est) > 7 and lum_runs:
+                est[7] = p("mini", max(n_fin, n_lum) or n)
+            elif len(est) > 7 and (n_lum or n_fin):            # JPEGmini: solo las finales que aún no pasaron
+                from . import jpegmini_win
+                k = len(jpegmini_win.pending(lum if n_lum else fin))
+                est[7] = p("mini", k)
         except Exception:  # noqa: BLE001
             pass
         return [0.0 if i < start else e for i, e in enumerate(est)]
 
     def learn(self, step: int, seconds: float, n: int, nbytes: int):
         """Paso terminado con trabajo real. El paso 3 lo guarda imagen_ui por partes (nube / Bridge)."""
-        phase = {0: "move", 2: "dxo", 4: "ret", 5: "lum", 6: "pres"}.get(step)   # STEP_MOVE, _DXO, _RET, _LUM, _PRES
+        phase = {0: "move", 2: "dxo", 4: "ret", 5: "lum", 6: "pres", 7: "mini"}.get(step)   # STEP_MOVE … _PRES, _MINI
         if phase and (phase == "move" or seconds > 3):      # «ya estaba hecho» no cuenta
             record(phase, n, nbytes, seconds)
 
@@ -289,9 +299,9 @@ class Estimator:
         k = sum(model(ph, h)[2] for ph in SEED)
         return f"según {k} mediciones reales" if k else "según las pruebas de RawFlow"
 
-    STEP_PHASES = (("move",), ("sel",), ("dxo",), ("imagen", "bridge"), ("ret",), ("lum",), ("pres",))
+    STEP_PHASES = (("move",), ("sel",), ("dxo",), ("imagen", "bridge"), ("ret",), ("lum",), ("pres",), ("mini",))
     PHASE_NAMES = {"move": "Copia de la memoria", "sel": "Selección IA", "dxo": "DxO", "imagen": "Imagen AI",
-                   "bridge": "Bridge", "ret": "Retouch4me", "lum": "Luminar", "pres": "CineSlide"}
+                   "bridge": "Bridge", "ret": "Retouch4me", "lum": "Luminar", "pres": "CineSlide", "mini": "JPEGmini"}
 
     def basis(self) -> List[str]:
         """Por paso, de dónde sale su tiempo estimado (para verlo al pasar el ratón): cuántas veces se midió en ESTE

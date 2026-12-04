@@ -1,5 +1,5 @@
 """Ventanas flotantes de RawFlow:
-  · EjectToast — «Ya puedes retirar la memoria» con la tarjeta saliendo (animación).
+  · EjectToast — «Saca la memoria USB»: la USB sale del puerto hacia la derecha (animación).
   · MiniPanel  — panel compacto siempre encima mientras RawFlow maneja otras apps (pasos 3 y 4);
                  no recibe clics y RawFlow lo ignora al leer la pantalla.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 import time
 
-from PySide6.QtCore import QEasingCurve, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -33,7 +33,7 @@ TOAST_RECT = None        # rectángulo del aviso de la memoria en pantalla (el O
 
 
 class EjectToast(QWidget):
-    """«Ya puedes retirar la memoria», con la tarjeta saliendo del lector. Se QUEDA en pantalla, animándose, hasta que
+    """«Saca la memoria USB», con la USB saliendo del puerto. Se QUEDA en pantalla, animándose, hasta que
     sacas la memoria de verdad: RawFlow la desmonta sin expulsarla y vigila /dev/diskN, que macOS borra al retirarla.
     En Windows vigila el dispositivo USB expulsado («win:<id>», en espera hasta desenchufarlo; core.win_devnode).
     No recibe clics (RawFlow sigue manejando las apps de debajo). Al acabar el evento, un clic también lo cierra, por
@@ -53,7 +53,7 @@ class EjectToast(QWidget):
         self.items = [dict(it) for it in items]
         if any(it.get("disk") for it in self.items):   # las que ya no estaban no hace falta esperarlas
             self.items = [it for it in self.items if it.get("disk")]
-        self.t, self.a = 0.0, 1.0                      # avance de la tarjeta y su opacidad al reaparecer
+        self.t = 0.0                                   # fase del tirón (en unidades de MOVE)
         self.t0 = time.monotonic()
         self.done_t = 0.0
         self._closing = False
@@ -137,17 +137,13 @@ class EjectToast(QWidget):
         set_level(self, LEVEL_TOAST)
 
     def _tick(self):
-        if self.done_t:                                # «✓ Memoria retirada»: la palomita se dibuja (≈0,4 s)
-            if time.monotonic() - self.done_t < 0.5:
+        if self.done_t:                                # «Memoria retirada»: la USB se va y la palomita se dibuja
+            if time.monotonic() - self.done_t < 0.8:
                 self.update()
             return
         el = (time.monotonic() - self.t0) % self.CYCLE
-        if el < self.MOVE:                             # sale del puerto y se desvanece
-            t, a = el / self.MOVE, 1.0
-        else:                                          # vuelve a aparecer enchufada y espera
-            t, a = 0.0, min(1.0, (el - self.MOVE) / 0.35)
-        self.t, self.a = t, a
-        self.update()                                  # (el borde late todo el rato)
+        self.t = el / self.MOVE                        # 0-1: sale del puerto · 1-1,4: se desvanece · luego espera
+        self.update()                                  # (el borde y el LED laten todo el rato)
 
     def _check(self):
         from . import core
@@ -179,107 +175,122 @@ class EjectToast(QWidget):
         self._out()
 
     def paintEvent(self, e):  # noqa: N802
+        """Propuesta 2 (4-dic-2026, elegida por el usuario): el equipo de lado con su LED latiendo y la memoria USB
+        que sale del puerto hacia la derecha con líneas de movimiento y una flecha que invita a tirar. Al sacarla, la
+        USB sale volando, el borde pasa de lima a verde y se dibuja la palomita. Diseñado en 920×420 y escalado."""
         import math
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect()).adjusted(6, 6, -6, -6)
-        H = r.height()
+        R = QRectF(self.rect()).adjusted(6, 6, -6, -6)
+        s = min(R.width() / 920, R.height() / 420)
+        now = time.monotonic()
+        still = T.reduce_motion()
         ok = bool(self.done_t)
-        # al retirarla no cambia de golpe: el borde pasa a verde, la palomita se dibuja y el texto entra
-        k = 1.0 if (not ok or T.reduce_motion()) else min(1.0, (time.monotonic() - self.done_t) / 0.4)
-        ease = QEasingCurve(QEasingCurve.Type.OutCubic).valueForProgress(k)
+        dt = now - self.done_t if ok else 0.0
+
+        def eo(x):
+            x = max(0.0, min(1.0, x))
+            return 1 - (1 - x) ** 3
+
+        def eio(x):
+            x = max(0.0, min(1.0, x))
+            return 4 * x ** 3 if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
+
+        def beat(period):
+            return 0.0 if still else 0.5 + 0.5 * math.sin((now - self.t0) * 2 * math.pi / period)
+
+        def col(h, a=1.0):
+            c = QColor(h)
+            c.setAlphaF(max(0.0, min(1.0, a)))
+            return c
+
+        k = 1.0 if (ok and still) else eo(dt / 0.6)
         if ok:
-            a, b = QColor(T.ACCENT), QColor(T.OK)
-            edge = QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * ease, a.greenF() + (b.greenF() - a.greenF()) * ease,
-                                   a.blueF() + (b.blueF() - a.blueF()) * ease)
-            width = 4.0
+            a_, b_ = QColor(T.ACCENT), QColor(T.OK)
+            edge = QColor.fromRgbF(a_.redF() + (b_.redF() - a_.redF()) * k, a_.greenF() + (b_.greenF() - a_.greenF()) * k,
+                                   a_.blueF() + (b_.blueF() - a_.blueF()) * k)
         else:                                          # el borde LATE (se ve de reojo desde lejos)
-            beat = 0.5 + 0.5 * math.sin((time.monotonic() - self.t0) * 2 * math.pi / 1.2)
-            edge = QColor(T.ACCENT)
-            edge.setAlphaF(0.45 + 0.55 * (0.0 if T.reduce_motion() else beat))
-            width = 3.0 + 5.0 * (0.0 if T.reduce_motion() else beat)
+            edge = col(T.ACCENT, 0.5 + 0.5 * beat(1.2))
+        width = 4.0 * max(1.0, s)
         p.setPen(QPen(edge, width))
         p.setBrush(QColor(T.SURFACE))
-        p.drawRoundedRect(r.adjusted(width / 2, width / 2, -width / 2, -width / 2), 28, 28)
-        art = QRectF(r.left() + H * 0.12, r.top() + H * 0.10, H * 0.62, H * 0.80)   # el dibujo, a la izquierda
-        text_x = art.right() + H * 0.14
-        tw = r.right() - text_x - H * 0.10
-        if ok:                                         # memoria retirada: palomita grande
+        p.drawRoundedRect(R.adjusted(width / 2, width / 2, -width / 2, -width / 2), 28, 28)
+        p.translate(R.center().x() - 460 * s, R.center().y() - 210 * s)   # de aquí en adelante, en unidades 920×420
+        p.scale(s, s)
+
+        port = QRectF(90, 90, 110, 150)                # el equipo, de lado, con su ranura y su LED
+        p.setPen(QPen(QColor(T.MUTED), 3))
+        p.setBrush(QColor(T.SURFACE_2))
+        p.drawRoundedRect(port, 16, 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(T.BG))
+        p.drawRect(QRectF(port.right() - 8, port.top() + 52, 12, 46))
+        p.setBrush(QColor(T.OK) if ok else col(T.ACCENT, 0.3 + 0.7 * (1.0 if still else beat(0.6))))
+        p.drawEllipse(QPointF(port.right() - 30, port.top() + 28), 7, 7)
+
+        hh, uw = 46.0, 170.0
+        base_x = port.right() + hh * 0.85 - 4
+
+        def usb(x, line, a):
+            p.save()
+            p.setOpacity(p.opacity() * a)
+            y = port.top() + 52
+            p.setPen(QPen(QColor(line), 3))
+            p.setBrush(QColor(T.SURFACE_2))
+            p.drawRoundedRect(QRectF(x, y, uw, hh), hh * 0.22, hh * 0.22)            # cuerpo
+            p.setBrush(QColor(T.BORDER_HI))
+            p.drawRect(QRectF(x - hh * 0.85, y + hh * 0.18, hh * 0.85, hh * 0.64))   # conector
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col(line, 0.8))
+            for kk in (0.33, 0.55):
+                p.drawRect(QRectF(x - hh * 0.62, y + hh * kk, hh * 0.18, hh * 0.12))
+            p.restore()
+
+        if not ok:
+            cyc = 0.0 if still else self.t
+            pull = eio(min(cyc, 1.0))
+            vis = 1.0 if cyc < 1.0 else 1 - eio((cyc - 1.0) / 0.5)
+            x = base_x + 170 * pull
+            for i in range(3):                         # líneas de movimiento
+                ln = 30 + 20 * i
+                p.setPen(QPen(col(T.ACCENT, 0.35 * pull * vis), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                yy = port.top() + 60 + i * 16
+                p.drawLine(QPointF(x - hh * 0.85 - 18 - ln, yy), QPointF(x - hh * 0.85 - 18, yy))
+            usb(x, T.ACCENT, vis)
+            p.setOpacity(0.5 + 0.5 * (1.0 if still else beat(0.8)))   # flecha: «tira hacia aquí»
+            ax = 560 + 14 * beat(0.8)
+            p.setPen(QPen(QColor(T.ACCENT), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(QPointF(ax, port.top() + 75), QPointF(ax + 70, port.top() + 75))
+            p.drawPolyline([QPointF(ax + 48, port.top() + 55), QPointF(ax + 70, port.top() + 75),
+                            QPointF(ax + 48, port.top() + 95)])
+            p.setOpacity(1.0)
+            title, sub, tcol = "Saca la memoria USB", f"{self.names}  ·  fotos copiadas y verificadas", T.TEXT
+        else:
+            fly = 1.0 if still else eo(dt / 0.5)
+            usb(base_x + 170 + 500 * fly, T.OK, 1 - fly)
+            kc = 1.0 if still else eo((dt - 0.15) / 0.5)
+            u = 34.0                                   # palomita que se dibuja de izquierda a derecha
             path = QPainterPath()
-            cx, cy, u = art.center().x(), art.center().y(), H * 0.16
+            cx, cy = 640.0, port.top() + 75
             path.moveTo(cx - 1.4 * u, cy)
             path.lineTo(cx - 0.4 * u, cy + u)
             path.lineTo(cx + 1.5 * u, cy - 1.1 * u)
-            pen = QPen(QColor(T.OK), H * 0.05, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            if ease < 1.0:                             # trazo parcial: la palomita se dibuja de izquierda a derecha
+            pen = QPen(QColor(T.OK), u * 0.32, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            if kc < 1.0:
                 n = path.length() / pen.widthF()
-                pen.setDashPattern([max(0.01, n * ease), n + 1])
-            p.setPen(pen)
-            p.drawPath(path)
-            p.setOpacity(ease)
-            p.setPen(QColor(T.OK))
-            p.setFont(font(H * 0.15, QFont.Weight.Bold))
-            p.drawText(QRectF(text_x - 12 * (1 - ease), r.top(), tw, r.height()),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "USB RETIRADA")
-            return
-        # puerto (abajo) y memoria USB saliendo hacia arriba, con una flecha que sube
-        port = QRectF(art.left(), art.bottom() - H * 0.10, art.width(), H * 0.10)
-        sw = art.width() * 0.42                        # ancho de la USB
-        sx = art.center().x() - sw / 2
-        rise = H * 0.30 * QEasingCurve(QEasingCurve.Type.InOutCubic).valueForProgress(self.t)
-        body_h, plug_h = H * 0.36, H * 0.13
-        top = port.top() - body_h - plug_h * 0.25 - rise
-        p.save()
-        p.setClipRect(QRectF(r.left(), r.top(), art.right() - r.left() + H * 0.05, port.top() + 2 - r.top()))
-        p.setOpacity(self.a * (1.0 - max(0.0, self.t - 0.7) / 0.3))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(T.BORDER_HI))                # conector metálico
-        p.drawRoundedRect(QRectF(sx + sw * 0.18, top + body_h - 2, sw * 0.64, plug_h), 4, 4)
-        p.setBrush(QColor(T.SURFACE))
-        for k2 in range(2):
-            p.drawRect(QRectF(sx + sw * (0.30 + 0.25 * k2), top + body_h + plug_h * 0.25, sw * 0.14, plug_h * 0.3))
-        p.setBrush(QColor(T.ACCENT))                   # cuerpo de la USB
-        p.drawRoundedRect(QRectF(sx, top, sw, body_h), sw * 0.18, sw * 0.18)
-        p.setPen(QPen(QColor(T.ACCENT_INK), max(2.0, H * 0.012)))
-        p.setFont(font(H * 0.06, QFont.Weight.Bold))
-        p.drawText(QRectF(sx, top, sw, body_h), Qt.AlignmentFlag.AlignCenter, "USB")
-        p.restore()
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(T.BORDER_HI))                # el puerto
-        p.drawRoundedRect(port, 8, 8)
-        p.setBrush(QColor(T.BG) if hasattr(T, "BG") else QColor(0, 0, 0))
-        p.drawRoundedRect(QRectF(sx + sw * 0.12, port.top() + port.height() * 0.3, sw * 0.76, port.height() * 0.4), 3, 3)
-        # flecha hacia arriba, a la derecha de la USB, que se desliza
-        ax = art.right() - art.width() * 0.10
-        ay = art.top() + H * 0.30 - H * 0.08 * (0.0 if T.reduce_motion() else self.t)
-        arrow = QPainterPath()
-        u = H * 0.07
-        arrow.moveTo(ax, ay - u)
-        arrow.lineTo(ax + u, ay)
-        arrow.lineTo(ax + u * 0.4, ay)
-        arrow.lineTo(ax + u * 0.4, ay + 1.6 * u)
-        arrow.lineTo(ax - u * 0.4, ay + 1.6 * u)
-        arrow.lineTo(ax - u * 0.4, ay)
-        arrow.lineTo(ax - u, ay)
-        arrow.closeSubpath()
-        p.setOpacity(0.5 + 0.5 * self.a)
-        p.setBrush(QColor(T.ACCENT))
-        p.drawPath(arrow)
-        p.setOpacity(1.0)
-        # textos: lo importante, enorme
-        p.setPen(QColor(T.ACCENT))
-        p.setFont(font(H * 0.19, QFont.Weight.Black if hasattr(QFont.Weight, "Black") else QFont.Weight.Bold))
-        p.drawText(QRectF(text_x, r.top() + H * 0.10, tw, H * 0.30),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SACA LA USB")
-        p.setPen(QColor(T.TEXT))
-        p.setFont(font(H * 0.075, QFont.Weight.Bold))
-        p.drawText(QRectF(text_x, r.top() + H * 0.42, tw, H * 0.14),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Fotos copiadas: ya puedes retirarla")
+                pen.setDashPattern([max(0.01, n * kc), n + 1])
+            if kc > 0:
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPath(path)
+            title, sub, tcol = "Memoria retirada", "Sigo con la Selección IA", T.OK
+        p.setPen(QColor(tcol))
+        p.setFont(font(44, QFont.Weight.Bold))
+        p.drawText(QRectF(90, 420 - 150, 920 - 180, 60), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
         p.setPen(QColor(T.MUTED))
-        p.setFont(font(H * 0.05))
-        p.drawText(QRectF(text_x, r.top() + H * 0.58, tw, H * 0.30),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
-                   f"{self.names} · este aviso sigue en pantalla hasta que la saques. RawFlow continúa con el evento.")
+        p.setFont(font(20))
+        p.drawText(QRectF(90, 420 - 90, 920 - 180, 36), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(sub, Qt.TextElideMode.ElideRight, 920 - 180))
 
 
 # --------------------------------------------------------------------------

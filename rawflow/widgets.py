@@ -360,6 +360,8 @@ class SlimProgress(QWidget):
         r = QRectF(self.rect())
         rad = r.height() / 2
         p.setPen(Qt.PenStyle.NoPen)
+        if getattr(self, "hide_idle", False) and (self._value <= 0 or self._value >= 1) and self._ind <= 0.0:
+            return                        # (4-dic-2026) en el lobby: vacía o ya llena (terminado), no se pinta
         p.setBrush(QColor(T.SURFACE_2))
         p.drawRoundedRect(r, rad, rad)
         ind = self._ind

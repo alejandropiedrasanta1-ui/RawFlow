@@ -10,6 +10,8 @@ con modelos pequeños que van dentro de RawFlow (rawflow/modelos, sin internet):
 Lo que Vision da y aquí no hay (nota estética y etiquetas de escena) simplemente no se rellena: las reglas que lo usan
 (toma «fallida») no se aplican en Windows; las repetidas, los ojos cerrados y las tomas negras o blancas, sí. La toma
 «al piso / al monte» se mide aquí por la textura de toda la foto (ground_stats).
+(3-dic-2026) Si en el equipo está el CLIP L/14 de Tráiler automático / CineCaptions, además se le pregunta a cada foto
+si está borrosa o es una foto al suelo («clip_borrosa», «clip_suelo»: ver rawflow/clip_win.py), en la GPU y a la par.
 
 Las medidas se devuelven EN LA ESCALA DE VISION (parecido, ojos), con las equivalencias medidas en eventos reales
 (ver _to_vision y EYE_*): así rawflow/seleccion.py decide con las mismas reglas y los mismos umbrales en Mac y Windows.
@@ -392,6 +394,7 @@ class Engine:
                 self.rec = cv2.FaceRecognizerSF.create("onnx", buf(FACE_ID), np.empty(0, np.uint8))
         except Exception:  # noqa: BLE001
             self.rec = None
+        self.clip = False                               # True: measure_file prepara el recorte para CLIP («_clip»)
 
     # ---- caras
     def detect(self, img, score: float = DET_SCORE, raw: Optional[list] = None):
@@ -547,6 +550,12 @@ class Engine:
             caras.append(d)
         o["caras"] = caras
         o["personas"] = len(caras)
+        if self.clip:                                   # (3-dic-2026) se manda a CLIP y se quita en analyze()
+            try:
+                from . import clip_win
+                o["_clip"] = clip_win.crop(img)
+            except Exception:  # noqa: BLE001
+                pass
         return o, self.signature(img)
 
 
@@ -605,6 +614,12 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     local = threading.local()
     engines: List[Engine] = []
     lock = threading.Lock()
+    clip = None
+    try:                                             # (3-dic-2026) CLIP de Tráiler/CineCaptions, si está: a la par
+        from . import clip_win
+        clip = clip_win.Clip.start(log)
+    except Exception:  # noqa: BLE001
+        clip = None
 
     def one(p):                                      # en un hilo: su propio Engine (no se comparten)
         if should_stop():
@@ -612,6 +627,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
         eng_ = getattr(local, "eng", None)
         if eng_ is None:
             eng_ = local.eng = Engine()
+            eng_.clip = clip is not None
             with lock:
                 engines.append(eng_)
         try:
@@ -649,16 +665,30 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
                 o, cur = one(p)
             if should_stop():
                 raise RuntimeError("Cancelado.")
+            rgb = o.pop("_clip", None)
+            if clip is not None:
+                clip.add(k, rgb)
             k += 1
             link(o, cur, prev, raw_metrics)
             rows.append(o)
             sigs.append(cur)
             _after_one(k, len(paths), t0, log, progress)
+    except BaseException:
+        if clip is not None:
+            clip.cancel()
+        raise
     finally:
         if pool:
             for f in pend:
                 f.cancel()
             pool.shutdown(wait=True)
+    if clip is not None:
+        try:
+            for i, d in clip.finish().items():
+                if 0 <= i < len(rows) and not rows[i].get("error"):
+                    rows[i]["clip_borrosa"], rows[i]["clip_suelo"] = d.get("borrosa"), d.get("suelo")
+        except Exception:  # noqa: BLE001  (nunca para la selección)
+            pass
     if rows and all(r.get("error") for r in rows):
         raise RuntimeError("ninguna foto trae una vista previa que se pueda leer")
     try:

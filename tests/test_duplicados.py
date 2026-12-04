@@ -355,7 +355,7 @@ def funciona_en_windows():
         finally:
             subprocess.run = real
         from rawflow import timing
-        assert len(timing.Estimator().estimate(10, 10 * 50_000_000)) == 7
+        assert len(timing.Estimator().estimate(10, 10 * 50_000_000)) == 8          # (4-dic-2026: + JPEGmini)
     finally:
         core.SYSTEM = old
         importlib.reload(P)
@@ -1380,6 +1380,377 @@ def modo_tranquilo_monitor_izquierdo():
         ws.set_work(None, quiet=False)
     assert not ws.QUIET[0] and ws.WORK[0] is None
 
+
+@caso
+def clip_de_trailer_borrosa_y_suelo():
+    """3-dic-2026: con el CLIP de Tráiler automático, la Selección IA aparta las borrosas que se colaban (aunque YuNet
+    vea una cara) y las tomas al suelo; sin CLIP (o con poca confianza) todo sigue como antes."""
+    from rawflow import seleccion as s
+    cara = {"px": 120, "nitn": 0.117, "x": 0.4, "y": 0.3, "w": 0.05, "h": 0.07}
+    borrosa = {"foto": "DSC04959.ARW", "nitz": 0.016, "caras": [cara], "personas": 1, "clip_borrosa": 0.90}
+    assert s._zone_blur(borrosa).startswith(s.BLUR_WHY), s._zone_blur(borrosa)
+    assert not s._zone_blur({**borrosa, "clip_borrosa": 0.80})          # la buena más cercana medida: 0,80
+    assert not s._zone_blur({**borrosa, "nitz": 0.099})                 # con algo nítido (bokeh), no
+    assert not s._zone_blur({k: v for k, v in borrosa.items() if k != "clip_borrosa"})   # sin CLIP: como antes
+    suelo = {"foto": "DSC04347.ARW", "lum": 90, "negro": 2, "quemado": 0, "desv": 40, "caras": [], "personas": 0,
+             "clip_suelo": 0.99}
+    assert s.kind(s._accidental(suelo)) == "piso", s._accidental(suelo)
+    assert not s._accidental({**suelo, "clip_suelo": 0.91})             # pista LED del XV «26 nov»: 0,909
+    assert not s._accidental({**suelo, "caras": [cara], "personas": 1})  # con gente, nunca «al piso»
+    from rawflow import clip_win
+    import numpy as np
+    assert clip_win.crop(np.zeros((1067, 1600, 3), np.uint8)).shape == (224, 224, 3)
+    os.environ["RAWFLOW_CLIP"] = "0"
+    try:
+        assert clip_win.Clip.start() is None
+    finally:
+        os.environ.pop("RAWFLOW_CLIP", None)
+
+
+@caso
+def numero_gigante_de_la_pantalla_de_proceso():
+    """4-dic-2026: el número enorme sale de lo que ya cuenta el paso («601 de 838 retocadas», «12,3 GB de 45,1 GB»),
+    nunca de «intento 1 de 3» ni «Paso 1 de 7», ni de un texto que llegó en el paso anterior; si no hay cuenta, el %."""
+    import time as _t
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import live, runscreen
+    from rawflow.pipeline import STEPS
+    rs = runscreen.RunScreen(STEPS)
+    live.reset()
+    try:
+        rs.set_step(4, "run")
+        rs.set_texts(status="Retouch4me retocando 838 fotos…", detail="Retouch4me: 601 de 838 retocadas · quedan 54:54")
+        assert rs._count(4) == ("601", "/ 838"), rs._count(4)
+        rs.set_texts(detail="Se trabó (Luminar). Reparando… intento 1 de 3")
+        assert rs._count_now(4) is None, rs._count_now(4)              # «intento 1 de 3» no es la cuenta…
+        assert rs._count(4) == ("601", "/ 838"), rs._count(4)          # …y se queda la última de este paso
+        rs.set_texts(detail="✓ comprobado · paso 4: 838 de 838 con Imagen · comprobadas una a una")
+        assert rs._count_now(4) is None, rs._count_now(4)              # un resumen, no avance
+        rs.set_texts(detail="Retouch4me: 661 ya estaban hechas; sigo con las 177 que faltan.")
+        assert rs._count(4) == ("661", "/ 838"), rs._count(4)          # (evento real del 30-nov)
+        live.set("ret", "838 de 838 fotos")
+        rs.set_step(4, "done")
+        assert "ret" not in dict(live.lanes())                          # al acabar el paso se quita de «EN MARCHA»
+        rs.set_step(4, "run")
+        rs.set_texts(status="Retouch4me retocando 838 fotos…")       # (el estado llega después de empezar el paso)
+        rs.set_step_frac(0.5)
+        assert rs._count(4) == ("419", "/ 838"), rs._count(4)    # el % de «retocando 838 fotos», en fotos
+        rs.set_texts(status="Retouch4me trabajando…")
+        assert rs._count(4) == ("50", "%"), rs._count(4)          # sin cuántas son: el %
+        rs.set_step(1, "run")
+        rs.set_texts(status="Selección IA: separando 1,917 fotos en buenas y malas…")
+        rs.set_step_frac(0.25)
+        assert rs._count(1) == ("479", "/ 1,917"), rs._count(1)
+        live.set("subida", "18.0 MB/s  ·  120 de 980 MB")
+        rs.set_step(3, "run")
+        assert rs._count(3) == ("120", "de 980 MB"), rs._count(3)
+        live.set("ret", "1,204 de 1,500 fotos  ·  15 s por foto")
+        assert rs._count(4) == ("1,204", "/ 1,500"), rs._count(4)
+        rs.set_step(0, "run")
+        live.set("mover", "182 MB/s  ·  12,3 GB de 45,1 GB")
+        rs.set_texts(status="Paso 1 de 7 · Mover…")
+        assert rs._count(0) == ("12,3", "de 45,1 GB"), rs._count(0)
+        live.reset()
+        rs.step_frac = -1.0
+        rs.changed[0] = _t.monotonic() + 5                       # un texto de ANTES de empezar el paso no vale
+        rs.detail, rs.detail_t = "Retouch4me: 838 de 838 retocadas", _t.monotonic()
+        assert rs._count(0) is None
+    finally:
+        live.reset()
+        rs.deleteLater()
+
+
+@caso
+def jpegmini_aligera_en_su_sitio():
+    """4-dic-2026, paso 8: JPEGmini (falso: escribe su registro como el de verdad y achica las fotos) reemplaza las
+    fotos finales en su carpeta; RawFlow sigue el avance por su registro, les devuelve la fecha de antes (la
+    presentación sigue «al día»), comprueba que siguen siendo JPEG enteros y apunta lo hecho para reanudar. Si
+    JPEGmini rechaza la carpeta o una foto falla, se dice claro."""
+    import datetime as dt
+    import json
+    import threading
+    from rawflow import jpegmini_win as jm
+    from rawflow import pipeline as pl
+    ev = TMP / "jm_evento"
+    fin = ev / "3 Fotos finales"
+    fin.mkdir(parents=True)
+    for i in range(1, 6):
+        (fin / f"{i}.jpg").write_bytes(b"\xff\xd8" + bytes([i]) * 200_000 + b"\xff\xd9")
+    old = {p.name: p.stat().st_mtime_ns for p in fin.iterdir()}
+    appd, logs = TMP / "jm_appdata", TMP / "jm_appdata" / "JPEGmini Pro 5" / "logs"
+    logs.mkdir(parents=True)
+    (appd / "JPEGmini Pro 5" / "presets.json").write_text(json.dumps({"selectedId": "replace", "presets": [
+        {"id": "replace", "name": "Reemplazar originales", "to": {"kind": "replace"}, "sizes": [{"rule": {"m": "full"}}]},
+        {"id": "copies", "name": "Copias", "to": {"kind": "beside"}, "sizes": [{"rule": {"m": "full"}}]}]}), encoding="utf-8")
+    (appd / "JPEGmini Pro 5" / "state.json").write_text('{"settings": {"askBeforeReplace": false}}', encoding="utf-8")
+    modo = {"v": "bien"}
+
+    def falso_jpegmini(args, **k):
+        carpeta = Path(args[1])
+
+        def trabajar():
+            f = logs / f"jpegmini-{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}.jsonl"
+            w = lambda e, **x: f.open("a", encoding="utf-8").write(json.dumps({"event": e, **x}) + "\n")  # noqa: E731
+            if modo["v"] == "rechaza":
+                w("drop.placeRefused", reason="system")
+                return
+            fotos = sorted(carpeta.glob("*.jpg"))
+            w("session.started", count=len(fotos))
+            for p in fotos:
+                p.write_bytes(b"\xff\xd8" + b"m" * 60_000 + b"\xff\xd9")      # más ligera, misma foto
+                w("worker.optimize.done", bytes=60_004)
+            w("session.finished", params={"total": len(fotos), "optimized": len(fotos),
+                                          "failed": 1 if modo["v"] == "falla" else 0})
+        threading.Timer(0.2, trabajar).start()
+
+    vistos = []
+    orig = (jm.subprocess.Popen, jm.app_path, jm.close, os.environ.get("APPDATA"))
+    try:
+        jm.subprocess.Popen, jm.app_path, jm.close = falso_jpegmini, lambda: Path("JPEGmini Pro 5.exe"), lambda **k: None
+        os.environ["APPDATA"] = str(appd)
+        assert jm.setup_problem() == ""
+        assert [p.name for p in jm.pending(fin)] == ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"]
+        r = jm.run(fin, lambda s: None, progress=vistos.append)
+        assert r["n"] == 5 and r["optimized"] == 5 and r["bytes_out"] < r["bytes_in"] / 3, r
+        assert vistos and vistos[-1] > 0.9, vistos                             # el avance, foto a foto
+        assert {p.name: p.stat().st_mtime_ns for p in fin.iterdir()} == old    # con su fecha de antes
+        assert jm.pending(fin) == [] and not list(fin.glob(".*"))               # hecho, y la carpeta de entrega limpia
+        assert pl.presentation_current is not None
+        (fin / "6.jpg").write_bytes(b"\xff\xd8" + b"n" * 100 + b"\xff\xd9")      # una nueva de Luminar: solo esa falta
+        assert [p.name for p in jm.pending(fin)] == ["6.jpg"]
+        modo["v"] = "falla"
+        try:
+            jm.run(fin, lambda s: None)
+            raise AssertionError("una foto fallida no se dijo")
+        except jm.JPEGminiError as e:
+            assert "failed" in str(e), e
+        modo["v"] = "rechaza"
+        try:
+            jm.run(fin, lambda s: None)
+            raise AssertionError("la carpeta rechazada no se dijo")
+        except jm.JPEGminiError as e:
+            assert "Escritorio" in str(e), e
+        pre = json.loads((appd / "JPEGmini Pro 5" / "presets.json").read_text(encoding="utf-8"))
+        pre["selectedId"] = "copies"                                            # ajuste de copias: no se usa
+        (appd / "JPEGmini Pro 5" / "presets.json").write_text(json.dumps(pre), encoding="utf-8")
+        assert "Reemplazar originales" in jm.setup_problem()
+    finally:
+        jm.subprocess.Popen, jm.app_path, jm.close = orig[:3]
+        if orig[3] is None:
+            os.environ.pop("APPDATA", None)
+        else:
+            os.environ["APPDATA"] = orig[3]
+    assert pl.STEPS[-1][0] == "JPEGmini" and pl.STEP_MINI == len(pl.STEPS) - 1 and pl.STEP_MINI in pl.TOGGLEABLE
+
+
+
+@caso
+def aviso_de_windows_espera_y_sigue():
+    """4-dic-2026: un aviso «Seguridad de Windows» encima de todo cerraba el menú de Luminar (evento parado): ahora
+    RawFlow lo dice, ESPERA a que se responda y sigue; sin aviso no espera nada."""
+    import types
+    from rawflow import imagen_win as iw
+    from rawflow import winscreen as ws
+    answers = ["Seguridad de Windows", "Seguridad de Windows", "Seguridad de Windows", ""]
+    logs: list = []
+    fake = types.SimpleNamespace(log=logs.append, should_stop=lambda: False, exe="Luminar Neo.exe")
+    orig = (ws.system_prompt, iw.time.sleep, os.environ.get("RAWFLOW_SIN_APPS"))
+    ws.system_prompt = lambda: answers.pop(0) if answers else ""
+    iw.time.sleep = lambda *_: None
+    os.environ.pop("RAWFLOW_SIN_APPS", None)
+    try:
+        iw.Screen._wait_prompt(fake)
+        assert not answers, answers                       # preguntó hasta que el aviso se fue
+        assert "Seguridad de Windows" in logs[0] and "Luminar Neo" in logs[0], logs
+        assert "respondido" in logs[-1], logs
+        logs.clear()
+        iw.Screen._wait_prompt(fake)                     # sin aviso: nada que decir
+        assert not logs, logs
+        answers[:] = ["Seguridad de Windows"] * 5
+        fake.should_stop = lambda: True
+        try:
+            iw.Screen._wait_prompt(fake)
+            raise AssertionError("debía cancelar")
+        except iw.UIError as e:
+            assert "Cancelado" in str(e)
+    finally:
+        ws.system_prompt, iw.time.sleep = orig[:2]
+        if orig[2] is not None:
+            os.environ["RAWFLOW_SIN_APPS"] = orig[2]
+
+
+@caso
+def menu_de_luminar_espera_si_usas_el_pc():
+    """4-dic-2026: en modo tranquilo, si la persona usa el PC el menú de Luminar se cierra solo; antes eran 3 fallos y
+    el evento parado. Ahora se espera a que pare y se repite sin gastar intentos; un fallo SIN la persona falla igual."""
+    import types
+    from rawflow import imagen_win as iw
+    from rawflow import luminar_win as lw
+    from rawflow import winscreen as ws
+    calls, logs = [], []
+    fake = types.SimpleNamespace(should_stop=lambda: False, log=logs.append, _hold=0)
+
+    def walk(_s, path, then):
+        calls.append(path)
+        if len(calls) <= 2:
+            raise iw.UIError("No encuentro «Archivo» en el menú de Luminar.")
+    orig = (lw._menu_walk, ws.begin_action, ws.end_action, ws.restore_cursor, ws.user_active, ws.QUIET[0],
+            lw.time.sleep)
+    lw._menu_walk, ws.begin_action, ws.end_action, ws.restore_cursor = walk, (lambda *a: None), (lambda: None),         (lambda: None)
+    lw.time.sleep = lambda *_: None
+    try:
+        ws.QUIET[0] = True
+        ws.user_active = lambda ms=0: ms == 10000          # tocó hace poco, y ya está quieta
+        lw._menu(fake, "Archivo", "Catálogo", then="Nuevo")
+        assert len(calls) == 3 and len(logs) == 1 and "ratón" in logs[0], (calls, logs)
+        calls.clear()
+        ws.user_active = lambda ms=0: False                # nadie tocó nada: el fallo es de verdad
+        try:
+            lw._menu(fake, "Archivo")
+            raise AssertionError("debía fallar")
+        except iw.UIError:
+            assert len(calls) == 1, calls
+        calls.clear()
+        ws.QUIET[0] = False                                # modo normal: tampoco espera
+        ws.user_active = lambda ms=0: True
+        try:
+            lw._menu(fake, "Archivo")
+            raise AssertionError("debía fallar")
+        except iw.UIError:
+            assert len(calls) == 1, calls
+    finally:
+        (lw._menu_walk, ws.begin_action, ws.end_action, ws.restore_cursor, ws.user_active, ws.QUIET[0],
+         lw.time.sleep) = orig
+
+
+@caso
+def luminar_actualizandose_se_espera():
+    """4-dic-2026: Luminar abrió bajándose su actualización (ventana que tapa todo): se espera a que su instalador
+    acabe en vez de fallar 3 veces con el menú."""
+    import types
+    from rawflow import imagen_win as iw
+    from rawflow import luminar_win as lw
+    screen = ["Descargando actualización...", "Listo para instalar"]
+    fake = types.SimpleNamespace(should_stop=lambda: False, ocr=lambda: list(screen),
+                                 find=lambda t, boxes=None: [b for b in boxes if t.lower() in b.lower()])
+    assert lw._updating(fake)
+    runs = [False, True, True, False]
+    logs = []
+    orig = (iw._running, lw.time.sleep)
+    iw._running, lw.time.sleep = (lambda exe: runs.pop(0) if runs else False), (lambda *_: None)
+    try:
+        lw._wait_update(fake, logs.append)
+        assert not runs and "actualizado" in logs[-1], (runs, logs)
+        screen.clear()
+        assert not lw._updating(fake)
+        logs.clear()
+        lw._wait_update(fake, logs.append)          # sin instalador ni ventana: no espera
+        assert len(logs) == 1, logs
+    finally:
+        iw._running, lw.time.sleep = orig
+
+
+@caso
+def lobby_nombre_tipo_y_engranaje():
+    """4-dic-2026 (propuesta 2): al abrir, nombre + tipo en una barra; los pasos en el menú ⚙ (apagar uno se nota
+    junto al ⚙ y se guarda igual que el doble clic); un evento de RawFlow arrastrado pone «Revisar/Seguir» en el sitio
+    de Empezar con el nombre del evento de título; la barra de progreso vacía no se pinta."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra
+    w = ra.MainWindow()
+    w.resize(1280, 800)
+    w.show()
+    was_off = set(w.steps_off)
+    try:
+        for _ in range(5):
+            app.processEvents()
+        assert w.lobby_title.text() == ra.MainWindow.LOBBY_TITLE and w.lobby_bar.isVisible() and w.go.isVisible()
+        assert not w.left_panel.isVisible()                            # una memoria o ninguna: sin columna
+        w._set_kind("Boda")
+        assert w.kind_btns["Boda"].isChecked() and not w.kind_btns["Otro"].isChecked()
+        assert w.name_edit.text().startswith("Boda - "), w.name_edit.text()
+        w._set_kind("")
+        assert w.kind_btns["Otro"].isChecked() and not w.name_edit.text().startswith("Boda")
+        # (revisión) un clic en el tipo que ya está encendido no apaga los tres: siempre queda uno
+        w.kind_btns["Otro"].click()
+        assert [k for k, b in w.kind_btns.items() if b.isChecked()] == ["Otro"]
+        w.kind_btns["Boda"].click()
+        w.kind_btns["Boda"].click()
+        assert [k for k, b in w.kind_btns.items() if b.isChecked()] == ["Boda"], w.name_edit.text()
+        w.kind_btns["Otro"].click()
+        assert not w.name_edit.text().startswith("Boda") and w.kind_btns["Otro"].isChecked()
+        if 5 not in w.steps_off:
+            w._menu_step(5, False)                                     # Luminar apagado desde el menú
+        assert 5 in w.steps_off and "sin Luminar" in w.steps_note.text() and not w.steps_note.isHidden()
+        w._open_menu()
+        app.processEvents()
+        assert w.menu.isVisible() and w.menu.height() >= w.menu.layout().totalHeightForWidth(w.MENU_W)
+        w.menu.hide()
+        w._menu_step(5, True)
+        assert 5 not in w.steps_off and w.steps_note.isHidden()
+        assert w.progress.hide_idle and w.progress._value == 0         # (la pista vacía no se pinta)
+        # evento de RawFlow delante: Revisar ocupa el sitio de Empezar y el título es el evento
+        w.go.setEnabled(False)
+        w.last_event = Path("C:/x/Boda - 1 dic 2026 Ana")
+        w.retry.setText("Revisar «Boda - 1 dic 2026 Ana»")
+        w.retry.show()
+        for _ in range(5):
+            app.processEvents()
+        assert w.lobby_title.text() == "«Boda - 1 dic 2026 Ana»" and w.lobby_bar.isHidden() and w.go.isHidden()
+        assert w.retry.text() == "Revisar" and w.retry.objectName() == "primary", w.retry.text()
+        # (revisión) otro evento encima con «Revisar» ya a la vista: título y botón pasan al nuevo
+        w.last_event = Path("C:/x/XV años - 2 dic 2026 Sofi")
+        w.retry.setText("Seguir «XV años - 2 dic 2026 Sofi» desde el paso 5")
+        w._retry_full = None
+        w._sync_actions()
+        assert w.lobby_title.text() == "«XV años - 2 dic 2026 Sofi»" and w.retry.text() == "Seguir desde el paso 5"
+        w.last_event = Path("C:/x/Boda - 1 dic 2026 Ana")
+        w.retry.setText("Revisar «Boda - 1 dic 2026 Ana»")
+        w._retry_full = None
+        w._sync_actions()
+        w.go.setEnabled(True)                                          # fotos nuevas: vuelve el lobby
+        w._sync_actions()
+        assert w.lobby_title.text() == ra.MainWindow.LOBBY_TITLE and not w.go.isHidden()
+        assert w.retry.text() == "Revisar «Boda - 1 dic 2026 Ana»", w.retry.text()
+        # terminado bien (sin memoria): «Abrir carpeta» es el botón grande y el título dice «✓ Terminado»
+        w.retry.hide()
+        w.go.setEnabled(False)
+        w.open_btn.show()
+        for _ in range(5):
+            app.processEvents()
+        assert w.open_btn.objectName() == "primary" and w.lobby_sub.text() == "✓ Terminado" and w.go.isHidden()
+        w.open_btn.hide()
+        w.go.setEnabled(True)
+        w._sync_actions()
+    finally:
+        for k in set(w.steps_off) ^ was_off:                          # lo guardado queda como estaba
+            w._toggle_step(k)
+        w.close()
+
+
+@caso
+def nota_de_jpegmini_que_copia_luminar():
+    """4-dic-2026: Luminar copia la nota «Optimized by JPEGmini» de su origen y JPEGmini daba sus fotos nuevas por
+    «ya optimizadas» (−0 %). strip_mark la quita sin tocar la imagen ni la fecha; sin nota, no hace nada."""
+    from rawflow import jpegmini_win as jm
+    d = TMP / "nota_jpegmini"
+    d.mkdir(parents=True, exist_ok=True)
+    com = b"Optimized by JPEGmini 3.18"
+    head = b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    body = b"\xff\xdb\x00\x04\x00\x01" + b"\xff\xda\x00\x02" + b"\x124" * 50 + b"\xff\xd9"
+    p = d / "1.jpg"
+    p.write_bytes(head + b"\xff\xfe" + (len(com) + 2).to_bytes(2, "big") + com + body)
+    os.utime(p, (1_700_000_000, 1_700_000_000))
+    assert jm.strip_mark(p) and p.read_bytes() == head + body, p.read_bytes()[:60]
+    assert int(p.stat().st_mtime) == 1_700_000_000 and jm._is_jpeg(p)
+    assert not jm.strip_mark(p)                           # ya sin nota
+    q = d / "2.jpg"
+    q.write_bytes(head + b"\xff\xfe\x00\x06hola" + body)  # otro comentario: se queda
+    assert not jm.strip_mark(q) and b"hola" in q.read_bytes()
 
 def main() -> int:
     ok = 0

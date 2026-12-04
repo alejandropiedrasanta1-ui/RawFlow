@@ -26,5 +26,10 @@ NVIDIA Corporation/
 MAQUINA VIRTUAL MAC/
 # Instaladores de DxO, Imagen AI, Bridge, Retouch4me y CineSlide (1,3 GB): no van en Git
 Programas para Windows/
+# Videos de propuestas de diseño y el evento de fotos para pruebas reales: pesan, no van en Git
+PROPUESTAS/
+PRUEBAS/
+# Registro que deja la app de NVIDIA si se abre desde aquí
+debug.log
 # Icono de la carpeta (desktop.ini + .cf)
 .cf/

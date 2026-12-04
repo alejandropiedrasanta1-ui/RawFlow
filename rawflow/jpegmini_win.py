@@ -1,0 +1,318 @@
+"""Paso 8 · JPEGmini Pro 5 (Windows): las fotos finales pesan menos, en su misma carpeta, sin crear otra.
+
+4-dic-2026, pedido del usuario: «después de CineSlide, un paso extra con JPEGmini Pro: se arrastran las fotos finales
+de Luminar y las reemplaza con menos tamaño». Lo mismo que arrastrarlas, sin ratón: JPEGmini abre lo que recibe al
+arrancar («Abrir con…»; si ya está abierto, se lo pasa a la ventana que hay) y lo optimiza con el ajuste elegido en
+JPEGmini, que tiene que ser «Reemplazar originales» sin preguntar (así lo dejó el usuario el 1-dic).
+
+Cómo se sabe lo que hace: su registro (%APPDATA%\\JPEGmini Pro 5\\logs\\jpegmini-AAAA-MM-DD.jsonl, fecha UTC) apunta
+`session.started` (cuántas fotos), una línea por foto (`worker.optimize.done` / `file.outcome` si ya estaba
+optimizada) y `session.finished` con el resumen (optimizadas, fallidas…). RawFlow lee solo lo nuevo.
+
+Medido en este PC (i5-12400, 30-nov: fotos de Luminar de 13-27 MB):
+  · 10 fotos: 239 MB → 63 MB (-74 %) en 9-16 s · 343 fotos (1-dic, a mano): 7,36 GB → 2,38 GB en 2:57.
+  · Prioridad alta frente a normal, con otro proceso usando 7 núcleos: 11,6 s frente a 11,4 s (mediana de 3): no
+    cambia nada; JPEGmini reparte su trabajo en sus propios procesos.
+
+Las fechas: JPEGmini deja la hora de AHORA en cada foto. RawFlow les devuelve la que tenían, para que la presentación
+y el álbum (hechos con esas mismas fotos) sigan «al día» y un «Reintentar» no los rehaga por nada.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+EXE = "JPEGmini Pro 5.exe"
+MARK = ".rawflow_jpegmini_{}.json"       # junto a la carpeta (la de entrega queda limpia): {nombre: [bytes, mtime]}
+START_TIMEOUT = 120.0                    # s hasta `session.started` (arrancar + licencia; el 4-dic: 3-6 s)
+STALL_TIMEOUT = 180.0                    # s sin ninguna línea nueva mientras optimiza = trabado
+FAILS = ("failed", "partial", "unsupported", "notStarted", "retryable")
+
+Log = Callable[[str], None]
+
+
+class JPEGminiError(RuntimeError):
+    pass
+
+
+def _appdata() -> Path:
+    return Path(os.environ.get("APPDATA", str(Path.home() / "AppData/Roaming"))) / "JPEGmini Pro 5"
+
+
+def app_path() -> Optional[Path]:
+    """El .exe de JPEGmini Pro 5 (se instala por usuario en %LOCALAPPDATA%\\Programs\\jpegmini-pro-5)."""
+    roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
+             Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+             Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))]
+    for r in roots:
+        for d in ("jpegmini-pro-5", "JPEGmini Pro 5", "JPEGmini Pro"):
+            p = r / d / EXE
+            if p.is_file():
+                return p
+    return None
+
+
+def available() -> Tuple[bool, str]:
+    """(se puede usar, por qué no). En pruebas (RAWFLOW_SIN_APPS=1) nunca se abre."""
+    if sys.platform != "win32":
+        return False, "solo en Windows"
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return False, "desactivado en pruebas"
+    if app_path() is None:
+        return False, "no encuentro JPEGmini Pro 5"
+    return True, ""
+
+
+def setup_problem() -> str:
+    """'' si JPEGmini está listo para reemplazar las fotos sin preguntar; si no, qué hay que cambiar en JPEGmini."""
+    d = _appdata()
+    try:
+        pre = json.loads((d / "presets.json").read_text(encoding="utf-8"))
+        sel = next((x for x in pre.get("presets", []) if x.get("id") == pre.get("selectedId")), None)
+    except (OSError, ValueError):
+        return ""                                        # sin ajustes aún (recién instalado): lo dirá su registro
+    if sel is None:
+        return ""
+    if (sel.get("to") or {}).get("kind") != "replace":
+        return (f"JPEGmini tiene elegido «{sel.get('name', '?')}», que deja COPIAS en otra carpeta. Ábrelo, elige "
+                "«Reemplazar originales» y pulsa Reintentar")
+    sizes = sel.get("sizes") or []
+    if any((s.get("rule") or {}).get("m") != "full" for s in sizes) or len(sizes) > 1:
+        return "JPEGmini tiene elegido cambiar el tamaño (píxeles) de las fotos: déjalo en «Tamaño completo»"
+    try:
+        st = json.loads((d / "state.json").read_text(encoding="utf-8")).get("settings", {})
+    except (OSError, ValueError):
+        st = {}
+    if st.get("askBeforeReplace"):
+        return ("JPEGmini pregunta antes de reemplazar (Ajustes → «Preguntar antes de reemplazar los originales»): "
+                "apágalo y pulsa Reintentar")
+    return ""
+
+
+def _jpgs(folder: Path) -> List[Path]:
+    return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg") and not p.name.startswith("."))
+
+
+def _mark_path(folder: Path) -> Path:
+    return folder.parent / MARK.format(folder.name)
+
+
+def _read_mark(folder: Path) -> dict:
+    try:
+        return json.loads(_mark_path(folder).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def pending(folder: Path) -> List[Path]:
+    """Las fotos de `folder` que aún no pasaron por JPEGmini (o que cambiaron después: otra exportación de Luminar)."""
+    mark = _read_mark(folder)
+    out = []
+    for p in _jpgs(folder):
+        m = mark.get(p.name)
+        try:
+            if not m or p.stat().st_size != m[0]:
+                out.append(p)
+        except OSError:
+            out.append(p)
+    return out
+
+
+def _log_files(since_utc: dt.datetime) -> List[Path]:
+    d = _appdata() / "logs"
+    days = {since_utc.date(), dt.datetime.now(dt.timezone.utc).date()}
+    return [d / f"jpegmini-{x:%Y-%m-%d}.jsonl" for x in sorted(days)]
+
+
+class _Tail:
+    """Lee solo las líneas NUEVAS del registro de JPEGmini (también si cambia de día UTC a mitad)."""
+
+    def __init__(self, t0: dt.datetime):
+        self.t0 = t0
+        self.pos = {}
+        for f in _log_files(t0):
+            try:
+                self.pos[f] = f.stat().st_size
+            except OSError:
+                self.pos[f] = 0
+
+    def new(self) -> List[dict]:
+        out = []
+        for f in _log_files(self.t0):
+            start = self.pos.get(f, 0)
+            try:
+                with open(f, "rb") as fh:
+                    fh.seek(start)
+                    data = fh.read()
+            except OSError:
+                continue
+            cut = data.rfind(b"\n") + 1                   # una línea a medio escribir se lee la próxima vez
+            self.pos[f] = start + cut
+            for ln in data[:cut].splitlines():
+                try:
+                    out.append(json.loads(ln))
+                except ValueError:
+                    pass
+        return out
+
+
+def _running() -> bool:
+    try:
+        import psutil
+        return any((p.info.get("name") or "").lower() == EXE.lower() for p in psutil.process_iter(["name"]))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def close(wait: float = 20.0) -> None:
+    """Cierra JPEGmini (como su X; si no sale, a la fuerza: ya terminó su trabajo)."""
+    nw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        subprocess.run(["taskkill", "/IM", EXE], capture_output=True, timeout=15, creationflags=nw)
+    except Exception:  # noqa: BLE001
+        pass
+    t0 = time.time()
+    while _running() and time.time() - t0 < wait:
+        time.sleep(0.5)
+    if _running():
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/IM", EXE], capture_output=True, timeout=15, creationflags=nw)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _is_jpeg(p: Path) -> bool:
+    """¿Sigue siendo un JPEG entero? (empieza en FFD8 y acaba en FFD9, como mucho con relleno detrás)."""
+    try:
+        with open(p, "rb") as f:
+            if f.read(2) != b"\xff\xd8":
+                return False
+            f.seek(max(0, p.stat().st_size - 4096))
+            return b"\xff\xd9" in f.read()
+    except OSError:
+        return False
+
+
+def strip_mark(p: Path) -> bool:
+    """Quita la nota «Optimized by JPEGmini…» (un comentario JPEG, FFFE) de una foto, sin tocar la imagen ni su fecha.
+    4-dic-2026 (prueba real): Luminar COPIA esa nota de la foto de origen a la que exporta; si la de Retouch4me ya
+    había pasado por JPEGmini (evento terminado con Luminar desactivado y reanudado con él), JPEGmini daba la nueva
+    por «ya optimizada» y la dejaba en 11 MB (−0 %). Devuelve si la quitó."""
+    try:
+        data = p.read_bytes()
+        if data[:2] != b"\xff\xd8" or b"JPEGmini" not in data[:65536]:
+            return False
+        out, i, cut = bytearray(data[:2]), 2, False
+        while i + 4 <= len(data) and data[i] == 0xFF:
+            m = data[i + 1]
+            if m == 0xDA:                                 # empieza la imagen: lo demás, tal cual
+                break
+            seg_len = int.from_bytes(data[i + 2:i + 4], "big")
+            seg = data[i:i + 2 + seg_len]
+            if m == 0xFE and b"JPEGmini" in seg:
+                cut = True
+            else:
+                out += seg
+            i += 2 + seg_len
+        if not cut:
+            return False
+        out += data[i:]
+        st = p.stat()
+        tmp = p.with_name(p.name + ".sinmarca")
+        tmp.write_bytes(bytes(out))
+        os.replace(tmp, p)
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        return True
+    except OSError:
+        return False
+
+
+def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: False,
+        live_set=lambda text: None) -> dict:
+    """Optimiza con JPEGmini las fotos de `folder`, en su sitio. → {"n", "optimized", "already", "bytes_in",
+    "bytes_out", "seconds"}. Si algo sale mal, las fotos quedan como estaban (JPEGmini solo reemplaza la foto cuando
+    la nueva está escrita y verificada)."""
+    folder = Path(folder)
+    exe = app_path()
+    if exe is None:
+        raise JPEGminiError("No encuentro JPEGmini Pro 5.")
+    fotos = _jpgs(folder)
+    if not fotos:
+        return {"n": 0, "optimized": 0, "already": 0, "bytes_in": 0, "bytes_out": 0, "seconds": 0.0}
+    why = setup_problem()
+    if why:
+        raise JPEGminiError(why + ".")
+    before = {p.name: p.stat() for p in fotos}
+    bytes_in = sum(s.st_size for s in before.values())
+    n = len(fotos)
+    tail = _Tail(dt.datetime.now(dt.timezone.utc))
+    t0 = time.monotonic()
+    subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                     close_fds=True)
+    started = finished = None
+    done = 0
+    last = time.monotonic()
+    try:
+        while True:
+            if should_stop():
+                raise JPEGminiError("Cancelado.")
+            for e in tail.new():
+                last = time.monotonic()
+                ev = e.get("event")
+                if ev == "drop.placeRefused":
+                    raise JPEGminiError("JPEGmini no acepta fotos de esa carpeta (es de sistema o de una app): el "
+                                        "evento tiene que estar en el Escritorio o en un disco de trabajo.")
+                if ev == "session.started" and started is None:
+                    started = e
+                    log(f"JPEGmini: optimizando {e.get('count', n):,} fotos (reemplaza las originales)…")
+                elif started and ev in ("worker.optimize.done", "file.outcome"):
+                    done += 1
+                    progress(min(0.99, done / max(1, n)))
+                    live_set(f"{min(done, n):,} de {n:,} fotos")
+                elif started and ev == "session.finished":
+                    finished = e.get("params", {})
+            if finished is not None:
+                break
+            now = time.monotonic()
+            if started is None and now - t0 > START_TIMEOUT:
+                raise JPEGminiError("JPEGmini no empezó en 2 min (¿pide iniciar sesión, la licencia o aceptar algo? "
+                                    "Ábrelo, revísalo y pulsa Reintentar).")
+            if started is not None and now - last > STALL_TIMEOUT:
+                raise JPEGminiError(f"JPEGmini lleva 3 min sin avanzar ({done} de {n} fotos).")
+            time.sleep(0.3)
+    finally:
+        # fechas de antes (también si se cortó: las que ya reemplazó quedan bien fechadas)
+        for p in fotos:
+            s = before[p.name]
+            try:
+                if p.stat().st_mtime != s.st_mtime:
+                    os.utime(p, ns=(s.st_atime_ns, s.st_mtime_ns))
+            except OSError:
+                pass
+    secs = time.monotonic() - t0
+    bad = {k: finished.get(k, 0) for k in FAILS if finished.get(k, 0)}
+    after = _jpgs(folder)
+    broken = [p.name for p in after if not _is_jpeg(p)]
+    if len(after) < n:
+        raise JPEGminiError(f"Después de JPEGmini faltan fotos: hay {len(after)} de {n}.")
+    if broken:
+        raise JPEGminiError(f"{len(broken)} foto(s) no quedaron bien después de JPEGmini ({', '.join(broken[:3])}).")
+    if bad:
+        raise JPEGminiError("JPEGmini no pudo con " + ", ".join(f"{v} ({k})" for k, v in bad.items()) + ".")
+    bytes_out = sum(p.stat().st_size for p in after)
+    mark = _read_mark(folder)
+    for p in after:
+        st = p.stat()
+        mark[p.name] = [st.st_size, st.st_mtime]
+    try:
+        _mark_path(folder).write_text(json.dumps(mark, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return {"n": n, "optimized": int(finished.get("optimized", 0)), "already": int(finished.get("already", 0)),
+            "bytes_in": bytes_in, "bytes_out": bytes_out, "seconds": secs}

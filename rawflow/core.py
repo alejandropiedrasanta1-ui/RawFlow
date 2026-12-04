@@ -1110,8 +1110,8 @@ def human_size(n: float) -> str:
 DEFAULT_PRESET = "CINEMA"
 # Carpeta del evento: una carpeta numerada por paso, en el orden en que trabajan (el Finder las muestra así)
 # los pasos, por nombre (su número es la posición): así añadir un paso no descoloca nada
-STEP_MOVE, STEP_SEL, STEP_DXO, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES = range(7)
-STEP_FINAL = 7                               # la revisión final (panel COMPROBADO), después del último paso
+STEP_MOVE, STEP_SEL, STEP_DXO, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI = range(8)   # (4-dic-2026: JPEGmini)
+STEP_FINAL = 8                               # la revisión final (panel COMPROBADO), después del último paso
 
 RAW_SUBFOLDER = "1 Original"                 # 1 Mover: los RAW
 GOOD_SUBFOLDER = "Fotos buenas"              # 2 Selección IA: dentro de «1 Original», las que siguen el proceso

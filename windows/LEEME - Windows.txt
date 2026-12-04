@@ -17,4 +17,6 @@ PROGRAMAS PARA WINDOWS (los que usa RawFlow; instálalos en la PC si aún no los
   3 Adobe Bridge (Creative Cloud) . se instala con Creative Cloud desde tu cuenta de Adobe.
   4 Retouch4me .................... Retouch4me_Arams_…exe
   5 CineSlide ..................... Instalar_CineSlide_…_Windows.exe
+  6 Luminar Neo ................... de tu cuenta de Skylum (ajuste «CINEMA AJUSTE»).
+  7 JPEGmini Pro .................. de tu cuenta de JPEGmini (aligera las fotos finales).
 RawFlow los encuentra solo; cada uno con su propia licencia.

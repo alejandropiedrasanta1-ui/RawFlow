@@ -60,8 +60,8 @@ RAW_DIR = core.RAW_SUBFOLDER          # "1 Original"
 DNG_DIR = core.OUTPUT_SUBFOLDER       # "2 DNGs"
 IMAGEN_DIR = core.IMAGEN_SUBFOLDER    # «1 Original/Imagen AI» (4.15-4.37: «3 Imagen AI»)
 JPEG_SIN_DIR = core.JPEG_SIN_SUBFOLDER  # «1 Original/JPEG sin Imagen», si Imagen está DESACTIVADO (doble clic en su paso)
-from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MOVE, STEP_PRES, STEP_RET, STEP_SEL  # noqa: E402
-TOGGLEABLE = (STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES)   # con doble clic (Mover y DxO, siempre)
+from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_MOVE, STEP_PRES, STEP_RET, STEP_SEL  # noqa: E402
+TOGGLEABLE = (STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # con doble clic (Mover y DxO, siempre)
 FINAL_DIR = core.FINAL_SUBFOLDER      # «1 Original/Retouch4me» (con Luminar desactivado: «3 Fotos finales»)
 LUM_DIR = core.LUMINAR_SUBFOLDER      # «3 Fotos finales»
 PRES_DIR = core.PRES_SUBFOLDER        # «4 Presentación de fotos»
@@ -79,6 +79,7 @@ STEPS = [                              # (paso, la carpeta donde deja lo suyo), 
     ("Retouch4me", "→ Retouch4me"),        # (4.38: dentro de «1 Original»)
     ("Luminar", "→ Fotos finales"),
     ("CineSlide", "→ Presentación · Álbum"),        # 1-dic-2026: también «5 Álbum de fotos»
+    ("JPEGmini", "→ Fotos ligeras"),                 # 4-dic-2026: las mismas fotos, reemplazadas, pesando menos
 ]
 
 
@@ -92,7 +93,7 @@ def deliver_dir(ev: Path, off=()) -> Path:
 
 
 def luminar_on(off=()) -> bool:
-    """¿Este evento pasa por Luminar? (no desactivado con doble clic en su paso). En el Mac, donde ese paso no
+    """¿Este evento pasa por Luminar? (no desactivado en ⚙ › Pasos de este evento). En el Mac, donde ese paso no
     existe, las de Retouch4me se quedan en «1 Original/Retouch4me» y son las que se entregan (deliver_dir)."""
     return STEP_LUM not in set(off)
 
@@ -180,6 +181,10 @@ def resume_step(ev: Path, off=()):
             return STEP_LUM, "las fotos de Luminar"
     if STEP_PRES not in off and not presentation_current(ev / PRES_DIR, deliver_dir(ev, off)):
         return STEP_PRES, "la presentación"
+    if STEP_MINI not in off:
+        from . import jpegmini_win
+        if jpegmini_win.available()[0] and jpegmini_win.pending(deliver_dir(ev, off)):
+            return STEP_MINI, "JPEGmini (fotos más ligeras)"
     return STEP_IMG, ""
 
 
@@ -308,11 +313,32 @@ def windows_apps_to_close(keep_extra=()) -> dict:
         exe = (w.get("exe") or "").lower()
         if not exe or exe in keep or w["pid"] in mine or any(k in exe for k in _KEEP_BG_WORDS):
             continue                                 # (ventiladores y antivirus, aunque tengan ventana: nunca)
+        if _under_claude(w["pid"]):
+            # 4-dic-2026: una herramienta CON VENTANA que abrió Claude (p. ej. una captura de CineSlide de otra
+            # sesión) se cerraba a la fuerza al empezar; las de segundo plano ya se respetaban (background_sweep)
+            continue
         x, y, ww, hh = w["rect"]
         if ww < 50 or hh < 30:                       # ventanitas ocultas de servicio
             continue
         apps.setdefault(w["pid"], (w["exe"], []))[1].append(w["hwnd"])
     return apps
+
+
+def _under_claude(pid: int) -> bool:
+    """¿Lo abrió Claude (o algo que se queda, como el antivirus)? Sube hasta 25 padres."""
+    try:
+        import psutil
+        p = psutil.Process(pid)
+        for _ in range(25):
+            p = p.parent()
+            if p is None:
+                return False
+            low = ((p.name() or "") + " " + (p.exe() or "")).lower()
+            if "claude" in low:
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
 
 
 def _kill_tree(p) -> None:
@@ -612,7 +638,7 @@ def _dxo_idle(clk: dict, now: float, usage=None) -> bool:
     return clk["idle"]
 
 
-BOOST_EXES = ("pureraw", "imagenai", "adobe bridge", "luminar neo", "retouch4me", "cineslide")
+BOOST_EXES = ("pureraw", "imagenai", "adobe bridge", "luminar neo", "retouch4me", "cineslide", "jpegmini")
 BOOST_EVERY = 4.0
 
 
@@ -969,7 +995,8 @@ class Pipeline(QThread):
                 self.detail.emit("Carpetas en el orden de los pasos: " + ", ".join(movidas))
             import os
             stop_after = int(os.environ.get("RAWFLOW_PARAR_TRAS", "0") or 0)   # solo para pruebas
-            steps = (self._move, self._select, self._dxo, self._imagen, self._retouch, self._luminar, self._present)
+            steps = (self._move, self._select, self._dxo, self._imagen, self._retouch, self._luminar, self._present,
+                     self._jpegmini)
             for k in range(self.start_at):
                 self.step.emit(k, "done")
                 self._verify_step(k, "done")       # lo de antes también se comprueba (y se ve)
@@ -983,7 +1010,7 @@ class Pipeline(QThread):
                 if i >= 1 and self._quitter is not None:   # el cierre de apps tiene que haber acabado
                     self._quitter.join(20)
                     self._quitter = None
-                live.clear("mover", "dxo", "imagen", "bridge", "ret", "lum", "pres")   # la subida sigue entre pasos
+                live.clear("mover", "dxo", "imagen", "bridge", "ret", "lum", "pres", "mini")   # la subida sigue entre pasos
                 self.step.emit(i, "run")
                 self.progress.emit(0.0)
                 try:
@@ -1025,7 +1052,7 @@ class Pipeline(QThread):
             self.finished_all.emit(str(self.ev_dir), str(e))
 
     # ---- reparación automática
-    RETRIES = {STEP_DXO: 3, STEP_IMG: 4, STEP_RET: 4, STEP_LUM: 3, STEP_PRES: 3}   # manejan otras apps: se reintentan
+    RETRIES = {STEP_DXO: 3, STEP_IMG: 4, STEP_RET: 4, STEP_LUM: 3, STEP_PRES: 3, STEP_MINI: 2}   # manejan otras apps: se reintentan
 
     def _f(self):
         """Carpetas de ESTE evento (los JPEG del paso 3 van a «JPEG sin Imagen» si Imagen está desactivado)."""
@@ -1094,7 +1121,7 @@ class Pipeline(QThread):
             # 26-nov-2026, REGLA del usuario: «no debe saltarse los pasos». Desde aquí NINGÚN paso se da por hecho
             # si falló: el evento se para en él (Reintentar desde ese paso). Solo DxO aparta (arriba) los RAW que no
             # puede revelar —archivo dañado: reintentar no lo arregla—; esas fotos no siguen en ningún paso.
-            if i in (STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES):
+            if i in (STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI):
                 return None
             if i == STEP_IMG:                                  # Imagen/Bridge: DNG que no se exporta
                 if self._tanda_dirs(dngs) or not core.jpg_stems(img):
@@ -1158,6 +1185,13 @@ class Pipeline(QThread):
                         imagen_win.close_app(imagen_win.EXE)
                 except Exception:  # noqa: BLE001
                     pass
+            elif i == STEP_MINI:                     # JPEGmini: cerrarlo (y sus procesos) para reintentar limpio
+                try:
+                    from . import imagen_win, jpegmini_win
+                    if not imagen_win.no_apps():
+                        jpegmini_win.close()
+                except Exception:  # noqa: BLE001
+                    pass
             elif i == STEP_LUM:                      # Luminar: cerrarlo para reintentar limpio
                 try:
                     from . import imagen_win, luminar_win
@@ -1199,10 +1233,10 @@ class Pipeline(QThread):
         ok, why = luminar_win.available()
         if not ok:
             if not not_installed(why):
-                raise SetupMissing(f"Luminar: {why}. Créalo con ese nombre (o desactiva Luminar con doble clic en "
-                                   "su paso) y pulsa Reintentar.")
+                raise SetupMissing(f"Luminar: {why}. Créalo con ese nombre (o desactiva Luminar en ⚙ › Pasos "
+                                   "de este evento) y pulsa Reintentar.")
             if _real_apps() and why != "solo en Windows":
-                raise SetupMissing(f"Luminar: {why}. Instálalo, o desactiva Luminar con doble clic en su paso, y "
+                raise SetupMissing(f"Luminar: {why}. Instálalo, o desactiva Luminar en ⚙ › Pasos de este evento, y "
                                    "pulsa Reintentar (ningún paso se salta).")
             self.detail.emit(f"Luminar no disponible en este equipo ({why}): paso omitido.")
             return "skip"
@@ -1220,6 +1254,11 @@ class Pipeline(QThread):
                             progress=self.progress.emit, prepared=prepared)
         if n < len(src):
             raise RuntimeError(f"Luminar exportó {n} de {len(src)} fotos.")
+        # 4-dic-2026: Luminar copia la nota de JPEGmini de su origen; las suyas son nuevas → sin nota (ver strip_mark)
+        from . import jpegmini_win
+        sin = sum(jpegmini_win.strip_mark(q) for q in out.glob("*.jp*g"))
+        if sin:
+            self.detail.emit(f"   (quité la nota «ya optimizada» de JPEGmini que Luminar copió en {sin} fotos)")
         self.summary["luminar"] = n
         return "done"
 
@@ -1424,6 +1463,47 @@ class Pipeline(QThread):
         return made
 
     # ---- candado de Imagen (JUTIAPA, 22-nov-2026: 120 fotos llegaron a Retouch4me y a las finales sin Imagen)
+    # ---- 8
+    def _jpegmini(self):
+        """(4-dic-2026) JPEGmini Pro 5: las fotos finales que se entregan (las de Luminar, o las de Retouch4me con
+        Luminar desactivado) pesan menos, reemplazadas en su misma carpeta. Ver jpegmini_win."""
+        if STEP_MINI in self.off:
+            self.detail.emit("JPEGmini desactivado: las fotos finales quedan a tamaño completo.")
+            return "off"
+        from . import jpegmini_win
+        ok, why = jpegmini_win.available()
+        if not ok:
+            if _real_apps() and why == "no encuentro JPEGmini Pro 5":
+                raise SetupMissing("Falta JPEGmini Pro 5. Instálalo, o desactiva JPEGmini en ⚙ › Pasos de este evento, "
+                                   "y pulsa Reintentar (ningún paso se salta).")
+            self.detail.emit(f"JPEGmini no disponible en este equipo ({why}): paso omitido.")
+            return "skip"
+        final = deliver_dir(self.ev_dir, self.off)
+        todo = jpegmini_win.pending(final) if final.is_dir() else []
+        if not todo:
+            if final.is_dir() and any(final.glob("*.jp*g")):
+                self.detail.emit("Las fotos finales ya pasaron por JPEGmini.")
+                return "done"
+            self.detail.emit("No hay fotos finales para JPEGmini: paso omitido.")
+            return "skip"
+        why = jpegmini_win.setup_problem()
+        if why:
+            raise SetupMissing(f"JPEGmini: {why}.")
+        self.work[STEP_MINI] = (len(todo), _bytes(todo))
+        self.progress.emit(-1)
+        self.status.emit(f"JPEGmini aligerando {len(todo):,} fotos finales…")
+        try:
+            r = jpegmini_win.run(final, self.detail.emit, progress=self.progress.emit, should_stop=self.stopped,
+                                 live_set=lambda t: live.set("mini", t))
+        finally:
+            jpegmini_win.close()                       # terminado (o cortado): JPEGmini no se queda abierto
+        self.summary["jpegmini"] = r
+        bi, bo = r["bytes_in"], r["bytes_out"]
+        if bi:
+            self.detail.emit(f"✓ JPEGmini: {r['n']:,} fotos · {bi / 1e9:,.2f} GB → {bo / 1e9:,.2f} GB "
+                             f"(−{100 * (1 - bo / bi):.0f} %) en {int(r['seconds'])} s")
+        return "done"
+
     @staticmethod
     def _imagen_app() -> bool:
         """¿Imagen va por su app (sin clave API)? Entonces las ediciones viajan DENTRO de los DNG y valen los candados
@@ -1673,6 +1753,25 @@ class Pipeline(QThread):
                     res = ("off", "omitido en este equipo", "omitido")
                 else:
                     res = ("warn", "sin presentación: «Reintentar» desde CineSlide", "sin video")
+            elif i == STEP_MINI:
+                final = deliver_dir(self.ev_dir, self.off)
+                st = self.summary.get("jpegmini") or {}
+                if STEP_MINI in self.off:
+                    res = ("off", "desactivado · las fotos finales quedan a tamaño completo", "sin JPEGmini")
+                elif state == "skip":
+                    res = ("off", "omitido en este equipo", "omitido")
+                else:
+                    from . import jpegmini_win
+                    falta = len(jpegmini_win.pending(final))
+                    n_f = len([q for q in final.glob("*.jp*g") if not q.name.startswith(".")]) if final.is_dir() else 0
+                    if st.get("bytes_in"):
+                        bi, bo = st["bytes_in"], st["bytes_out"]
+                        txt = (f"{n_f:,} fotos · {bi / 1e9:,.2f} GB → {bo / 1e9:,.2f} GB (−{100 * (1 - bo / bi):.0f} %) · "
+                               "mismas fotos, en su sitio")
+                        short = f"−{100 * (1 - bo / bi):.0f} % de peso"
+                    else:
+                        txt, short = f"{n_f:,} fotos ya optimizadas", f"{n_f:,} optimizadas"
+                    res = ("ok", txt, short) if not falta else ("warn", f"faltan {falta} por JPEGmini", f"faltan {falta}")
             else:
                 return
             self._emit_check(i, *res)
@@ -2234,7 +2333,7 @@ class Pipeline(QThread):
             if core.SYSTEM != "Windows" or not imagen_win.available() or not imagen_win.bridge_path():
                 if _real_apps() and core.SYSTEM == "Windows":
                     raise SetupMissing("Imagen AI: falta la app ImagenAI con Adobe Bridge (o una clave API, botón "
-                                       "«Imagen AI»). Instálala, o desactiva Imagen con doble clic en su paso, y pulsa "
+                                       "«Imagen AI»). Instálala, o desactiva Imagen en ⚙ › Pasos de este evento, y pulsa "
                                        "Reintentar (ningún paso se salta).")
                 self.detail.emit("Imagen AI: falta la app ImagenAI con Adobe Bridge, o una clave API (botón «Imagen AI»): "
                                  "paso omitido.")
@@ -2360,8 +2459,8 @@ class Pipeline(QThread):
                     raise SetupMissing(f"Retouch4me: {why_w}. Arréglalo en Arams (o desactiva Retouch4me con doble "
                                        "clic en su paso) y pulsa Reintentar.")
                 if _real_apps() and core.SYSTEM == "Windows":
-                    raise SetupMissing(f"Retouch4me: {why_w}. Instálalo, o desactiva Retouch4me con doble clic en su "
-                                       "paso, y pulsa Reintentar (ningún paso se salta).")
+                    raise SetupMissing(f"Retouch4me: {why_w}. Instálalo, o desactiva Retouch4me en ⚙ › Pasos de "
+                                       "este evento, y pulsa Reintentar (ningún paso se salta).")
                 self.detail.emit(f"Retouch4me automático no disponible en este equipo ({why_w}): paso omitido.")
                 return "skip"
             if not core.jpg_stems(img):           # Imagen se omitió (sin clave API): no hay nada que retocar

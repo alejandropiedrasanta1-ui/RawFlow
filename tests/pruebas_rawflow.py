@@ -339,7 +339,7 @@ def p17():
         est = timing.Estimator().estimate(480, 480 * 30_000_000)
     finally:
         timing.HIST = orig
-    assert len(est) == 7 and all(e > 0 for e in est), est
+    assert len(est) == 8 and all(e > 0 for e in est), est           # (4-dic-2026: 8 pasos, + JPEGmini)
     assert 400 * 60 < est[core.STEP_RET] < 600 * 75, est     # Retouch4me: lo medido en este Mac
 
 
@@ -2924,7 +2924,7 @@ def p99():
         finished_all=senal("fin"), detail=types.SimpleNamespace(emit=nada), progress=types.SimpleNamespace(emit=nada),
         _verify_step=nada, _join_archiver=nada, _audit_imagen=falla, _final_check=nada, _close_apps=nada,
         _clean_traces=nada, _move=nada, _select=nada, _dxo=nada, _imagen=nada, _retouch=nada, _luminar=nada,
-        _present=nada)
+        _present=nada, _jpegmini=nada)
     pl.Pipeline._run_steps(falso)
     ultimo = len(pl.STEPS) - 1
     assert dicho["step"][-1] == (ultimo, "error"), dicho["step"][-3:]
@@ -2962,7 +2962,7 @@ def p100():
         E = timing.Estimator()
         n, nb = 838, 41_283_834_880
         est = E.estimate(n, nb)
-        assert len(est) == 7 and all(e > 0 for e in est), est
+        assert len(est) == 8 and all(e > 0 for e in est), est
         if sys.platform == "win32":                         # lo anotado en «imagen» ya es subir + editar + descargar
             f_i, s_i, _ = timing.model("imagen", h)
             f_b, s_b, _ = timing.model("bridge", h)
@@ -2977,7 +2977,7 @@ def p100():
         assert E.estimate(n, nb, review=True)[core.STEP_SEL] > est[core.STEP_SEL] + 100
         f_r, s_r, k = timing.model("ret", h)               # 5 eventos a 15 s/foto y uno a 98: manda la mayoría
         assert k == 6 and 14.0 < s_r < 16.0 and f_r < 60, (f_r, s_r, k)
-        assert len(E.basis()) == 7 and "medido 2 veces" in E.basis()[core.STEP_MOVE], E.basis()[core.STEP_MOVE]
+        assert len(E.basis()) == 8 and "medido 2 veces" in E.basis()[core.STEP_MOVE], E.basis()[core.STEP_MOVE]
         antes = hist.read_text(encoding="utf-8")
         timing.HIST = timing._REAL_HIST                     # las pruebas jamás escriben en el historial de verdad
         real = timing._REAL_HIST.read_bytes() if timing._REAL_HIST.exists() else None

@@ -13,9 +13,9 @@ Si Windows avisa «Windows protegió tu PC», pulsa «Más información» → «
 · Para quitarlo: Configuración → Aplicaciones → RawFlow → «Desinstalar»
   (tus fotos, tus eventos y tus ajustes no se tocan).
 · Funciona en PCs normales (x64) y en las ARM con Windows 11 (Surface y similares).
-· DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me y CineSlide se instalan aparte, con sus
-  propios instaladores y licencias (en «Instaladores/WINDOWS/Programas para Windows»);
-  RawFlow los encuentra solo.
+· DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar Neo, CineSlide y JPEGmini Pro se
+  instalan aparte, con sus propios instaladores y licencias (los que hay están en
+  «PROGRAMA/Programas para Windows»); RawFlow los encuentra solo.
 
 PARA CREAR EL INSTALADOR (quien compila): doble clic en «build_windows.bat».
-Sale en «dist\windows». Necesita Python 3.14 e Inno Setup 6.
+Sale en «INSTALADORES» (solo el más nuevo). Necesita Python 3.15 e Inno Setup 6.6 o más nuevo.

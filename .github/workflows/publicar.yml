@@ -46,7 +46,39 @@ jobs:
           path: salida/*.exe
           if-no-files-found: error
 
-  # 1-dic-2026 (el usuario: «RawFlow en Mac ya no se usa»): sin compilación de Mac; se publica solo Windows.
+  # 1-dic-2026: «RawFlow en Mac ya no se usa» → no se publica para Mac. 4-dic-2026: se puede volver a compilar a mano
+  # (Actions → «Run workflow»): deja «Instalar RawFlow X (Mac).zip» como artifact, sin publicar nada.
+  mac:
+    name: Mac (instalador de un clic)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Carpetas de los programas (vacías, solo para las pruebas)
+        # Las pruebas simulan DxO, Imagen, Bridge y Retouch4me, pero RawFlow comprueba que estén «instalados»
+        # (que exista su .app en Aplicaciones). En este servidor no lo están: se crean sus carpetas vacías.
+        run: |
+          sudo mkdir -p "/Applications/ImagenAI.app" "/Applications/Retouch4me Arams.app" \
+                        "/Applications/Adobe Bridge 2026/Adobe Bridge 2026.app" \
+                        "/Applications/PureRAW 6/DxO PureRAW 6.app"
+      - name: Compilar RawFlow.app y «Instalar RawFlow.app» (antes pasa las pruebas)
+        env:
+          RAWFLOW_WINDOWS: '0'
+          QT_QPA_PLATFORM: offscreen
+        run: bash build_mac.sh
+      - name: Nombre para el artifact
+        run: |
+          VER=$(python3 -c "import re; print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', open('rawflow/__init__.py').read()).group(1))")
+          mkdir -p salida
+          cp "dist/Instalar RawFlow (Mac).zip" "salida/Instalar RawFlow $VER (Mac).zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: salida/*.zip
+          if-no-files-found: error
 
   publicar:
     name: Publicar la versión

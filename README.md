@@ -28,7 +28,9 @@ El paso 3 maneja Imagen y Bridge con la pantalla: deja el Mac desbloqueado y no 
 **Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con un único archivo, el
 instalador más nuevo (`RawFlow X para Windows (Instalador).exe`; `windows\build_windows.bat` lo deja ahí y manda los
 viejos a la Papelera), y **`PROGRAMA`** con todo lo demás: el código, `Programas para Windows` (DxO, Imagen AI,
-Bridge, Retouch4me, CineSlide), `MAQUINA VIRTUAL MAC` y los LEEME de `windows` y `mac`. Lo de abajo es lo de antes.
+Bridge, Retouch4me, CineSlide), `MAQUINA VIRTUAL MAC` y los LEEME de `windows` y `mac`. Desde el 4-dic-2026 también
+`PROPUESTAS` (los videos de diseño de las pantallas) y `PRUEBAS` (el evento de 10 fotos para pruebas reales): fuera de
+esas dos carpetas no queda nada suelto. Lo de abajo es lo de antes.
 
 Desde 4.26 la carpeta RAWFLOW es como sus hermanas (CINESLIDE, CINECAPTIONS): **`PROGRAMA`** (este código) e
 **`INSTALADORES`** con solo la versión más nueva en **`WINDOWS`** (`RawFlow X para Windows (Instalador).exe` +
@@ -147,6 +149,144 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## Pantalla de inicio (4.59, 4-dic-2026)
+Al abrir RawFlow solo se ve **«¿Cómo se llama el evento?»** con una barra que lleva el nombre y, a la par, el
+tipo de evento (Boda · XV años · Otro), y debajo **Empezar**. La fila de abajo resume la memoria: fotos, tamaño y
+tiempo estimado.
+- **⚙ arriba a la derecha** abre un menú con los **pasos de este evento** (interruptores; los fijos dicen «siempre»),
+  los ajustes (Autoejecutar, Mover mis ventanas, Imagen AI, permisos, VM) y la carpeta del evento y su copia.
+  Si apagas un paso, junto al ⚙ queda dicho («7 pasos · sin Luminar») y el tiempo estimado ya no lo cuenta.
+- Con varias memorias a la vez vuelve el panel lateral para elegirlas.
+- Si arrastras un evento de RawFlow (terminado o a medias), el título pasa a ser su nombre y «Revisar» / «Seguir
+  desde el paso N» ocupa el sitio de Empezar; al conectar fotos nuevas vuelve el lobby normal.
+- Al terminar un evento: su nombre de título, «✓ Terminado» y **Abrir carpeta** como botón grande; si se detuvo,
+  **Reintentar desde el paso N**. Los detalles de abajo van en gris (antes, lima sobre verde).
+- El borde del nombre no «salta» al enfocarlo, y Boda / XV años / Otro se marcan al recorrerlos con Tab.
+- La barra de progreso vacía (o ya llena al terminar) ya no se ve bajo Empezar. En el menú ⚙ cada paso lleva su número y nada se corta abajo.
+- Prueba `lobby_nombre_tipo_y_engranaje` (56 en `test_duplicados.py`).
+- Revisión a fondo (otro par de ojos), arreglado:
+  - un segundo clic en Boda / XV años / Otro apagaba los tres: ahora siempre queda uno encendido;
+  - arrastrar un segundo evento con «Revisar» ya a la vista dejaba el título del primero;
+  - con 2 memorias, si quitabas la marcada y sacabas la otra, la que quedaba no se podía volver a elegir
+    (ahora la columna de memorias sigue a la vista mientras haya una sin marcar);
+  - un nombre de evento muy largo ensanchaba la ventana (ahora se parte en dos líneas);
+  - el menú ⚙ podía salirse de la pantalla en monitores bajos (ahora se queda dentro);
+  - sin motor de Selección IA, el menú lo dice («no disponible aquí») en vez de mostrarlo encendido;
+  - la hora estimada del menú se quedaba de antes con 2 eventos; el aviso «7 pasos · sin…» ya no ensancha la barra;
+  - leyendo una memoria, la pantalla ya no salta entre «evento» y «nombre».
+
+## Instalador de Mac (4.59, 4-dic-2026)
+**`INSTALADORES/Instalar RawFlow X (Mac).zip`**: se descomprime y doble clic en «Instalar RawFlow»: copia RawFlow a
+Aplicaciones (reemplaza la anterior; ajustes y eventos se conservan), lo pone en el Dock, lo abre y el instalador se
+cierra solo (`mac/instalar.sh`). Se compila en GitHub (Actions → «Compilar y publicar» → «Run workflow»: trabajo
+«Mac», solo a mano, no publica nada) o en un Mac con `build_mac.sh`. Ahora la app de Mac lleva dentro las fuentes
+Inter (antes faltaban). Compilada en GitHub va sin firma de Apple: la primera vez, clic derecho → Abrir.
+
+## Instalador de Windows (4.59, 4-dic-2026)
+Más profesional y sin incoherencias:
+- **Oscuro como la app** (`WizardStyle=modern dark`, Inno Setup 6.6+), con página de **bienvenida** que explica qué
+  hace RawFlow, que no pide administrador ni internet y que al actualizar se conservan eventos, fotos y ajustes.
+- **Imagen lateral** dibujada por `tools/hacer_icono.py` con el icono, «RAWFLOW», la versión y los 8 pasos (a 2× para
+  pantallas HiDPI); el icono de la esquina va sobre el gris del asistente.
+- Textos de tú a tú (antes mezclaba «Haga clic» con «tus fotos»), página «Accesos directos» clara, aviso al cancelar
+  y al desinstalar (lo tuyo no se borra), y al final la lista de los 7 programas que se instalan aparte.
+- Datos completos en el .exe (Cinema Productions, ©, versión de producto) y registro de instalación (`SetupLogging`).
+- Al instalar o quitar solo se cierra la RawFlow **instalada**, nunca una que se esté probando desde el código.
+- Pide Windows 10 1809 o más nuevo (lo mínimo de Qt 6).
+- LEEME al día: faltaban Luminar Neo y JPEGmini Pro, decía Python 3.14 y que el instalador salía en `dist\windows`.
+
+**Al día (4-dic-2026):** Python 3.15.2 (el último), las librerías en su última versión (`pip list --outdated` vacío;
+la compilación las actualiza siempre) y `winget upgrade` sin nada pendiente. Inno Setup 6.7.3 (hay 6.7.4 y 7.1.1).
+- Al pulsar Empezar sale la pantalla de proceso de siempre (número gigante); la animación de «Saca la memoria USB»
+  no cambia.
+
+## Paso 8 · JPEGmini (4.58, 4-dic-2026)
+Después de CineSlide, las fotos finales que se entregan (las de Luminar; con Luminar desactivado, las de Retouch4me)
+pasan por **JPEGmini Pro 5** y se **reemplazan en su misma carpeta** pesando menos: ninguna carpeta nueva. RawFlow lo
+hace como arrastrarlas: abre JPEGmini con la carpeta (`"JPEGmini Pro 5.exe" <carpeta>`) y sigue su registro
+(`%APPDATA%\JPEGmini Pro 5\logs\*.jsonl`: empieza, cada foto, termina). Al acabar comprueba que siguen todas y son
+JPEG enteros, les devuelve su fecha (la presentación y el álbum siguen «al día») y cierra JPEGmini.
+- En JPEGmini tiene que estar elegido **«Reemplazar originales»** sin preguntar (si no, RawFlow lo dice y para).
+- Doble clic en el paso: desactivado (se entregan a tamaño completo). Al reanudar, solo las que faltan.
+- Medido con fotos reales del 30-nov: 10 fotos 239 MB → 63 MB (−74 %) en 9-16 s; 343 fotos 7,36 → 2,38 GB en 2:57.
+  Calidad: misma resolución, PSNR 46 dB, SSIM 0,99 (no se ve). Conserva los metadatos (marca de Imagen y nombre
+  del RAW: el candado de Imagen sigue valiendo).
+- **Prioridad alta, medida:** JPEGmini con prioridad «alta» frente a «normal», con otro programa usando 7 núcleos:
+  11,6 s frente a 11,4 s (mediana de 3). No acelera: los pasos esperan a la tarjeta gráfica, a la nube de Imagen
+  o al disco, no a quién va primero en el procesador; y «alta» puede dejar sin respuesta al ratón y a las capturas
+  con las que RawFlow maneja Luminar/Imagen. Se queda la de siempre: «por encima de lo normal» mientras dura el
+  evento (ahora también JPEGmini) y cada programa se cierra al terminar su paso.
+- Ventana: con 8 pasos a 1280 px, el círculo del número se quita si no cabe y los nombres se leen enteros.
+- Arreglado: al empezar, una herramienta CON VENTANA abierta por Claude (p. ej. de otra sesión) se cerraba a la fuerza.
+- **Prueba real, 10 fotos (9 buenas), 4-dic:** Selección 2:14 (con la pausa de «Fotos malas»; CLIP 13 s) · DxO 45 s
+  (estimado 45 s) · Imagen + Bridge 2:49 (est. 3:05) · Retouch4me 3:26 (est. 7:19: la semilla supone un arranque
+  largo; con eventos pequeños aprende sola) · CineSlide 23 s · **JPEGmini 6 s, 0,09 → 0,02 GB (−73 %)** · revisión
+  final: 9 de 9 vienen de Imagen tras comprimir · `FIN OK`.
+- **Arreglado (de esa prueba):** un aviso «Seguridad de Windows» (el firewall preguntando por otro programa) se queda
+  encima de todo y cerraba el menú de Luminar al instante: 3 intentos, «No encuentro "Archivo"» y evento parado; y
+  RawFlow decía «Windows está bloqueado (¿Win+L?)». Ahora lo reconoce, avisa con su nombre y **espera** a que lo
+  respondas (RawFlow no lo contesta: es de seguridad); luego sigue solo.
+- **Luminar, prueba real repetida (8:28):** 9 fotos en **1:53** (estimado 2:47) → CineSlide 24 s → JPEGmini →
+  `FIN OK`. Por el camino salieron y se arreglaron tres cosas más:
+  - **El menú de Luminar se cierra si usas el PC** (modo tranquilo): es suyo, no de Windows, y se cierra en cuanto
+    otra ventana coge el foco (medido: un clic tuyo → `explorer.exe` delante a los 0,1 s → menú cerrado). Eran
+    3 fallos y evento parado; ahora, si tocaste ratón o teclado en los últimos 10 s, espera a que pares 2,5 s y lo
+    repite sin gastar intentos (lo dice en el registro). Sin la persona, un fallo sigue siendo un fallo.
+  - **Luminar actualizándose solo:** abrió con «Descargando actualización…» → «Listo para instalar» (ventana que tapa
+    todo, Esc no la cierra) y se instaló solo (1.29.2). Ahora RawFlow lo ve, espera a `Luminar_Installer.exe` y lo
+    vuelve a abrir.
+  - **JPEGmini −0 % tras Luminar:** Luminar COPIA la nota «Optimized by JPEGmini» (comentario JPEG) de la foto de
+    origen, y JPEGmini daba sus fotos nuevas por «ya optimizadas». Ahora se quita esa nota de lo que exporta Luminar
+    (misma imagen píxel a píxel, misma fecha): 3 fotos 32,3 → 10,3 MB (−68 %).
+  - Estimados: con Luminar por hacer, CineSlide y JPEGmini salían «0 s» (miraban las fotos viejas); ahora cuentan
+    las nuevas.
+
+## Pantalla de proceso «número gigante» (4.55, 4-dic-2026)
+
+De 5 propuestas en video (carpeta `PROPUESTAS INTERFAZ VIDEO`) se eligió la 2, pensada para leerse desde el otro lado
+del salón. Arriba a la izquierda va el paso («PASO 5 DE 7» y «Retouch4me» en grande). Debajo, el número de fotos
+ENORME («601 / 838»), sacado de lo que ya cuenta cada paso en «EN MARCHA», el detalle o el estado («601 de 838
+retocadas», «12,3 GB de 45,1 GB» al mover). Nunca usa «intento 1 de 3», «Paso 1 de 7» ni un texto del paso anterior; si
+el paso no cuenta fotos, enseña su % y, si tampoco hay %, el % del evento. Abajo van 7 barras (verde hecho, lima el de
+ahora con un brillo que la recorre, gris lo que falta, a rayas lo desactivado, roja la que falló) con su tiempo. A la
+derecha, «EN MARCHA» y «PROBLEMAS»; arriba, el evento y «faltan… · termina ≈…». Al acabar, «LISTO» y el número de fotos
+finales en verde, con confeti; si se detuvo, el motivo en grande. Sigue pintando solo lo que se mueve (prueba 101).
+
+Pulido en la 4.56: un paso que solo da su % pero dice cuántas fotos son («Selección IA: separando 917 fotos») enseña
+cuántas lleva («412 / 917»); también vale «120 de 980 MB». Las cifras que cambian ruedan hacia arriba en 0,35 s, como
+un cuentakilómetros (solo las que cambian; con «Reducir movimiento», sin animar). «EN MARCHA» y «PROBLEMAS» se dibujan
+más grandes en pantallas de 1080 p o más (hasta ×1,4) y el detalle de un paso anterior ya no se queda debajo del
+número. Medido a 1920×1080 (Retouch4me, una foto cada 3 s): 1,35 ms por fotograma de media (el anillo: 1,29 ms).
+
+4.57, probada con el evento REAL del 30-nov (registro.log repetido con sus horas): el número ya no cuenta la línea
+«✓ comprobado 838 de 838», entiende «661 ya estaban hechas; sigo con las 177» (enseña 661 / 838), y no se queda en
+blanco mientras Retouch4me dice «intento 1 de 3» (se queda con la última cuenta del paso). Cuando un paso aún no
+cuenta fotos (Luminar abriendo y creando el catálogo, 2,4 min) enseña el reloj del paso y «faltan …», no «71 % del
+evento». Al terminar un paso se borra su línea de «EN MARCHA» y su texto de estado. Resultado: Retouch4me enseña la
+cuenta el 100 % del tiempo (51 min) y Luminar el 93 % (el resto, su reloj). En 4K la cabecera, el aviso de Esc y el
+del cargador se dibujan a escala (×2) y los paneles hasta ×2,4. Medido: 1080 p 1,49 ms de media (0,09 ms cuando solo
+se mueve el brillo); 4K 3,62 ms de media (0,15 ms parcial).
+
+## Aviso «Saca la memoria USB» (4.54, 4-dic-2026)
+
+De 5 propuestas en video (carpeta `PROPUESTAS ANIMACION USB`) se eligió la 2: el equipo de lado con su LED latiendo y
+la memoria USB saliendo del puerto hacia la derecha, con líneas de movimiento y una flecha que invita a tirar. El borde
+late en lima. Al sacarla, la USB sale volando, el borde pasa a verde, se dibuja la palomita y dice «Memoria retirada ·
+Sigo con la Selección IA». Sigue igual que antes: no recibe clics, se queda hasta que retiras la memoria y respeta
+«Reducir movimiento» (todo quieto). Está en `overlays.EjectToast.paintEvent`, dibujado en 920×420 y escalado.
+
+## Selección IA con el CLIP de Tráiler automático (4.53, 3-dic-2026)
+En Windows, si el equipo tiene el **CLIP ViT-L/14** de Tráiler automático / CineCaptions (el Python `motor_qwen` de
+CineCaptions con PyTorch y el modelo en la cache de Hugging Face), la Selección IA le pregunta a cada foto, en la GPU y
+a la par del análisis (`rawflow/clip_win.py` + `rawflow/clip_run.py`), si está **borrosa** y si es una foto **al
+suelo**. Nada va dentro del instalador ni se descarga; sin CLIP (o con `RAWFLOW_CLIP=0`) todo queda como antes.
+Reglas nuevas (`seleccion.py`, `CLIP_*`): borrosa ≥ 0,85 **y** zona más nítida < 0,07 → «desenfocada o movida» aunque
+YuNet vea una cara; suelo ≥ 0,95 sin nadie → «toma al piso». Medido con las 917 ARW de «30 nov 2026»: aparta 3 más
+(2 novios desenfocados y una foto a los ladrillos) y no cambia ninguna otra decisión; de las 14 que CLIP+nitidez
+marcan, 12 ya se apartaban por movidas. Tiempo: 58 s frente a 55 s (CLIP a 3,7 ms por foto en la RTX 5070 Ti).
+Probado y **descartado**: la nota de belleza de LAION (no separa las movidas de las buenas; entre repetidas coincide
+con la elección 9 de 22 veces) y las frases «alguien tapa la cámara» (marcaba 236 buenas).
 
 ## «5 Álbum de fotos»: lo decide RawFlow (1-dic-2026, después de la 4.51)
 El álbum ya no va dentro de la presentación: es la carpeta **`5 Álbum de fotos`** del evento, a la par de

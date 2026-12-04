@@ -28,6 +28,28 @@ if __name__ == "__main__":
         else:
             print(txt)
         sys.exit(0 if txt.startswith("OK") else 1)
+    if "--clip" in sys.argv:                    # Windows: ¿está el CLIP de Tráiler automático? (con una foto, la mide)
+        i = sys.argv.index("--clip")
+        try:
+            from rawflow import clip_win
+            if not clip_win.available():
+                txt = "NO hay CLIP en este equipo (la Selección IA sigue sin él)"
+            else:
+                txt = "OK CLIP disponible"
+                if len(sys.argv) > i + 2:
+                    from rawflow import seleccion_win
+                    big, _ = seleccion_win.read_raw(sys.argv[i + 2])
+                    c = clip_win.Clip.start()
+                    c.add(0, clip_win.crop(big))
+                    r = c.finish().get(0)
+                    txt += f" borrosa={r['borrosa']} suelo={r['suelo']}" if r else " pero no contestó"
+        except Exception as e:  # noqa: BLE001
+            txt = f"ERROR {type(e).__name__}: {e}"
+        if len(sys.argv) > i + 1:
+            open(sys.argv[i + 1], "w", encoding="utf-8").write(txt)
+        else:
+            print(txt)
+        sys.exit(0 if txt.startswith(("OK", "NO")) else 1)
     if "--seleccion" in sys.argv:               # ¿puede este equipo hacer la Selección IA? (resultado a un archivo;
         i = sys.argv.index("--seleccion")       # con una foto detrás, la analiza: solo la LEE)
         try:

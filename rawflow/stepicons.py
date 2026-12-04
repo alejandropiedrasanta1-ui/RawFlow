@@ -1,4 +1,4 @@
-"""Iconos de los 7 pasos, dibujados a mano (29-nov-2026, pedido: «mejora los iconos de cada paso y las animaciones»).
+"""Iconos de los 8 pasos, dibujados a mano (29-nov-2026, pedido: «mejora los iconos de cada paso y las animaciones»).
 
 Antes eran iconos genéricos de una librería (Phosphor). Ahora cada paso tiene el suyo, del mismo trazo, y se MUEVE
 mientras ese paso trabaja (t = segundos; anim=False lo deja quieto, p. ej. con «Reducir movimiento»):
@@ -9,6 +9,7 @@ mientras ese paso trabaja (t = segundos; anim=False lo deja quieto, p. ej. con �
   5 Retouch4me     cara en el visor: el visor enfoca (entra y sale)
   6 Luminar        sol en el horizonte: los rayos laten y el sol sube un poco
   7 CineSlide      fotograma de película: la película corre y el «play» late
+  8 JPEGmini       foto con flechas que la aprietan: la foto se encoge y vuelve (pesa menos, misma foto)
 Se usan en la ventana (StepIcon, en cada paso) y en la pantalla de proceso (paint()). Solo QPainter: nada que cargar.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ def _wave(t: float, speed: float = 1.0, phase: float = 0.0) -> float:
 
 def paint(p: QPainter, step: int, cx: float, cy: float, size: float, color, t: float = 0.0,
           anim: bool = False) -> None:
-    """Icono del paso `step` (0-6) centrado en (cx, cy), de `size` px de lado, del color dado."""
+    """Icono del paso `step` (0-7) centrado en (cx, cy), de `size` px de lado, del color dado."""
     c = QColor(color)
     s = size / 2.0                       # medio lado: el dibujo va de -1 a 1
     w = max(1.2, size * 0.085)           # grosor del trazo
@@ -166,6 +167,29 @@ def paint(p: QPainter, step: int, cx: float, cy: float, size: float, color, t: f
         tri.lineTo(X(-0.16 * k), Y(0.24 * k))
         tri.closeSubpath()
         p.drawPath(tri)
+    elif step == 7:                      # JPEGMINI: foto (montaña y sol) que las flechas aprietan
+        k = 1.0 - (0.14 * _wave(t, 0.8) if anim else 0.0)
+        hw, hh = 0.56 * k, 0.44 * k
+        rect = QRectF(X(-hw), Y(-hh), 2 * hw * s, 2 * hh * s)
+        p.drawRoundedRect(rect, 0.1 * s, 0.1 * s)
+        hill = QPainterPath()
+        hill.moveTo(X(-hw), Y(hh * 0.55))
+        hill.lineTo(X(-hw * 0.3), Y(-hh * 0.05))
+        hill.lineTo(X(hw * 0.15), Y(hh * 0.4))
+        hill.lineTo(X(hw * 0.45), Y(hh * 0.15))
+        hill.lineTo(X(hw), Y(hh * 0.5))
+        p.setPen(_pen(c, w * 0.8))
+        p.drawPath(hill)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(QPointF(X(hw * 0.42), Y(-hh * 0.45)), 0.09 * s * k, 0.09 * s * k)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(_pen(c, w))
+        for sx, sy in ((-1, -1), (1, 1)):    # dos flechas en diagonal, hacia el centro
+            tip = (sx * (hw + 0.05), sy * (hh + 0.05))
+            p.drawLine(QPointF(X(sx * 0.98), Y(sy * 0.98)), QPointF(X(tip[0]), Y(tip[1])))
+            p.drawLine(QPointF(X(tip[0]), Y(tip[1])), QPointF(X(tip[0] + sx * 0.24), Y(tip[1])))
+            p.drawLine(QPointF(X(tip[0]), Y(tip[1])), QPointF(X(tip[0]), Y(tip[1] + sy * 0.24)))
     p.restore()
 
 
