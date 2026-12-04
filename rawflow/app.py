@@ -79,6 +79,8 @@ class DriveWatcher(QThread):
         while not self._stop:
             try:
                 drives = core.list_drives()
+                if self._stop:                     # (4-dic-2026) parado mientras diskutil contestaba: ya no se avisa
+                    return                         # (en el Mac de GitHub ese aviso tardío borraba las memorias de p80)
                 keys = sorted(d.key for d in drives)
                 if keys != last:
                     # olvidar la info de volúmenes que ya no están (otra tarjeta puede montarse igual)

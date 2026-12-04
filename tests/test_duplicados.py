@@ -52,6 +52,13 @@ def raw(card: Path, name: str, seed: int, size: int = 4096) -> core.RawFile:
     return core.RawFile(path=str(p), size=st.st_size, mtime=st.st_mtime, drive=str(card))
 
 
+def fin_dir(ev: Path, off=()) -> Path:
+    """Donde quedan las fotos de Retouch4me tras el evento: «1 Original/Retouch4me» si después va Luminar (Windows);
+    en el Mac (no hay Luminar) o con Luminar apagado, directamente «2 Fotos finales» (pipeline.retouch_dir)."""
+    from rawflow import pipeline
+    return pipeline.retouch_dir(Path(ev), off)
+
+
 def fresh(name: str) -> Path:
     d = TMP / name
     shutil.rmtree(d, ignore_errors=True)
@@ -973,7 +980,7 @@ def tandas_flujo_completo():
     assert not Pipeline._tanda_dirs(dngs)
     assert len(list(dngs.glob("*.dng"))) == 100 and all(core.has_imagen_edits(q) for q in dngs.glob("*.dng"))
     assert len(core.jpg_stems(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER)) == 100
-    assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 101))
+    assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 101))
 
 
 @caso
@@ -998,7 +1005,7 @@ def tandas_falla_imagen_y_se_retoma_sin_recobrar():
     assert [x[0] for x in g.ediciones] == [f"{core.OUTPUT_SUBFOLDER}/{n}" for n in names[1:]], g.ediciones
     assert [(x[0], x[1]) for x in g.bridges] == [(core.OUTPUT_SUBFOLDER, 100)], g.bridges
     assert not Pipeline._tanda_dirs(dngs)
-    assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 101))
+    assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 101))
 
 
 @caso
@@ -1049,7 +1056,7 @@ def tandas_reintento_con_dxo_a_medias():
     assert [(x[0], x[1]) for x in f.ediciones] == [("1 Original/DNGs/Tanda 1", 14), ("1 Original/DNGs/Tanda 2", 36)], f.ediciones
     assert [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 50)], f.bridges
     assert not Pipeline._tanda_dirs(dngs) and len(list(dngs.glob("*.dng"))) == 50
-    assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 51))
+    assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 51))
 
 
 @caso
@@ -1072,7 +1079,7 @@ def reintento_solo_bridge_con_parte_exportada():
     assert f.ediciones == [] and f.subidas == [], (f.ediciones, f.subidas)
     assert [(x[0], x[1]) for x in f.bridges] == [("1 Original/DNGs/Tanda 1", 28)], f.bridges
     assert len(core.jpg_stems(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER)) == 40 and not Pipeline._tanda_dirs(dngs)
-    assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 41))
+    assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 41))
 
 
 @caso
@@ -1088,7 +1095,7 @@ def sin_tandas_evento_pequeno_igual_que_siempre():
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [] and [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 8)], (f.subidas, f.bridges)
     assert f.quit_time("DxO PureRAW") < f.bridges[0][2] and f.quit_time("ImagenAI") < f.ret_calls[0][1]
-    assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 9))
+    assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 9))
 
 
 @caso
@@ -1491,7 +1498,7 @@ def jpegmini_aligera_en_su_sitio():
     modo = {"v": "bien"}
 
     def falso_jpegmini(args, **k):
-        carpeta = Path(args[1])
+        carpeta = Path(args[-1])               # Windows: [exe, carpeta]; Mac: [open, -g, -a, app, carpeta]
 
         def trabajar():
             f = logs / f"jpegmini-{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}.jsonl"
@@ -1509,10 +1516,12 @@ def jpegmini_aligera_en_su_sitio():
         threading.Timer(0.2, trabajar).start()
 
     vistos = []
-    orig = (jm.subprocess.Popen, jm.app_path, jm.close, os.environ.get("APPDATA"))
+    orig = (jm.subprocess.Popen, jm.app_path, jm.close, os.environ.get("APPDATA"), jm._appdata)
     try:
         jm.subprocess.Popen, jm.app_path, jm.close = falso_jpegmini, lambda: Path("JPEGmini Pro 5.exe"), lambda **k: None
         os.environ["APPDATA"] = str(appd)
+        if sys.platform == "darwin":           # en el Mac sus datos van en ~/Library/Application Support
+            jm._appdata = lambda: appd / "JPEGmini Pro 5"
         assert jm.setup_problem() == ""
         assert [p.name for p in jm.pending(fin)] == ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"]
         r = jm.run(fin, lambda s: None, progress=vistos.append)
@@ -1541,6 +1550,7 @@ def jpegmini_aligera_en_su_sitio():
         assert "Reemplazar originales" in jm.setup_problem()
     finally:
         jm.subprocess.Popen, jm.app_path, jm.close = orig[:3]
+        jm._appdata = orig[4]
         if orig[3] is None:
             os.environ.pop("APPDATA", None)
         else:

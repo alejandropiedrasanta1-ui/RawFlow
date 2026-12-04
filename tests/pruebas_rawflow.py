@@ -59,7 +59,7 @@ def prueba(titulo: str, solo_mac: str = "", solo_win: str = ""):
 
 
 def finales(ev: Path):
-    return sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg"))
+    return sorted(int(q.stem) for q in td.fin_dir(ev).glob("*.jpg"))      # (en el Mac: «2 Fotos finales»)
 
 
 def con_dng_y_jpg(ev: Path, n: int, jpg: bool = True):
@@ -211,7 +211,7 @@ def p07():
         p = td._correr(ev, 4)
     assert p.summary.get("failed_step") == core.STEP_RET, p.summary    # se para en Retouch4me
     assert llamadas == [6, 1, 1, 1], llamadas                  # 4 intentos, cada uno solo con la que falta
-    fin = ev / core.FINAL_SUBFOLDER
+    fin = td.fin_dir(ev)
     assert not any(q.read_bytes() == JPG_IMAGEN for q in fin.glob("*.jpg"))  # ninguna «final» sin retocar
 
 
@@ -387,7 +387,7 @@ def p19():
         f._set(re_, "retouch", roto)
         p = td._correr(ev, 4)
     assert p.summary.get("failed_step") == core.STEP_RET, p.summary   # no se entregan 10 fotos sin retocar a escondidas
-    assert not list((ev / core.FINAL_SUBFOLDER).glob("*.jpg")) if (ev / core.FINAL_SUBFOLDER).exists() else True
+    assert not list(td.fin_dir(ev).glob("*.jpg"))
     lotes = []
     with td._Falsos() as g:
         g._set(core, "start_pureraw_batch", lambda app, raws: lotes.append(len(raws)))
@@ -429,7 +429,9 @@ def p21():
     with td._Falsos() as f:
         p = td._correr(ev, 4)
     assert "failed_step" not in p.summary, p.summary
-    assert [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 1)], f.bridges
+    # Bridge va por esa sola foto (en su propia «Tanda N» dentro de «1 Original/DNGs»)
+    assert [(x[0].rsplit("/" + core.TANDA_PREFIX, 1)[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 1)], \
+        f.bridges
     assert finales(ev) == list(range(1, 7))
 
 
@@ -439,12 +441,12 @@ def p22():
     con_dng_y_jpg(ev, 4)
     with td._Falsos() as f:
         td._correr(ev, 2)
-        antes = sorted((q.name, td.h(q)) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg"))
+        antes = sorted((q.name, td.h(q)) for q in td.fin_dir(ev).glob("*.jpg"))
         f.ret_calls.clear()
         f.bridges.clear()
         p = td._correr(ev, 2)
     assert "failed_step" not in p.summary and f.bridges == [] and f.ret_calls == [], (f.bridges, f.ret_calls)
-    assert sorted((q.name, td.h(q)) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == antes
+    assert sorted((q.name, td.h(q)) for q in td.fin_dir(ev).glob("*.jpg")) == antes
 
 
 @prueba("Batería: con cargador no avisa; sin cargador sabe el % y para cuánto da")
@@ -824,7 +826,7 @@ def p38():
     assert "failed_step" not in p.summary, p.summary
     assert primera and vistos_bridge and set(vistos_bridge) == {0}, vistos_bridge          # Bridge: nunca sin Imagen
     assert vistos_retouch and set(vistos_retouch) == {0}, vistos_retouch                  # Retouch4me: nunca sin Imagen
-    fin = list((ev / core.FINAL_SUBFOLDER).glob("*.jpg"))
+    fin = list(td.fin_dir(ev).glob("*.jpg"))
     assert finales(ev) == list(range(1, 31)) and not core.without_imagen(fin), core.without_imagen(fin)
 
 
@@ -968,7 +970,7 @@ def p41():
     assert "failed_step" not in p.summary, p.summary
     assert vistos and all(v == [] for v in vistos), vistos
     assert [(e[0], e[1]) for e in f.ediciones] == [("1 Original/DNGs/Tanda 1", 1)], f.ediciones   # solo esa, por Imagen
-    fin = list((ev / core.FINAL_SUBFOLDER).glob("*.jpg"))
+    fin = list(td.fin_dir(ev).glob("*.jpg"))
     assert finales(ev) == list(range(1, 7)) and not core.without_imagen(fin)
 
 
@@ -1116,7 +1118,7 @@ def p46():
         p, estados = _correr_off(ev, 4, {4})
     assert "failed_step" not in p.summary, p.summary
     assert f.ret_calls == [] and (4, "off") in estados, (f.ret_calls, estados)
-    fin = ev / core.FINAL_SUBFOLDER
+    fin = td.fin_dir(ev)
     assert finales(ev) == list(range(1, 6)) and all(q.read_bytes() == JPG_IMAGEN for q in fin.glob("*.jpg"))
     assert not core.without_imagen(fin.glob("*.jpg")) and len(list((core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).glob("*.jpg"))) == 5
 
@@ -2294,6 +2296,8 @@ def p80():
     td.write(con / "DCIM" / "100CANON" / "IMG_0001.CR3", b"R" * 50)
     w = ra.MainWindow()
     w.watcher.stop()
+    w.watcher.wait(10_000)                     # (4-dic-2026) y lo que ya avisó de las memorias REALES del equipo, fuera
+    app.processEvents()                        # ANTES: en el Mac de GitHub llegaba tarde y borraba las de la prueba
     try:
         drives = [core.Drive(str(sin), "USB_DOCUMENTOS", "exFAT", 100, 10, True),
                   core.Drive(str(con), "SD_CAMARA", "exFAT", 100, 10, True)]

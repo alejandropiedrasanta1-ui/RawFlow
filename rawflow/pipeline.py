@@ -1728,6 +1728,8 @@ class Pipeline(QThread):
                 n_lum = len([q for q in lum.glob("*.jp*g") if not q.name.startswith(".")]) if lum.is_dir() else 0
                 if STEP_LUM in self.off:
                     res = ("off", "desactivado · se entregan las de Retouch4me", "sin Luminar")
+                elif not luminar_on(self.off):         # (4-dic-2026) el Mac: decía «4 de 4 con Luminar» sin Luminar
+                    res = ("off", "no existe en el Mac · las de Retouch4me ya son las finales", "sin Luminar")
                 elif state == "skip" and not n_lum:
                     res = ("off", "omitido en este equipo", "omitido")
                 else:

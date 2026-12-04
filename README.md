@@ -171,6 +171,11 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
     Windows y el Mac salía con la del sistema (SF). Ahora se ve igual en los dos.
   - **Se publica para Mac con cada versión**: GitHub compila Windows y Mac, pasa las pruebas en los dos y publica los
     dos instaladores; la RawFlow del Mac se actualiza sola, como la de Windows.
+  - **Lo que encontró el Mac de GitHub** (el primer intento de publicar la 4.60 se paró ahí y no se publicó nada):
+    23 pruebas buscaban las fotos finales del Mac en la carpeta de Windows (`1 Original/Retouch4me`); ahora miran
+    donde quedan de verdad (`2 Fotos finales`). Y dos cosas reales del Mac: la revisión final decía «4 de 4 con
+    Luminar en `2 Fotos finales`» sin Luminar (ahora: «no existe en el Mac · las de Retouch4me ya son las finales»),
+    y el vigilante de memorias, parado mientras macOS contestaba, todavía avisaba una última vez.
 - **Más rápido al abrir**: OpenCV (Selección IA) ya no se carga en la ventana, va en segundo plano; si al cargar no
   funcionara, el paso pasa solo a «No disponible». Ventana 0,38 → 0,32 s, arranque entero 0,72 s (medido sin
   ventana). Medido también: lo periódico de la ventana tarda 2-4 ms cada 15 s. Lo largo de un evento son los
