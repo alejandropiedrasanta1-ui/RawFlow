@@ -6,7 +6,9 @@ reporte»). Un .zip en el Escritorio con TODO lo que hace falta para entender un
     ajustes de RawFlow (sin claves) y las carpetas del último evento (cuántos archivos y cuánto pesan; ninguna foto).
   · registro.log (el final), problemas.log, fallos.log, acciones.log y el registro de antes si lo hay.
   · diagnostico/ — las capturas y textos de los fallos de los últimos 7 días (las 40 más nuevas).
-  · Mac: los informes de cierre inesperado de RawFlow que guarda macOS (DiagnosticReports), los 5 más nuevos.
+  · Mac: los informes de cierre inesperado que guarda macOS (DiagnosticReports, también «Retired»): de RawFlow y de
+    rfui, su ayudante nativo (los 5 más nuevos del mes), y de DxO (PureRAWv6), Imagen (y su motor imagent), Bridge,
+    Retouch4me, JPEGmini y el Python de CineSlide (2 de la semana de cada uno).
   · JPEGmini: su registro de los últimos 2 días. Retouch4me: sus avisos, salida y trabajo del último mes.
 
 Nada sale del equipo: el usuario decide a quién se lo manda. Las claves (API de Imagen, contraseñas) no van.
@@ -233,12 +235,61 @@ def compact_crash_log(p: Path, cap: int = 1_000_000) -> None:
         pass
 
 
-def _recent(folder: Path, days: float, limit: int, pattern: str = "*") -> List[Path]:
+def _recent(folder: Path, days: float, limit: int, pattern: str = "*",
+            keep: Optional[Callable[[Path], bool]] = None) -> List[Path]:
+    """Los `limit` archivos más nuevos de `folder` que casan con `pattern` (y con `keep`, si se da: se mira antes de
+    cortar, de los más nuevos a los más viejos)."""
     if not folder.is_dir():
         return []
     cut = time.time() - days * 86400
-    fs = [p for p in folder.glob(pattern) if p.is_file() and p.stat().st_mtime >= cut]
-    return sorted(fs, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    fs = sorted((p for p in folder.glob(pattern) if p.is_file() and p.stat().st_mtime >= cut),
+                key=lambda p: p.stat().st_mtime, reverse=True)
+    out: List[Path] = []
+    for p in fs:
+        if len(out) >= limit:
+            break
+        if keep is None or keep(p):
+            out.append(p)
+    return out
+
+
+# Mac: cierres inesperados que guarda macOS, con el nombre del PROCESO que se cayó (y en el Mac el glob distingue
+# mayúsculas). Los de RawFlow y los de rfui (su ayudante nativo que lee la pantalla y pulsa: si se cae, Imagen o
+# Retouch4me «fallan» sin más pista) del último mes; y los de los programas que RawFlow maneja, de la última semana
+# (un DxO o un Imagen que se cierra solo se ve en RawFlow como un paso que no acaba). DxO PureRAW 6 corre como
+# «PureRAWv6» (y su «….PureRAWv6.standalone.xpcbridge»); el motor de Imagen, como «imagent».
+MAC_CRASHES = (("RawFlow*", 30, 5), ("rfui*", 30, 5), ("*PureRAW*", 7, 2), ("DxO*", 7, 2), ("Imagen*", 7, 2),
+               ("imagent*", 7, 2), ("Adobe Bridge*", 7, 2), ("Retouch4me*", 7, 2), ("JPEGmini*", 7, 2))
+
+
+def _de_cineslide(p: Path) -> bool:
+    """¿Es el Python de CineSlide? (su ruta, …/CineSlide/python/…, va en el informe: procPath y usedImages)."""
+    try:
+        with open(p, "rb") as f:
+            return b"CineSlide" in f.read(262_144)
+    except OSError:
+        return False
+
+
+def mac_crash_reports(folder: Optional[Path] = None) -> List[Path]:
+    """Los informes de cierre de macOS que van al .zip (sin repetir), los más nuevos primero en cada programa; también
+    los de «Retired» (los ya enviados a Apple)."""
+    base = Path(folder) if folder else Path.home() / "Library/Logs/DiagnosticReports"
+    out: List[Path] = []
+    for d in (base, base / "Retired"):
+        for pattern, days, limit in MAC_CRASHES:
+            for p in _recent(d, days, limit, pattern):
+                if p not in out:
+                    out.append(p)
+        # CineSlide en el Mac es su propio Python (…/CineSlide/python/bin/python3): macOS guarda «python3.15-….ips»
+        # (o «Python-…»). Solo los suyos (por su ruta dentro), los 2 más nuevos de la semana.
+        n = 0
+        for pattern in ("python*", "Python*"):
+            for p in _recent(d, 7, 2, pattern, keep=_de_cineslide):
+                if p not in out and n < 2:
+                    out.append(p)
+                    n += 1
+    return out
 
 
 def build(dest: Optional[Path] = None, settings=None) -> Path:
@@ -265,7 +316,7 @@ def build(dest: Optional[Path] = None, settings=None) -> Path:
         for p in _recent(d / "diagnostico", 7, 40):
             z.write(p, f"diagnostico/{p.name}")
         if sys.platform == "darwin":
-            for p in _recent(Path.home() / "Library/Logs/DiagnosticReports", 30, 5, "RawFlow*"):
+            for p in mac_crash_reports():
                 z.write(p, f"cierres de macOS/{p.name}")
         try:
             from . import jpegmini_win

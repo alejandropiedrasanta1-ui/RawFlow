@@ -1880,6 +1880,41 @@ def informe_para_soporte():
 
 
 @caso
+def informe_cierres_del_mac():
+    """El informe del Mac lleva los cierres inesperados de RawFlow y de rfui (su ayudante nativo; del último mes) y
+    los de los programas que maneja (de la última semana), con los nombres que les pone macOS de verdad (el del
+    proceso: DxO PureRAW 6 es «PureRAWv6» y su xpcbridge, el motor de Imagen «imagent», y CineSlide su propio Python,
+    reconocido por su ruta dentro del informe), también los de «Retired»; ni los de otras apps ni los viejos."""
+    import time
+    from rawflow import informe
+    d = fresh("diagnostic_reports")
+    ahora = time.time()
+    de_cs = '{"procPath":"\\/Users\\/u\\/Library\\/Application Support\\/CineSlide\\/python\\/bin\\/python3.15"}'
+
+    def cierre(nombre: str, dias: float, texto: str = "{}") -> Path:
+        p = d / nombre
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(texto, encoding="utf-8")
+        os.utime(p, (ahora - dias * 86400, ahora - dias * 86400))
+        return p
+    quiero = {cierre("RawFlow-2026-12-01-101010.ips", 3), cierre("rfui-2026-11-20-101010.ips", 14),
+              cierre("PureRAWv6-2026-12-03-101010.ips", 1),
+              cierre("HBU78K46ZD.com.dxo-labs.PureRAWv6.standalone.xpcbridge-2026-12-03-111111.ips", 1),
+              cierre("ImagenAI-2026-12-04-101010.ips", 0.5), cierre("imagent-2026-12-04-080000.ips", 0.3),
+              cierre("Retouch4me Arams-2026-12-04-090000.ips", 0.2),
+              cierre("python3.15-2026-12-04-101010.ips", 0.4, de_cs),           # CineSlide (su Python)
+              cierre("Retired/RawFlow-2026-11-30-101010.ips", 4)}
+    cierre("PureRAWv6-2026-11-20-101010.ips", 14)            # de un programa que maneja, pero viejo
+    cierre("Safari-2026-12-03-101010.ips", 1)                # de otra app
+    cierre("RawFlow-2026-10-01-101010.ips", 60)              # de RawFlow, pero de hace dos meses
+    cierre("python3.15-2026-12-03-101010.ips", 1,            # otro Python, no el de CineSlide
+           '{"procPath":"\\/usr\\/local\\/bin\\/python3.15"}')
+    got = informe.mac_crash_reports(d)
+    assert set(got) == quiero and len(got) == len(quiero), sorted(p.name for p in got)
+    assert informe.mac_crash_reports(d / "no-existe") == []
+
+
+@caso
 def fallos_log_sin_ruido_de_windows():
     """fallos.log: los «Windows fatal exception: code 0x8001010d» (COM; RawFlow sigue bien) se quitan al abrir y en el
     informe; los fallos de verdad (de Python o de otro código) se quedan; el archivo no pasa de su tope."""
@@ -1969,6 +2004,62 @@ def apagar_al_terminar_tambien_en_el_mac():
         w.close()
         w.deleteLater()
         app.processEvents()
+
+
+@caso
+def imagen_ai_tambien_en_el_mac():
+    """4-dic-2026: el botón «Imagen AI» (estado, clave API, perfil y tipo de foto) sale también en el Mac (antes no:
+    allí no se podía poner la clave ni elegir el tipo) y el tipo elegido llega a la app de Imagen del Mac en todas sus
+    llamadas (antes siempre «Bodas»). La clave se mira al abrir y al guardar, no en cada repaso de 15 s (en el Mac
+    cada consulta es un proceso del llavero en el hilo de la ventana). El pipeline lee los mismos ajustes que la
+    ventana: en pruebas, el .ini temporal, nunca los de verdad."""
+    import ast
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, imagen, pipeline as pl, programas
+    s = ra.user_settings()
+    assert "RawFlow-pruebas" in s.fileName(), s.fileName()
+    s.setValue("autorun", False)
+    consultas = []
+    with mock.patch.object(imagen, "get_api_key", lambda: consultas.append(1) or ""):
+        w = ra.MainWindow()
+        try:
+            n = len(consultas)
+            for _ in range(3):
+                w._refresh_ready()                                       # lo de cada 15 s, sin evento
+            assert len(consultas) == n, (n, len(consultas))
+            with mock.patch.object(core, "SYSTEM", "Darwin"), \
+                    mock.patch.object(programas, "imagen", lambda: Path("/Applications/ImagenAI.app")), \
+                    mock.patch.object(programas, "bridge", lambda: Path("/Applications/Adobe Bridge 2026")):
+                w._imagen_button()
+                assert not w.btn_imagen.isHidden() and w.btn_imagen.text() == "Imagen AI · con su app", \
+                    w.btn_imagen.text()
+            with mock.patch.object(imagen, "get_api_key", lambda: "clave"):
+                w._imagen_key(fresh=True)                                # (lo que pasa al guardar el diálogo)
+                w._refresh_ready()
+            assert w.btn_imagen.text() == "Imagen AI · clave API", w.btn_imagen.text()
+        finally:
+            w.shutdown()
+            w.close()
+            w.deleteLater()
+            app.processEvents()
+    s.setValue("imagen_type", "Eventos")
+    try:
+        assert pl.imagen_type() == "Eventos"
+    finally:
+        s.remove("imagen_type")
+    assert pl.imagen_type() == imagen.DEFAULT_TYPE
+    # cada llamada a la app de Imagen del Mac lleva el tipo elegido
+    arbol = ast.parse(Path(pl.__file__).read_text(encoding="utf-8"))
+    llamadas = [c for c in ast.walk(arbol) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                and isinstance(c.func.value, ast.Name) and c.func.value.id == "imagen_ui"
+                and c.func.attr in ("run", "start_project", "edit_only")]
+    assert len(llamadas) >= 5, len(llamadas)
+    sin = [c.lineno for c in llamadas if "photo_type" not in {k.arg for k in c.keywords}]
+    assert not sin, f"imagen_ui sin photo_type en las líneas {sin}"
+    assert "self.btn_imagen.setVisible(" not in Path(ra.__file__).read_text(encoding="utf-8")   # en Mac y Windows
 
 
 @caso

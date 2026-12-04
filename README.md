@@ -145,6 +145,36 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.61 (4-dic-2026): Imagen AI también en el Mac, CineSlide vigilado al cerrarse, informe más completo
+- **Imagen AI también en el Mac**: el botón «Imagen AI» (en ⚙) sale ahora en el Mac. Dice si está su app con Bridge,
+  si hay clave API o si falta algo, y deja poner la clave (se guarda en el llavero del Mac), el perfil y el tipo de
+  foto. Antes en el Mac no salía: no se podía poner la clave ni elegir el tipo, y la app de Imagen del Mac recibía
+  siempre «Bodas» aunque se eligiera otro; ahora recibe el elegido en todas sus llamadas, como en Windows.
+- **Más ligero en el Mac**: la clave de Imagen se mira al abrir y al guardar, no cada 15 s (en el Mac cada consulta
+  abría un proceso del llavero, `security`, en el hilo de la ventana).
+- **CineSlide vigilado al cerrarse**: hoy, en 2 eventos (12:19 y 13:22), CineSlide se cayó al cerrarse (Windows lo
+  anotó: su `python.exe`, en `Qt6Gui.dll`, 0xC0000005), con los videos ya hechos y sin que RawFlow lo dijera. Ahora
+  el registro lo dice («⚠ CineSlide se cerró con un fallo al terminar (0xC0000005, acceso a memoria no válido)…») y
+  la presentación se entrega igual (ya estaba hecha y comprobada); si no se cierra solo en 5 s, RawFlow lo cierra y
+  lo dice así. El arreglo de fondo va en CineSlide.
+- **Informe para soporte, más completo en el Mac**: además de los cierres de RawFlow lleva los de **rfui** (su
+  ayudante nativo, el que lee la pantalla y pulsa: si se cae, Imagen o Retouch4me «fallan» sin más pista) del último
+  mes, y los de la última semana de los programas que maneja, con el nombre que les pone macOS: DxO (`PureRAWv6` y su
+  `xpcbridge`), Imagen (y su motor `imagent`), Bridge, Retouch4me, JPEGmini y CineSlide (en el Mac es su propio
+  Python: se reconoce por su ruta dentro del informe). También los de `Retired`.
+- **Revisión independiente antes de publicar** (7 revisores, cada hallazgo comprobado por otro contra el código):
+  3 fallos reales, los tres en esos nombres del Mac (con `DxO*`, `CineSlide*` e `Imagen*` no se cogía ninguno: en el
+  Mac la búsqueda distingue mayúsculas y los procesos se llaman distinto); arreglados y la prueba usa ya los nombres
+  reales. Otros 4 descartados al comprobarlos.
+- **Ajustes**: el pipeline lee los mismos ajustes que la ventana (`core.user_settings`); en las pruebas, su `.ini`
+  temporal (antes leía los de verdad de este equipo).
+- **La 4.60 quedó publicada para Windows y Mac**: en GitHub el Mac pasó 65 de 65 y 86 de 103 (las otras 17 son de
+  Windows) y Windows 65 de 65 y 94 de 103.
+- Revisado: la actualización automática nunca se instala con un evento en marcha (espera a que RawFlow esté libre);
+  todo el código compila sin avisos de Python; las pruebas, sin avisos de Qt ni errores en hilos.
+- Pruebas nuevas: `imagen_ai_tambien_en_el_mac`, `informe_cierres_del_mac` y la 104 (CineSlide se cae al cerrarse).
+  Aquí: **67 de 67** y **95 de 104** (9 son del Mac o de programas que no están; 0 fallos).
+
 ## 4.60 (4-dic-2026): Mac a la par, informe para soporte, más rápido
 - **Informe para soporte**: botón «Crear informe para soporte» en ⚙ (Ajustes), en la ventana **Problemas** y en el
   aviso de error cuando un evento se detiene. Deja en el Escritorio `Informe RawFlow X fecha.zip` (≈1 s) y lo enseña;

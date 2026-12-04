@@ -99,6 +99,13 @@ def luminar_on(off=()) -> bool:
     return STEP_LUM not in set(off) and core.SYSTEM != "Darwin"
 
 
+def imagen_type() -> str:
+    """El tipo de foto de Imagen elegido en «Configurar Imagen» («Bodas» si no se eligió). (4-dic-2026) El mismo en
+    el Mac: allí siempre iba «Bodas», aunque se eligiera otro."""
+    from . import imagen
+    return str(core.user_settings().value("imagen_type", imagen.DEFAULT_TYPE))
+
+
 def retouch_dir(ev: Path, off=()) -> Path:
     """Donde deja Retouch4me sus fotos: «1 Original/Retouch4me» si luego va Luminar; si no, directamente «2 Fotos
     finales» (pedido 27-nov-2026). Si Luminar se desactivó con el retoque ya hecho en «1 Original/Retouch4me» (y
@@ -1373,6 +1380,11 @@ class Pipeline(QThread):
                     shutil.rmtree(alb_tmp, ignore_errors=True)
                     if ra.get("segundos") is not None:
                         self.detail.emit(f"    álbum en {ra['segundos']} s")
+            if s.codigo and not self._stop:    # (4-dic-2026: dos veces hoy CineSlide se cayó al cerrarse y no se decía)
+                causa = (f"no se cerró solo en {cineslide_mcp.CIERRE_S:.0f} s y lo cerró RawFlow" if s.c.matado else
+                         f"se cerró con un fallo al terminar ({cineslide_mcp.exit_text(s.codigo)})")
+                self.detail.emit(f"    ⚠ CineSlide {causa}: lo que entregó ya estaba hecho y se comprueba igual. Si se "
+                                 "repite, mándalo en el informe para soporte.")
         except Exception:
             shutil.rmtree(tmp, ignore_errors=True)
             if alb_tmp:
@@ -2227,7 +2239,7 @@ class Pipeline(QThread):
         from . import imagen_ui
         try:
             name = imagen_ui.start_project(self.ev_dir, f"{DNG_DIR}/{t.name}", self.detail.emit, self.stopped,
-                                           project=f"{t.name} {self.ev_dir.name}")
+                                           project=f"{t.name} {self.ev_dir.name}", photo_type=imagen_type())
             self.detail.emit(f"Imagen: «{name}» sube mientras DxO sigue ({ready} de {total} DNG listos).")
         except Exception as e:  # noqa: BLE001
             if self._stop or str(e) == "Cancelado.":
@@ -2297,7 +2309,8 @@ class Pipeline(QThread):
         if os.environ.get("RAWFLOW_PRUEBA_SIN_IMAGEN") == "1":
             (t / ".rawflow_imagen_ok").write_text("prueba", encoding="utf-8")
         imagen_ui.edit_only(self.ev_dir, f"{DNG_DIR}/{t.name}", self.detail.emit, self.stopped,
-                            project=f"{t.name} {self.ev_dir.name}", progress=self.progress.emit)
+                            project=f"{t.name} {self.ev_dir.name}", photo_type=imagen_type(),
+                            progress=self.progress.emit)
         pf = t / ".rawflow_imagen_proyecto"
         if pf.exists():
             name = pf.read_text(encoding="utf-8").strip()
@@ -2346,8 +2359,7 @@ class Pipeline(QThread):
                 return "done"
             self.progress.emit(-1)
             self.status.emit("Imagen AI editando…")
-            from PySide6.QtCore import QSettings
-            tipo = str(QSettings("RawFlow", "RawFlow").value("imagen_type", imagen.DEFAULT_TYPE))
+            tipo = imagen_type()
             self._prep_result("imagen", timeout=150)       # (se abrió mientras DxO acababa: que termine antes)
             imagen_win.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, photo_type=tipo,
                            out_dir=img, progress=self.progress.emit,
@@ -2370,11 +2382,10 @@ class Pipeline(QThread):
             self.progress.emit(-1)
             self.status.emit("Imagen AI editando…")
             if imagen.get_api_key():
-                from PySide6.QtCore import QSettings      # perfil y tipo elegidos en «Configurar Imagen»
-                st = QSettings("RawFlow", "RawFlow")
+                st = core.user_settings()                 # perfil y tipo elegidos en «Configurar Imagen»
                 imagen.edit_event(self.ev_dir, DNG_DIR, self.detail.emit, self.progress.emit,
                                   profile_name=str(st.value("imagen_profile", imagen.DEFAULT_PROFILE)),
-                                  photo_type=str(st.value("imagen_type", imagen.DEFAULT_TYPE)),
+                                  photo_type=imagen_type(),
                                   should_stop=self.stopped, out_dir=img)
             else:
                 raise RuntimeError("No encuentro la app ImagenAI ni una clave API de Imagen.")
@@ -2417,7 +2428,7 @@ class Pipeline(QThread):
             if some_done:                                     # reintento: Bridge solo con lo que falta
                 for t in tandas:
                     imagen_ui.run(self.ev_dir, f"{DNG_DIR}/{t.name}", self.detail.emit, should_stop=self.stopped,
-                                  out_dir=img, progress=self.progress.emit, archive=False)
+                                  photo_type=imagen_type(), out_dir=img, progress=self.progress.emit, archive=False)
                     self._merge_tanda(t)
             else:                                             # evento nuevo por tandas: TODO a «2 DNGs» y UN Bridge
                 for t in tandas:
@@ -2428,11 +2439,11 @@ class Pipeline(QThread):
                     raise RuntimeError(f"{len(sin)} DNG sin las ediciones de Imagen: se piden en la {t.name.lower()}.")
                 (dngs / ".rawflow_imagen_ok").write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
                 imagen_ui.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, out_dir=img,
-                              progress=self.progress.emit, archive=False)
+                              photo_type=imagen_type(), progress=self.progress.emit, archive=False)
         else:
             self.status.emit("Imagen AI editando…")
             imagen_ui.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, out_dir=img,
-                          progress=self.progress.emit, archive=False)
+                          photo_type=imagen_type(), progress=self.progress.emit, archive=False)
         self._finish_imagen(dngs)                             # archivar y cerrar Imagen y Bridge
         malos = self._drop_jpgs_without_imagen(img)           # CANDADO: lo exportado lleva Imagen, foto a foto
         if malos:

@@ -3256,5 +3256,56 @@ def p103():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@prueba("CineSlide se cae AL CERRARSE (4-dic-2026: dos veces hoy, en Qt6Gui.dll, con los videos ya hechos y sin que "
+        "RawFlow lo dijera): la presentación se entrega igual y el registro lo dice con su código legible")
+def p104():
+    import shutil
+    import tempfile
+    from rawflow import cineslide_mcp, pipeline as pl
+    assert cineslide_mcp.exit_text(0xC0000005) == "0xC0000005, acceso a memoria no válido"
+    assert cineslide_mcp.exit_text(-11) == "señal SIGSEGV" and cineslide_mcp.exit_text(3) == "código 3"
+    tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
+    try:
+        cs = tmp / "cae"
+        cs.mkdir()
+        (cs / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO + "os._exit(3)\n", encoding="utf-8")   # se cae al cerrar
+        ev = tmp / "BODA ANA Y LUIS"
+        final = pl.deliver_dir(ev, set())
+        final.mkdir(parents=True)
+        for k in range(3):
+            (final / f"f{k}.jpg").write_bytes(b"jpg")
+        r, det, _a, _p = _present_con(cs, ev)
+        assert sorted(x.name for x in (ev / pl.PRES_DIR).iterdir()) == ["Presentación horizontal.mp4",
+                                                                       "Presentación vertical.mp4"], r
+        avisos = [d for d in det if "CineSlide se cerró con un fallo" in d]
+        assert len(avisos) == 1 and "código 3" in avisos[0], det
+        bien = _cs_falso(tmp)                                             # el que se cierra bien: nada que decir
+        ev2 = tmp / "XV VALERIA"
+        fin2 = pl.deliver_dir(ev2, set())
+        fin2.mkdir(parents=True)
+        (fin2 / "f0.jpg").write_bytes(b"jpg")
+        _r, det2, _a, _p = _present_con(bien, ev2)
+        assert not [d for d in det2 if "se cerró con un fallo" in d], det2
+        # no se cierra solo (sigue vivo tras cerrarle la conexión): lo cierra RawFlow y lo dice tal cual, sin «fallo»
+        lento = tmp / "lento"
+        lento.mkdir()
+        (lento / "CineSlide.py").write_text(_CINESLIDE_MCP_FALSO + "import time\ntime.sleep(4)\n", encoding="utf-8")
+        ev3 = tmp / "BODA LENTA"
+        fin3 = pl.deliver_dir(ev3, set())
+        fin3.mkdir(parents=True)
+        (fin3 / "f0.jpg").write_bytes(b"jpg")
+        orig = cineslide_mcp.CIERRE_S
+        cineslide_mcp.CIERRE_S = 1.0
+        try:
+            _r, det3, _a, _p = _present_con(lento, ev3)
+        finally:
+            cineslide_mcp.CIERRE_S = orig
+        assert (ev3 / pl.PRES_DIR / "Presentación horizontal.mp4").is_file(), det3
+        av3 = [d for d in det3 if "CineSlide no se cerró solo en 1 s y lo cerró RawFlow" in d]
+        assert len(av3) == 1 and not [d for d in det3 if "se cerró con un fallo" in d], det3
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     sys.exit(main())

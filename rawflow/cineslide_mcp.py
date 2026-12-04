@@ -23,6 +23,24 @@ from typing import Callable, Optional
 
 MIN_VERSION = (9, 89)
 COLGADO_S = 300            # sin ningún avance en 5 min → se corta (como el vigilante de cineslide_run.py)
+CIERRE_S = 5.0             # al cerrar la conexión, lo que se le espera a CineSlide antes de cerrarlo RawFlow
+_NT = {0xC0000005: "acceso a memoria no válido", 0xC0000409: "desbordamiento de búfer", 0xC0000374: "memoria dañada",
+       0xC00000FD: "desbordamiento de pila", 0x40010004: "cerrado por otro programa"}
+
+
+def exit_text(code: int) -> str:
+    """Código de salida de un proceso, legible: Windows «0xC0000005, acceso a memoria no válido»; Mac la señal
+    («señal SIGSEGV»); si no, «código N»."""
+    if code < 0:
+        import signal
+        try:
+            return f"señal {signal.Signals(-code).name}"
+        except ValueError:
+            return f"señal {-code}"
+    if code > 0xFFFF:
+        c = code & 0xFFFFFFFF
+        return f"0x{c:08X}" + (f", {_NT[c]}" if c in _NT else "")
+    return f"código {code}"
 
 
 def version(cs_dir: Optional[Path]) -> Optional[tuple]:
@@ -54,6 +72,7 @@ class ClienteMCP:
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(cwd) if cwd else None,
                                   env=dict(env or os.environ, PYTHONIOENCODING="utf-8"),
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.matado = False                # True si no se cerró solo en CIERRE_S y lo cerró RawFlow
         self._n = 0
         self._resp: dict = {}
         self._cv = threading.Condition()
@@ -135,15 +154,22 @@ class ClienteMCP:
             raise RuntimeError(str(datos.get("error") or txt or "error de CineSlide"))
         return datos
 
-    def cerrar(self):
+    def cerrar(self) -> Optional[int]:
+        """Cierra la conexión (así termina un servidor MCP) y devuelve cómo acabó CineSlide (0 = bien)."""
         try:
             self.p.stdin.close()
         except OSError:
             pass
         try:
-            self.p.wait(5)
+            self.p.wait(CIERRE_S)
         except subprocess.TimeoutExpired:
+            self.matado = True
             self.p.kill()
+            try:
+                self.p.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+        return self.p.returncode
 
 
 class Sesion:
@@ -158,6 +184,7 @@ class Sesion:
     def __init__(self, py: Path, cs_dir: Path, cs_data: Optional[Path], parar: Callable[[], bool],
                  matar: Optional[Callable[[int], None]] = None):
         self.parar, self.matar = parar, matar
+        self.codigo: Optional[int] = None                 # cómo acabó CineSlide al cerrar la sesión (0 = bien)
         self.c = ClienteMCP(py, cs_dir, cs_data)
         try:
             self.herramientas = self.c.iniciar()
@@ -171,7 +198,7 @@ class Sesion:
     def __exit__(self, *exc):
         if self.c.p.poll() is None and self.matar is not None and self.parar():
             self.matar(self.c.pid)                        # cancelado: CineSlide y lo que lanzó (el codificador de video)
-        self.c.cerrar()
+        self.codigo = self.c.cerrar()
         return False
 
     def video(self, fotos: Path, salida: Path, nombre: str, tema: str, segundos: float,

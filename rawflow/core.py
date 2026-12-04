@@ -22,6 +22,21 @@ import psutil
 
 SYSTEM = platform.system()  # "Darwin", "Windows", "Linux"
 
+# Pruebas (RAWFLOW_SIN_APPS=1): registro y ajustes en una carpeta temporal propia de esa ejecución, nunca en los de
+# verdad (26-nov-2026: al compilar, las pruebas escribían en registro.log y cambiaban la pantalla donde se abre).
+TEST_DIR = Path(__import__("tempfile").gettempdir()) / f"RawFlow-pruebas-{os.getpid()}"
+
+
+def user_settings():
+    """Los ajustes de RawFlow (registro de Windows / preferencias del Mac); en pruebas, un .ini temporal. Los mismos
+    para la ventana y para el pipeline (4-dic-2026: el pipeline leía los de verdad también en las pruebas)."""
+    from PySide6.QtCore import QSettings
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        TEST_DIR.mkdir(parents=True, exist_ok=True)
+        return QSettings(str(TEST_DIR / "ajustes.ini"), QSettings.Format.IniFormat)
+    return QSettings("RawFlow", "RawFlow")
+
+
 # Leer lo que escriben los programas de consola (tasklist, powercfg, schtasks, PowerShell, nvidia-smi…):
 #     subprocess.run([...], capture_output=True, timeout=5, **core.TEXT)
 # En Windows escriben en la página de códigos OEM (850 en español), NO en UTF-8. Con Python 3.15 (UTF-8 por defecto),

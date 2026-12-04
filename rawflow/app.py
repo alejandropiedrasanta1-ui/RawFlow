@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Dict, List
 
-from PySide6.QtCore import (QDate, QEasingCurve, QEvent, QLocale, QRectF, QSettings, Qt, QThread, QTimer, QVariantAnimation,
+from PySide6.QtCore import (QDate, QEasingCurve, QEvent, QLocale, QRectF, Qt, QThread, QTimer, QVariantAnimation,
                             Signal, Slot)
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
@@ -30,9 +30,8 @@ from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, PathLab
                       tint_titlebar)
 
 APP_NAME = "RawFlow"
-# Pruebas (RAWFLOW_SIN_APPS=1): registro y ajustes en una carpeta temporal propia de esa ejecución, nunca en los de
-# verdad (26-nov-2026: al compilar, las pruebas escribían en registro.log y cambiaban la pantalla donde se abre).
-_TEST_DIR = Path(__import__("tempfile").gettempdir()) / f"RawFlow-pruebas-{os.getpid()}"
+_TEST_DIR = core.TEST_DIR            # pruebas: registro y ajustes en una carpeta temporal (ver core.user_settings)
+user_settings = core.user_settings
 
 
 # Espacio que ocupa un evento entero frente a sus RAW. Medido (26-nov-2026, «25 nov 2026»): 31,4 GB de RAW → 99,3 GB
@@ -41,12 +40,6 @@ SPACE_FACTOR = 3.3
 SPACE_MARGIN = 10 * 1024 ** 3
 
 
-def user_settings() -> QSettings:
-    """Los ajustes de RawFlow (registro de Windows / preferencias del Mac); en pruebas, un .ini temporal."""
-    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
-        _TEST_DIR.mkdir(parents=True, exist_ok=True)
-        return QSettings(str(_TEST_DIR / "ajustes.ini"), QSettings.Format.IniFormat)
-    return QSettings(APP_NAME, APP_NAME)
 IMAGEN_APP = Path("/Applications/ImagenAI.app")
 ARAMS_APP = Path("/Applications/Retouch4me Arams.app")
 
@@ -913,11 +906,11 @@ class MainWindow(QMainWindow):
         self.btn_vm.setVisible(core.SYSTEM == "Darwin")
         for b in (self.btn_auto, self.btn_mine, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
-        # Windows: Imagen AI va con clave API (en Mac se maneja su app); aquí se escribe y se elige el perfil
+        # Imagen AI: su app con Bridge, o una clave API; aquí se escribe la clave y se eligen el perfil y el tipo de
+        # foto (Mac y Windows)
         self.btn_imagen = QPushButton("Imagen AI", objectName="chipButton")
         self.btn_imagen.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_imagen.clicked.connect(self._config_imagen)
-        self.btn_imagen.setVisible(core.SYSTEM != "Darwin")
         # (4-dic-2026) si algo falla (sobre todo en el Mac): un .zip con todo para arreglarlo sin estar delante
         self.btn_report = QPushButton("Crear informe para soporte", objectName="chipButton")
         self.btn_report.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1409,10 +1402,18 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------ apps necesarias
+    def _imagen_key(self, fresh: bool = False) -> bool:
+        """¿Hay clave API de Imagen? Se mira al abrir y al guardar «Configurar Imagen», no en cada repaso de 15 s
+        (4-dic-2026: en el Mac cada consulta es un proceso del llavero, `security`, en el hilo de la ventana)."""
+        if fresh or getattr(self, "_has_imagen_key", None) is None:
+            from . import imagen
+            self._has_imagen_key = bool(imagen.get_api_key())
+        return self._has_imagen_key
+
     def _missing_apps(self) -> List[str]:
         """Programas que faltan, en Mac y en Windows (un equipo con todo instalado se detecta solo)."""
-        from . import imagen, programas
-        miss = programas.missing(api_key=bool(imagen.get_api_key()))
+        from . import programas
+        miss = programas.missing(api_key=self._imagen_key())
         if not (self.dxo_path and core.is_pureraw(self.dxo_path)):
             miss = ["DxO PureRAW"] + [m for m in miss if m != "DxO PureRAW"]
         return miss
@@ -1665,15 +1666,19 @@ class MainWindow(QMainWindow):
             return
         from .imagen_dialog import ImagenDialog
         ImagenDialog(self.settings, self).exec()
+        self._imagen_key(fresh=True)
         self._refresh_ready()
 
     def _imagen_button(self):
-        """El botón dice si hay clave: sin ella, el paso de Imagen (y con él Retouch4me y CineSlide) se omite."""
+        """El botón dice si hay clave: sin ella, el paso de Imagen (y con él Retouch4me y CineSlide) se omite.
+        (4-dic-2026) También en el Mac: allí no salía y no se podía poner la clave, el perfil ni el tipo de foto."""
+        key = self._imagen_key()
         if core.SYSTEM == "Darwin":
-            return
-        from . import imagen, imagen_win
-        key = bool(imagen.get_api_key())
-        app = imagen_win.available() and imagen_win.bridge_path() is not None
+            from . import programas
+            app = bool(programas.imagen()) and bool(programas.bridge())
+        else:
+            from . import imagen_win
+            app = imagen_win.available() and imagen_win.bridge_path() is not None
         self.btn_imagen.setText("Imagen AI · clave API" if key else "Imagen AI · con su app" if app
                                 else "Imagen AI · falta")
         set_button_icon(self.btn_imagen, "ph.check-circle" if (key or app) else "ph.warning-circle",
