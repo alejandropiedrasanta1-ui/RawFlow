@@ -395,6 +395,9 @@ def set_level(w: QWidget, level: int):
     import sys
     if sys.platform != "darwin":
         return
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.platformName() != "cocoa":   # (4-dic-2026) sin ventana nativa (pruebas «offscreen»): winId no es
+        return                                      # un NSView y objc_msgSend se caía con «Segmentation fault»
     try:
         import ctypes
         objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
