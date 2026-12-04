@@ -25,9 +25,9 @@ aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
 El paso 3 maneja Imagen y Bridge con la pantalla: deja el Mac desbloqueado y no toques nada.
 
 ## Abrir
-**Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con un único archivo, el
-instalador más nuevo (`RawFlow X para Windows (Instalador).exe`; `windows\build_windows.bat` lo deja ahí y manda los
-viejos a la Papelera), y **`PROGRAMA`** con todo lo demás: el código, `Programas para Windows` (DxO, Imagen AI,
+**Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con el instalador más nuevo
+(`RawFlow X para Windows (Instalador).exe`; `windows\build_windows.bat` lo deja ahí y manda los viejos a la Papelera;
+desde el 4-dic-2026 también `Instalar RawFlow X (Mac).zip`, compilado en GitHub), y **`PROGRAMA`** con todo lo demás: el código, `Programas para Windows` (DxO, Imagen AI,
 Bridge, Retouch4me, CineSlide), `MAQUINA VIRTUAL MAC` y los LEEME de `windows` y `mac`. Desde el 4-dic-2026 también
 `PROPUESTAS` (los videos de diseño de las pantallas) y `PRUEBAS` (el evento de 10 fotos para pruebas reales): fuera de
 esas dos carpetas no queda nada suelto. Lo de abajo es lo de antes.
