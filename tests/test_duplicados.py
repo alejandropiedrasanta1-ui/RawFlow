@@ -1397,6 +1397,8 @@ def clip_de_trailer_borrosa_y_suelo():
     assert s.kind(s._accidental(suelo)) == "piso", s._accidental(suelo)
     assert not s._accidental({**suelo, "clip_suelo": 0.91})             # pista LED del XV «26 nov»: 0,909
     assert not s._accidental({**suelo, "caras": [cara], "personas": 1})  # con gente, nunca «al piso»
+    if sys.platform != "win32":                       # CLIP de Windows (numpy/OpenCV): en el Mac no se instalan
+        return
     from rawflow import clip_win
     import numpy as np
     assert clip_win.crop(np.zeros((1067, 1600, 3), np.uint8)).shape == (224, 224, 3)

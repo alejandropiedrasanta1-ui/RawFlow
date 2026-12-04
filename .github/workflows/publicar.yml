@@ -67,7 +67,7 @@ jobs:
       - name: Compilar RawFlow.app y «Instalar RawFlow.app» (antes pasa las pruebas)
         env:
           RAWFLOW_WINDOWS: '0'
-          QT_QPA_PLATFORM: offscreen
+          # (sin QT_QPA_PLATFORM=offscreen: en el Mac la prueba 101 de la pantalla de proceso se cae sin Cocoa)
         run: bash build_mac.sh
       - name: Nombre para el artifact
         run: |
