@@ -2319,37 +2319,63 @@ class MainWindow(QMainWindow):
         Windows. «Cancelar el apagado» lo anula (shutdown /a)."""
         import subprocess
         if self.pipe and self.pipe.isRunning():
-            self._log("    «Apagar la PC al terminar»: empezó otro evento; no se apaga.")
+            self._log(f"    «Apagar {self.monbtn.PC} al terminar»: empezó otro evento; no se apaga.")
             return
         if self.backups and waited < 4 * 3600:
             if waited == 0:
-                self._log("    «Apagar la PC al terminar»: espero a que acabe la copia de seguridad…")
+                self._log(f"    «Apagar {self.monbtn.PC} al terminar»: espero a que acabe la copia de seguridad…")
             QTimer.singleShot(5000, lambda: self._shutdown_when_idle(waited + 5))
             return
-        if sys.platform != "win32" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        if sys.platform not in ("win32", "darwin") or os.environ.get("RAWFLOW_SIN_APPS") == "1":
             return
-        self._log("    Evento terminado: la PC se apaga en 60 s (pulsa «Cancelar el apagado» para que no).")
-        try:
-            subprocess.run(["shutdown", "/s", "/t", "60", "/c", "RawFlow terminó el evento: la PC se apaga en 60 s."],
-                           capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.SubprocessError) as e:
-            self._log(f"    ⚠ No pude programar el apagado: {e}")
-            return
+        mac = sys.platform == "darwin"                 # (4-dic-2026) también el Mac: antes el interruptor no hacía nada
+        quien = "el Mac" if mac else "la PC"
+        self._log(f"    Evento terminado: {quien} se apaga en 60 s (pulsa «Cancelar el apagado» para que no).")
+        if mac:                                        # 60 s de RawFlow y luego «shut down» de System Events (el
+            self._mac_off = QTimer(self, singleShot=True, interval=60_000)   # permiso para controlarlo ya lo tiene)
+            self._mac_off.timeout.connect(self._mac_shutdown_now)
+            self._mac_off.start()
+        else:
+            try:
+                subprocess.run(["shutdown", "/s", "/t", "60", "/c",
+                                "RawFlow terminó el evento: la PC se apaga en 60 s."],
+                               capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError) as e:
+                self._log(f"    ⚠ No pude programar el apagado: {e}")
+                return
         box = QMessageBox(QMessageBox.Icon.Information, APP_NAME,
-                          "El evento terminó bien.\n\nLa PC se apagará en 60 segundos.", parent=self)
+                          f"El evento terminó bien.\n\n{quien[0].upper() + quien[1:]} se apagará en 60 segundos.",
+                          parent=self)
         cancel = box.addButton("Cancelar el apagado", QMessageBox.ButtonRole.RejectRole)
         box.setWindowModality(Qt.WindowModality.NonModal)
 
         def on_click(b):
             if b is cancel:
-                subprocess.run(["shutdown", "/a"], capture_output=True, timeout=10,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if mac:
+                    self._mac_off.stop()
+                else:
+                    subprocess.run(["shutdown", "/a"], capture_output=True, timeout=10,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self._log("    Apagado cancelado.")
                 self.status.setText("Apagado cancelado.")
         box.buttonClicked.connect(on_click)
         self.showNormal()
         self.raise_()
         box.show()
+
+    def _mac_shutdown_now(self):
+        """Mac: apaga como «Apagar…» del menú Apple (los programas se cierran; si uno no quiere, macOS no apaga)."""
+        import subprocess
+        if self.pipe and self.pipe.isRunning():
+            self._log("    «Apagar el Mac al terminar»: empezó otro evento; no se apaga.")
+            return
+        try:
+            r = subprocess.run(["osascript", "-e", 'tell application "System Events" to shut down'],
+                               capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                self._log(f"    ⚠ No pude apagar el Mac: {(r.stderr or '').strip()[:200]}")
+        except (OSError, subprocess.SubprocessError) as e:
+            self._log(f"    ⚠ No pude apagar el Mac: {e}")
 
     # ------------------------------------------------------------ arrastrar carpetas y fotos (sin excepción)
     def _overlay(self, on: bool):
@@ -3096,7 +3122,7 @@ class MainWindow(QMainWindow):
         self.monbtn.close_all()                        # (si estaban «apagados», se encienden para ver el final)
         if shutdown:
             if err:
-                self._log("    ⚠ «Apagar la PC al terminar»: NO se apaga porque el evento se paró "
+                self._log(f"    ⚠ «Apagar {self.monbtn.PC} al terminar»: NO se apaga porque el evento se paró "
                           + ("(lo cancelaste)." if err == "Cancelado." else "con un error: así puedes reintentar."))
             else:
                 QTimer.singleShot(4000, self._shutdown_when_idle)    # (tras la pantalla final y la copia de seguridad)

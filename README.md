@@ -164,6 +164,11 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
     contaba un Luminar que nunca corría.
   - **JPEGmini Pro 5 en el Mac** (`/Applications/JPEGmini Pro 5.app`): se abre en segundo plano con la carpeta, se
     cierra al terminar y su registro va al informe. (Hecho a la par del de Windows; falta probarlo en un Mac.)
+  - **«Apagar el Mac al terminar»** funciona (antes el interruptor salía en el Mac y no hacía nada): 60 s de aviso
+    con «Cancelar el apagado» y luego se apaga como desde el menú Apple. **«Apagar monitores»** ya no sale en el Mac
+    (tampoco hacía nada): ahí RawFlow lee la pantalla y con los monitores dormidos Imagen y Retouch4me fallarían.
+  - **La letra Inter también en el Mac**: desde la 4.59 la app de Mac la lleva dentro, pero solo se cargaba en
+    Windows y el Mac salía con la del sistema (SF). Ahora se ve igual en los dos.
   - **Se publica para Mac con cada versión**: GitHub compila Windows y Mac, pasa las pruebas en los dos y publica los
     dos instaladores; la RawFlow del Mac se actualiza sola, como la de Windows.
 - **Más rápido al abrir**: OpenCV (Selección IA) ya no se carga en la ventana, va en segundo plano; si al cargar no
@@ -177,7 +182,10 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   OpenCV 5.1.0.95, psutil 7.2.2, QtAwesome 1.4.2 y las acciones de GitHub (checkout v7, setup-python v7, artifacts
   v7/v8): todo en su última versión (`pip list --outdated` vacío).
 - Pruebas nuevas: `mac_sin_luminar_entrega_en_fotos_finales`, `informe_para_soporte`,
-  `fallos_log_sin_ruido_de_windows`, `seleccion_ia_comprobada_en_segundo_plano`.
+  `fallos_log_sin_ruido_de_windows`, `seleccion_ia_comprobada_en_segundo_plano`,
+  `apagar_al_terminar_tambien_en_el_mac`. Aquí: **65 de 65** y **94 de 103** (9 son del Mac o de programas que no
+  están; 0 fallos). El ejecutable compilado lleva todos los módulos (comprobado) y en GitHub las pruebas pasan
+  también en un Mac.
 
 ## Solo 3 carpetas en el evento (4.59, 4-dic-2026, pedido)
 `1 Original` (RAW + Fotos buenas · Fotos malas · DNGs · Imagen AI · Retouch4me) · `2 Fotos finales` · `3 Presentación

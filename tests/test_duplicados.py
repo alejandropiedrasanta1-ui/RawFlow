@@ -1922,6 +1922,46 @@ def seleccion_ia_comprobada_en_segundo_plano():
 
 
 @caso
+def apagar_al_terminar_tambien_en_el_mac():
+    """«Apagar … al terminar» funciona también en el Mac (antes el interruptor no hacía nada): 60 s de aviso con
+    «Cancelar el apagado» y luego «shut down» de System Events. «Apagar monitores» solo sale en Windows (en el Mac
+    RawFlow lee la pantalla y con los monitores dormidos fallaría)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, runscreen
+    mb = runscreen.MonitorsButton()
+    assert mb.btn.isVisibleTo(mb) == (sys.platform == "win32")
+    assert mb.pc.text() == f"○  Apagar {mb.PC} al terminar" and mb.PC == ("el Mac" if sys.platform == "darwin"
+                                                                         else "la PC")
+    mb.deleteLater()
+    s = ra.user_settings()
+    s.setValue("autorun", False)
+    w = ra.MainWindow()
+    logs = []
+    w._log = logs.append
+    try:
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {"RAWFLOW_SIN_APPS": "0"}), \
+                mock.patch.object(ra.QMessageBox, "show", lambda self: None), \
+                mock.patch.object(w, "showNormal", lambda: None):
+            w._shutdown_when_idle()
+        assert w._mac_off.isActive() and w._mac_off.interval() == 60_000, logs
+        assert any("el Mac se apaga en 60 s" in m for m in logs), logs
+        w._mac_off.stop()                                       # (lo que hace «Cancelar el apagado» en el Mac)
+        fallo = mock.Mock(returncode=1, stderr="no permitido")
+        with mock.patch("subprocess.run", return_value=fallo) as run:
+            w._mac_shutdown_now()
+        assert run.call_args[0][0][:2] == ["osascript", "-e"] and "shut down" in run.call_args[0][0][2]
+        assert any("No pude apagar el Mac: no permitido" in m for m in logs), logs
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@caso
 def estimacion_con_luminar_apagado():
     """Con Luminar apagado y fotos sin retocar, Retouch4me rehace y CineSlide/JPEGmini cuentan; sin nada nuevo
     que hacer, CineSlide (ya hecho) no suma."""

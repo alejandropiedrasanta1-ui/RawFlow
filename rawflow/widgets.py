@@ -19,12 +19,11 @@ _FAMILY: dict = {}      # mono → familia elegida ("" = la del sistema); se mir
 
 
 def _load_fonts() -> None:
-    """Windows: carga la Inter que viene DENTRO de RawFlow (rawflow/fonts, licencia OFL), para que la interfaz se
-    vea igual en cualquier PC, tenga o no esa fuente instalada (sin ella todo salía en Segoe UI)."""
+    """Carga la Inter que viene DENTRO de RawFlow (rawflow/fonts, licencia OFL), para que la interfaz se vea igual en
+    cualquier equipo, tenga o no esa fuente instalada (sin ella todo salía en Segoe UI). (4-dic-2026) También en el
+    Mac: desde la 4.59 la app de Mac las lleva dentro, pero solo se cargaban en Windows y el Mac salía en SF."""
     import sys
     from pathlib import Path
-    if sys.platform != "win32":
-        return
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     for d in (base / "rawflow" / "fonts", Path(__file__).resolve().with_name("fonts")):
         if d.is_dir():
@@ -40,7 +39,7 @@ def _family(mono: bool) -> str:
             _load_fonts()
         have = set(QFontDatabase.families())            # lento con muchas fuentes instaladas: solo una vez
         if not mono:
-            pref = ["Inter 18pt", "Inter"] if sys.platform == "win32" else ["Inter"]   # la incluida tiene todos los pesos
+            pref = ["Inter 18pt", "Inter"]          # la incluida («Inter 18pt» por dentro) tiene todos los pesos
         else:                                           # en Windows la fija del sistema es Courier New: mejor una moderna
             pref = ["Cascadia Mono", "Cascadia Code", "Consolas"] if sys.platform == "win32" else []
         _FAMILY[mono] = next((f for f in pref if f in have), "")

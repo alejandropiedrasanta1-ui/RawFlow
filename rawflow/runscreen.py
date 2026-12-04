@@ -1049,9 +1049,9 @@ class MonitorsButton(QWidget):
         self.pc.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.pc.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pc.setMinimumSize(210, 48)
-        self.pc.setToolTip("Encendido: cuando el evento termine BIEN (y acabe la copia de seguridad), la PC se apaga "
-                           "sola con 60 s de aviso que puedes cancelar.\nSi el evento se para con un error, NO se apaga "
-                           "(para que puedas reintentar).")
+        self.pc.setToolTip(f"Encendido: cuando el evento termine BIEN (y acabe la copia de seguridad), {self.PC} se "
+                           "apaga sola con 60 s de aviso que puedes cancelar.\nSi el evento se para con un error, NO se "
+                           "apaga (para que puedas reintentar).")
         self.pc.setStyleSheet(
             f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.MUTED}; "
             f"border-radius: 12px; font-weight: 600; font-size: 14px; padding: 0 18px; }}"
@@ -1064,9 +1064,15 @@ class MonitorsButton(QWidget):
         lay.setSpacing(10)
         lay.addWidget(self.pc)
         lay.addWidget(self.btn)
+        # (4-dic-2026) En el Mac no hay «Apagar monitores»: ahí RawFlow lee la pantalla con rfui y, con los monitores
+        # dormidos, Imagen y Retouch4me fallarían (en Windows se encienden solos al mirar). Antes el botón salía en el
+        # Mac y no hacía nada.
+        self.btn.setVisible(sys.platform == "win32")
+
+    PC = "el Mac" if sys.platform == "darwin" else "la PC"
 
     def _pc_text(self, on: bool):
-        self.pc.setText("✓  Apagar la PC al terminar" if on else "○  Apagar la PC al terminar")
+        self.pc.setText(f"{'✓' if on else '○'}  Apagar {self.PC} al terminar")
 
     def shutdown_after(self) -> bool:
         return self.pc.isChecked()
