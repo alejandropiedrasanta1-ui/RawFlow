@@ -2237,7 +2237,7 @@ def muro_de_fotos_del_lobby():
     a = m.buf.copy()
     ts = []
     for _ in range(10):
-        m.frame += 1
+        m.moved += 0.033
         t0 = _t.perf_counter()
         m._render()
         ts.append(_t.perf_counter() - t0)

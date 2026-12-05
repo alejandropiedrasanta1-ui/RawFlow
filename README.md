@@ -145,6 +145,20 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.64 (5-dic-2026): el muro de fotos, fluido; el tipo de evento, con una pieza que se desliza
+- **El fondo ya no tambalea** («del fondo tambalea mucho y no se ve fluido»): cada foto iba a píxeles enteros, así
+  que bajaba a saltos desiguales (1, 1, 2 px…) y cada pocos fotogramas saltaba 1 px de lado, cada columna en un
+  momento distinto. Qt redondea al píxel una imagen que solo se desplaza; ahora se dibuja con una escala de 1,00001 y
+  la interpola en su posición exacta, con decimales. Además, 30 fotogramas por segundo (antes 20) y la posición sale
+  del reloj, no de contar fotogramas: si uno llega tarde, el muro no se frena. Medido: el cambio entre fotogramas
+  seguidos es parejo (media 1,06, desviación 0,02: ninguno salta más que otro).
+- **Coste**: unos 5-6 ms por fotograma; **28 % de un núcleo** con el muro moviéndose (antes 11 %, a saltos) y
+  0,5 % quieto. Solo se mueve con RawFlow delante y en el lobby; durante el evento, quieto.
+- **Boda / XV años / Otro**: el fondo lima del elegido es ahora una pieza que **se desliza** de uno a otro (0,3 s,
+  con frenada suave) en vez de saltar; el texto y el icono pasan a oscuro cuando la pieza los tapa (a medio camino
+  no queda texto oscuro sobre la barra oscura). Los no elegidos van en gris y se encienden al pasar el ratón; más
+  aire entre el icono y el nombre. Durante el evento, la pieza va en lima apagado.
+
 ## 4.63 (5-dic-2026): el lobby, con un muro de fotos animado
 - **Muro de fotos detrás del lobby** (pedido con una captura de referencia; de 5 propuestas en video, la 1, «Muro
   inclinado»): columnas de fotos inclinadas que suben y bajan despacio, oscurecidas, y el contenido del lobby encima,

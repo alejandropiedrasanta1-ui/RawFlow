@@ -5,7 +5,9 @@ lobby va encima, sobre un panel de cristal (el muro desenfocado y oscurecido det
 Ligero a propósito (en este PC la CPU va limitada a 65 W):
   · cada columna se dibuja UNA vez ya inclinada y oscurecida (al abrir o al cambiar el tamaño); en cada fotograma
     solo se desplaza (copias, sin girar ni escalar nada), y el cristal se hace con una copia pequeña de esa zona;
-  · 20 fotogramas por segundo y a 1 px por fotograma: el movimiento es lento y parejo, sin tirones;
+  · 30 fotogramas por segundo, cada foto en su posición EXACTA (con decimales: Qt la interpola) y calculada con el
+    reloj. (4.64) Antes iba a píxeles enteros y a 20 fps: cada foto bajaba a saltos desiguales (1, 1, 2 px…) y
+    cada pocos fotogramas saltaba 1 px de lado, cada columna en un momento distinto: «el fondo tambalea mucho»;
   · se para (se queda quieto, sin gastar) con RawFlow al fondo o minimizada, durante un evento y con «Reducir
     movimiento»."""
 from __future__ import annotations
@@ -24,8 +26,8 @@ from . import anim
 from . import theme as T
 
 TILT = -9.0                       # grados
-FRAME_MS = 50                     # 20 fotogramas por segundo
-STEP = 1                          # px por fotograma (×escala): 20 px/s
+FRAME_MS = 33                     # 30 fotogramas por segundo
+SPEED = 18.0                      # px por segundo (×escala), a lo largo de las columnas
 DIM = 0.50                        # cuánto se oscurecen las fotos
 PATTERN = (150, 230, 180, 260, 200)   # altos de las fotos de cada columna (a 720 px de alto)
 COL_W, GAP, RADIUS = 214, 14, 12
@@ -86,7 +88,8 @@ class Muro(QWidget):
         self.cols: List[Column] = []
         self.vig: Optional[QImage] = None
         self.buf: Optional[QImage] = None
-        self.frame = 0                    # fotogramas avanzados (solo cuentan los que se mueven)
+        self.moved = 0.0                  # segundos que lleva moviéndose (quieto no cuenta)
+        self._last = 0.0
         self.scale = 1.0
         self.ratio = 1.0
         self.cover = 0.0
@@ -184,13 +187,16 @@ class Muro(QWidget):
 
     def _tick(self) -> None:
         go = self.moving()
-        fading = time.monotonic() - self.shown_at < 0.8
+        now = time.monotonic()
+        fading = now - self.shown_at < 0.8
         want = FRAME_MS if go or fading else 400     # quieto: solo mira de vez en cuando si vuelve a moverse
         if self.timer.interval() != want:
             self.timer.setInterval(want)
         if go:
-            self.frame += 1
+            if self._last:
+                self.moved += min(0.1, now - self._last)     # con el reloj: un fotograma tarde no frena el muro
             self._dirty = True
+        self._last = now if go else 0.0
         if self._dirty:
             self.update()
 
@@ -199,12 +205,14 @@ class Muro(QWidget):
         w, h = self.width(), self.height()
         p = QPainter(self.buf)
         p.fillRect(QRectF(0, 0, w, h), QColor(T.BG))
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)    # posiciones con decimales, interpoladas
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         cx, cy = w / 2, h / 2
         a = math.radians(TILT)
         ca, sa = math.cos(a), math.sin(a)
         lim = self.cover
         for col in self.cols:
-            off = (self.frame * STEP * self.scale * col.dir) % col.period
+            off = (self.moved * SPEED * self.scale * col.dir) % col.period
             base = -lim - col.period + off            # baja (o sube) a lo largo de su eje y vuelve a empezar
             while base < lim:
                 for img, o, y, hh in col.tiles:
@@ -213,8 +221,12 @@ class Muro(QWidget):
                         continue
                     sx = cx + col.x * ca - ty * sa        # la esquina de arriba de la foto, ya inclinada
                     sy = cy + col.x * sa + ty * ca
-                    p.drawImage(QPointF(round(sx - o.x()), round(sy - o.y())), img)
+                    # (una escala de 1,00001: así Qt interpola la posición con decimales; con una traslación sola
+                    # la redondea al píxel y la foto baja a saltos)
+                    p.setTransform(QTransform(1.00001, 0, 0, 1.00001, sx - o.x(), sy - o.y()))
+                    p.drawImage(QPointF(0, 0), img)
                 base += col.period
+        p.resetTransform()
         if self.vig is not None:
             p.drawImage(QPointF(0, 0), self.vig)
         g = self.content()

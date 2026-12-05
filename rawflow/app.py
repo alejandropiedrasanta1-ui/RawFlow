@@ -25,9 +25,9 @@ from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOG
                        folders, luminar_on, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
 from . import anim
-from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, PathLabel, RippleButton, SlimProgress,
-                      StatusLabel, SwitchButton, app_icon, font, hide_from_capture, icon_pixmap_named, set_button_icon,
-                      tint_titlebar)
+from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, PathLabel, RippleButton, SegmentSlider,
+                      SlimProgress, StatusLabel, SwitchButton, app_icon, font, hide_from_capture, icon_pixmap_named,
+                      set_button_icon, tint_titlebar)
 
 APP_NAME = "RawFlow"
 _TEST_DIR = core.TEST_DIR            # pruebas: registro y ajustes en una carpeta temporal (ver core.user_settings)
@@ -183,12 +183,12 @@ QLineEdit#lobbyName {{ background: transparent; border: none; padding: 0 4px; co
     font-size: 26px; font-weight: 600; }}
 QLineEdit#lobbyName:disabled {{ color: {T.MUTED}; }}
 QPushButton#kindPill {{ background: transparent; border: 1px solid transparent; border-radius: 31px;
-    padding: 0 22px; color: {T.TEXT}; font-size: 15px; font-weight: 600; }}
-QPushButton#kindPill:hover {{ background: #222631; }}
+    padding: 0 24px; color: {T.MUTED}; font-size: 15px; font-weight: 600; }}
+QPushButton#kindPill:hover:!checked {{ background: #222631; color: {T.TEXT}; }}
 QPushButton#kindPill:focus {{ border: 1px solid {T.BORDER_HI}; }}
-QPushButton#kindPill:checked {{ background: {T.ACCENT}; color: {T.ACCENT_INK}; }}
+QPushButton#kindPill:checked {{ background: transparent; }}
 QPushButton#kindPill:disabled {{ color: {T.FAINT}; }}
-QPushButton#kindPill:checked:disabled {{ background: {T.ACCENT_DIM}; color: {T.ACCENT_INK}; }}
+QPushButton#kindPill[lit="true"] {{ color: {T.ACCENT_INK}; }}
 QFrame#lobbyMenu {{ background: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; border-radius: 16px; }}
 QFrame#lobbyMenu QLabel {{ background: transparent; }}
 """
@@ -1042,18 +1042,22 @@ class MainWindow(QMainWindow):
         # 29-nov-2026 (pedido): «Boda» / «XV años» ponen el tipo delante («Boda - 29 nov 2026») y así se llama también
         # la carpeta. 4-dic-2026: «Otro» = sin tipo delante. Siempre hay uno encendido.
         self.kind_btns = {}
+        # (4.64) el fondo lima del elegido es una pieza que se desliza de un tipo a otro (widgets.SegmentSlider)
+        self.kind_slider = SegmentSlider(self.lobby_bar)
+        self.kind_slider.on_lit = self._kind_lit
         for kind in ("Boda", "XV años", "Otro"):
-            b = QPushButton(kind, objectName="kindPill")
+            b = QPushButton("  " + kind, objectName="kindPill")      # (aire entre el icono y el nombre)
             b.setCheckable(True)
             b.setFixedHeight(62)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFont(font(15, QFont.Weight.DemiBold))
-            set_button_icon(b, self.KIND_ICONS[kind], T.MUTED, 15)
+            set_button_icon(b, self.KIND_ICONS[kind], T.MUTED, 16)
             b.setToolTip("Sin tipo delante del nombre." if kind == "Otro" else
                          f"Pone «{kind} - » delante del nombre (y de la carpeta del evento).")
             b.clicked.connect(lambda _on, k=kind: self._kind_clicked(k))
             bl.addWidget(b)
             self.kind_btns[kind] = b
+            self.kind_slider.buttons.append(b)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(self.lobby_bar, 12)
@@ -2277,7 +2281,17 @@ class MainWindow(QMainWindow):
             on = k == (kind or "Otro")                 # (4-dic-2026) «Otro» = sin tipo delante
             if b.isChecked() != on:
                 b.setChecked(on)
-            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if on else T.MUTED, 15)
+            if on and hasattr(self, "kind_slider"):
+                self.kind_slider.follow(b)
+
+    def _kind_lit(self, b, lit: bool):
+        """La pieza lima tapa (o deja) este botón: su texto y su icono, en oscuro (o en gris)."""
+        b.setProperty("lit", lit)
+        b.style().unpolish(b)
+        b.style().polish(b)
+        k = next((k for k, x in self.kind_btns.items() if x is b), "")
+        if k:
+            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else T.MUTED, 16)
 
     def _choose_base(self):
         d = QFileDialog.getExistingDirectory(self, "¿Dónde crear la carpeta del evento?", self.base_dir)

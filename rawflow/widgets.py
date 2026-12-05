@@ -429,6 +429,82 @@ def set_button_icon(btn, name: str, color: str, size: int = 15) -> None:
         btn.setIconSize(QSize(size, size))
 
 
+class SegmentSlider(QWidget):
+    """(4.64) El fondo lima del tipo elegido (Boda / XV años / Otro) como una pieza que SE DESLIZA de uno a otro
+    (antes el fondo saltaba de golpe). Va detrás de los botones, dentro de la barra; no recibe clics."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.target = None
+        self.buttons: list = []           # los botones de la barra: el que tapa la pieza va en oscuro (on_lit)
+        self.on_lit = None
+        self._lit: dict = {}
+        self._a = QVariantAnimation(self, duration=300, easingCurve=QEasingCurve.Type.OutCubic)
+        self._a.valueChanged.connect(self._step)
+        self.hide()
+        self.lower()
+
+    def _step(self, v) -> None:
+        self.setGeometry(v.toRect() if hasattr(v, "toRect") else v)
+        self._relit()
+
+    def _relit(self) -> None:
+        """El texto y el icono pasan a oscuro cuando la pieza lima tapa más de la mitad del botón (no antes: a
+        medio camino salía texto oscuro sobre la barra oscura)."""
+        g = self.geometry()
+        for b in self.buttons:
+            bg = b.geometry()
+            lit = self.isVisible() and bg.width() > 0 and g.intersected(bg).width() > bg.width() * 0.5
+            if self._lit.get(id(b)) != lit:
+                self._lit[id(b)] = lit
+                if self.on_lit:
+                    self.on_lit(b, lit)
+
+    def follow(self, btn: QWidget, animate: bool = True) -> None:
+        """Va al botón `btn` (deslizándose si ya se veía y se puede animar; si no, se pone ya)."""
+        from PySide6.QtCore import QRect
+        from . import theme as T
+        if btn is not self.target:
+            if self.target is not None:
+                self.target.removeEventFilter(self)
+            btn.installEventFilter(self)          # si la barra cambia de tamaño, se recoloca con él
+            self.target = btn
+        goal = QRect(btn.geometry())
+        if animate and self.isVisible() and self.geometry() != goal and not T.reduce_motion() and goal.width() > 0:
+            self._a.stop()
+            self._a.setStartValue(QRectF(self.geometry()))
+            self._a.setEndValue(QRectF(goal))
+            self._a.start()
+        else:
+            self._a.stop()
+            self.setGeometry(goal)
+        self.show()
+        self.lower()
+        self.update()
+        if self._a.state() != QVariantAnimation.State.Running:
+            self._relit()
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        from PySide6.QtCore import QEvent
+        if obj is self.target:
+            if ev.type() in (QEvent.Type.Move, QEvent.Type.Resize) and self._a.state() != QVariantAnimation.State.Running:
+                self.setGeometry(obj.geometry())
+                self._relit()
+            elif ev.type() == QEvent.Type.EnabledChange:      # durante el evento, apagado: lima apagado
+                self.update()
+        return False
+
+    def paintEvent(self, _):  # noqa: N802
+        from . import theme as T
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        dim = self.target is not None and not self.target.isEnabled()
+        p.setBrush(QColor(T.ACCENT_DIM if dim else T.ACCENT))
+        r = QRectF(self.rect())
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+
 class RippleButton(QPushButton):
     """Botón que, al pulsarlo, suelta una onda desde donde tocaste (se nota que «entró» el clic)."""
 
