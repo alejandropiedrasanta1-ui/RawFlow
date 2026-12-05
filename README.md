@@ -145,6 +145,28 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.62 (5-dic-2026): Luminar Neo también en el Mac, aparecer con fundido
+- **Luminar Neo también en el Mac** («en Mac está instalado Luminar Neo y no lo detecta»): no era un fallo de
+  detección; el paso de Luminar solo existía en Windows. Ahora, si el Mac tiene Luminar Neo (Aplicaciones, la carpeta
+  del usuario, Setapp o donde lo encuentre Spotlight), el evento hace lo mismo que en Windows: catálogo nuevo del
+  evento, las fotos de Retouch4me, el preajuste «CINEMA AJUSTE»/«CINEMA» a todas y la exportación JPEG al 100 % en
+  «2 Fotos finales». Los menús se pulsan por la barra de menús de macOS (en español o en inglés), sin leer la
+  pantalla; lo de dentro de la ventana (preajustes, Exportar), con el OCR del Mac. Que el preajuste se aplicó se
+  comprueba foto a foto con Qt (en el Mac no hay OpenCV). El interruptor de Luminar sale en ⚙ y la estimación de
+  tiempo lo cuenta.
+- **Si algo de Luminar falla en el Mac, el evento no se pierde**: las fotos de Retouch4me ya están completas y se
+  entregan esas (como en Windows); se guardan una captura y **el menú entero de Luminar** en
+  `Application Support/RawFlow/diagnostico`, y el informe para soporte dice dónde está Luminar y qué preajustes tiene.
+  Es la primera versión en el Mac: el primer evento con Luminar, mira el registro.
+- **Sin Luminar en el Mac, igual que antes**: Retouch4me entrega directo en «2 Fotos finales».
+- **Animaciones**: «Reintentar», «Abrir carpeta», «Fotos malas» y «Varios eventos» entran con un fundido en vez de
+  saltar, y la línea de estado funde cada mensaje nuevo; una cuenta atrás que avanza no parpadea. El brillo de
+  «Empezar» no se toca. Al acabar el fundido el efecto se quita: no cuesta nada mientras se ve. Con «Reducir
+  movimiento», todo aparece al momento.
+- Pruebas: 70 (antes 67) en la primera tanda: menús de Luminar en español e inglés, la orden de AppleScript, los
+  preajustes de su carpeta, dónde deja Retouch4me con y sin Luminar en el Mac, la comprobación sin OpenCV y los
+  fundidos.
+
 ## 4.61 (4-dic-2026): Imagen AI también en el Mac, CineSlide vigilado al cerrarse, informe más completo
 - **Imagen AI también en el Mac**: el botón «Imagen AI» (en ⚙) sale ahora en el Mac. Dice si está su app con Bridge,
   si hay clave API o si falta algo, y deja poner la clave (se guarda en el llavero del Mac), el perfil y el tipo de

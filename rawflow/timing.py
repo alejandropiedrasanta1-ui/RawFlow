@@ -265,7 +265,8 @@ class Estimator:
             elif (dngs / ".rawflow_imagen_ok").exists():
                 est[3] = p("bridge", n)                       # Imagen ya editó: solo falta Bridge
             # (revisión 4-dic) con Luminar desactivado, Retouch4me deja las suyas en «2 Fotos finales»: ahí se cuentan
-            lum_off = 5 in off or core.SYSTEM == "Darwin"      # (en el Mac no hay Luminar)
+            from .pipeline import luminar_on
+            lum_off = not luminar_on(off)                       # (Mac sin Luminar Neo: como desactivado)
             est[4] = p("ret", max(0, n - (n_lum if lum_off else n_fin)))
             ret_runs = est[4] > 0
             est[5] = 0.0 if n_fin and n_lum >= n_fin and not ret_runs else est[5]

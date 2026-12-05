@@ -2081,6 +2081,132 @@ def estimacion_con_luminar_apagado():
     assert est[4] == 0.0, est                               # todas retocadas: Retouch4me no suma
 
 
+@caso
+def luminar_en_el_mac():
+    """5-dic-2026 («en Mac está instalado Luminar Neo y no lo detecta»): el Mac usa Luminar si lo tiene. Menús en
+    español o inglés (con «…» y acentos), la orden de AppleScript, «N seleccionadas/selected», los preajustes de su
+    carpeta de datos y, sin Luminar, Retouch4me sigue entregando en «2 Fotos finales»."""
+    from rawflow import imagen_win, luminar_mac as lm, pipeline
+    es = [["Archivo", "Catálogo", "Abrir…"], ["Archivo", "Catálogo", "Nuevo…"],
+          ["Archivo", "Añadir carpeta con imágenes…"], ["Imagen", "Ajustes", "Copiar ajustes"],
+          ["Imagen", "Ajustes", "Pegar ajustes"], ["Edición", "Nuevo álbum"]]
+    en = [["File", "Catalog", "New..."], ["File", "Add Folder with Photos..."], ["Image", "Adjustments", "Copy Adjustments"]]
+    assert lm.find_menu(lm.M_NEW, lm.M_CATALOG, es) == ["Archivo", "Catálogo", "Nuevo…"]   # no «Nuevo álbum»
+    assert lm.find_menu(lm.M_NEW, lm.M_CATALOG, en) == ["File", "Catalog", "New..."]
+    assert lm.find_menu(lm.M_ADD_FOLDER, (), es)[-1].startswith("Añadir carpeta")
+    assert lm.find_menu(lm.M_ADD_FOLDER, (), en) == ["File", "Add Folder with Photos..."]
+    assert lm.find_menu(lm.M_PASTE, (), es) == ["Imagen", "Ajustes", "Pegar ajustes"]
+    assert lm.find_menu(lm.M_PASTE, (), en) is None
+    sent = []
+    old = lm._osa
+    lm._osa = lambda s, timeout=30: sent.append(s) or ""
+    try:
+        lm.click_menu(["Archivo", "Catálogo", 'Nuevo "x"…'])
+    finally:
+        lm._osa = old
+    assert sent and 'click menu item "Nuevo \\"x\\"…" of menu 1 of menu item "Catálogo" of menu 1 of menu bar item ' \
+                    '"Archivo" of menu bar 1' in sent[0], sent
+    assert lm._count("Exportar 411 seleccionadas", 411) == 411
+    assert lm._count("411 selected", 411) == 411 and lm._count("41 selected", 411) == 411   # (el OCR se come una cifra)
+    assert lm._count("JPEG · 100 % de calidad", 411) == 0
+    # preajustes: carpeta de datos de Luminar (normal o de la App Store) → Users/<x>.lnp/template.lmps
+    data = fresh("luminar-mac-datos") / "Luminar Neo"
+    for name, sub in (("CINEMA", "Users"), ("Cinematic", "Users"), ("CINEMA AJUSTE", "Skylum")):
+        write(data / "Data" / "Presets" / sub / f"{name}.lnp" / "template.lmps", json.dumps({"name": name}).encode())
+    old_dirs = lm._data_dirs
+    lm._data_dirs = lambda: [data]
+    lm._preset_files.cache_clear()
+    try:
+        assert sorted(lm._user_presets()) == ["CINEMA", "Cinematic"], lm._user_presets()   # (no los de Skylum)
+        assert lm.find_preset() == "CINEMA"
+    finally:
+        lm._data_dirs = old_dirs
+        lm._preset_files.cache_clear()
+    # con/sin Luminar en el Mac: dónde deja Retouch4me las suyas
+    ev = fresh("luminar-mac-ev")
+    sys0, na, ap = core.SYSTEM, imagen_win.no_apps, lm.app_path
+    try:
+        core.SYSTEM = "Darwin"
+        imagen_win.no_apps = lambda: False
+        lm.app_path = lambda: Path("/Applications/Luminar Neo.app")
+        assert pipeline.luminar_on() and pipeline.luminar_mod() is lm
+        assert pipeline.retouch_dir(ev) == ev / core.FINAL_SUBFOLDER
+        assert not pipeline.luminar_on((core.STEP_LUM,))
+        lm.app_path = lambda: None
+        assert not pipeline.luminar_on()
+        assert pipeline.retouch_dir(ev) == ev / core.LUMINAR_SUBFOLDER
+    finally:
+        core.SYSTEM, imagen_win.no_apps, lm.app_path = sys0, na, ap
+
+
+@caso
+def luminar_mac_comprueba_el_preajuste_sin_opencv():
+    """En el Mac no hay OpenCV: «¿se aplicó el preajuste?» se mira con Qt. Volver a guardar la misma foto ≈ igual;
+    con otro color, cambió."""
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import luminar_mac as lm
+    base = fresh("luminar-mac-diff")
+    src, out = base / "src", base / "out"
+    src.mkdir()
+    out.mkdir()
+
+    def foto(p: Path, c: QColor, q: int = 95):
+        img = QImage(400, 300, QImage.Format.Format_RGB888)
+        img.fill(c)
+        for x in range(0, 400, 40):                      # algo de detalle
+            for y in range(300):
+                img.setPixelColor(x, y, QColor(20, 20, 20))
+        assert img.save(str(p), "JPG", q)
+    foto(src / "1.jpg", QColor(180, 140, 100))
+    foto(out / "1.jpg", QColor(180, 140, 100), 85)       # igual, otra compresión
+    foto(src / "2.jpg", QColor(180, 140, 100))
+    foto(out / "2.jpg", QColor(150, 120, 120))           # «con el preajuste»
+    n, same = lm.changed(src, out)
+    assert n == 1 and same == ["1.jpg"], (n, same)
+
+
+@caso
+def aparecen_con_fundido():
+    """5-dic-2026 («sigue mejorando las animaciones»): un botón que aparece entra con fundido y al acabar no le queda
+    ningún efecto; uno con su propio brillo (Empezar) solo se muestra y lo conserva; la línea de estado funde un
+    mensaje nuevo, pero no una cuenta atrás que avanza."""
+    import time as _t
+    from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QPushButton, QVBoxLayout, QWidget
+    app = QApplication.instance() or QApplication([])
+    from rawflow import anim, theme as T
+    from rawflow.widgets import StatusLabel
+    if T.reduce_motion():
+        return                                          # (con «Reducir movimiento» no hay fundidos que mirar)
+    win = QWidget()
+    lay = QVBoxLayout(win)
+    b, go, st = QPushButton("Reintentar"), QPushButton("Empezar"), StatusLabel("Conecta una memoria")
+    for w in (b, go, st):
+        lay.addWidget(w)
+    b.hide()
+    go.hide()
+    win.show()
+    app.processEvents()
+    glow = anim.Glow(go)
+    anim.reveal(b)
+    anim.reveal(go)
+    assert b.isVisible() and isinstance(b.graphicsEffect(), QGraphicsOpacityEffect)
+    assert go.isVisible() and go.graphicsEffect() is glow.eff                    # su brillo sigue ahí
+    anim.reveal(b)                                      # ya visible: no vuelve a empezar
+    st.setText("RawFlow 4.62 está lista: se instala sola en 9 s")
+    assert isinstance(st.graphicsEffect(), QGraphicsOpacityEffect)
+    t0 = _t.time()
+    while _t.time() - t0 < 0.8:
+        app.processEvents()
+        _t.sleep(0.02)
+    assert b.graphicsEffect() is None and st.graphicsEffect() is None             # acabado: sin efecto (no cuesta)
+    st.setText("RawFlow 4.62 está lista: se instala sola en 8 s")
+    assert st.graphicsEffect() is None                  # cuenta atrás: sin parpadeo
+    glow.timer.stop()
+    win.close()
+
+
 def main() -> int:
     ok = 0
     for fn in RESULTS:

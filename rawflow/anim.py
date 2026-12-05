@@ -187,6 +187,21 @@ def fade_in(w: QWidget, ms: int = 220, start: float = 0.0, delay: int = 0):
         _hold(a)
 
 
+def reveal(w: QWidget, ms: int = 240) -> None:
+    """Muestra `w`; si estaba oculto (y la ventana ya se ve), aparece con un fundido en vez de saltar (5-dic-2026:
+    «Reintentar», «Abrir carpeta», «Varios eventos» salían de golpe). Un widget con otro efecto (el brillo de
+    Empezar) solo se muestra: el fundido le quitaría el suyo."""
+    try:
+        was = w.isVisibleTo(w.parentWidget()) if w.parentWidget() else w.isVisible()
+        w.show()
+        if was or w.graphicsEffect() is not None:
+            return
+        win = w.window()
+        if win is not None and win.isVisible():
+            fade_in(w, ms)
+    except RuntimeError:              # (el widget ya no existe)
+        pass
+
 class Glow:
     """Brillo lima que «respira» alrededor de un botón mientras está activo (llama a pulsar Empezar)."""
 

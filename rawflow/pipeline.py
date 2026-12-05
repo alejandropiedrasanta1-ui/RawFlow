@@ -96,7 +96,23 @@ def luminar_on(off=()) -> bool:
     """¿Este evento pasa por Luminar? (no desactivado en ⚙ › Pasos de este evento). En el Mac ese paso no existe:
     Retouch4me deja las suyas directamente en «2 Fotos finales», como con Luminar desactivado. (4-dic-2026: antes
     quedaban en «1 Original/Retouch4me» y en el Mac no había «2 Fotos finales»: lo que se entrega, escondido)."""
-    return STEP_LUM not in set(off) and core.SYSTEM != "Darwin"
+    # 5-dic-2026: «en Mac está instalado Luminar Neo y no lo detecta». Ahora el Mac también lo usa si lo tiene
+    # (luminar_mac); sin Luminar, Retouch4me sigue entregando directo en «2 Fotos finales».
+    if STEP_LUM in set(off):
+        return False
+    if core.SYSTEM == "Darwin":
+        from . import imagen_win, luminar_mac
+        return not imagen_win.no_apps() and luminar_mac.app_path() is not None
+    return True
+
+
+def luminar_mod():
+    """El Luminar de este sistema (mismas funciones: available, run, PRESET…)."""
+    if core.SYSTEM == "Darwin":
+        from . import luminar_mac as m
+    else:
+        from . import luminar_win as m
+    return m
 
 
 def imagen_type() -> str:
@@ -182,10 +198,9 @@ def resume_step(ev: Path, off=()):
     if n_fin < len(core.jpg_stems(img)):
         return STEP_RET, "fotos finales"
     if luminar_on(off):
-        from . import luminar_win
         lum = ev / LUM_DIR
         n_lum = len([q for q in lum.glob("*.jp*g") if not q.name.startswith(".")]) if lum.is_dir() else 0
-        if luminar_win.available()[0] and n_lum < n_fin:
+        if luminar_mod().available()[0] and n_lum < n_fin:
             return STEP_LUM, "las fotos de Luminar"
     if STEP_PRES not in off and not presentation_current(ev / PRES_DIR, deliver_dir(ev, off)):
         return STEP_PRES, "la presentación"
@@ -1210,6 +1225,14 @@ class Pipeline(QThread):
             return
         if core.SYSTEM != "Darwin":
             return
+        if i == STEP_LUM:                                  # Luminar en el Mac: cerrarlo para reintentar limpio
+            try:
+                from . import imagen_win, luminar_mac
+                if not imagen_win.no_apps():
+                    luminar_mac.close(wait=20)
+            except Exception:  # noqa: BLE001
+                pass
+            return
         apps = {STEP_DXO: ["PureRAWv6", "DxO PureRAW 6"], STEP_IMG: ["ImagenAI"] + [Path(p).stem for p in Path("/Applications").glob("Adobe Bridge*/Adobe Bridge*.app")],
                 STEP_RET: ["Retouch4me Arams"], STEP_PRES: []}.get(i, [])
         for n in apps:
@@ -1227,7 +1250,7 @@ class Pipeline(QThread):
 
     # ---- 6 Luminar
     def _luminar(self):
-        """Luminar Neo (Windows): catálogo nuevo del evento, «CINEMA AJUSTE» a todas las fotos finales y exportación
+        """Luminar Neo (Windows y, desde 4.62, el Mac): catálogo nuevo del evento, «CINEMA AJUSTE» a todas las fotos finales y exportación
         JPEG al 100 % → <evento>/3 Fotos finales (mismos nombres: 1.jpg, 2.jpg…). Ver luminar_win."""
         if STEP_LUM in self.off:
             self.detail.emit("Luminar desactivado: las fotos finales son las de Retouch4me.")
@@ -1237,13 +1260,13 @@ class Pipeline(QThread):
         if not src:
             self.detail.emit("No hay fotos finales para Luminar: paso omitido.")
             return "skip"
-        from . import luminar_win
+        luminar_win = luminar_mod()                       # (en el Mac, luminar_mac: mismas funciones)
         ok, why = luminar_win.available()
         if not ok:
             if not not_installed(why):
                 raise SetupMissing(f"Luminar: {why}. Créalo con ese nombre (o desactiva Luminar en ⚙ › Pasos "
                                    "de este evento) y pulsa Reintentar.")
-            if _real_apps() and why != "solo en Windows":
+            if _real_apps() and not why.startswith("solo en"):
                 raise SetupMissing(f"Luminar: {why}. Instálalo, o desactiva Luminar en ⚙ › Pasos de este evento, y "
                                    "pulsa Reintentar (ningún paso se salta).")
             self.detail.emit(f"Luminar no disponible en este equipo ({why}): paso omitido.")
@@ -1741,7 +1764,7 @@ class Pipeline(QThread):
                 if STEP_LUM in self.off:
                     res = ("off", "desactivado · se entregan las de Retouch4me", "sin Luminar")
                 elif not luminar_on(self.off):         # (4-dic-2026) el Mac: decía «4 de 4 con Luminar» sin Luminar
-                    res = ("off", "no existe en el Mac · las de Retouch4me ya son las finales", "sin Luminar")
+                    res = ("off", "Luminar Neo no está en este Mac · las de Retouch4me ya son las finales", "sin Luminar")
                 elif state == "skip" and not n_lum:
                     res = ("off", "omitido en este equipo", "omitido")
                 else:

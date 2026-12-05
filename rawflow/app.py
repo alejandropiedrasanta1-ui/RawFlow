@@ -22,7 +22,7 @@ from . import core
 from . import theme as T
 from .core import STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
 from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, event_root,
-                       folders, resume_step)
+                       folders, luminar_on, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
 from . import anim
 from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, PathLabel, RippleButton, SlimProgress,
@@ -1370,7 +1370,7 @@ class MainWindow(QMainWindow):
             sw._step(1.0 if i not in self.steps_off else 0.0)
             sw.blockSignals(False)
             gone = ((i == STEP_SEL and not getattr(self, "sel_engine", "x"))  # este equipo no puede (falta su motor)
-                    or (i == STEP_LUM and core.SYSTEM == "Darwin"))         # Luminar: solo en Windows
+                    or (i == STEP_LUM and core.SYSTEM == "Darwin" and not luminar_on()))   # Mac sin Luminar
             if gone:
                 sw.blockSignals(True)
                 sw.setChecked(False)
@@ -1948,7 +1948,7 @@ class MainWindow(QMainWindow):
             if show:
                 self._event_groups(files)
                 self._paint_events_button()
-            self.btn_events.setVisible(show)
+            anim.reveal(self.btn_events) if show else self.btn_events.hide()
         updating = self._updating()
         self.go.setEnabled(bool(files) and not scanning and not updating)
         if files and not scanning:
@@ -2466,7 +2466,7 @@ class MainWindow(QMainWindow):
             self.retry.setText(f"Revisar «{ev.name}»")
             self.status.setText(f"«{ev.name}» está terminado. «Revisar» comprueba foto a foto que todo lleve Imagen "
                                 "y rehace solo lo que no esté bien.")
-        self.retry.show()
+        anim.reveal(self.retry)
         self._retry_full = None                    # texto nuevo: nada que devolver del evento de antes
         self._show_bad_btn(ev)
         self._sync_actions()                       # otro evento arrastrado encima: título y botón, del nuevo
@@ -2480,7 +2480,7 @@ class MainWindow(QMainWindow):
         except OSError:
             n = 0
         self.bad_btn.setText(f"Fotos malas ({n})")
-        self.bad_btn.setVisible(n > 0)
+        anim.reveal(self.bad_btn) if n > 0 else self.bad_btn.hide()
 
     def _review_during_event(self, ev: str):
         """29-nov-2026: tras la Selección IA, la ventana «Fotos malas» se abre sola (en tu monitor, no en el de
@@ -2522,7 +2522,7 @@ class MainWindow(QMainWindow):
         if dlg.restored:
             self.failed_step = STEP_SEL
             self.retry.setText(f"Procesar {dlg.restored} recuperada{'s' if dlg.restored != 1 else ''}")
-            self.retry.show()
+            anim.reveal(self.retry)
             self.status.setText(f"{dlg.restored} foto(s) recuperada(s) en «1 Original/Fotos buenas». Pulsa «Procesar» "
                                 "y pasan por DxO, Imagen y Retouch4me (solo esas); no se vuelven a apartar.")
             self._log(f"Fotos malas: {dlg.restored} recuperada(s) en «{self.last_event}»")
@@ -2598,7 +2598,7 @@ class MainWindow(QMainWindow):
             est[STEP_IMG] = f + spp * n
         if STEP_RET in self.steps_off:
             est[STEP_RET] = min(est[STEP_RET], 2.0 + 0.05 * n)   # solo copiar las fotos
-        if STEP_LUM in self.steps_off or core.SYSTEM == "Darwin":   # (Mac: sin Luminar) (30-nov-2026) apagado seguía sumando: 838 fotos, 30 min de más en el
+        if not luminar_on(self.steps_off):   # (Mac sin Luminar) (30-nov-2026) apagado seguía sumando: 838 fotos, 30 min de más en el
             est[STEP_LUM] = 0.0                   # total y en «termina a las…»
         if STEP_PRES in self.steps_off:
             est[STEP_PRES] = 0.0
@@ -2753,7 +2753,7 @@ class MainWindow(QMainWindow):
             return
         self.last_event, self.failed_step = ev, step
         self.retry.setText(f"Reintentar «{ev.name}» desde el paso {step + 1}")
-        self.retry.show()
+        anim.reveal(self.retry)
         self.pending_msg = (f"«{ev.name}» quedó a medias en «{STEPS[step][0]}». "
                             "Pulsa Reintentar para seguir donde se quedó.")
         self.status.setText(self.pending_msg)
@@ -3262,7 +3262,7 @@ class MainWindow(QMainWindow):
         self.name_edit.setEnabled(True)
         for b in getattr(self, "kind_btns", {}).values():
             b.setEnabled(True)
-        self.open_btn.show()
+        anim.reveal(self.open_btn)
         self._show_bad_btn(Path(event))
         self.progress.setIndeterminate(False)
         ev = Path(event)
@@ -3271,7 +3271,7 @@ class MainWindow(QMainWindow):
             fs = summary.get("failed_step", 0)
             self.failed_step = fs if isinstance(fs, int) and 0 <= fs < len(STEPS) else len(STEPS) - 1
             self.retry.setText(f"Reintentar desde el paso {self.failed_step + 1}")
-            self.retry.show()
+            anim.reveal(self.retry)
             self.status.setText(f"Se detuvo en «{STEPS[self.failed_step][0]}»: {err.splitlines()[0]}")
             if err != "Cancelado.":            # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
                 box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME,

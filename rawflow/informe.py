@@ -170,7 +170,12 @@ def summary(settings=None) -> str:
         except Exception as e:  # noqa: BLE001
             w(f"Luminar: {e}")
     else:
-        w("Luminar Neo: (solo en Windows; en el Mac las fotos finales son las de Retouch4me)")
+        try:
+            from . import luminar_mac
+            w(luminar_mac.informe() + ("" if luminar_mac.app_path() else
+                                       " (sin él, las fotos finales son las de Retouch4me)"))
+        except Exception as e:  # noqa: BLE001
+            w(f"Luminar: {e}")
     if sys.platform == "darwin":
         w("")
         w("== Permisos del Mac")

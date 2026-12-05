@@ -158,7 +158,13 @@ class StatusLabel(ElidedLabel):
         super().__init__(text, parent, mode=Qt.TextElideMode.ElideRight)
 
     def setText(self, text: str) -> None:  # noqa: N802
+        old = self.full()                    # (el texto entero: text() puede venir recortado «…»)
         super().setText(text)
+        # 5-dic-2026: un mensaje NUEVO entra con un fundido corto (antes saltaba). Una cuenta atrás o un número que
+        # avanza («se instala sola en 9 s… 8 s…») empieza igual: ese no parpadea cada segundo.
+        if old and text and old[:16] != text[:16] and self.isVisible():
+            from . import anim
+            anim.fade_in(self, 220, start=0.3)
         s = (text or "").lstrip()
         tone = "ok" if s.startswith(("✓", "✔")) else "bad" if s.startswith(self.BAD) else ""
         if tone != getattr(self, "_tone", None):
