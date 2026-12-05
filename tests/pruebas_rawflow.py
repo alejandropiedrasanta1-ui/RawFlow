@@ -3320,13 +3320,21 @@ def p105():
     assert core.slow_reader_hint(20 * G, 20 * G, 20 * G / (150 * M)) == ""    # lector bueno: nada
     assert core.slow_reader_hint(1 * G, 1 * G, 100) == ""                     # poco: no se puede saber
     assert core.slow_reader_hint(4 * G, 40 * G, 100) == ""                    # casi todo era del mismo disco
-    v = cpu_limite.verdict([(209, 127)] * 3 + [(210, 205)], 2112)            # 4,4 → 2,68 GHz en 3 de 4 tramos
-    assert "4.4 GHz a 2.7 GHz" in v and "BIOS" in v and "3 de 4" in v, v
-    assert cpu_limite.verdict([(209, 200)] * 5, 2112) == ""                   # sin límite
-    assert cpu_limite.verdict([(209, 100)] * 2) == ""                         # pocos tramos: no se dice
-    w = cpu_limite.Watch()                                                    # arranca y para sin colgarse
-    w.start()
-    assert w.stop() == ""
+    # medido aquí (5-dic-2026): poca carga 200-240 %, todos los núcleos 145 % desde el primer segundo (sin punta)
+    luz = [230.0, 241, 219, 201, 186, 233, 212, 216, 199, 203, 229, 231]
+    v = cpu_limite.verdict([(146, 145), (144, 144), (123, 119)], 2112, luz)
+    assert "4,9 GHz con poca carga" in v and "se queda en 3,0 GHz" in v and "BIOS" in v, v
+    assert cpu_limite.verdict([(215, 210), (212, 205)], 2112, luz) == ""        # sin límite: todos los núcleos ~210 %
+    assert cpu_limite.verdict([(146, 145)], 2112, luz) == ""                    # un solo tramo: no se dice
+    assert "%" in cpu_limite.verdict([(209, 120), (205, 118)])                  # punta y caída, sin referencia ni MHz
+    w = cpu_limite.Watch()                                                      # tramos y poca carga, lectura a lectura
+    st = [0.0, 0.0, []]
+    for perf, util in [(230, 10)] * 12 + [(150, 100)] * 15 + [(220, 20)] + [(145, 98)] * 4 + [(225, 15)]:
+        w.feed(perf, util, st)
+    assert len(w.spans) == 1 and w.spans[0] == (150, 150) and len(w.light) == 14, (w.spans, len(w.light))
+    w2 = cpu_limite.Watch()                                                     # arranca y para sin colgarse
+    w2.start()
+    assert w2.stop() == ""
     est = [10.0, 0, 0, 0, 0, 0, 600.0, 300.0]
     out = timing.overlap_mini(list(est), 200)
     assert out[7] == max(30.0, 300 - 0.7 * 300) and out[6] == 600, out
@@ -3454,6 +3462,25 @@ def p108():
         pre.add(a)
         pre.close()
         assert pre.take(str(a)) is None and pre.count() == 0
+        # CLIP se carga ya con la copia: cada recorte con su número propio; el paso 2 lo hereda ya cargado
+        import types
+        hecho = {"add": [], "cancel": 0}
+        falso = types.SimpleNamespace(add=lambda i, rgb: hecho["add"].append(i),
+                                      cancel=lambda: hecho.__setitem__("cancel", hecho["cancel"] + 1))
+        p2 = sw.Prefetch(1)
+        p2._clip_tried, p2.clip = True, falso
+        r1, r2, r3 = {"_clip": b"rgb"}, {"_clip": b"rgb"}, {"foto": "sin recorte"}
+        for r in (r1, r2, r3):
+            p2._clip_add(r)
+        assert hecho["add"] == [sw.Prefetch.CLIP_BASE, sw.Prefetch.CLIP_BASE + 1], hecho
+        assert r1 == {"_clip_id": sw.Prefetch.CLIP_BASE} and r3 == {"foto": "sin recorte"}, (r1, r3)
+        assert p2.handoff_clip() is falso and p2.clip is None
+        p2.close()
+        assert hecho["cancel"] == 0                                           # ya es del paso 2: no se cierra
+        p3 = sw.Prefetch(1)
+        p3._clip_tried, p3.clip = True, falso
+        p3.close()
+        assert hecho["cancel"] == 1                                           # nadie lo usó: se cierra
     finally:
         pre.close()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -3527,6 +3554,97 @@ def p110():
         assert app.restore_window(w3) is False
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("4.65: memoria con varios eventos: las fotos del siguiente ya se copiaron mientras iba el anterior → su paso 1 "
+        "no copia nada, no ensucia la velocidad aprendida y expulsa la memoria si era el último")
+def p111():
+    from rawflow.pipeline import Pipeline, STEP_MOVE, RAW_DIR
+    ev = td.fresh("p111")
+    raw = ev / RAW_DIR
+    raw.mkdir(parents=True)
+    for k in range(12):
+        (raw / f"DSC_{k:04d}.NEF").write_bytes(b"nef" * 100)
+    p = Pipeline(ev, [], DXO, "CINEMA", [], 0)
+    dicho, soltadas = [], []
+    p.detail.connect(dicho.append)
+    p.ejected.connect(soltadas.append)
+    p.premoved = True
+    p.eject = []
+    assert p._move() == "done" and p.summary["moved"] == 12, (p.summary, dicho)
+    assert STEP_MOVE in p.no_learn
+    assert any("12 fotos ya en «1 Original» (copiadas mientras se procesaba el evento anterior)" in d for d in dicho), dicho
+    assert not soltadas
+    # sin copia adelantada (un evento normal sin memoria delante): como siempre, «ya estaban»
+    p2 = Pipeline(ev, [], DXO, "CINEMA", [], 0)
+    assert p2._move() == "skip" and STEP_MOVE not in p2.no_learn
+    # el aviso del lector lento sale de lo medido en el paso 1
+    G = 1024 ** 3
+    assert core.slow_reader_hint(8 * G, 8 * G, 8 * G / (38 * 1024 ** 2)).startswith("La memoria se leyó a 38 MB/s")
+
+
+@prueba("4.65: JPEGmini a la vez que CineSlide: CineSlide lee una COPIA (JPEGmini reemplaza las de verdad), solo con "
+        "40 fotos o más; el paso 8 recoge su resultado o su error, y RAWFLOW_MINI_A_LA_VEZ=0 lo apaga")
+def p112():
+    from rawflow import jpegmini_win as jm
+    from rawflow.pipeline import Pipeline, STEP_MINI, deliver_dir
+    ev = td.fresh("p112")
+    final = deliver_dir(ev, set())
+    final.mkdir(parents=True)
+    for k in range(1, 46):
+        (final / f"{k}.jpg").write_bytes(b"\xff\xd8" + bytes([k]) * 5000 + b"\xff\xd9")
+    llamadas = []
+
+    def run_falso(folder, log, progress=None, should_stop=None, live_set=None):
+        llamadas.append(Path(folder))
+        time.sleep(0.3)
+        if modo["v"] == "falla":
+            raise jm.JPEGminiError("JPEGmini no pudo con 1 (failed).")
+        return {"n": 45, "optimized": 45, "already": 0, "bytes_in": 225_000, "bytes_out": 90_000, "seconds": 0.3}
+    modo = {"v": "bien"}
+    orig = (jm.available, jm.pending, jm.setup_problem, jm.run, jm.close)
+    try:
+        jm.available, jm.setup_problem = (lambda: (True, "")), (lambda: "")
+        jm.pending = lambda f: sorted(Path(f).glob("*.jpg"))
+        jm.run, jm.close = run_falso, (lambda **k: None)
+        p = Pipeline(ev, [], DXO, "CINEMA", [], 0)
+        dicho = []
+        p.detail.connect(dicho.append)
+        p._verify_step = lambda *a, **k: None
+        src = p._mini_alongside(final)
+        assert src != final and src.parent == ev and src.name.startswith(".presentacion-fotos-"), src
+        assert sorted(x.name for x in src.iterdir()) == sorted(x.name for x in final.iterdir())
+        assert (src / "7.jpg").read_bytes() == (final / "7.jpg").read_bytes()
+        assert not (src / "7.jpg").samefile(final / "7.jpg")                  # copia de verdad, no un enlace
+        assert p._mini_busy()
+        assert p._jpegmini() == "done" and llamadas == [final]                # el paso 8 recoge lo hecho a la vez
+        assert STEP_MINI in p.no_learn and p.summary["jpegmini"]["optimized"] == 45
+        assert any("a la vez que CineSlide" in d for d in dicho), dicho
+        shutil.rmtree(src)
+        modo["v"] = "falla"                                                   # su error sale en el paso 8
+        p2 = Pipeline(ev, [], DXO, "CINEMA", [], 0)
+        p2._verify_step = lambda *a, **k: None
+        src2 = p2._mini_alongside(final)
+        try:
+            p2._jpegmini()
+            raise AssertionError("el error de JPEGmini se perdió")
+        except jm.JPEGminiError as e:
+            assert "failed" in str(e)
+        shutil.rmtree(src2, ignore_errors=True)
+        for k in range(6, 46):                                                # pocas fotos: uno detrás de otro
+            (final / f"{k}.jpg").unlink()
+        p3 = Pipeline(ev, [], DXO, "CINEMA", [], 0)
+        assert p3._mini_alongside(final) == final and p3._mini_alongside_wait() is None
+        os.environ["RAWFLOW_MINI_A_LA_VEZ"] = "0"
+        try:
+            for k in range(6, 46):
+                (final / f"{k}.jpg").write_bytes(b"\xff\xd8x\xff\xd9")
+            assert Pipeline(ev, [], DXO, "CINEMA", [], 0)._mini_alongside(final) == final
+        finally:
+            os.environ.pop("RAWFLOW_MINI_A_LA_VEZ", None)
+        assert not list(ev.glob(".presentacion-fotos-*"))
+    finally:
+        jm.available, jm.pending, jm.setup_problem, jm.run, jm.close = orig
 
 
 if __name__ == "__main__":

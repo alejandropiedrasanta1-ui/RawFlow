@@ -623,6 +623,42 @@ class Prefetch:
         self.jobs: Dict[str, tuple] = {}            # ruta en minúsculas → (clave, futuro)
         self.pool = ThreadPoolExecutor(max_workers=max(1, n_workers), thread_name_prefix="seleccion-al-copiar")
         self.closed = False
+        # (5-dic-2026) CLIP también se carga ya, con la primera foto que llega: con todo medido, el paso 2 aún tardaba
+        # 15,6 s de 16 en CARGAR CLIP (60 fotos reales; mirar una foto son 3,7 ms). Cada recorte va con un número
+        # propio (CLIP_BASE + n) y el paso 2 lo traduce a su orden de toma; luego hereda el CLIP ya cargado.
+        self.clip = None
+        self._clip_tried = False
+        self._clip_n = 0
+
+    CLIP_BASE = 1_000_000
+
+    def _clip_add(self, row: dict) -> None:
+        rgb = row.get("_clip")
+        if rgb is None:
+            return
+        with self.lock:
+            if not self._clip_tried and not self.closed:
+                self._clip_tried = True
+                try:
+                    from . import clip_win
+                    self.clip = clip_win.Clip.start()
+                except Exception:  # noqa: BLE001
+                    self.clip = None
+            c = self.clip
+            if c is None:
+                return
+            cid = self.CLIP_BASE + self._clip_n
+            self._clip_n += 1
+        c.add(cid, rgb)
+        row.pop("_clip", None)
+        row["_clip_id"] = cid
+
+    def handoff_clip(self):
+        """El CLIP ya cargado pasa al paso 2 (y deja de ser de la Prefetch: close() ya no lo cierra)."""
+        with self.lock:
+            c, self.clip = self.clip, None
+            self._clip_tried = True
+        return c
 
     @staticmethod
     def _key(path: str):
@@ -636,7 +672,13 @@ class Prefetch:
         if eng is None:
             eng = self.local.eng = Engine()
             eng.clip = _clip_ready()
-        return eng.measure_file(path)
+        res = eng.measure_file(path)
+        try:
+            if res is not None and isinstance(res[0], dict):
+                self._clip_add(res[0])
+        except Exception:  # noqa: BLE001  (sin CLIP adelantado: el paso 2 lo hace como siempre)
+            pass
+        return res
 
     def add(self, path) -> None:
         path = str(path)
@@ -676,6 +718,9 @@ class Prefetch:
             pass
         with self.lock:
             self.jobs.clear()
+            c, self.clip = self.clip, None
+        if c is not None:                            # no llegó al paso 2 (Selección apagada, evento parado…)
+            c.cancel()
 
 
 _PREFETCH: List[Optional[Prefetch]] = [None]
@@ -720,15 +765,19 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     local = threading.local()
     engines: List[Engine] = []
     lock = threading.Lock()
-    clip = None
-    try:                                             # (3-dic-2026) CLIP de Tráiler/CineCaptions, si está: a la par
-        from . import clip_win
-        clip = clip_win.Clip.start(log)
-    except Exception:  # noqa: BLE001
-        clip = None
-
     pre = _PREFETCH[0]
     reused = [0]
+    clip = None
+    try:                                             # (3-dic-2026) CLIP de Tráiler/CineCaptions, si está: a la par
+        clip = pre.handoff_clip() if pre is not None else None    # (4.65) el que ya se cargó mientras se copiaba
+        if clip is not None:
+            clip.log = log
+        else:
+            from . import clip_win
+            clip = clip_win.Clip.start(log)
+    except Exception:  # noqa: BLE001
+        clip = None
+    clip_ids: Dict[int, int] = {}                    # fila → número con que la Prefetch se la mandó a CLIP
 
     def one(p):                                      # en un hilo: su propio Engine (no se comparten)
         if should_stop():
@@ -780,8 +829,12 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             if should_stop():
                 raise RuntimeError("Cancelado.")
             rgb = o.pop("_clip", None)
+            cid = o.pop("_clip_id", None)
             if clip is not None:
-                clip.add(k, rgb)
+                if cid is not None:
+                    clip_ids[k] = cid                # ya va camino de CLIP desde la copia
+                else:
+                    clip.add(k, rgb)
             k += 1
             link(o, cur, prev, raw_metrics)
             rows.append(o)
@@ -798,7 +851,11 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             pool.shutdown(wait=True)
     if clip is not None:
         try:
-            for i, d in clip.finish().items():
+            res = clip.finish()
+            for k_, cid in clip_ids.items():
+                if cid in res:
+                    res[k_] = res[cid]
+            for i, d in res.items():
                 if 0 <= i < len(rows) and not rows[i].get("error"):
                     rows[i]["clip_borrosa"], rows[i]["clip_suelo"] = d.get("borrosa"), d.get("suelo")
         except Exception:  # noqa: BLE001  (nunca para la selección)

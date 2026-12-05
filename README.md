@@ -145,6 +145,19 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.66 (5-dic-2026): comprobado con carga y fotos reales
+- **Aviso de CPU a 65 W, corregido**: la 4.65 comparaba la punta del principio con la sostenida, pero aquí no hay
+  punta. Medido con los 28 hilos ocupados: 145 % de la nominal (3,06 GHz) desde el primer segundo; con poca carga,
+  200-240 % (4,2-5,1 GHz). Ahora compara con la frecuencia a poca carga: en 3 tandas de 35 s da «4,7 GHz con poca
+  carga, 2,5 GHz con todos los núcleos». Solo en PCs de mesa.
+- **CLIP también se carga mientras se copia la memoria**: con todo medido, el paso 2 aún tardaba 16 s, de ellos 15,6
+  en cargar CLIP (mirar una foto son 3,7 ms). Con 60 ARW reales: paso 2 de **17,8 s a 1,5 s**, filas idénticas a sin
+  adelanto (CLIP incluido, 60 de 60).
+- **JPEGmini que deja fotos sin tocar ya no pasa por bueno**: su registro dice «leftAsIs» (p. ej. FILE_HARD_LINK) y
+  RawFlow daba el paso por hecho con 0 optimizadas. Ahora se para y dice cuántas y por qué (en eventos reales: nunca).
+- Pruebas nuevas de la copia adelantada (paso 1 ya hecho) y de JPEGmini a la vez que CineSlide (copia real, error
+  recogido en el paso 8).
+
 ## 4.65 (5-dic-2026): 14 mejoras de rapidez e interfaz (Windows y Mac)
 - **JPEGmini a la vez que CineSlide** (≥ 40 fotos y espacio libre): CineSlide trabaja con una copia de las fotos y
   JPEGmini optimiza las de verdad al mismo tiempo; el paso 8 ya no espera al 7. Copia real, no enlaces: medido que

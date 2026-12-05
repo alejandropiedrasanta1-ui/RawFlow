@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 EXE = "JPEGmini Pro 5.exe"
 MAC_NAME = "JPEGmini Pro 5"              # el proceso y la app en el Mac («JPEGmini Pro 5.app»)
@@ -39,6 +39,7 @@ MARK = ".rawflow_jpegmini_{}.json"       # junto a la carpeta (la de entrega que
 START_TIMEOUT = 120.0                    # s hasta `session.started` (arrancar + licencia; el 4-dic: 3-6 s)
 STALL_TIMEOUT = 180.0                    # s sin ninguna línea nueva mientras optimiza = trabado
 FAILS = ("failed", "partial", "unsupported", "notStarted", "retryable")
+LEFT_WHY = {"FILE_HARD_LINK": "son enlaces duros: JPEGmini no toca un archivo que está en dos sitios"}
 
 Log = Callable[[str], None]
 
@@ -344,6 +345,7 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
         subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                          close_fds=True)
     started = finished = None
+    codes: Dict[str, int] = {}                     # motivo de cada foto que no pudo («FILE_HARD_LINK»…)
     done = 0
     last = time.monotonic()
     try:
@@ -365,6 +367,8 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
                     live_set(f"{min(done, n):,} de {n:,} fotos")
                 elif started and ev == "session.finished":
                     finished = e.get("params", {})
+                if ev == "file.failed" and e.get("code"):
+                    codes[str(e["code"])] = codes.get(str(e["code"]), 0) + 1
             if finished is not None:
                 break
             now = time.monotonic()
@@ -398,6 +402,12 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
         raise JPEGminiError(f"{len(broken)} foto(s) no quedaron bien después de JPEGmini ({', '.join(broken[:3])}).")
     if bad:
         raise JPEGminiError("JPEGmini no pudo con " + ", ".join(f"{v} ({k})" for k, v in bad.items()) + ".")
+    left = int(finished.get("leftAsIs", 0) or 0)
+    if left:
+        # (5-dic-2026) las dejó tal cual SIN decirlo como fallo: antes RawFlow daba el paso por bueno con 0 optimizadas.
+        # Medido con fotos enlazadas (enlace duro): 0 de 20, motivo FILE_HARD_LINK. En eventos reales: nunca (0).
+        why = ", ".join(f"{v} {LEFT_WHY.get(k, k)}" for k, v in sorted(codes.items(), key=lambda x: -x[1]))
+        raise JPEGminiError(f"JPEGmini dejó {left} de {n} fotos sin optimizar" + (f" ({why})" if why else "") + ".")
     bytes_out = sum(p.stat().st_size for p in after)
     mark = _read_mark(folder)
     for p in after:

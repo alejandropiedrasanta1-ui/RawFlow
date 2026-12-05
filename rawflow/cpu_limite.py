@@ -1,47 +1,66 @@
-"""(4.65, mejora 2) ¿La CPU baja de frecuencia con carga sostenida? (límite de potencia de la BIOS)
+"""(4.65, mejora 2) ¿La BIOS frena la CPU cuando trabaja con todos los núcleos? (límite de potencia)
 
-En el PC de RawFlow (i7-14700F) la BIOS limita la CPU a 65 W: medido 4,4 GHz los primeros 8 s y 2,68 GHz después
-(1-dic-2026). Eso no se puede cambiar desde un programa: es una decisión de la BIOS (PL1/PL2, «Long Duration Power
-Limit»). RawFlow solo lo MIDE durante el evento y lo dice una vez en el registro, con los números.
+En el PC de RawFlow (i7-14700F) la BIOS limita la CPU a 65 W. Medido el 5-dic-2026 con el contador de Windows:
+con poca carga va a 200-240 % de su frecuencia nominal (2,1 GHz → 4,2-5,1 GHz); con los 28 hilos ocupados se queda
+en 145 % (3,06 GHz) DESDE EL PRIMER SEGUNDO, sin punta inicial (el límite corto también está bajo). Sin límite, ese
+procesador con todos los núcleos rondaría el 210 %. Eso no se cambia desde un programa: es una decisión de la BIOS
+(PL1/PL2, «Power Limit»). RawFlow solo lo MIDE durante el evento y lo dice una vez, con los números.
 
-Cómo: los contadores de Windows «% Processor Performance» (frecuencia real respecto a la nominal) y «% Processor
-Time» (carga), leídos cada 2 s con PDH (ctypes, sin dependencias). Con la CPU ocupada (≥ 80 %) se guarda la
-frecuencia más alta de los primeros segundos de cada tramo de carga y la de después de 20 s seguidos. Si la sostenida
-se queda por debajo del 75 % de la punta en al menos 3 tramos, hay límite de potencia. En el Mac y si algo falla: nada.
+Cómo: «% Processor Performance» (frecuencia real respecto a la nominal) y «% Processor Time» (carga), leídos cada 2 s
+con PDH (ctypes, sin dependencias). Referencia: la frecuencia con POCA carga (2-35 %), cuando el procesador puede ir a
+tope. Tramos de carga alta (≥ 90 % durante 20 s o más): su frecuencia sostenida. Si en 2 tramos o más la sostenida se
+queda por debajo del 80 % de la referencia, hay límite de potencia. Solo en PCs de mesa con Windows (un portátil se
+limita siempre a sí mismo); en el Mac y si algo falla: nada.
 """
 from __future__ import annotations
 
 import ctypes
 import sys
 import threading
-import time
 from typing import List, Optional, Tuple
 
-BUSY = 80.0            # % de carga para contar como «ocupada»
-SUSTAIN_S = 20.0       # s seguidos ocupada para medir la frecuencia «sostenida»
-PEAK_S = 6.0           # s del principio de un tramo donde se mira la punta
-RATIO = 0.75           # sostenida < 75 % de la punta → limitada
-MIN_SPANS = 3
+BUSY = 90.0            # % de carga para contar como «todos los núcleos»
+LIGHT = (2.0, 35.0)    # % de carga «poca»: la CPU puede ir a su frecuencia máxima
+SUSTAIN_S = 20.0       # s seguidos ocupada para contar el tramo
+SKIP_S = 6.0           # s del principio de un tramo que no cuentan para la sostenida (aún arrancando)
+RATIO = 0.80           # sostenida < 80 % de la referencia → limitada (medido aquí: 0,63)
+MIN_SPANS = 2
+MIN_LIGHT = 10
 EVERY = 2.0
 
 
-def verdict(spans: List[Tuple[float, float]], base_mhz: float = 0) -> str:
-    """spans: [(punta %, sostenida %)] de cada tramo de carga larga. Devuelve el aviso o ""."""
+def _median(v: List[float]) -> float:
+    s = sorted(v)
+    return s[len(s) // 2]
+
+
+def verdict(spans: List[Tuple[float, float]], base_mhz: float = 0, light: Optional[List[float]] = None) -> str:
+    """spans: [(punta %, sostenida %)] de cada tramo largo con todos los núcleos; light: rendimiento % con poca carga.
+    Devuelve el aviso o ""."""
     good = [(p, s) for p, s in spans if p > 0 and s > 0]
     if len(good) < MIN_SPANS:
         return ""
-    low = [(p, s) for p, s in good if s < RATIO * p]
-    if len(low) * 2 < len(good):                      # la mayoría de los tramos
+    light = [x for x in (light or []) if x > 0]
+    ref = max(_median([p for p, _ in good]),
+              sorted(light)[int(len(light) * 0.75)] if len(light) >= MIN_LIGHT else 0.0)
+    sus = _median([s for _, s in good])
+    if sus >= RATIO * ref:
         return ""
-    peak = sorted(p for p, _ in low)[len(low) // 2]
-    sus = sorted(s for _, s in low)[len(low) // 2]
     if base_mhz:
-        a, b = f"{peak * base_mhz / 100000:.1f} GHz", f"{sus * base_mhz / 100000:.1f} GHz"
+        a, b = (f"{x * base_mhz / 100000:.1f} GHz".replace(".", ",") for x in (ref, sus))
     else:
-        a, b = f"{peak:.0f} %", f"{sus:.0f} %"
-    return (f"La CPU baja de {a} a {b} cuando trabaja más de unos segundos seguidos ({len(low)} de {len(good)} "
-            "tramos): es el límite de potencia de la BIOS (PL1, «Long Duration Power Limit»). Con el límite más alto "
+        a, b = f"{ref:.0f} %", f"{sus:.0f} %"
+    return (f"La CPU va a {a} con poca carga, pero con todos los núcleos trabajando se queda en {b} ({len(good)} "
+            "tramos medidos en este evento): es el límite de potencia de la BIOS (PL1/PL2). Con un límite más alto "
             "los pasos de CPU irían más rápido, pero es una decisión tuya en la BIOS (más calor y consumo).")
+
+
+def _desktop() -> bool:
+    try:
+        import psutil
+        return psutil.sensors_battery() is None
+    except Exception:  # noqa: BLE001
+        return True
 
 
 class Watch:
@@ -49,12 +68,13 @@ class Watch:
 
     def __init__(self):
         self.spans: List[Tuple[float, float]] = []
+        self.light: List[float] = []
         self._stop = threading.Event()
         self._th: Optional[threading.Thread] = None
         self.base_mhz = 0.0
 
     def start(self) -> "Watch":
-        if sys.platform != "win32":
+        if sys.platform != "win32" or not _desktop():
             return self
         self._th = threading.Thread(target=self._loop, name="cpu-limite", daemon=True)
         self._th.start()
@@ -65,9 +85,27 @@ class Watch:
         if self._th is not None:
             self._th.join(5)
         try:
-            return verdict(self.spans, self.base_mhz)
+            return verdict(self.spans, self.base_mhz, self.light)
         except Exception:  # noqa: BLE001
             return ""
+
+    def feed(self, perf: float, util: float, state: list) -> None:
+        """Una lectura. state = [s ocupada, punta, [sostenidas]] (se separa para poder probarlo sin contadores)."""
+        if util >= BUSY:
+            state[0] += EVERY
+            if state[0] <= SKIP_S:
+                state[1] = max(state[1], perf)
+            else:
+                state[2].append(perf)
+            return
+        self.close_span(state)
+        if LIGHT[0] <= util <= LIGHT[1] and len(self.light) < 2000:
+            self.light.append(perf)
+
+    def close_span(self, state: list) -> None:
+        if state[0] >= SUSTAIN_S and len(state[2]) >= 3:
+            self.spans.append((state[1] or max(state[2]), _median(state[2])))
+        state[:] = [0.0, 0.0, []]
 
     def _loop(self):
         try:
@@ -76,28 +114,19 @@ class Watch:
             return
         try:
             self.base_mhz = _base_mhz()
-            t_busy, peak, sus = 0.0, 0.0, []
+            state = [0.0, 0.0, []]
             q.read()
             while not self._stop.wait(EVERY):
                 perf, util = q.read()
-                if perf is None or util is None:
-                    continue
-                if util >= BUSY:
-                    t_busy += EVERY
-                    if t_busy <= PEAK_S:
-                        peak = max(peak, perf)
-                    elif t_busy >= SUSTAIN_S:
-                        sus.append(perf)
-                else:
-                    if peak and len(sus) >= 3:
-                        self.spans.append((peak, sorted(sus)[len(sus) // 2]))
-                    t_busy, peak, sus = 0.0, 0.0, []
-            if peak and len(sus) >= 3:
-                self.spans.append((peak, sorted(sus)[len(sus) // 2]))
+                if perf is not None and util is not None:
+                    self.feed(perf, util, state)
+            self.close_span(state)
         except Exception:  # noqa: BLE001
             pass
         finally:
             q.close()
+
+
 
 
 def _base_mhz() -> float:

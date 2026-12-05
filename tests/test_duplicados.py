@@ -1508,6 +1508,12 @@ def jpegmini_aligera_en_su_sitio():
                 return
             fotos = sorted(carpeta.glob("*.jpg"))
             w("session.started", count=len(fotos))
+            if modo["v"] == "enlace":          # (5-dic-2026, registro real) fotos con enlace duro: las deja tal cual
+                for p in fotos:
+                    w("file.failed", code="FILE_HARD_LINK", scope="file", file="h:x.jpg")
+                w("session.finished", params={"total": len(fotos), "optimized": 0, "failed": 0,
+                                              "leftAsIs": len(fotos)})
+                return
             for p in fotos:
                 p.write_bytes(b"\xff\xd8" + b"m" * 60_000 + b"\xff\xd9")      # más ligera, misma foto
                 w("worker.optimize.done", bytes=60_004)
@@ -1538,6 +1544,12 @@ def jpegmini_aligera_en_su_sitio():
             raise AssertionError("una foto fallida no se dijo")
         except jm.JPEGminiError as e:
             assert "failed" in str(e), e
+        modo["v"] = "enlace"                   # antes: «bien» con 0 optimizadas
+        try:
+            jm.run(fin, lambda s: None)
+            raise AssertionError("las fotos dejadas tal cual no se dijeron")
+        except jm.JPEGminiError as e:
+            assert "6 de 6 fotos sin optimizar" in str(e) and "enlaces duros" in str(e), e
         modo["v"] = "rechaza"
         try:
             jm.run(fin, lambda s: None)
