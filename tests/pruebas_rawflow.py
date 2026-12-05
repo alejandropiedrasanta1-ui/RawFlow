@@ -1582,6 +1582,9 @@ def p68():
         with td._Falsos() as f:
             f._set(L, "available", lambda: (True, ""))
             f._set(L, "run", run)
+            # (4.62) el Mac también usa Luminar si lo tiene: aquí, «un equipo con Luminar» en los dos sistemas
+            f._set(pl, "luminar_mod", lambda: L)
+            f._set(pl, "luminar_on", lambda off=(): core.STEP_LUM not in set(off))
             f._set(pl.Pipeline, "_present", present)
             f._set(pl.Pipeline, "_reset_app", lambda self_, i: None)
             f._set(time, "sleep", lambda s: None)
