@@ -1000,8 +1000,14 @@ class Pipeline(QThread):
         self._quitter.start()
         stage_manager(False)            # con el Stage Manager, macOS esconde y recoloca las apps que RawFlow maneja
         try:
+            from . import cpu_limite    # (4.65, mejora 2) ¿la BIOS frena la CPU con carga sostenida?
+            self._cpu_watch = cpu_limite.Watch().start()
+        except Exception:  # noqa: BLE001
+            self._cpu_watch = None
+        try:
             self._run_steps()
         finally:
+            self._cpu_note()
             self._drop_preps()
             restore_stage_manager()
             if core.SYSTEM == "Darwin":
@@ -1009,6 +1015,19 @@ class Pipeline(QThread):
                 restore_clipboard()
             if awake:
                 awake.terminate()
+
+    def _cpu_note(self):
+        """(4.65) Para la medida de la CPU y, si la BIOS la frena, lo dice una vez (registro y resumen)."""
+        w, self._cpu_watch = getattr(self, "_cpu_watch", None), None
+        if w is None:
+            return
+        try:
+            hint = w.stop()
+        except Exception:  # noqa: BLE001
+            hint = ""
+        if hint:
+            self.detail.emit(hint)
+            self.summary["cpu_limite"] = hint
 
     def _run_steps(self):
         i = self.start_at
@@ -1058,9 +1077,23 @@ class Pipeline(QThread):
             self._close_apps()
             self._clean_traces()
             restore_stage_manager()
+            Pipeline._cpu_note(self)
             self.finished_all.emit(str(self.ev_dir), "")
         except Exception as e:  # noqa: BLE001
             live.reset()
+            try:                                # (4.65) JPEGmini a la vez: con «Parar» se corta solo; se le espera
+                self._mini_alongside_wait(timeout=40)
+            except Exception:  # noqa: BLE001
+                pass
+            try:                                # (4.65) y la Selección IA que medía al copiar
+                Pipeline._select_prefetch_stop()
+            except Exception:  # noqa: BLE001
+                pass
+            try:                                # (4.65) y el motor de Retouch4me que se calentaba
+                from . import retouch_engine
+                retouch_engine.warm_stop()
+            except Exception:  # noqa: BLE001
+                pass
             try:                                # aunque se pare (error o Esc ×3): nada abierto (Imagen se abre
                 self._close_apps()              # antes de tiempo durante DxO y se quedaba abierta)
             except Exception:  # noqa: BLE001
@@ -1331,13 +1364,22 @@ class Pipeline(QThread):
         cs_data.mkdir(parents=True, exist_ok=True)
         import shutil
         made = []
-        if mcp:
-            # 1-dic-2026: CineSlide 9.89+ por su servidor MCP, sin ventana; RawFlow decide dónde queda: los dos videos en
-            # «3 Presentación de fotos». (4-dic-2026, pedido: solo 3 carpetas en el evento → ya no se pide el álbum)
-            made = self._present_mcp(py, cs_dir, cs_data, final, tmp, video=True, album=None)
-        else:
-            self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
-            made = self._present_script(py, cs_dir, cs_data, final, tmp)
+        src = self._mini_alongside(final)               # (4.65) JPEGmini a la vez, con CineSlide sobre una copia
+        ok = False
+        try:
+            if mcp:
+                # 1-dic-2026: CineSlide 9.89+ por su servidor MCP, sin ventana; RawFlow decide dónde queda: los dos videos
+                # en «3 Presentación de fotos». (4-dic-2026, pedido: solo 3 carpetas en el evento → ya no se pide el álbum)
+                made = self._present_mcp(py, cs_dir, cs_data, src, tmp, video=True, album=None)
+            else:
+                self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
+                made = self._present_script(py, cs_dir, cs_data, src, tmp)
+            ok = True
+        finally:
+            if src != final:
+                shutil.rmtree(src, ignore_errors=True)  # la copia solo la leía CineSlide
+            if not ok:                                  # CineSlide falló o se paró: JPEGmini acaba lo suyo antes de
+                self._mini_alongside_wait()             # reintentar (así el reintento va solo, como siempre)
         if made:
             out.mkdir(parents=True, exist_ok=True)
             for old in out.glob("*.mp4"):             # los videos de antes (de otras fotos finales) sobran
@@ -1419,6 +1461,7 @@ class Pipeline(QThread):
 
     def _present_script(self, py, cs_dir, cs_data, final, tmp):
         """CineSlide anterior a la 9.89 (sin MCP): cineslide_run.py con el Python de CineSlide, como hasta ahora. → videos."""
+        import subprocess               # (5-dic-2026: faltaba; con un CineSlide antiguo fallaba con NameError)
         import sys
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
         script = next((p for p in (base / "rawflow/cineslide_run.py", Path(__file__).with_name("cineslide_run.py"))
@@ -1492,11 +1535,116 @@ class Pipeline(QThread):
             raise RuntimeError("CineSlide no pudo crear el video" + (f": {locals().get('last_err', '')}" or "."))
         return made
 
+    # ---- (4.65) JPEGmini a la vez que CineSlide
+    MINI_ALONGSIDE_MIN = 40          # fotos: con menos, JPEGmini tarda segundos y la copia para CineSlide no compensa
+
+    def _mini_alongside(self, final: Path) -> Path:
+        """5-dic-2026 (4.65, mejora 6): JPEGmini (procesador) trabaja mientras CineSlide (tarjeta gráfica) hace los
+        videos, en vez de esperarlo. Los dos usarían las MISMAS fotos (JPEGmini las reemplaza en su sitio mientras
+        CineSlide las lee), así que CineSlide lee una COPIA en una carpeta oculta del evento que se borra al acabar.
+        Copia de verdad: con enlaces duros JPEGmini no toca la foto (medido: «FILE_HARD_LINK», 0 de 3 optimizadas).
+        Las fechas de las fotos se conservan (copy2; JPEGmini también las devuelve): la presentación queda «al día».
+        Devuelve la carpeta que tiene que leer CineSlide (la de siempre si no se hace a la vez).
+        RAWFLOW_MINI_A_LA_VEZ=0 lo apaga (uno detrás de otro, como hasta la 4.64)."""
+        import shutil
+        import threading
+        self._mini_bg = None
+        if os.environ.get("RAWFLOW_MINI_A_LA_VEZ", "1") == "0" or STEP_MINI in self.off or self._stop:
+            return final
+        from . import jpegmini_win
+        snap = None
+        try:
+            if not jpegmini_win.available()[0]:
+                return final
+            todo = jpegmini_win.pending(final)
+            if len(todo) < self.MINI_ALONGSIDE_MIN or jpegmini_win.setup_problem():
+                return final
+            fotos = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
+                     and not p.name.startswith(".")]
+            need = sum(p.stat().st_size for p in fotos)
+            if shutil.disk_usage(self.ev_dir).free < 2 * need + 5e9:
+                self.detail.emit("JPEGmini irá después de CineSlide: no hay espacio libre para trabajar a la vez.")
+                return final
+            for old in self.ev_dir.glob(".presentacion-fotos-*"):     # de un evento cortado de golpe
+                shutil.rmtree(old, ignore_errors=True)
+            snap = self.ev_dir / f".presentacion-fotos-{int(time.time())}"
+            snap.mkdir()
+            t0 = time.monotonic()
+            self.status.emit(f"Preparando {len(fotos):,} fotos para CineSlide y JPEGmini a la vez…")
+            for p in fotos:
+                if self._stop:
+                    raise RuntimeError("Cancelado.")
+                shutil.copy2(p, snap / p.name)
+            self.detail.emit(f"CineSlide y JPEGmini a la vez: copia para CineSlide en {time.monotonic() - t0:.0f} s "
+                             f"({need / 1e9:,.1f} GB)")
+        except RuntimeError:
+            if snap is not None:
+                shutil.rmtree(snap, ignore_errors=True)
+            raise
+        except Exception as e:  # noqa: BLE001
+            if snap is not None:
+                shutil.rmtree(snap, ignore_errors=True)
+            self.detail.emit(f"(JPEGmini irá después de CineSlide: {str(e).splitlines()[0][:80]})")
+            return final
+        res = {"r": None, "e": None, "t0": time.monotonic(), "t1": None}
+
+        def work():
+            try:
+                res["r"] = jpegmini_win.run(final, self.detail.emit, should_stop=self.stopped,
+                                            live_set=lambda t: live.set("mini", t))
+            except Exception as e:  # noqa: BLE001
+                res["e"] = e
+            finally:
+                res["t1"] = time.monotonic()
+                try:
+                    jpegmini_win.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        th = threading.Thread(target=work, daemon=True, name="jpegmini-a-la-vez")
+        self._mini_bg = (th, res, len(todo), _bytes(todo))
+        th.start()
+        return snap
+
+    def _mini_alongside_wait(self, timeout: float = None):
+        """Espera a JPEGmini (si va a la vez). → (resultado, error, fotos, bytes, segundos) o None si no iba."""
+        bg = getattr(self, "_mini_bg", None)
+        if not bg:
+            return None
+        th, res, n, nb = bg
+        if th.is_alive():
+            self.status.emit("JPEGmini terminando de aligerar las fotos finales…")
+            th.join(timeout)
+            if th.is_alive():                      # (solo con timeout: al parar el evento)
+                return None
+        self._mini_bg = None
+        return res["r"], res["e"], n, nb, (res["t1"] or time.monotonic()) - res["t0"]
+
+    def _mini_busy(self) -> bool:
+        bg = getattr(self, "_mini_bg", None)
+        return bool(bg and bg[0].is_alive())
+
     # ---- candado de Imagen (JUTIAPA, 22-nov-2026: 120 fotos llegaron a Retouch4me y a las finales sin Imagen)
     # ---- 8
     def _jpegmini(self):
         """(4-dic-2026) JPEGmini Pro 5: las fotos finales que se entregan (las de Luminar, o las de Retouch4me con
         Luminar desactivado) pesan menos, reemplazadas en su misma carpeta. Ver jpegmini_win."""
+        done_bg = self._mini_alongside_wait()          # (4.65) ya trabajaba a la vez que CineSlide
+        if done_bg is not None:
+            r, err, n, nb, secs = done_bg
+            self._verify_step(STEP_PRES, "done")       # con las fechas de las fotos ya devueltas: la presentación, al día
+            self.no_learn.add(STEP_MINI)               # este paso solo esperó el final: su tiempo no es el de JPEGmini
+            if err is not None:
+                raise err                              # se reintenta como siempre (solo las que falten)
+            if r and r.get("n"):
+                from .timing import record
+                record("mini", r["n"], r.get("bytes_in", 0), r.get("seconds", secs))   # lo que tardó JPEGmini (a la vez)
+                self.summary["jpegmini"] = r
+                bi, bo = r["bytes_in"], r["bytes_out"]
+                if bi:
+                    self.detail.emit(f"✓ JPEGmini (a la vez que CineSlide): {r['n']:,} fotos · {bi / 1e9:,.2f} GB → "
+                                     f"{bo / 1e9:,.2f} GB (−{100 * (1 - bo / bi):.0f} %) en {int(r['seconds'])} s")
+            self.work[STEP_MINI] = (n, nb)
+            return "done"
         if STEP_MINI in self.off:
             self.detail.emit("JPEGmini desactivado: las fotos finales quedan a tamaño completo.")
             return "off"
@@ -1772,6 +1920,8 @@ class Pipeline(QThread):
                     res = ("ok" if ok else "warn", f"{n_lum:,} de {len(fin):,} con Luminar en «{LUM_DIR}»",
                            f"{n_lum:,} con Luminar" if ok else f"{n_lum:,} de {len(fin):,}")
             elif i == STEP_PRES:
+                if self._mini_busy():                  # (4.65) JPEGmini aún reemplaza fotos (con fecha nueva hasta
+                    return                             # acabar): se comprueba al terminar JPEGmini, en el paso 8
                 out = self.ev_dir / PRES_DIR
                 vids = sorted(out.glob("*.mp4")) if out.is_dir() else []
                 final = deliver_dir(self.ev_dir, self.off)
@@ -1898,6 +2048,13 @@ class Pipeline(QThread):
     # ---- 1
     def _move(self):
         raw, *_ = self._f()
+        if not self.files and getattr(self, "premoved", False) and any(raw.glob("*")):
+            # (4.65) la memoria traía varios eventos y las fotos de este ya se copiaron mientras iba el anterior
+            n = len(core.good_raws(self.ev_dir))
+            self.summary["moved"] = n
+            self.no_learn.add(STEP_MOVE)               # (no tardó nada: no es el tiempo de copiar)
+            self._eject_now(f"{n:,} fotos ya en «{RAW_DIR}» (copiadas mientras se procesaba el evento anterior)")
+            return "done"
         if not self.files:
             if any(raw.glob("*")):
                 if self.start_at == STEP_MOVE:    # se retoma un evento que se paró MOVIENDO, ya sin la memoria delante
@@ -1934,8 +2091,12 @@ class Pipeline(QThread):
         slow = [f for f in self.files if lejos(f)]
         self.work[STEP_MOVE] = (len(slow), sum(f.size for f in slow))
 
+        pre = self._select_while_copying(len(slow))     # (4.65) la Selección IA mide mientras se copia
+
         def pasada(grupo, move, cb):
-            return core.move_files_parallel(grupo, raw, cb, self.stopped, move=move) if grupo else core.CopyStats()
+            return (core.move_files_parallel(grupo, raw, cb, self.stopped, move=move,
+                                             on_file=pre.add if pre is not None else None)
+                    if grupo else core.CopyStats())
         st = pasada(mover, True, prog)
         if st.failed and not self._stop:          # un fallo de lectura suelto: otra pasada solo con esas
             again = [f for f in mover if os.path.exists(f.path)]
@@ -1970,6 +2131,14 @@ class Pipeline(QThread):
         if sin_borrar:                            # copiadas, pero la memoria no deja borrar (seguro puesto, protegidas…)
             self._warn(f"{len(sin_borrar)} foto(s) se copiaron bien pero siguen también en la memoria (no deja "
                        "borrarlas: ¿tiene el seguro puesto o están protegidas?). Bórralas tú antes de reutilizarla.")
+        hint = core.slow_reader_hint(self.work[STEP_MOVE][1], total, time.monotonic() - t0)
+        if hint:                                  # (4.65, mejora 8) el lector es lo que frena el paso 1
+            self.detail.emit(hint)
+            self.summary["lector"] = hint
+        self._eject_now(f"{st.copied + st.skipped:,} fotos en «{RAW_DIR}»")
+
+    def _eject_now(self, msg: str = ""):
+        """Suelta las memorias de este evento en cuanto sus fotos ya están en el disco (y lo dice)."""
         out, bad, items = [], [], []
         for mp in self.eject:                     # soltar la memoria en cuanto se sacaron las fotos
             self.detail.emit(f"Expulsando {Path(mp).name}…")
@@ -1988,7 +2157,6 @@ class Pipeline(QThread):
             (out if ok else bad).append(Path(mp).name)
             if ok:
                 items.append({"name": Path(mp).name, "disk": disk or ""})
-        msg = f"{st.copied + st.skipped:,} fotos en «{RAW_DIR}»"
         if out:
             msg += f" · {', '.join(out)} expulsada{'s' if len(out) > 1 else ''}: ya puedes sacarla"
         if bad:
@@ -1998,8 +2166,40 @@ class Pipeline(QThread):
             import json
             self.ejected.emit(json.dumps(items, ensure_ascii=False))
 
+    def _select_while_copying(self, n_slow: int):
+        """(4.65, mejora 12) Windows: con 30 fotos o más que llegan de una memoria (o de otro disco), la Selección IA
+        mide cada una en cuanto queda copiada; el paso 2 solo junta lo medido. 2 hilos: la copia va primero.
+        Mac: su IA va en el ayudante rfui de una vez (sin esto). RAWFLOW_IA_AL_COPIAR=0 lo apaga."""
+        if (core.SYSTEM != "Windows" or STEP_SEL in self.off or n_slow < 30
+                or os.environ.get("RAWFLOW_IA_AL_COPIAR", "1") == "0"):
+            return None
+        try:
+            from . import seleccion
+            if seleccion.engine() != "win":
+                return None
+            from . import seleccion_win
+            return seleccion_win.prefetch_start(2)
+        except Exception:  # noqa: BLE001  (sin esto, el paso 2 mide todo como siempre)
+            return None
+
+    @staticmethod
+    def _select_prefetch_stop():
+        try:
+            import sys
+            mod = sys.modules.get(__package__ + ".seleccion_win")
+            if mod is not None:
+                mod.prefetch_stop()
+        except Exception:  # noqa: BLE001
+            pass
+
     # ---- 2
     def _select(self):
+        try:
+            return self._select_inner()
+        finally:
+            self._select_prefetch_stop()            # (4.65) lo medido al copiar ya se usó (o ya no sirve)
+
+    def _select_inner(self):
         """2 · Selección IA (Mac: IA de Apple; Windows: OpenCV, ver seleccion.engine): dentro de «1 Original», las tomas
         malas (y las repetidas) a «Fotos malas», con su motivo (nunca se borran), y las buenas a «Fotos buenas». DxO,
         Imagen, Bridge y Retouch4me SOLO trabajan con las buenas. Si la IA falla, NO para el evento: pasan todas."""
@@ -2365,6 +2565,13 @@ class Pipeline(QThread):
         if STEP_IMG in self.off:
             return self._bridge_only()
         _, dngs, img, _ = self._f()
+        if STEP_RET not in self.off and _real_apps():   # (4.65) Retouch4me prepara su motor mientras Imagen va por la
+            try:                                        # nube (la tarjeta gráfica está libre); solo si Imagen trabaja
+                if self._pending_dngs(dngs, img):
+                    from . import retouch_engine
+                    retouch_engine.warm_up(self.detail.emit)
+            except Exception:  # noqa: BLE001
+                pass
         from . import imagen, imagen_ui
         if core.SYSTEM != "Darwin" and not imagen.get_api_key():
             from . import imagen_win                        # Windows sin clave API: la app ImagenAI + Bridge

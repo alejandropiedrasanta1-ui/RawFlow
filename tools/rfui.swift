@@ -13,6 +13,9 @@
 //   rfui cull < rutas             -> Selección IA: una línea JSON por foto (caras, ojos, inclinación, nitidez, luz, hora, EV,
 //                                    escena, estética, parecido con las 4 anteriores), con la IA del Mac, sin internet
 //   rfui caras < JSON por línea    -> vuelve a buscar caras en zonas concretas (las que Vision no vio en una toma)
+//   rfui servidor                 -> (4.65) se queda abierto: cada línea de stdin es una orden en JSON
+//                                    (["ocr"], ["click","10","20"]…); su salida termina con la línea "\u{1E}FIN".
+//                                    Solo ocr/shot/click/drag/scroll/type/key/check. Así no se abre un proceso por orden.
 import Foundation
 import ImageIO
 import CoreGraphics
@@ -20,7 +23,8 @@ import Vision
 import ApplicationServices
 import ScreenCaptureKit
 
-let args = Array(CommandLine.arguments.dropFirst())
+var args = Array(CommandLine.arguments.dropFirst())
+var serverMode = false
 let src = CGEventSource(stateID: .hidSystemState)
 func num(_ i: Int) -> Double { Double(args[i])! }
 func mouse(_ t: CGEventType, _ p: CGPoint, clicks: Int64 = 1) {
@@ -419,6 +423,7 @@ func runCull() {
     }
 }
 
+func dispatch() {
 switch args.first ?? "" {
 case "cull":
     runCull()
@@ -434,7 +439,7 @@ case "ask":
 case "ocr":
     let did = CGMainDisplayID()
     let b = CGDisplayBounds(did)
-    guard let img = captureBelowRawFlow(did) ?? captureFull() else { print("[]"); exit(2) }
+    guard let img = captureBelowRawFlow(did) ?? captureFull() else { print("[]"); if serverMode { return }; exit(2) }
     let req = VNRecognizeTextRequest()
     req.recognitionLevel = .accurate
     req.recognitionLanguages = ["es-ES", "en-US"]
@@ -453,7 +458,7 @@ case "ocr":
 case "shot":
     let did = CGMainDisplayID()
     guard let img = captureBelowRawFlow(did), let dst = CGImageDestinationCreateWithURL(
-        URL(fileURLWithPath: args[1]) as CFURL, "public.png" as CFString, 1, nil) else { exit(2) }
+        URL(fileURLWithPath: args[1]) as CFURL, "public.png" as CFString, 1, nil) else { if serverMode { return }; exit(2) }
     CGImageDestinationAddImage(dst, img, nil); CGImageDestinationFinalize(dst)
 case "block":
     runBlock(maxSeconds: args.count > 1 ? num(1) : 0)          // 0 = sin límite (hasta que RawFlow lo suelte)
@@ -490,5 +495,28 @@ case "key":
         e?.post(tap: .cghidEventTap); usleep(40000)
     }
 default:
-    FileHandle.standardError.write("uso: rfui ocr|click|drag|scroll|type|key|check|ask|cull|caras\n".data(using: .utf8)!); exit(1)
+    FileHandle.standardError.write("uso: rfui ocr|click|drag|scroll|type|key|check|ask|cull|caras|servidor\n".data(using: .utf8)!); exit(1)
 }
+}
+
+// (4.65) Residente: RawFlow le manda las órdenes por stdin, una por línea, sin abrir un proceso por cada una (en
+// Imagen, Bridge, Retouch4me y Luminar son cientos de lecturas y clics por evento). stdin cerrado → sale.
+let SERVER_OK: Set<String> = ["ocr", "shot", "click", "drag", "scroll", "type", "key", "check"]
+if args.first == "servidor" {
+    serverMode = true
+    setvbuf(stdout, nil, _IOFBF, 1 << 16)
+    while let line = readLine() {
+        if getppid() == 1 { break }                                // RawFlow se fue: no se queda huérfano
+        if let d = line.data(using: .utf8), let a = (try? JSONSerialization.jsonObject(with: d)) as? [String],
+           let c = a.first, SERVER_OK.contains(c) {
+            args = a
+            autoreleasepool { dispatch() }
+        } else {
+            print("ERROR orden no válida")
+        }
+        print("\u{1E}FIN")
+        fflush(stdout)
+    }
+    exit(0)
+}
+dispatch()

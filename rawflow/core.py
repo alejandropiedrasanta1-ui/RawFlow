@@ -698,10 +698,11 @@ def copy_files(files: Iterable[RawFile], dest_dir: Path,
 def move_files_parallel(files: List[RawFile], dest_dir: Path,
                         on_progress: Optional[Callable[[int, str], None]] = None,
                         should_stop: Callable[[], bool] = lambda: False,
-                        move: bool = True) -> CopyStats:
+                        move: bool = True, on_file: Optional[Callable[[Path], None]] = None) -> CopyStats:
     """Como copy_files, pero más rápido: copia nativa de macOS (fcopyfile) y una tarea
     por memoria, así dos tarjetas se leen a la vez. Cada original se borra solo cuando su
-    copia está completa, sincronizada en disco y con el mismo tamaño."""
+    copia está completa, sincronizada en disco y con el mismo tamaño.
+    on_file(ruta): cada copia ya completa en su sitio (4.65: la Selección IA la mide mientras sigue la copia)."""
     import threading
     from concurrent.futures.thread import ThreadPoolExecutor   # directo: en Python 3.15 el otro es perezoso y falla
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -767,6 +768,11 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
             os.replace(tmp, target)
             done(f.size, name, "copied")
             ok_list.append((f, name))
+            if on_file is not None:
+                try:
+                    on_file(target)
+                except Exception:  # noqa: BLE001  (nunca frena la copia)
+                    pass
         except Exception as e:  # noqa: BLE001
             fail(f, name, tmp, e)
 
@@ -1113,6 +1119,24 @@ def human_size(n: float) -> str:
             return f"{n:.1f} {unit}" if unit not in ("B", "KB") else f"{n:.0f} {unit}"
         n /= 1024
     return f"{n:.1f} TB"
+
+
+SLOW_READER_MBS = 60          # MB/s: por debajo, el lector (o la memoria) es lo que frena el paso 1
+SLOW_READER_MIN = 3 * 1024 ** 3
+
+
+def slow_reader_hint(slow_bytes: int, total_bytes: int, secs: float) -> str:
+    """(4.65, mejora 8) Aviso si la memoria se leyó despacio. Solo con 3 GB o más venidos de otro disco y que sean casi
+    todo el paso (si no, la velocidad mide otra cosa). En este PC se midieron 37-41 MB/s (5-dic-2026): un lector
+    USB 3 / UHS-II (o CFexpress) lee 3-6 veces más rápido. Es hardware: RawFlow solo lo dice."""
+    if slow_bytes < SLOW_READER_MIN or secs <= 0 or slow_bytes < 0.8 * max(1, total_bytes):
+        return ""
+    mbs = slow_bytes / secs / 1024 ** 2
+    if mbs >= SLOW_READER_MBS:
+        return ""
+    mins = (secs - slow_bytes / (180 * 1024 ** 2)) / 60
+    return (f"La memoria se leyó a {mbs:.0f} MB/s: es el lector (o la tarjeta) lo que frena el paso 1. Con un lector "
+            f"USB 3 / UHS-II (≈180 MB/s) este evento habría tardado unos {max(0, mins):.0f} min menos en copiarse.")
 
 
 # --------------------------------------------------------------------------

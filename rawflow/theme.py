@@ -13,6 +13,7 @@ ACCENT_DIM = "#9DBA3A"
 ACCENT_INK = "#11140A"
 DANGER = "#FF6B6B"
 OK = "#5BE49B"
+WARN = "#FFB547"           # (4.65) ámbar: un paso que tardó bastante más de lo estimado
 
 FONT_FAMILIES = ["Inter", "SF Pro Display", ".AppleSystemUIFont",
                  "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", "Arial"]

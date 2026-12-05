@@ -145,6 +145,35 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.65 (5-dic-2026): 14 mejoras de rapidez e interfaz (Windows y Mac)
+- **JPEGmini a la vez que CineSlide** (≥ 40 fotos y espacio libre): CineSlide trabaja con una copia de las fotos y
+  JPEGmini optimiza las de verdad al mismo tiempo; el paso 8 ya no espera al 7. Copia real, no enlaces: medido que
+  JPEGmini **se niega** a tocar fotos con enlace duro (`FILE_HARD_LINK`, 0 de 20 optimizadas, y antes RawFlow lo daba
+  por bueno). El tiempo estimado ya cuenta el solape. `RAWFLOW_MINI_A_LA_VEZ=0` lo apaga.
+- **Varios eventos en una memoria**: mientras se procesa uno, ya se copian las fotos del siguiente; al empezar, el
+  paso 1 no tiene nada que copiar.
+- **Selección IA mientras se copia** (Windows, ≥ 30 fotos): cada foto que llega se mide ya (2 hilos); al llegar el
+  paso 2 solo se miden las que falten.
+- **Retouch4me en caliente**: en la fase de nube de Imagen se arranca un motor con una foto de prueba. Medido: el motor
+  carga en 1,2 s, pero la PRIMERA foto con el PC frío tarda 99 s (las siguientes 47-50 s); esa espera ya no la pagas.
+- **Mac: 1 o 2 motores de Retouch4me según lo medido** (prueba 2 una vez, se queda con el más rápido por foto y vuelve
+  a probar cada 6 eventos; con menos de 24 GB, 1).
+- **Esperas por «pantalla quieta»** en vez de fijas (Imagen 4 s, Luminar 6 s y 2 s): sigue en cuanto la ventana deja
+  de cambiar. **OCR de una zona**: Imagen lee solo donde espera el botón (2 de cada 3 veces), no la ventana entera.
+- **Mac: rfui residente**: un solo proceso que recibe las órdenes (clic, OCR, captura…) en vez de arrancar uno por
+  orden; si falla, vuelve al modo de antes. `RAWFLOW_RFUI_SERVIDOR=0` lo apaga.
+- **Muro del lobby y pantalla de proceso adaptativos**: miden lo que cuesta pintar cada fotograma y bajan de 30 a 20
+  o 15 fps si el equipo no llega (Retina); con batería, como mucho 20.
+- **La ventana se acuerda** de su tamaño y sitio (y de si estaba maximizada); si la pantalla ya no está, maximizada.
+- **Resumen final real contra estimado**: cada paso lleva una barra (verde: en tiempo; ámbar: tardó más de un 25 %
+  de lo estimado; la raya blanca marca lo estimado) y el pie dice cuánto antes o después acabó.
+- **Lector de tarjetas** (es hardware): si la memoria se leyó a menos de 60 MB/s, RawFlow lo dice con los minutos que
+  ahorraría un lector USB 3 / UHS-II. En este PC se midieron 37-41 MB/s.
+- **CPU a 65 W** (es la BIOS): RawFlow mide durante el evento la frecuencia de punta y la sostenida; si la sostenida
+  se queda por debajo del 75 %, lo dice en el registro. Aquí: 4,4 → 2,68 GHz a los 8 s. Subir el límite (PL1) es
+  decisión tuya en la BIOS.
+- Sin probar en un Mac (rfui residente, motores, muro): todo vuelve solo al modo de antes si falla.
+
 ## 4.64 (5-dic-2026): el muro de fotos, fluido; el tipo de evento, con una pieza que se desliza
 - **El fondo ya no tambalea** («del fondo tambalea mucho y no se ve fluido»): cada foto iba a píxeles enteros, así
   que bajaba a saltos desiguales (1, 1, 2 px…) y cada pocos fotogramas saltaba 1 px de lado, cada columna en un

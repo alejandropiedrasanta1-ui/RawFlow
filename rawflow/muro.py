@@ -96,6 +96,7 @@ class Muro(QWidget):
         self.shown_at = 0.0
         self.last_ms = 0.0                # lo que costó el último fotograma (para medir)
         self._dirty = True
+        self.budget = anim.FrameBudget(9.0)   # (4.65) si pintar sale caro (Mac Retina) o va con batería: menos fps
         self.timer = anim.frame_timer(self, FRAME_MS, self._tick)
         self._rebuild = QTimer(self, singleShot=True, interval=120, timeout=self._build)
         self.lower()
@@ -189,7 +190,7 @@ class Muro(QWidget):
         go = self.moving()
         now = time.monotonic()
         fading = now - self.shown_at < 0.8
-        want = FRAME_MS if go or fading else 400     # quieto: solo mira de vez en cuando si vuelve a moverse
+        want = self.budget.interval(FRAME_MS) if go or fading else 400   # quieto: solo mira si vuelve a moverse
         if self.timer.interval() != want:
             self.timer.setInterval(want)
         if go:
@@ -235,6 +236,8 @@ class Muro(QWidget):
         p.end()
         self._dirty = False
         self.last_ms = (time.perf_counter() - t0) * 1000
+        if self._last:                              # solo lo que cuesta moviéndose (no el primero al abrir)
+            self.budget.add(self.last_ms)
 
     def _glass(self, p: QPainter, rect: QRectF) -> None:
         """Cristal detrás del contenido: lo de detrás, desenfocado (en muy pequeño y otra vez grande) y oscurecido."""

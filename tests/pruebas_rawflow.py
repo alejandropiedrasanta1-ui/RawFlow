@@ -3310,5 +3310,224 @@ def p104():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@prueba("4.65: avisos de hardware (lector lento, CPU frenada por la BIOS), solape JPEGmini/CineSlide en lo estimado y "
+        "fotogramas que se adaptan a lo que cuesta pintar")
+def p105():
+    from rawflow import anim, cpu_limite, timing
+    G, M = 1024 ** 3, 1024 ** 2
+    h = core.slow_reader_hint(20 * G, 20 * G, 20 * G / (40 * M))              # 20 GB a 40 MB/s (lo medido aquí)
+    assert "40 MB/s" in h and "min menos" in h, h
+    assert core.slow_reader_hint(20 * G, 20 * G, 20 * G / (150 * M)) == ""    # lector bueno: nada
+    assert core.slow_reader_hint(1 * G, 1 * G, 100) == ""                     # poco: no se puede saber
+    assert core.slow_reader_hint(4 * G, 40 * G, 100) == ""                    # casi todo era del mismo disco
+    v = cpu_limite.verdict([(209, 127)] * 3 + [(210, 205)], 2112)            # 4,4 → 2,68 GHz en 3 de 4 tramos
+    assert "4.4 GHz a 2.7 GHz" in v and "BIOS" in v and "3 de 4" in v, v
+    assert cpu_limite.verdict([(209, 200)] * 5, 2112) == ""                   # sin límite
+    assert cpu_limite.verdict([(209, 100)] * 2) == ""                         # pocos tramos: no se dice
+    w = cpu_limite.Watch()                                                    # arranca y para sin colgarse
+    w.start()
+    assert w.stop() == ""
+    est = [10.0, 0, 0, 0, 0, 0, 600.0, 300.0]
+    out = timing.overlap_mini(list(est), 200)
+    assert out[7] == max(30.0, 300 - 0.7 * 300) and out[6] == 600, out
+    assert timing.overlap_mini(list(est), 20)[7] == 300                       # pocas fotos: no va a la vez
+    fb = anim.FrameBudget(9.0)
+    for _ in range(80):
+        fb.add(4.0)
+    assert fb.interval(33) in (33, 50)                                        # barato: 30 fps (20 con batería)
+    for _ in range(200):
+        fb.add(30.0)
+    assert fb.level == 2 and fb.interval(33) == 66, (fb.level, fb.cost)      # caro: baja hasta 15 fps
+    for _ in range(300):
+        fb.add(2.0)
+    assert fb.level == 0, fb.level                                            # y vuelve a subir
+
+
+_RFUI_FALSO = r'''
+import json, sys
+if len(sys.argv) > 1 and sys.argv[1] == "servidor":
+    if "--viejo" in sys.argv[0:1] or VIEJO:
+        print("uso: rfui ocr|shot|click"); sys.exit(2)
+    for line in sys.stdin:
+        a = json.loads(line)
+        if a[0] == "shot":
+            import time; time.sleep(30)
+        print("orden " + " ".join(a)); print("segunda línea")
+        print("\x1eFIN", flush=True)
+    sys.exit(0)
+print("cli " + " ".join(sys.argv[1:]))
+'''
+
+
+@prueba("4.65: rfui se queda abierto en el Mac y recibe las órdenes; con un rfui antiguo (sin «servidor») o colgado "
+        "vuelve solo a un proceso por orden")
+def p106():
+    import tempfile
+    from rawflow import imagen_ui
+    tmp = Path(tempfile.mkdtemp(prefix="rf_rfui_"))
+    try:
+        def falso(nombre, viejo):
+            py = tmp / f"{nombre}.py"
+            py.write_text(_RFUI_FALSO.replace("VIEJO", str(viejo)), encoding="utf-8")
+            if sys.platform == "win32":
+                exe = tmp / f"{nombre}.cmd"
+                exe.write_text(f'@"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
+            else:
+                exe = tmp / nombre
+                exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n', encoding="utf-8")
+                exe.chmod(0o755)
+            return str(exe)
+        s = imagen_ui.RfuiServer(falso("nuevo", False))
+        assert s.call(["ocr", "1"], 20) == "orden ocr 1\nsegunda línea"
+        p1 = s.p.pid
+        assert s.call(["click", "3", "4"], 20) == "orden click 3 4\nsegunda línea"
+        assert s.p.pid == p1                                                  # el MISMO proceso
+        assert s.call(["ask"], 20) is None and s.p.pid == p1                  # órdenes fuera de la lista: su proceso
+        assert s.call(["shot", "x.png"], 1.0) is None and not s.dead          # colgado: se descarta (1 fallo)
+        assert s.call(["key", "a"], 20) == "orden key a\nsegunda línea"       # y se vuelve a abrir
+        s.close()
+        v = imagen_ui.RfuiServer(falso("viejo", True))
+        assert v.call(["ocr"], 20) is None and v.call(["ocr"], 20) is None
+        assert v.dead and v.call(["ocr"], 20) is None                         # ya no lo intenta más
+        os.environ["RAWFLOW_RFUI_SERVIDOR"] = "0"
+        try:
+            assert imagen_ui.RfuiServer(falso("nuevo2", False)).call(["ocr"], 20) is None
+        finally:
+            os.environ.pop("RAWFLOW_RFUI_SERVIDOR", None)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("4.65: en el Mac, 1 o 2 motores de Retouch4me según lo medido en ESE equipo (prueba 2, se queda con el más "
+        "rápido y cada 6 eventos vuelve a probar el otro)")
+def p107():
+    import tempfile
+    import types
+    from rawflow import retouch_engine as re_
+    tmp = Path(tempfile.mkdtemp(prefix="rf_motores_"))
+    orig = re_.PACE_FILE
+    import psutil
+    orig_vm = psutil.virtual_memory
+    try:
+        re_.PACE_FILE = tmp / "m.json"
+        psutil.virtual_memory = lambda: types.SimpleNamespace(total=32 * 1024 ** 3, available=20 * 1024 ** 3)
+        assert re_.mac_engines(5) == 1                                        # pocas fotos: 1
+        assert re_.mac_engines(300) == 2                                      # sin medir 2: se prueba
+        re_.PACE_FILE.write_text('{"2": [30]}', encoding="utf-8")
+        assert re_.mac_engines(300) == 1                                      # falta medir 1
+        re_.PACE_FILE.write_text('{"1": [40, 41], "2": [30, 31, 29]}', encoding="utf-8")
+        assert re_.mac_engines(300) == 2 and "2 → 30 s/foto" in re_.LAST_DECISION[0]
+        re_.PACE_FILE.write_text('{"1": [30, 31, 29], "2": [40, 41, 42]}', encoding="utf-8")   # 6 eventos: explora
+        assert re_.mac_engines(300) == 2 and "vuelvo a probar" in re_.LAST_DECISION[0]
+        re_.PACE_FILE.write_text('{"1": [30, 31], "2": [40, 41, 42]}', encoding="utf-8")
+        assert re_.mac_engines(300) == 1
+        psutil.virtual_memory = lambda: types.SimpleNamespace(total=16 * 1024 ** 3, available=10 * 1024 ** 3)
+        assert re_.mac_engines(300) == 1 and "memoria" in re_.LAST_DECISION[0]   # Mac de 16 GB: siempre 1
+        re_.record_pace(2, 25.0, 300)                                         # en pruebas no se anota nada
+        assert "25" not in re_.PACE_FILE.read_text(encoding="utf-8")
+    finally:
+        re_.PACE_FILE = orig
+        psutil.virtual_memory = orig_vm
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("4.65: la Selección IA reaprovecha lo medido mientras se copiaba, salvo si la foto cambió después",
+        solo_win="la Selección mientras se copia es de Windows")
+def p108():
+    import tempfile
+    from rawflow import seleccion_win as sw
+    tmp = Path(tempfile.mkdtemp(prefix="rf_pre_"))
+    pre = sw.Prefetch(2)
+    try:
+        pre._one = lambda path: ({"file": Path(path).name, "nitidez": 1.0}, b"huella")
+        a, b, txt = tmp / "A_0001.NEF", tmp / "A_0002.NEF", tmp / "nota.txt"
+        for f in (a, b, txt):
+            f.write_bytes(b"raw" * 100)
+        for f in (a, b, txt):
+            pre.add(f)
+        assert pre.count() == 2                                               # el .txt no se mide
+        assert pre.take(str(a).upper()) == ({"file": "A_0001.NEF", "nitidez": 1.0}, b"huella")
+        assert pre.take(str(a)) is None                                       # ya se usó
+        time.sleep(0.05)
+        b.write_bytes(b"otra" * 100)                                          # cambió: se vuelve a medir
+        assert pre.take(str(b)) is None
+        pre.add(a)
+        pre.close()
+        assert pre.take(str(a)) is None and pre.count() == 0
+    finally:
+        pre.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("4.65: «pantalla quieta» en vez de esperas fijas: sigue en cuanto no cambia, nunca más que la espera de antes",
+        solo_win="captura de pantalla de Windows")
+def p109():
+    from rawflow import winscreen as ws
+    orig = ws.capture
+    try:
+        ws.capture = lambda rect: (0, 0, 10, 10, bytes(400))                 # quieta
+        t = ws.wait_stable((0, 0, 10, 10), 0.5, 4.0, settle=0.4)
+        assert 0.5 <= t < 1.5, t
+        n = [0]
+
+        def cambia(rect):
+            n[0] += 1
+            return 0, 0, 10, 10, bytes([n[0] % 256]) * 400
+        ws.capture = cambia                                                   # se mueve sin parar: lo de antes
+        t = ws.wait_stable((0, 0, 10, 10), 0.2, 1.2, settle=0.4)
+        assert 1.2 <= t < 1.8, t
+
+        def falla(rect):
+            raise OSError("sin pantalla")
+        ws.capture = falla
+        t0 = time.monotonic()
+        assert ws.wait_stable(None, 0.2, 0.6) == 0.6 and time.monotonic() - t0 >= 0.55
+        assert ws.wait_stable(None, 0.2, 5.0, should_stop=lambda: True) < 0.2
+    finally:
+        ws.capture = orig
+
+
+@prueba("4.65: resumen final con barras real contra estimado y la ventana que se acuerda de su sitio")
+def p110():
+    import tempfile
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMainWindow
+    QApplication.instance() or QApplication([])
+    from rawflow import app
+    line = app.compare_line(["Mover", "DxO", "Imagen"], [125.0, None, 3600.0], [100.0, 50.0, 3000.0])
+    assert line.startswith("Tiempos: Mover") and "DxO" not in line and "estimado" in line, line
+    assert app.compare_line(["Mover"], [0.2], [10.0]) == ""
+    bar = app.CompareBar()
+    bar.resize(200, app.CompareBar.H)
+    bar.set(130.0, 100.0, 200.0)
+    img = bar.grab().toImage()
+    c = img.pixelColor(20, 2)
+    assert c.red() > 200 and c.green() > 140 and c.blue() < 120, c.name()     # barra ámbar: tardó un 30 % más
+    bar.clear()
+    assert bar.scale == 0
+    tmp = Path(tempfile.mkdtemp(prefix="rf_ventana_"))
+    try:
+        w = QMainWindow()
+        w.settings = QSettings(str(tmp / "s.ini"), QSettings.Format.IniFormat)
+        assert app.restore_window(w) is False                                 # primera vez: maximizada
+        w.setGeometry(60, 80, 500, 400)
+        w.settings.setValue("ventana", w.saveGeometry())
+        w.settings.setValue("ventana_max", False)
+        w2 = QMainWindow()
+        w2.settings = w.settings
+        ok = app.restore_window(w2)
+        assert ok and w2.geometry().size() == w.geometry().size(), (ok, w2.geometry())
+        w.settings.setValue("ventana_max", True)                              # la cerraste maximizada: maximizada
+        w3 = QMainWindow()
+        w3.settings = w.settings
+        assert app.restore_window(w3) is False
+        w.settings.setValue("ventana_max", False)
+        w.settings.setValue("ventana", b"basura")                             # guardado roto: maximizada, sin fallar
+        assert app.restore_window(w3) is False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     sys.exit(main())

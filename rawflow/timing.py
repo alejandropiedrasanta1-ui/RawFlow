@@ -331,6 +331,20 @@ class Estimator:
         return out
 
 
+MINI_OVERLAP = 0.7      # de lo que coinciden, lo que se ahorra (los dos tiran del procesador, limitado a 65 W en el PC)
+
+
+def overlap_mini(est: List[float], n: int) -> List[float]:
+    """(4.65) JPEGmini trabaja a la vez que CineSlide (pipeline._mini_alongside, con 40 fotos o más): su paso solo
+    espera lo que le quede cuando CineSlide acaba. Sin medir aún el solape, se cuenta que ahorra el 70 % de lo que
+    coinciden (no el 100 %: se quitan procesador el uno al otro)."""
+    import os
+    if (len(est) > 7 and n >= 40 and est[6] > 0 and est[7] > 0
+            and os.environ.get("RAWFLOW_MINI_A_LA_VEZ", "1") != "0"):
+        est[7] = max(est[7] * 0.1, est[7] - MINI_OVERLAP * min(est[6], est[7]))
+    return est
+
+
 def fmt(sec: float) -> str:
     sec = int(round(max(0, sec)))
     if sec < 60:

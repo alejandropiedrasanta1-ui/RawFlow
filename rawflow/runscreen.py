@@ -100,6 +100,8 @@ class RunScreen(QWidget):
         self._boost = 0.0                 # hasta cuándo va fluida aunque esté en ahorro (al cambiar de paso)
         self._last_paint = 0.0
         self._cost, self._fast = 0.0, False     # lo que cuesta pintar (media) y si va a 60 fps (solo Windows)
+        from .anim import FrameBudget
+        self._budget = FrameBudget(12.0)        # (4.65) Mac: fps según lo que cuesta pintar la pantalla entera
         self.timer.timeout.connect(self._frame)
         self._full_t = 0.0
         # 30-nov-2026 (a petición): los problemas de ESTE evento, en vivo, en la pantalla grande (bajo «EN MARCHA»)
@@ -144,6 +146,8 @@ class RunScreen(QWidget):
             elif not self._fast and 0.0 < self._cost < FAST:
                 self._fast = True
         normal = FAST_MS if self._fast else FRAME_MS
+        if not PARTIAL:                   # (4.65, mejora 14) Mac: se pinta ENTERA; si eso sale caro (Retina, sin
+            normal = self._budget.interval(FRAME_MS)   # ventilador) o va con batería, 20 o 15 fps en vez de 30
         if self.eco and not (fading or now < self._boost):   # en ahorro, 1 fps en el Mac; el cambio de paso (✓ que se
             want = normal if ECO_ANIM else ECO_MS            # dibuja, tramo que avanza) se ve fluido ~1 s y vuelve
         else:
@@ -314,6 +318,8 @@ class RunScreen(QWidget):
         p.end()
         c = time.perf_counter() - t_paint                  # lo que costó pintar (media móvil): decide 60 o 30 fps
         self._cost = c if self._cost <= 0.0 else self._cost + (c - self._cost) * 0.08
+        if not PARTIAL and not self.fin:
+            self._budget.add(c * 1000)
 
     def _render_base(self, W, H, t, now) -> QPixmap:
         dpr = self.devicePixelRatioF()

@@ -248,6 +248,7 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
         log(f"Retouch4me: las {len(photos)} fotos ya estaban retocadas.")
         return len(photos)
     chain = plan(preset)
+    warm_wait(log)                                     # (4.65) el motor calentado durante Imagen, ya terminado
     if already:
         log(f"Retouch4me: {already} ya estaban hechas; sigo con las {len(todo)} que faltan.")
     stop_file = WORK / "retouch4me-parar"
@@ -392,6 +393,8 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
         raise RuntimeError(msg + (f" ({errors[0]})" if errors else "") + ": reintento con las que faltan.")
     log(f"✓  Retouch4me: {already + ok_n} fotos retocadas con {preset} en «{dest.name}» "
         f"(motor directo{f', {k} a la vez' if k > 1 else ''}, {_mmss(time.monotonic() - t_start)}).")
+    if sys.platform == "darwin":                       # (4.65) el Mac aprende si le va mejor 1 motor o 2
+        record_pace(k, pace() / k, ok_n)
     return already + ok_n
 
 
@@ -461,6 +464,8 @@ def processes(n_fotos: int) -> int:
         n = 0
     if n <= 0:
         n = 1
+        if sys.platform == "darwin":
+            n = mac_engines(n_fotos)
         if sys.platform == "win32":
             # 25-nov-2026 (revisión): era UNA lectura de nvidia-smi; si tardaba o la tarjeta aún soltaba memoria de
             # las apps recién cerradas, iba con 1 motor TODO el paso (≈23 s/foto en vez de ≈16,5) sin decir nada. Se
@@ -485,6 +490,157 @@ def processes(n_fotos: int) -> int:
 
 
 LAST_DECISION = [""]          # cómo se eligió el nº de motores (para el registro)
+
+# ---------------------------------------------------------------- (4.65, mejora 5) Mac: ¿1 motor o 2? Lo mide él mismo
+PACE_FILE = WORK / "retouch4me-motores.json"      # {"1": [s/foto, …], "2": […]} de eventos reales de ESTE equipo
+MAC_MIN_RAM = 24 * 1024 ** 3                      # con menos memoria (compartida con la gráfica), siempre 1 motor
+MAC_EXPLORE_EVERY = 6                             # cada tantos eventos se vuelve a probar el que va perdiendo
+
+
+def _paces() -> Dict[str, List[float]]:
+    try:
+        d = json.loads(PACE_FILE.read_text(encoding="utf-8"))
+        return {k: [float(x) for x in v][-8:] for k, v in d.items() if k in ("1", "2")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def record_pace(k: int, s_per_photo: float, n_fotos: int) -> None:
+    """Ritmo real de un evento (segundos por foto con k motores, ya repartido). Solo con 10 fotos o más (con menos
+    manda el arranque) y nunca en pruebas."""
+    if n_fotos < 10 or s_per_photo <= 0 or k not in (1, 2) or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return
+    d = _paces()
+    d.setdefault(str(k), []).append(round(s_per_photo, 2))
+    d[str(k)] = d[str(k)][-8:]
+    try:
+        PACE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PACE_FILE.write_text(json.dumps(d), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def mac_engines(n_fotos: int) -> int:
+    """5-dic-2026 (4.65): en el Mac iba siempre 1 motor («sin medir»). En Windows, de 1 a 3 motores se pasó de 23 a
+    16 s por foto; en el Mac la gráfica y la memoria son compartidas y sin ventilador puede no compensar. Así que el
+    Mac lo MIDE con sus eventos: si tiene memoria de sobra (24 GB o más y 8 GB libres) prueba 2 motores una vez; luego
+    usa el que vaya más rápido (mediana de sus eventos) y cada 6 eventos vuelve a probar el otro, por si cambió."""
+    import statistics
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        roomy = vm.total >= MAC_MIN_RAM and vm.available >= 8 * 1024 ** 3
+    except Exception:  # noqa: BLE001
+        roomy = False
+    if not roomy or n_fotos < 10:
+        LAST_DECISION[0] = "Retouch4me: 1 motor (el Mac no tiene memoria de sobra para 2)" if not roomy else ""
+        return 1
+    d = _paces()
+    one, two = d.get("1", []), d.get("2", [])
+    if not two:
+        LAST_DECISION[0] = "Retouch4me: pruebo 2 motores a la vez en este Mac (se mide y se queda el más rápido)"
+        return 2
+    if not one:
+        LAST_DECISION[0] = "Retouch4me: pruebo 1 motor para compararlo con 2"
+        return 1
+    m1, m2 = statistics.median(one), statistics.median(two)
+    best, other = (2, 1) if m2 < m1 * 0.95 else (1, 2)
+    runs = len(one) + len(two)
+    pick = other if runs % MAC_EXPLORE_EVERY == 0 else best
+    LAST_DECISION[0] = (f"Retouch4me: {pick} motor{'es' if pick > 1 else ''} · medido en este Mac: 1 → {m1:.0f} s/foto,"
+                        f" 2 → {m2:.0f} s/foto" + (" (vuelvo a probar el otro)" if pick != best else ""))
+    return pick
+
+
+# ---------------------------------------------------------------- (4.65, mejora 4) calentar el motor antes de tiempo
+_WARM: Dict[str, object] = {"proc": None, "t0": 0.0, "dir": None}
+WARM_MAX_S = 150.0
+
+
+def warm_up(log=lambda m: None) -> bool:
+    """5-dic-2026 (4.65): el motor carga sus plugins en ≈1,2 s (READY, medido), pero la PRIMERA foto de un motor
+    tarda mucho más que las demás la primera vez tras encender el equipo (medido el 4-dic: 99 s frente a 47-50 s;
+    con el equipo ya caliente, 34 s frente a 29-48): leer los modelos del disco y preparar la tarjeta gráfica.
+    Esto lo hace UN motor con UNA foto pequeña (de las de muestra de RawFlow) al empezar el paso de Imagen, que es
+    nube y red (la tarjeta está libre), y se cierra solo; así los motores del paso de Retouch4me ya lo encuentran
+    hecho. Nunca a la vez que Retouch4me: el paso espera a que termine (como mucho 150 s). RAWFLOW_R4M_CALENTAR=0."""
+    if os.environ.get("RAWFLOW_R4M_CALENTAR", "1") == "0" or warm_busy():
+        return False
+    ok, _ = usable()
+    if not ok:
+        return False
+    try:
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        sample = next((p for p in ((base / "rawflow/fondo/01.jpg"), Path(__file__).with_name("fondo") / "01.jpg")
+                       if p.exists()), None)
+        if sample is None:
+            return False
+        chain = plan()
+        d = WORK / "retouch4me-calentar"
+        d.mkdir(parents=True, exist_ok=True)
+        for p in d.iterdir():
+            if p.is_file():
+                p.unlink(missing_ok=True)
+        job = d / "trabajo.json"
+        job.write_text(json.dumps({"logDir": str(WORK / "retouch4me-registro"), "stopFile": str(d / "parar"),
+                                   "plugins": chain, "quality": 90,
+                                   "items": [{"in": str(sample), "tmp": str(d / (TMP_PREFIX + "muestra.jpg")),
+                                              "out": str(d / "muestra.jpg")}]}, ensure_ascii=False), encoding="utf-8")
+        env = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
+        for v in ("NODE_OPTIONS", "ELECTRON_NO_ASAR", "RF_FD", "RF_FILE"):
+            env.pop(v, None)
+        env["RF_FILE"] = str(d / "avisos.txt")      # (sus avisos a un archivo: nadie los espera)
+        proc = subprocess.Popen([str(BIN), str(worker_js()), str(job)], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=str(WORK),
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:  # noqa: BLE001
+        log(f"(Retouch4me: no pude calentar el motor: {str(e)[:80]})")
+        return False
+    _WARM.update(proc=proc, t0=time.monotonic(), dir=d)
+    log("Retouch4me: preparando su motor mientras Imagen trabaja en la nube (la tarjeta gráfica está libre)")
+    return True
+
+
+def warm_busy() -> bool:
+    p = _WARM.get("proc")
+    return p is not None and p.poll() is None
+
+
+def warm_wait(log=lambda m: None) -> None:
+    """Antes de retocar: que el motor de calentar haya acabado (o se corta: nunca dos trabajos en la tarjeta)."""
+    p = _WARM.get("proc")
+    if p is None:
+        return
+    left = WARM_MAX_S - (time.monotonic() - float(_WARM.get("t0") or 0))
+    try:
+        p.wait(timeout=max(0.0, left))
+    except subprocess.TimeoutExpired:
+        try:
+            (Path(_WARM["dir"]) / "parar").touch()
+            p.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            p.kill()
+    try:
+        secs = ""
+        av = Path(_WARM["dir"]) / "avisos.txt"
+        for ln in av.read_text(encoding="utf-8", errors="replace").splitlines() if av.exists() else []:
+            if ln.startswith("OK "):
+                secs = ln.split()[-1]
+        if secs:
+            log(f"Retouch4me: motor preparado de antemano (su primera foto: {float(secs):.0f} s)")
+    except Exception:  # noqa: BLE001
+        pass
+    _WARM.update(proc=None)
+
+
+def warm_stop() -> None:
+    p = _WARM.get("proc")
+    if p is not None and p.poll() is None:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    _WARM.update(proc=None)
 
 
 MAX_PROCS = 3                 # 25-nov-2026, sin otras apps en la tarjeta: 3 → 17,5 s/foto, 4 → 17,4 s/foto y 15,3 GB de

@@ -27,6 +27,48 @@ def frame_timer(parent, ms: int, slot) -> QTimer:
     return t
 
 
+_BATT = [0.0, False]
+
+
+def on_battery() -> bool:
+    """(4.65) ¿Va con batería, sin cargador? Mirado como mucho cada 15 s (psutil). Sin batería (PC de mesa): False."""
+    now = time.monotonic()
+    if now - _BATT[0] > 15:
+        _BATT[0] = now
+        try:
+            import psutil
+            b = psutil.sensors_battery()
+            _BATT[1] = bool(b is not None and b.power_plugged is False)
+        except Exception:  # noqa: BLE001
+            _BATT[1] = False
+    return _BATT[1]
+
+
+class FrameBudget:
+    """(4.65, mejoras 13 y 14) Cuántos fotogramas por segundo según lo que CUESTA pintar en este equipo: se mide cada
+    fotograma (media móvil) y, si pasa del presupuesto, se baja de 30 a 20 y a 15 fps (y se vuelve a subir cuando
+    sale barato). Con batería, como mucho 20. Pensado para el Mac (pantalla Retina, sin ventilador, la pantalla de
+    proceso pintada entera): allí no se había podido medir; así se ajusta solo, sin tirones."""
+    STEPS = (33, 50, 66)
+
+    def __init__(self, budget_ms: float = 9.0):
+        self.budget = budget_ms
+        self.cost = 0.0                     # ms, media móvil
+        self.level = 0
+
+    def add(self, ms: float) -> None:
+        self.cost = ms if self.cost <= 0 else self.cost + (ms - self.cost) * 0.1
+        if self.cost > self.budget * (1.0 + 0.6 * self.level) and self.level < len(self.STEPS) - 1:
+            self.level += 1
+            self.cost = self.budget * (1.0 + 0.6 * (self.level - 1))   # (que no baje dos niveles seguidos)
+        elif self.level and self.cost < self.budget * 0.5:
+            self.level -= 1
+
+    def interval(self, base: int = 33) -> int:
+        ms = max(base, self.STEPS[self.level])
+        return max(ms, 50) if on_battery() else ms
+
+
 def smooth(x: float) -> float:
     """0..1 que arranca y frena suave (para barridos que van y vuelven a empezar)."""
     x = 0.0 if x < 0 else 1.0 if x > 1 else x

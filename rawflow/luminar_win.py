@@ -273,7 +273,8 @@ def _open(s, log: Log) -> None:
         time.sleep(1.5)
     ws.activate(w["hwnd"], maximize=True, primary=True)
     s.wait("Exportar", "Añadir fotos", timeout=90)    # la interfaz ya responde
-    time.sleep(6)                                    # (y termina de cargar el catálogo anterior)
+    # (y termina de cargar el catálogo anterior) 4.65: hasta que la ventana deja de cambiar (2-6 s; antes 6 fijos)
+    ws.wait_stable(s.rect or w["rect"], min_s=2.0, max_s=6.0, settle=1.2, should_stop=s.should_stop)
     if _updating(s) and not getattr(s, "_lum_updated", False):
         _wait_update(s, log)
         s._lum_updated = True
@@ -528,7 +529,9 @@ def _apply_preset(s, log: Log, name: Optional[str] = None) -> None:
         iw.diag(s, "luminar-preajuste")
         raise iw.UIError(f"No encuentro el preajuste «{name}» en Mis preajustes de Luminar.")
     log(f"Luminar: aplicando «{name}»…")
-    s.click_box(item[0], after=3.0)
+    s.click_box(item[0], after=1.0)
+    from . import winscreen as ws                    # 4.65: hasta que la foto deja de cambiar (1-3 s; antes 3 fijos)
+    ws.wait_stable(s.rect, min_s=1.0, max_s=2.0, settle=0.8, should_stop=s.should_stop)
 
 
 def _acciones(s, item: str) -> None:

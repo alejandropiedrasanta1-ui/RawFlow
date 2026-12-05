@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import mmap
+import os
 import struct
 import time
 import zipfile
@@ -607,6 +608,105 @@ def _quality(f: dict) -> float:
     return round(max(0.0, min(1.0, q)), 4)
 
 
+# ------------------------------------------------------------------- (4.65) medir mientras el paso 1 copia la memoria
+class Prefetch:
+    """5-dic-2026 (4.65, mejora 12): mientras el paso 1 copia la memoria (lo que manda es la tarjeta, ≈40 MB/s), cada
+    foto que llega a «1 Original» se mide ya (measure_file: lo de UNA foto, que no depende de las demás). El paso 2
+    solo junta lo medido en el orden de la toma (link, cámaras, CLIP) y mide lo que falte. Una foto que cambió desde
+    que se midió (otro tamaño u otra fecha) se vuelve a medir. Pocos hilos: la copia y su comprobación van primero."""
+
+    def __init__(self, n_workers: int = 2):
+        import threading
+        from concurrent.futures.thread import ThreadPoolExecutor
+        self.local = threading.local()
+        self.lock = threading.Lock()
+        self.jobs: Dict[str, tuple] = {}            # ruta en minúsculas → (clave, futuro)
+        self.pool = ThreadPoolExecutor(max_workers=max(1, n_workers), thread_name_prefix="seleccion-al-copiar")
+        self.closed = False
+
+    @staticmethod
+    def _key(path: str):
+        st = os.stat(path)
+        return (st.st_size, st.st_mtime_ns)
+
+    def _one(self, path: str):
+        if self.closed:
+            return None
+        eng = getattr(self.local, "eng", None)
+        if eng is None:
+            eng = self.local.eng = Engine()
+            eng.clip = _clip_ready()
+        return eng.measure_file(path)
+
+    def add(self, path) -> None:
+        path = str(path)
+        if self.closed or Path(path).suffix.lower() not in _raw_exts():
+            return
+        try:
+            key = self._key(path)
+        except OSError:
+            return
+        with self.lock:
+            self.jobs[path.lower()] = (key, self.pool.submit(self._one, path))
+
+    def take(self, path: str):
+        """(fila, huella) medidos antes, o None (no se midió, falló o la foto cambió): entonces se mide como siempre."""
+        with self.lock:
+            job = self.jobs.pop(str(path).lower(), None)
+        if job is None:
+            return None
+        key, fut = job
+        try:
+            res = fut.result()
+            if res is None or self._key(path) != key:
+                return None
+            return dict(res[0]), res[1]
+        except Exception:  # noqa: BLE001
+            return None
+
+    def count(self) -> int:
+        with self.lock:
+            return len(self.jobs)
+
+    def close(self) -> None:
+        self.closed = True
+        try:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
+        with self.lock:
+            self.jobs.clear()
+
+
+_PREFETCH: List[Optional[Prefetch]] = [None]
+
+
+def prefetch_start(n_workers: int = 2) -> Prefetch:
+    prefetch_stop()
+    _PREFETCH[0] = Prefetch(n_workers)
+    return _PREFETCH[0]
+
+
+def prefetch_stop() -> None:
+    p, _PREFETCH[0] = _PREFETCH[0], None
+    if p is not None:
+        p.close()
+
+
+def _raw_exts():
+    from . import core
+    return core.RAW_EXTENSIONS
+
+
+def _clip_ready() -> bool:
+    """¿Hay CLIP (Tráiler/CineCaptions) en este equipo? Si no, la foto no guarda el recorte que solo usa CLIP."""
+    try:
+        from . import clip_win
+        return bool(clip_win.available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # ------------------------------------------------------------------------------------------- lo que usa seleccion.py
 def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             should_stop: Callable[[], bool] = lambda: False,
@@ -627,9 +727,17 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     except Exception:  # noqa: BLE001
         clip = None
 
+    pre = _PREFETCH[0]
+    reused = [0]
+
     def one(p):                                      # en un hilo: su propio Engine (no se comparten)
         if should_stop():
             return {"foto": Path(p).name, "error": "Cancelado."}, None
+        if pre is not None:                          # (4.65) ya medida mientras se copiaba la memoria
+            got = pre.take(p)
+            if got is not None:
+                reused[0] += 1
+                return got
         eng_ = getattr(local, "eng", None)
         if eng_ is None:
             eng_ = local.eng = Engine()
@@ -695,6 +803,8 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
                     rows[i]["clip_borrosa"], rows[i]["clip_suelo"] = d.get("borrosa"), d.get("suelo")
         except Exception:  # noqa: BLE001  (nunca para la selección)
             pass
+    if reused[0]:
+        log(f"Selección IA: {reused[0]:,} de {len(paths):,} fotos ya medidas mientras se copiaba la memoria")
     if rows and all(r.get("error") for r in rows):
         raise RuntimeError("ninguna foto trae una vista previa que se pueda leer")
     try:

@@ -219,6 +219,35 @@ def _capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -
         user32.ReleaseDC(None, sdc)
 
 
+def wait_stable(rect: Optional[Tuple[int, int, int, int]], min_s: float = 1.0, max_s: float = 4.0,
+                settle: float = 0.8, should_stop=None) -> float:
+    """5-dic-2026 (4.65, mejora 9): en vez de esperar un tiempo FIJO a que una app «termine de dibujar», se espera a
+    que esa zona de la pantalla deje de cambiar `settle` s seguidos (mínimo `min_s`, como mucho `max_s`: nunca más
+    que la espera fija de antes). Con algo que se mueve sin parar (un indicador de carga), espera lo de antes.
+    Devuelve los segundos esperados."""
+    import zlib
+    t0 = time.monotonic()
+    last, since = None, t0
+    while True:
+        now = time.monotonic()
+        el = now - t0
+        if el >= max_s:
+            return el
+        if should_stop is not None and should_stop():
+            return el
+        try:
+            _x, _y, _w, _h, px = capture(rect)
+            sig = zlib.crc32(memoryview(px)[::61].tobytes())         # una muestra de la imagen basta
+        except Exception:  # noqa: BLE001  (sin poder mirar: la espera de siempre)
+            time.sleep(max(0.0, max_s - el))
+            return max_s
+        if sig != last:
+            last, since = sig, now
+        elif now - since >= settle and el >= min_s:
+            return el
+        time.sleep(0.2)
+
+
 def save_png(path: str, shot) -> None:
     """Guarda una captura como PNG (solo para diagnóstico; sin dependencias)."""
     import struct

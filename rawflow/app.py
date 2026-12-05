@@ -11,8 +11,8 @@ import time
 from pathlib import Path
 from typing import Dict, List
 
-from PySide6.QtCore import (QDate, QEasingCurve, QEvent, QLocale, QRectF, Qt, QThread, QTimer, QVariantAnimation,
-                            Signal, Slot)
+from PySide6.QtCore import (QByteArray, QDate, QEasingCurve, QEvent, QLocale, QPoint, QRectF, Qt, QThread, QTimer,
+                            QVariantAnimation, Signal, Slot)
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -547,6 +547,50 @@ class StepPill(QFrame):
         self._sweep.stop()
 
 
+class CompareBar(QWidget):
+    """5-dic-2026 (4.65): al terminar, debajo de cada paso, lo que tardó de verdad frente a lo estimado. La barra es el
+    tiempo real (verde; ámbar si se pasó más de un 25 %) y la rayita blanca, lo estimado. Todas a la misma escala, así
+    se ve de un vistazo qué paso se llevó el evento. Siempre ocupa su sitio (vacía no pinta): la lista no salta."""
+    H = 4
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(self.H)
+        self.real = self.est = self.scale = 0.0
+
+    def set(self, real: float, est: float, scale: float):
+        self.real, self.est, self.scale = real, est, scale
+        self.update()
+
+    def clear(self):
+        if self.scale:
+            self.set(0.0, 0.0, 0.0)
+
+    def paintEvent(self, e):  # noqa: N802
+        if self.scale <= 0 or self.real <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        w, h = self.width(), self.height()
+        p.setBrush(QColor(255, 255, 255, 18))
+        p.drawRoundedRect(QRectF(0, 0, w, h), h / 2, h / 2)
+        over = self.est > 0 and self.real > self.est * 1.25
+        p.setBrush(QColor(T.WARN if over else T.OK))
+        p.drawRoundedRect(QRectF(0, 0, max(h, w * min(1.0, self.real / self.scale)), h), h / 2, h / 2)
+        if self.est > 0:
+            x = w * min(1.0, self.est / self.scale)
+            p.setBrush(QColor(255, 255, 255, 210))
+            p.drawRect(QRectF(max(0.0, x - 1), -1, 2, h + 2))
+        p.end()
+
+
+def compare_line(names: List[str], real: List[float | None], est: List[float]) -> str:
+    """Una línea para el registro: «Tiempos: DxO 38:11 (estimado 35:00) · …»; solo los pasos que trabajaron."""
+    parts = [f"{n} {fmt(r)} (estimado {fmt(e)})" for n, r, e in zip(names, real, est) if r and r >= 1 and e > 0]
+    return ("Tiempos: " + " · ".join(parts)) if parts else ""
+
+
 class TimePanel(QFrame):
     """Tiempos de cada paso: estimado antes de empezar; transcurrido y restante durante."""
 
@@ -559,9 +603,10 @@ class TimePanel(QFrame):
         lay.addWidget(self.title)
         lay.addSpacing(10)
         self.rows = []
+        self.bars: List[CompareBar] = []
         for i, (t, _) in enumerate(STEPS, 1):
             r = QHBoxLayout()
-            r.setContentsMargins(0, 7, 0, 7)
+            r.setContentsMargins(0, 7, 0, 7 - CompareBar.H)        # (la barra de abajo ocupa lo que se quita)
             name = QLabel(f"<span style='color:{T.FAINT}'>{i}</span>&nbsp;&nbsp;&nbsp;{t}")   # número atenuado
             name.setFont(font(13, QFont.Weight.DemiBold, tnum=True))
             val = QLabel("—")
@@ -570,6 +615,9 @@ class TimePanel(QFrame):
             r.addWidget(name, 1)
             r.addWidget(val)
             lay.addLayout(r)
+            bar = CompareBar()
+            lay.addWidget(bar)
+            self.bars.append(bar)
             self.rows.append((name, val))
         line = QFrame()
         line.setFixedHeight(1)
@@ -621,6 +669,8 @@ class TimePanel(QFrame):
 
     def show_estimate(self, est: List[float]):
         self.title.setText("TIEMPO ESTIMADO")
+        for b in self.bars:
+            b.clear()
         self.est = list(est)
         for i, e in enumerate(est):
             if i in self.unavailable:
@@ -647,6 +697,8 @@ class TimePanel(QFrame):
 
     def begin_run(self, est: List[float], start_at: int):
         self.basis.hide()                           # durante el proceso mandan los tiempos reales de cada paso
+        for b in self.bars:
+            b.clear()
         self.title.setText("TIEMPO DEL PROCESO")
         self.est = (list(est) + [0.0] * len(STEPS))[:len(STEPS)]   # (una estimación de antes, con un paso menos, no falla)
         self.dur = [0.0 if i < start_at else None for i in range(len(STEPS))]
@@ -729,6 +781,36 @@ class TimePanel(QFrame):
         self.total.setText(fmt(el))
         self.foot.setText("Terminado ✓" if ok else "Se detuvo")
         self.t0 = 0.0
+        self.show_compare(ok)
+
+    def compared(self) -> List[tuple]:
+        """[(paso, real, estimado)] de los pasos que trabajaron en ESTE arranque (no los ya hechos ni los apagados)."""
+        out = []
+        for i, d in enumerate(self.dur):
+            if d is None or d < 1 or i in self.unavailable or (i in self.off and i != STEP_IMG):
+                continue
+            out.append((i, d, self.est[i] if i < len(self.est) else 0.0))
+        return out
+
+    def show_compare(self, ok: bool):
+        """(4.65) Lo real frente a lo estimado, paso a paso (barras) y en total (debajo del total)."""
+        rows = self.compared()
+        if not rows:
+            return
+        scale = max(max(r, e) for _, r, e in rows)
+        for i, real, est in rows:
+            self.bars[i].set(real, est, scale)
+            if est > 0:
+                d = real - est
+                tip = (f"Tardó {fmt(real)} · estimado {fmt(est)} · "
+                       + (f"{fmt(abs(d))} {'más' if d > 0 else 'menos'} ({100 * d / est:+.0f} %)" if abs(d) >= 30
+                          else "justo lo estimado"))
+                for w in self.rows[i]:
+                    w.setToolTip(tip)
+        real_t, est_t = sum(r for _, r, _ in rows), sum(e for _, _, e in rows)
+        if ok and est_t > 0 and abs(real_t - est_t) >= 60:
+            d = real_t - est_t
+            self.foot.setText(f"Terminado ✓ · {fmt_est(abs(d))} {'más' if d > 0 else 'menos'} de lo estimado")
 
 
 # ==========================================================================
@@ -2642,7 +2724,8 @@ class MainWindow(QMainWindow):
             est[STEP_PRES] = 0.0
         if STEP_MINI in self.steps_off and len(est) > STEP_MINI:
             est[STEP_MINI] = 0.0
-        return est
+        from .timing import overlap_mini
+        return overlap_mini(est, n)
 
     # ------------------------------------------------------------ datos reales para la estimación (30-nov-2026)
     def _copy_bytes(self, files) -> int:
@@ -2815,7 +2898,7 @@ class MainWindow(QMainWindow):
                 out.add(key)
         return out
 
-    def _run(self, event: Path, files, eject, start: int, copy_roots=()):
+    def _run(self, event: Path, files, eject, start: int, copy_roots=(), premoved: bool = False):
         if self.pipe is not None and self.pipe.isRunning():   # un doble clic no arranca el mismo evento dos veces
             return
         self.last_event = event
@@ -2859,6 +2942,7 @@ class MainWindow(QMainWindow):
             self._log("    Pasos desactivados: " + ", ".join(STEPS[k][0] for k in sorted(self.steps_off)))
         self.pipe = Pipeline(event, files, self.dxo_path, self.preset, eject, start, self, off=self.steps_off,
                              copy_roots=copy_roots)
+        self.pipe.premoved = premoved                  # (4.65) su paso 1 ya se hizo mientras iba el evento anterior
         self.pipe.step.connect(self._on_step)
         self.pipe.status.connect(self.status.setText)
         self.pipe.detail.connect(self.detail.setText)
@@ -2962,9 +3046,72 @@ class MainWindow(QMainWindow):
         set_level(self.toast, LEVEL_TOAST)
         hide_from_capture(self.toast)          # Windows: se queda hasta sacar la memoria; que no tape lo que se lee
 
+    def _premove_start(self) -> None:
+        """5-dic-2026 (4.65, mejora 7): la memoria traía VARIOS eventos. En cuanto el primero termina de copiar (paso
+        1), las fotos de los siguientes se pasan YA a «1 Original» de SU carpeta, en segundo plano, mientras el
+        primero sigue con DxO, Imagen… (copiar es la tarjeta y el disco, no la tarjeta gráfica). Cuando le toque al
+        siguiente, su paso 1 ya está hecho (o solo copia lo que faltara). Como el paso 1: cada foto se borra de la
+        memoria solo si su copia quedó completa. La memoria se sigue expulsando al acabar el último paso 1."""
+        queue = getattr(self, "_event_queue", None)
+        if not queue or getattr(self, "_premove", None) is not None or os.environ.get("RAWFLOW_COPIAR_ANTES") == "0":
+            return
+        jobs = [(d, [f for f in g if f.drive not in roots and os.path.exists(f.path)]) for d, g, _ej, roots in queue]
+        jobs = [(d, g) for d, g in jobs if g]
+        if not jobs:
+            return
+        state = {"stop": False, "done": False, "moved": {}, "failed": 0, "t0": time.monotonic()}
+
+        def work():
+            try:
+                for d, g in jobs:
+                    if state["stop"]:
+                        break
+                    st = core.move_files_parallel(g, folders(d)[0], None, lambda: state["stop"], move=True)
+                    state["moved"][str(d)] = st.copied + st.skipped
+                    state["failed"] += st.failed
+            except Exception as e:  # noqa: BLE001  (lo que falte lo copia el paso 1 de ese evento, como siempre)
+                state["error"] = str(e)
+            finally:
+                state["done"] = True
+        self._premove = (threading.Thread(target=work, daemon=True, name="copiar-siguientes-eventos"), state)
+        self._premove[0].start()
+        n = sum(len(g) for _, g in jobs)
+        self._log(f"    Copiando ya las {n:,} fotos de {'los siguientes eventos' if len(jobs) > 1 else 'el siguiente evento'}"
+                  " de la memoria (a la vez que este evento sigue)")
+
+    def _premove_wait(self, then) -> None:
+        """Antes de empezar el siguiente evento: que la copia adelantada haya terminado (sin congelar la ventana)."""
+        pm = getattr(self, "_premove", None)
+        if pm is None or pm[1]["done"]:
+            self._premoved_any = False
+            if pm is not None:
+                st = pm[1]
+                moved = sum(st["moved"].values())
+                self._premoved_any = moved > 0
+                if moved:
+                    self._log(f"    Copia adelantada: {moved:,} fotos en {fmt(time.monotonic() - st['t0'])}"
+                              + (f" · {st['failed']} no se pudieron leer (las intenta otra vez su paso 1)"
+                                 if st["failed"] else ""))
+            self._premove = None
+            then()
+            return
+        self.status.setText("Terminando de copiar la memoria del siguiente evento…")
+        QTimer.singleShot(500, lambda: self._premove_wait(then))
+
+    def _premove_stop(self) -> None:
+        pm = getattr(self, "_premove", None)
+        if pm is not None:
+            pm[1]["stop"] = True
+            pm[0].join(10)
+
     def _on_step(self, i: int, state: str):
         if not 0 <= i < len(self.pills):          # (un índice fuera de los 7 pasos jamás debe tumbar la interfaz)
             return
+        if i == 0 and state in ("done", "skip"):
+            try:
+                self._premove_start()             # (4.65) la memoria trae más eventos: copiarlos ya
+            except Exception:  # noqa: BLE001
+                pass
         self.pills[i].set(state)
         self.runscreen.set_step(i, state)
         if state == "run":                       # pasos que usan GPU / Neural Engine a tope: pantalla en ahorro
@@ -3186,6 +3333,14 @@ class MainWindow(QMainWindow):
             self.sampler.stop()
             self.sampler = None
         self.timepanel.finish(not err)
+        try:                                           # (4.65) lo real frente a lo estimado, también en el registro
+            tp = self.timepanel
+            line = compare_line([STEPS[i][0] for i, _, _ in tp.compared()], [r for _, r, _ in tp.compared()],
+                                [e for _, _, e in tp.compared()])
+            if line:
+                self._log("    " + line)
+        except Exception:  # noqa: BLE001
+            pass
         ev = Path(event)
         # (30-nov-2026) Pase lo que pase al redactar el resumen (un disco que ya no está, un dato inesperado), la
         # pantalla de proceso SIEMPRE se cierra: si esto fallaba a medias se quedaba puesta, tapándolo todo, sin evento.
@@ -3362,12 +3517,27 @@ class MainWindow(QMainWindow):
         """La memoria traía varios eventos: al terminar uno bien, el siguiente (en SU carpeta). True si arrancó otro."""
         queue = getattr(self, "_event_queue", None)
         if not queue or err:
+            pm = getattr(self, "_premove", None)
+            if queue and pm is not None:           # (4.65) se paró, pero los siguientes ya se estaban copiando
+                self._premove_stop()
+                self._premove = None
+                names = ", ".join(f"«{q[0].name}»" for q in queue)
+                self._log(f"    ⚠ Las fotos de {names} ya se copiaron (o empezaron a copiarse) a su carpeta: "
+                          "arrastra esa carpeta a RawFlow para seguir con ella (lo que quede en la memoria, también).")
             return False
         nxt = queue.pop(0)
         self._log(f"Siguiente evento de la misma memoria: «{nxt[0].name}» ({len(nxt[1]):,} fotos)")
         self.status.setText(f"Sigue el evento {self._event_total - len(queue)} de {self._event_total}: "
                             f"«{nxt[0].name}»…")
-        QTimer.singleShot(delay_ms, lambda: self._run(nxt[0], nxt[1], nxt[2], 0, copy_roots=nxt[3]))
+
+        def go():
+            # (4.65) lo que la copia adelantada ya pasó a su carpeta no está en la memoria: el paso 1 solo hace el resto
+            if not getattr(self, "_premoved_any", False):
+                self._run(nxt[0], nxt[1], nxt[2], 0, copy_roots=nxt[3])
+                return
+            left = [f for f in nxt[1] if os.path.exists(f.path)]
+            self._run(nxt[0], left, nxt[2], 0, copy_roots=nxt[3], premoved=len(left) < len(nxt[1]))
+        QTimer.singleShot(delay_ms, lambda: self._premove_wait(go))
         return True
 
     # ------------------------------------------------------------ otros
@@ -3428,6 +3598,9 @@ class MainWindow(QMainWindow):
         try:                                        # la próxima vez se abre en la pantalla donde la dejaste
             if self.screen() is not None:
                 self.settings.setValue("pantalla", self.screen().name())
+            # 5-dic-2026 (4.65): y también con su tamaño, su sitio y si estaba maximizada (antes, siempre maximizada).
+            self.settings.setValue("ventana", self.saveGeometry())
+            self.settings.setValue("ventana_max", bool(self.isMaximized() or self.isFullScreen()))
         except Exception:  # noqa: BLE001
             pass
         self.shutdown()
@@ -3450,6 +3623,10 @@ class MainWindow(QMainWindow):
                 pass
         if self.pipe is not None and self.pipe.isRunning():
             self.pipe.stop()
+        try:
+            self._premove_stop()              # (4.65) la copia adelantada de la memoria (cada foto queda entera)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.inputlock.release()          # el ayudante que escucha Esc ×3 no se queda vivo
         except Exception:  # noqa: BLE001
@@ -3547,6 +3724,34 @@ def start_screen(settings):
     return max(otros, key=lambda s: s.geometry().width() * s.geometry().height()) if otros else None
 
 
+def restore_window(win) -> bool:
+    """5-dic-2026 (4.65): la ventana vuelve con el tamaño y el sitio en que la cerraste. True = restaurada sin
+    maximizar; False = maximizada (la primera vez, si la cerraste maximizada o si aquel monitor ya no está)."""
+    from PySide6.QtGui import QGuiApplication
+    s = win.settings
+    if s.value("ventana_max", True, type=bool):
+        if s.value("ventana") is not None:      # maximizada, pero en el monitor donde estaba
+            try:
+                g = QByteArray(s.value("ventana"))
+                win.restoreGeometry(g)
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+    try:
+        g = s.value("ventana")
+        if g is None or not win.restoreGeometry(QByteArray(g)):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    r = win.frameGeometry()
+    # que se vea de verdad: al menos su barra de título dentro de algún monitor (si no, Qt la deja fuera de la pantalla)
+    for scr in QGuiApplication.screens():
+        a = scr.availableGeometry()
+        if a.intersects(r) and a.contains(r.topLeft() + QPoint(60, 10)):
+            return True
+    return False
+
+
 def main():
     _crash_guard()
     # Barra de tareas: icono y grupo propios, pero SOLO al abrir RawFlow desde el código (si no, sale como «Python»).
@@ -3590,7 +3795,10 @@ def main():
         g = scr.availableGeometry()
         win.setGeometry(g.x() + 40, g.y() + 40, min(1280, g.width() - 80), min(820, g.height() - 80))
     tint_titlebar(win)                      # Windows 11: la barra de título, del color de la ventana
-    win.showMaximized()                     # grande, ocupando la pantalla
+    if restore_window(win):                 # (4.65) como la dejaste: tamaño, sitio y monitor
+        win.show()
+    else:
+        win.showMaximized()                 # la primera vez (o si la dejaste maximizada): ocupando la pantalla
     win.start_update_check()                # ¿hay versión nueva en GitHub? (en segundo plano)
     QTimer.singleShot(6000, win.offer_telemetry_off)   # Windows: telemetrías fuera (una vez por equipo)
     anim.fade_in_window(win)

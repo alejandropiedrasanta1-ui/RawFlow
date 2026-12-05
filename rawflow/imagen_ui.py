@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -80,6 +82,109 @@ def _rfui() -> str:
     raise UIError("Falta la herramienta rfui dentro de RawFlow.")
 
 
+class RfuiServer:
+    """5-dic-2026 (4.65, mejora 10): «rfui servidor» se queda abierto y recibe las órdenes por stdin (una línea JSON
+    por orden; su salida acaba en «\\x1eFIN»). Antes cada lectura de pantalla y cada clic abría un proceso nuevo de
+    rfui (cargar el binario, Vision y la captura de pantalla): en un evento son cientos. Si el rfui es de antes (no
+    conoce «servidor») o se cae, se vuelve SOLO a un proceso por orden, como hasta la 4.64. RAWFLOW_RFUI_SERVIDOR=0."""
+    END = "\x1eFIN"
+    OK = frozenset(("ocr", "shot", "click", "drag", "scroll", "type", "key", "check"))   # = SERVER_OK de rfui.swift
+
+    def __init__(self, path: str):
+        self.path = path
+        self.p: Optional[subprocess.Popen] = None
+        self.q: "queue.Queue[Optional[str]]" = queue.Queue()
+        self.lock = threading.Lock()
+        self.dead = os.environ.get("RAWFLOW_RFUI_SERVIDOR", "1") == "0"
+
+    def _start(self) -> bool:
+        if self.dead:
+            return False
+        if self.p is not None and self.p.poll() is None:
+            return True
+        try:
+            self.p = subprocess.Popen([self.path, "servidor"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                      bufsize=1)
+        except OSError:
+            self.dead = True
+            return False
+        self.q = queue.Queue()
+        out, q = self.p.stdout, self.q
+
+        def reader():
+            try:
+                for line in out:
+                    q.put(line.rstrip("\n"))
+            except (OSError, ValueError):
+                pass
+            q.put(None)
+        threading.Thread(target=reader, daemon=True, name="rfui-servidor").start()
+        return True
+
+    def call(self, args, timeout: float = 60) -> Optional[str]:
+        """La salida de la orden, o None si el servidor no sirve (entonces: un proceso para esa orden)."""
+        if not args or str(args[0]) not in self.OK:        # las demás (ask, block, cull…) siempre con su proceso
+            return None
+        with self.lock:
+            if not self._start():
+                return None
+            try:
+                self.p.stdin.write(json.dumps([str(a) for a in args]) + "\n")
+                self.p.stdin.flush()
+            except (OSError, ValueError):
+                self._fail()
+                return None
+            lines, t_end = [], time.monotonic() + timeout
+            while True:
+                try:
+                    ln = self.q.get(timeout=max(0.05, t_end - time.monotonic()))
+                except queue.Empty:
+                    self._fail(kill=True)                   # colgado: se descarta (la orden va por el camino de antes)
+                    return None
+                if ln is None:                             # rfui antiguo (sin «servidor») o se cayó
+                    self._fail()
+                    return None
+                if ln == self.END:
+                    return "\n".join(lines)
+                lines.append(ln)
+
+    def _fail(self, kill: bool = False) -> None:
+        p, self.p = self.p, None
+        if p is not None:
+            try:
+                if kill or p.poll() is None:
+                    p.kill()
+            except OSError:
+                pass
+        self.fails = getattr(self, "fails", 0) + 1
+        if self.fails >= 2:                                # dos fallos: este rfui no sirve como servidor
+            self.dead = True
+
+    def close(self) -> None:
+        with self.lock:
+            p, self.p = self.p, None
+        if p is not None:
+            try:
+                p.stdin.close()
+                p.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+
+
+_SERVERS: dict = {}
+
+
+def rfui_server(path: str) -> RfuiServer:
+    s = _SERVERS.get(path)
+    if s is None:
+        s = _SERVERS[path] = RfuiServer(path)
+    return s
+
+
 BULLETS = "•·◉○●◦▪▫◆◇-–—>»"            # marcas de opción / viñetas que el OCR pone delante de un rótulo
 
 
@@ -112,6 +217,8 @@ class Screen:
 
     # ---- bajo nivel
     def run(self, *a):
+        if rfui_server(self.rf).call(a) is not None:     # (4.65) por el rfui que ya está abierto
+            return
         subprocess.run([self.rf, *map(str, a)], check=False)
 
     def keep_front(self):
@@ -133,7 +240,9 @@ class Screen:
             self.keep_front()
         except Exception:  # noqa: BLE001
             pass
-        out = subprocess.run([self.rf, "ocr"], capture_output=True, text=True, timeout=60).stdout
+        out = rfui_server(self.rf).call(["ocr"])          # (4.65) por el rfui que ya está abierto
+        if out is None:
+            out = subprocess.run([self.rf, "ocr"], capture_output=True, text=True, timeout=60).stdout
         try:
             boxes = json.loads(out or "[]")
         except ValueError:

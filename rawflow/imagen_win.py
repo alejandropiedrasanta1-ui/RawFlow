@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from . import core, live
 from . import winscreen as ws
@@ -279,7 +279,9 @@ class Screen:
             time.sleep(2)
         time.sleep(2)                               # (que se redibujen las ventanas)
 
-    def ocr(self, scale: int = 1) -> List[dict]:
+    def ocr(self, scale: int = 1, region=None) -> List[dict]:
+        """Texto de la ventana del programa. `region` (fracciones, como en find): (4.65) se lee SOLO ese trozo (con
+        un margen), no la ventana entera: el OCR tarda según lo que lee."""
         self._wait_unlocked()
         try:
             if ws.QUIET[0]:
@@ -300,9 +302,20 @@ class Screen:
         if not w:
             return []
         self.rect = w["rect"]
-        if scale > 1 and max(w["rect"][2], w["rect"][3]) * scale > 9000:   # límite del OCR de Windows (~10.000 px)
+        rect = self.sub_rect(region) if region else w["rect"]
+        if scale > 1 and max(rect[2], rect[3]) * scale > 9000:   # límite del OCR de Windows (~10.000 px)
             scale = 1
-        return ws.ocr(w["rect"], scale=scale)
+        return ws.ocr(rect, scale=scale)
+
+    REGION_MARGIN = 0.04                            # (de la ventana) que un rótulo en el borde del trozo salga entero
+
+    def sub_rect(self, region) -> Tuple[int, int, int, int]:
+        """El trozo `region` (fracciones 0..1) de la ventana, en píxeles del escritorio, con un margen."""
+        x, y, ww, hh = self.rect
+        m = self.REGION_MARGIN
+        x0, y0 = max(0.0, region[0] - m), max(0.0, region[1] - m)
+        x1, y1 = min(1.0, region[2] + m), min(1.0, region[3] + m)
+        return (int(x + x0 * ww), int(y + y0 * hh), max(1, int((x1 - x0) * ww)), max(1, int((y1 - y0) * hh)))
 
     def ocr_tiles(self, scale: int = 3, cols: int = 3, rows: int = 2) -> List[dict]:
         """La ventana leída en trozos (con algo de solape) ampliados `scale` veces: para la letra muy pequeña (en un
@@ -355,7 +368,17 @@ class Screen:
             # («Explorar», «Siguiente») a veces no se leían a tamaño real y el paso 4 se paraba (24-nov-2026).
             # 26-nov-2026 (prueba de 5 fotos en el monitor de 1080p): ahí «Bodas» mide ~9 px y ni ×2 la leía; cada
             # tercera vuelta se lee POR TROZOS a ×3 (la ventana entera ampliada pierde la letra pequeña; un trozo, no).
-            boxes = self.ocr_tiles(3) if k % 3 == 2 else self.ocr(scale=2 if k % 3 == 1 else 1)
+            # (4.65) con `region`, solo ese trozo de la ventana (menos que leer = vuelta más rápida); cada cuarta
+            # vuelta, la ventana entera, que es donde se busca un anuncio de Imagen que lo tape todo
+            part = region if region and k % 3 != 2 and not (self.exe == EXE and k % 4 == 3) else None
+            if part:                                   # (la vuelta por trozos ×3, como siempre: la letra más pequeña)
+                sc = 2 if k % 3 == 1 else 1
+                try:
+                    boxes = self.ocr(scale=sc, region=part)
+                except TypeError:                      # (un ocr sin trozos, el de las pruebas: la ventana entera)
+                    boxes = self.ocr(scale=sc)
+            else:
+                boxes = self.ocr_tiles(3) if k % 3 == 2 else self.ocr(scale=2 if k % 3 == 1 else 1)
             k += 1
             for txt in texts:
                 f = self.find(txt, exact, boxes, region)
@@ -497,7 +520,12 @@ def _launch(s: Screen, wait: float = 90) -> None:
             if time.time() - t0 > wait:
                 raise UIError("La app ImagenAI no llegó a abrirse.")
             time.sleep(1)
-        time.sleep(4)
+        # 4.65: hasta que su ventana deja de cambiar (1,5-4 s; antes 4 fijos)
+        try:
+            ws.wait_stable((s.main_window() or {}).get("rect"), min_s=1.5, max_s=4.0, settle=1.0,
+                           should_stop=s.should_stop)
+        except Exception:  # noqa: BLE001
+            time.sleep(4)
     s.activate()
 
 
