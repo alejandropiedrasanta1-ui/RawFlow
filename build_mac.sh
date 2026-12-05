@@ -35,6 +35,7 @@ cp build/rfui tools/rfui                # el mismo ayudante al abrir RawFlow des
 .venv/bin/python -m PyInstaller --noconfirm --windowed --name RawFlow \
   --icon build/RawFlow.icns --add-binary "build/rfui:." --add-data "rawflow/cineslide_run.py:rawflow" --add-data "rawflow/r4m_worker.js:rawflow" \
   --add-data "rawflow/fonts:rawflow/fonts" \
+  --add-data "rawflow/fondo:rawflow/fondo" \
   --collect-data qtawesome --hidden-import qtawesome \
   --osx-bundle-identifier com.rawflow.app RawFlow.py
 

@@ -1,0 +1,262 @@
+"""Fondo del lobby: un MURO DE FOTOS INCLINADO que sube y baja despacio (5-dic-2026, propuesta 1 «Muro inclinado»
+elegida por el usuario; fotos de internet con licencia libre en rawflow/fondo, ver CREDITOS.txt). El contenido del
+lobby va encima, sobre un panel de cristal (el muro desenfocado y oscurecido detrás) para que se lea bien.
+
+Ligero a propósito (en este PC la CPU va limitada a 65 W):
+  · cada columna se dibuja UNA vez ya inclinada y oscurecida (al abrir o al cambiar el tamaño); en cada fotograma
+    solo se desplaza (copias, sin girar ni escalar nada), y el cristal se hace con una copia pequeña de esa zona;
+  · 20 fotogramas por segundo y a 1 px por fotograma: el movimiento es lento y parejo, sin tirones;
+  · se para (se queda quieto, sin gastar) con RawFlow al fondo o minimizada, durante un evento y con «Reducir
+    movimiento»."""
+from __future__ import annotations
+
+import math
+import sys
+import time
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTransform
+from PySide6.QtWidgets import QWidget
+
+from . import anim
+from . import theme as T
+
+TILT = -9.0                       # grados
+FRAME_MS = 50                     # 20 fotogramas por segundo
+STEP = 1                          # px por fotograma (×escala): 20 px/s
+DIM = 0.50                        # cuánto se oscurecen las fotos
+PATTERN = (150, 230, 180, 260, 200)   # altos de las fotos de cada columna (a 720 px de alto)
+COL_W, GAP, RADIUS = 214, 14, 12
+
+
+def photo_dir() -> Optional[Path]:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    for d in (base / "rawflow" / "fondo", Path(__file__).resolve().with_name("fondo")):
+        if d.is_dir() and any(d.glob("*.jpg")):
+            return d
+    return None
+
+
+_PICS: List[QImage] = []
+
+
+def pictures() -> List[QImage]:
+    if not _PICS:
+        d = photo_dir()
+        for f in sorted(d.glob("*.jpg")) if d else []:
+            img = QImage(str(f))
+            if not img.isNull():
+                _PICS.append(img.convertToFormat(QImage.Format.Format_RGB32))
+    return _PICS
+
+
+def _cover(p: QPainter, img: QImage, r: QRectF) -> None:
+    """La foto recortada para llenar `r`, con las esquinas redondas."""
+    sw, sh = img.width(), img.height()
+    k = max(r.width() / sw, r.height() / sh)
+    cw, ch = r.width() / k, r.height() / k
+    path = QPainterPath()
+    path.addRoundedRect(r, RADIUS, RADIUS)
+    p.save()
+    p.setClipPath(path)
+    p.drawImage(r, img, QRectF((sw - cw) / 2, (sh - ch) / 2, cw, ch))
+    p.restore()
+
+
+class Column:
+    """Una columna del muro: sus fotos ya inclinadas y oscurecidas (una vez), y dónde va cada una en el muro."""
+
+    def __init__(self, tiles, period: float, direction: int, x: float):
+        self.tiles = tiles                  # [(imagen girada, esquina de la foto dentro de ella, y en la columna, alto)]
+        self.period, self.dir, self.x = period, direction, x
+
+
+class Muro(QWidget):
+    """Va detrás de todo en la ventana principal (hijo del central, abajo del todo). `content` da el rectángulo del
+    contenido del lobby (para el cristal); `busy` dice si hay un evento en marcha (entonces se queda quieto)."""
+
+    def __init__(self, parent: QWidget, content: Callable[[], Optional[QRect]] = lambda: None,
+                 busy: Callable[[], bool] = lambda: False):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.content, self.busy = content, busy
+        self.cols: List[Column] = []
+        self.vig: Optional[QImage] = None
+        self.buf: Optional[QImage] = None
+        self.frame = 0                    # fotogramas avanzados (solo cuentan los que se mueven)
+        self.scale = 1.0
+        self.ratio = 1.0
+        self.cover = 0.0
+        self.shown_at = 0.0
+        self.last_ms = 0.0                # lo que costó el último fotograma (para medir)
+        self._dirty = True
+        self.timer = anim.frame_timer(self, FRAME_MS, self._tick)
+        self._rebuild = QTimer(self, singleShot=True, interval=120, timeout=self._build)
+        self.lower()
+
+    # ------------------------------------------------------------ construir (una vez por tamaño)
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        if not self.cols:
+            self._build()
+        else:
+            self._rebuild.start()         # mientras se arrastra el borde no se rehace a cada píxel
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        self.shown_at = time.monotonic()
+        if not self.cols:
+            self._build()
+        self.timer.start()
+
+    def hideEvent(self, e):  # noqa: N802
+        super().hideEvent(e)
+        self.timer.stop()
+
+    def _build(self) -> None:
+        pics = pictures()
+        w, h = max(1, self.width()), max(1, self.height())
+        self.cols = []
+        if not pics:
+            self._dirty = True
+            self.update()
+            return
+        try:
+            dpr = self.devicePixelRatioF()
+        except RuntimeError:
+            dpr = 1.0
+        self.ratio = r = max(1.0, min(dpr, 1.5))       # nitidez de sobra en el fondo, sin el coste de 2× en Retina
+        self.scale = s = max(0.75, h / 720)
+        cw, gap = COL_W * s, GAP * s
+        a = math.radians(TILT)
+        ca, sa = math.cos(a), math.sin(a)
+        wb, hb = w * abs(ca) + h * abs(sa), w * abs(sa) + h * abs(ca)     # lo que hay que cubrir, sin inclinar
+        n = int(math.ceil((wb + cw) / (cw + gap))) + 1
+        rot = QTransform().rotate(TILT)
+        self.cover = hb / 2 + gap
+        for c in range(n):
+            # cada FOTO se gira una vez (no la columna entera: una tira larga girada ocupa mucho y casi todo
+            # transparente, y cada fotograma pasaría por todo eso)
+            tiles, y = [], 0.0
+            for k in range(len(PATTERN)):
+                hh = PATTERN[(c + k) % len(PATTERN)] * s
+                one = QImage(int(math.ceil(cw * r)), int(math.ceil(hh * r)), QImage.Format.Format_ARGB32_Premultiplied)
+                one.fill(Qt.GlobalColor.transparent)
+                p = QPainter(one)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                p.scale(r, r)
+                _cover(p, pics[(c * 11 + k * 3 + 5) % len(pics)], QRectF(0, 0, cw, hh))
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+                p.fillRect(QRectF(0, 0, cw, hh), QColor(13, 14, 17, int(255 * DIM)))     # oscurecida una sola vez
+                p.end()
+                img = one.transformed(rot, Qt.TransformationMode.SmoothTransformation)
+                origin = QImage.trueMatrix(rot, one.width(), one.height()).map(QPointF(0, 0)) / r
+                img.setDevicePixelRatio(r)
+                tiles.append((img, origin, y, hh))
+                y += hh + gap
+            x = -wb / 2 - cw / 2 + c * (cw + gap)
+            self.cols.append(Column(tiles, y, 1 if c % 2 else -1, x))
+        # viñeta: más oscuro en los bordes y arriba (donde van la marca y los botones)
+        self.vig = QImage(int(w * r), int(h * r), QImage.Format.Format_ARGB32_Premultiplied)
+        self.vig.setDevicePixelRatio(r)
+        self.vig.fill(Qt.GlobalColor.transparent)
+        p = QPainter(self.vig)
+        g = QRadialGradient(QPointF(w / 2, h / 2), math.hypot(w, h) * 0.55)
+        g.setColorAt(0.0, QColor(13, 14, 17, 70))
+        g.setColorAt(0.6, QColor(13, 14, 17, 150))
+        g.setColorAt(1.0, QColor(13, 14, 17, 235))
+        p.fillRect(QRectF(0, 0, w, h), g)
+        p.end()
+        self.buf = QImage(int(w * r), int(h * r), QImage.Format.Format_RGB32)
+        self.buf.setDevicePixelRatio(r)
+        self._dirty = True
+        self.update()
+
+    # ------------------------------------------------------------ cada fotograma
+    def moving(self) -> bool:
+        win = self.window()
+        return (self.isVisible() and bool(self.cols) and not T.reduce_motion() and not self.busy()
+                and win is not None and win.isActiveWindow() and not win.isMinimized())
+
+    def _tick(self) -> None:
+        go = self.moving()
+        fading = time.monotonic() - self.shown_at < 0.8
+        want = FRAME_MS if go or fading else 400     # quieto: solo mira de vez en cuando si vuelve a moverse
+        if self.timer.interval() != want:
+            self.timer.setInterval(want)
+        if go:
+            self.frame += 1
+            self._dirty = True
+        if self._dirty:
+            self.update()
+
+    def _render(self) -> None:
+        t0 = time.perf_counter()
+        w, h = self.width(), self.height()
+        p = QPainter(self.buf)
+        p.fillRect(QRectF(0, 0, w, h), QColor(T.BG))
+        cx, cy = w / 2, h / 2
+        a = math.radians(TILT)
+        ca, sa = math.cos(a), math.sin(a)
+        lim = self.cover
+        for col in self.cols:
+            off = (self.frame * STEP * self.scale * col.dir) % col.period
+            base = -lim - col.period + off            # baja (o sube) a lo largo de su eje y vuelve a empezar
+            while base < lim:
+                for img, o, y, hh in col.tiles:
+                    ty = base + y
+                    if ty + hh < -lim or ty > lim:
+                        continue
+                    sx = cx + col.x * ca - ty * sa        # la esquina de arriba de la foto, ya inclinada
+                    sy = cy + col.x * sa + ty * ca
+                    p.drawImage(QPointF(round(sx - o.x()), round(sy - o.y())), img)
+                base += col.period
+        if self.vig is not None:
+            p.drawImage(QPointF(0, 0), self.vig)
+        g = self.content()
+        if g is not None and g.isValid() and g.width() > 40:
+            self._glass(p, QRectF(g))
+        p.end()
+        self._dirty = False
+        self.last_ms = (time.perf_counter() - t0) * 1000
+
+    def _glass(self, p: QPainter, rect: QRectF) -> None:
+        """Cristal detrás del contenido: lo de detrás, desenfocado (en muy pequeño y otra vez grande) y oscurecido."""
+        r = self.ratio
+        src = self.buf.copy(QRect(int(rect.x() * r), int(rect.y() * r), int(rect.width() * r), int(rect.height() * r)))
+        small = src.scaled(max(1, src.width() // 16), max(1, src.height() // 16),
+                           Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        blur = small.scaled(src.width(), src.height(), Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation)
+        blur.setDevicePixelRatio(r)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 28, 28)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setClipPath(path)
+        p.drawImage(rect.topLeft(), blur)
+        p.fillRect(rect, QColor(13, 14, 17, 165))
+        p.restore()
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(255, 255, 255, 22), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 28, 28)
+        p.restore()
+
+    def paintEvent(self, _):  # noqa: N802
+        p = QPainter(self)
+        if self.buf is None or not self.cols:
+            p.fillRect(self.rect(), QColor(T.BG))
+            return
+        if self._dirty:
+            self._render()
+        p.drawImage(QPointF(0, 0), self.buf)
+        k = 1.0 if T.reduce_motion() else min(1.0, (time.monotonic() - self.shown_at) / 0.7)
+        if k < 1.0:                                   # al abrir, el muro aparece con un fundido
+            p.fillRect(self.rect(), QColor(13, 14, 17, int(255 * (1 - anim.smooth(k)))))
+            self._dirty = True

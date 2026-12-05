@@ -82,6 +82,7 @@ $qm = Join-Path $raiz '.venv-win\Lib\site-packages\PySide6\translations\qtbase_e
     --add-data "$raiz\rawflow\cineslide_run.py;rawflow" --add-data "$raiz\rawflow\clip_run.py;rawflow" --add-data "$raiz\rawflow\r4m_worker.js;rawflow" `
     --add-data "$qm;PySide6/translations" `
     --add-data "$raiz\rawflow\fonts;rawflow/fonts" --collect-data qtawesome --hidden-import qtawesome `
+    --add-data "$raiz\rawflow\fondo;rawflow/fondo" `
     --add-data "$raiz\rawflow\modelos;rawflow/modelos" --hidden-import cv2 --hidden-import numpy `
     --collect-submodules winrt --collect-binaries winrt `
     --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `

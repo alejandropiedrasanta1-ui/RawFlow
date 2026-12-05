@@ -2207,6 +2207,50 @@ def aparecen_con_fundido():
     win.close()
 
 
+@caso
+def muro_de_fotos_del_lobby():
+    """5-dic-2026 («el lobby, como collage animado»; propuesta 1, «Muro inclinado»): las fotos van dentro de RawFlow
+    con sus créditos; el muro cubre la ventana, cada fotograma cuesta poco, se mueve a lo largo de las columnas y se
+    queda quieto durante un evento, al fondo o con «Reducir movimiento»."""
+    import time as _t
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance() or QApplication([])
+    from rawflow import muro
+    d = muro.photo_dir()
+    fotos = sorted(d.glob("*.jpg")) if d else []
+    assert len(fotos) >= 30, fotos
+    cred = (d / "CREDITOS.txt").read_text(encoding="utf-8")
+    for f in fotos:                                     # cada foto con su autor y su licencia
+        assert f"{f.name}  " in cred, f.name
+    assert cred.count("Licencia: ") == len(fotos) and cred.count("Autor: ") == len(fotos)
+    assert sum(f.stat().st_size for f in fotos) < 4_000_000          # ligeras (van dentro del instalador)
+    busy = [False]
+    win = QWidget()
+    win.resize(1280, 720)
+    m = muro.Muro(win, content=lambda: None, busy=lambda: busy[0])
+    m.setGeometry(win.rect())
+    win.show()
+    app.processEvents()
+    m._build()
+    assert m.cols and m.buf is not None
+    m._render()
+    a = m.buf.copy()
+    ts = []
+    for _ in range(10):
+        m.frame += 1
+        t0 = _t.perf_counter()
+        m._render()
+        ts.append(_t.perf_counter() - t0)
+    assert m.buf != a                                   # se movió
+    assert sorted(ts)[5] < 0.030, ts                     # un fotograma, muy por debajo de los 50 ms que tiene
+    cov = sum(1 for x in range(0, 1280, 64) for y in range(0, 720, 48)
+              if m.buf.pixelColor(x, y).name() != "#0d0e11")
+    assert cov > 0.6 * 20 * 15, cov                    # el muro llena la ventana (salvo los huecos entre fotos)
+    busy[0] = True
+    assert not m.moving()                               # durante un evento: quieto
+    win.close()
+
+
 def main() -> int:
     ok = 0
     for fn in RESULTS:

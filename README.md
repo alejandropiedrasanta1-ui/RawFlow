@@ -145,6 +145,21 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.63 (5-dic-2026): el lobby, con un muro de fotos animado
+- **Muro de fotos detrás del lobby** (pedido con una captura de referencia; de 5 propuestas en video, la 1, «Muro
+  inclinado»): columnas de fotos inclinadas que suben y bajan despacio, oscurecidas, y el contenido del lobby encima,
+  en un panel de cristal (el muro desenfocado detrás) para que se lea bien. Al abrir, el muro aparece con un fundido.
+- **Las fotos son de internet**, no de tus clientes: 51 de boda y XV años de Wikimedia Commons con licencia libre,
+  reducidas a 480 px (2,3 MB en total), dentro de RawFlow en `rawflow/fondo`. Autor, licencia y página de cada una
+  en `rawflow/fondo/CREDITOS.txt`.
+- **Ligero**: cada foto se inclina y oscurece una sola vez (al abrir o al cambiar el tamaño); en cada fotograma solo
+  se desplaza. 20 fotogramas por segundo a 1 px por fotograma (lento y parejo). Medido en este PC a 1600×900: unos
+  5 ms por fotograma con la ventana entera, **11 % de un núcleo moviéndose y 0,8 % quieto**.
+- **Se queda quieto** (sin gastar) con RawFlow al fondo o minimizada, **durante un evento** y con «Reducir
+  movimiento».
+- Pruebas: 71 en la primera tanda (nueva: las fotos y sus créditos, que el muro llena la ventana, que se mueve, lo
+  que cuesta un fotograma y que se para durante el evento).
+
 ## 4.62 (5-dic-2026): Luminar Neo también en el Mac, aparecer con fundido
 - **Luminar Neo también en el Mac** («en Mac está instalado Luminar Neo y no lo detecta»): no era un fallo de
   detección; el paso de Luminar solo existía en Windows. Ahora, si el Mac tiene Luminar Neo (Aplicaciones, la carpeta

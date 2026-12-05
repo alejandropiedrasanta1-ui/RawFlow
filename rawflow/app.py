@@ -834,6 +834,10 @@ class MainWindow(QMainWindow):
     def _build(self):
         root = QWidget(objectName="root")
         self.setCentralWidget(root)
+        # 5-dic-2026 (propuesta 1 «Muro inclinado», elegida): detrás de todo, un muro de fotos inclinado que se mueve
+        # despacio; el contenido del lobby va encima, en un panel de cristal. Quieto durante el evento y al fondo.
+        from .muro import Muro
+        self.muro = Muro(root, content=self._lobby_rect, busy=lambda: bool(self.pipe and self.pipe.isRunning()))
         from .problemas import ProblemsButton, seed
         if seed(self.LOG.with_name("problemas.log"), self.LOG):       # historial: lo de antes del último evento, visto
             old = ""
@@ -1185,6 +1189,26 @@ class MainWindow(QMainWindow):
             self._log("⚠ Selección IA: OpenCV no carga en este equipo; todas las fotos pasan a DxO.")
         self._sel_unavailable()
         self._sync_menu()
+
+    def _lobby_rect(self):
+        """El rectángulo del contenido del lobby (pregunta, barra, botones, estado), con margen: ahí va el cristal del
+        muro de fotos (muro.py) para que el texto se lea bien encima de las fotos."""
+        from PySide6.QtCore import QRect
+        root = self.centralWidget()
+        wide, top, bottom = QRect(), None, None
+        for name in ("lobby_title", "lobby_sub", "lobby_bar", "btn_events", "go", "retry", "open_btn", "bad_btn",
+                     "cancel", "status", "detail"):
+            w = getattr(self, name, None)
+            if w is None or not w.isVisibleTo(root) or w.height() <= 1 or (name == "detail" and not w.full()):
+                continue
+            g = QRect(w.mapTo(root, w.rect().topLeft()), w.size())
+            top = g.top() if top is None else min(top, g.top())
+            bottom = g.bottom() if bottom is None else max(bottom, g.bottom())
+            if name not in ("lobby_title", "lobby_sub", "status", "detail"):   # (esos ocupan todo el ancho: no cuentan)
+                wide = wide.united(g)
+        if top is None or not wide.isValid():
+            return None
+        return QRect(wide.left() - 48, top - 34, wide.width() + 96, bottom - top + 34 + 28)
 
     KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple", "Otro": "ph.star"}
     LOBBY_TITLE = "¿Cómo se llama el evento?"
@@ -3353,6 +3377,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, e):  # noqa: N802
         super().resizeEvent(e)
+        if getattr(self, "muro", None) is not None and self.centralWidget() is not None:
+            self.muro.setGeometry(self.centralWidget().rect())
         self._place_probbtn()
         lay = getattr(self, "_outer", None)
         if lay is not None:
