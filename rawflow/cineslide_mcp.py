@@ -206,11 +206,12 @@ class Sesion:
         """Los dos videos (horizontal y vertical), SIN álbum (ese lo pide RawFlow aparte, donde él diga). → resultado.
         (7-dic-2026) `evento` = lo que RawFlow ya sabe del evento (tipo_evento.datos_evento): {"ocasion": "Boda" | "XV años" | "",
         "fecha": "AAAA-MM-DD" | ""}. La ocasión que sabe RawFlow manda (CineSlide no la vuelve a adivinar por los colores) y,
-        con CineSlide 10.2+, la intro lleva arriba «Nuestra Boda» / «Mis XV Años» y abajo esa fecha. Con un CineSlide anterior
+        con CineSlide 10.2+, la intro lleva arriba los nombres o «Nuestra Boda» / «Mis XV Años» y abajo esa fecha. Con un CineSlide anterior
         no se pide la intro: tomaba como nombres las carpetas de RawFlow («Presentacion»).
-        (7-dic-2026, probado con el CineSlide de verdad) Hay que mandar `nombres_intro` VACÍO: sin darlo, CineSlide saca los
-        nombres de las carpetas («XV años - 26 nov 2026/2 Fotos finales» dentro de «ev_xv» → «Ev»). No se sacan nombres del
-        nombre del evento: ahí va cualquier cosa («14 NOV ZONA 11 BODA»)."""
+        (7-dic-2026, probado con el CineSlide de verdad) Siempre se manda `nombres_intro`: sin darlo, CineSlide saca los nombres
+        de las carpetas («XV años - 26 nov 2026/2 Fotos finales» dentro de «ev_xv» → «Ev»). (Pedido: «sí, con nombres») van los
+        de `evento["nombres"]`, que solo salen si el evento sigue el formato de RawFlow («Boda - 14 nov 2026 Ana y Luis» →
+        «Ana & Luis»; «14 NOV ZONA 11 BODA» → ninguno); si no hay, "" = «Nuestra Boda» / «Mis XV Años»."""
         if "cineslide_crear_video" not in self.herramientas:
             raise RuntimeError("este CineSlide no tiene la herramienta cineslide_crear_video")
         c, parar = self.c, self.parar
@@ -220,7 +221,7 @@ class Sesion:
         params = self.herramientas.get("cineslide_crear_video", set())
         if "fecha" in params and "nombres_intro" in params:          # CineSlide 10.2+: entiende la fecha y los nombres
             args["intro"] = True
-            args["nombres_intro"] = ""                               # '' = «Nuestra Boda» / «Mis XV Años», no las carpetas
+            args["nombres_intro"] = evento.get("nombres") or ""      # '' = «Nuestra Boda» / «Mis XV Años», no las carpetas
             if evento.get("fecha"):
                 args["fecha"] = evento["fecha"]
         t = c.llamar("cineslide_crear_video", args)

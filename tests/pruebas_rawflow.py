@@ -3226,10 +3226,17 @@ def p102b():
     import shutil
     import tempfile
     from rawflow import pipeline as pl, tipo_evento
-    assert tipo_evento.datos_evento("Boda - 14 nov 2026 Ana y Luis") == {"ocasion": "Boda", "fecha": "2026-11-14"}
-    assert tipo_evento.datos_evento("XV años - 8 nov 2026 - Evento 2") == {"ocasion": "XV años", "fecha": "2026-11-08"}
-    assert tipo_evento.datos_evento("14 nov 2026") == {"ocasion": "", "fecha": "2026-11-14"}       # «Otro»: CineSlide detecta
-    assert tipo_evento.datos_evento("Bodega 30 feb 2026") == {"ocasion": "", "fecha": ""}
+    d = tipo_evento.datos_evento
+    assert d("Boda - 14 nov 2026 Ana y Luis") == {"ocasion": "Boda", "fecha": "2026-11-14", "nombres": "Ana & Luis"}
+    assert d("XV años - 8 nov 2026 - Evento 2") == {"ocasion": "XV años", "fecha": "2026-11-08", "nombres": ""}
+    assert d("14 nov 2026") == {"ocasion": "", "fecha": "2026-11-14", "nombres": ""}       # «Otro»: CineSlide detecta
+    assert d("Bodega 30 feb 2026") == {"ocasion": "", "fecha": "", "nombres": ""}
+    # (pedido: «sí, con nombres») solo con el formato de RawFlow y si parecen personas: mejor ninguno que uno equivocado
+    assert d("XV años - 8 nov 2026 Valeria Sofía - Evento 2")["nombres"] == "Valeria Sofía"
+    assert d("Boda - 14 nov 2026 María José & Juan Pablo 2")["nombres"] == "María José & Juan Pablo"
+    for raro in ("14 NOV ZONA 11 BODA", "Boda - 14 nov 2026 Hotel Real", "Boda - 14 nov 2026 Ana",
+                 "XV años - 8 nov 2026 Salón Los Pinos", "Boda - 14 nov 2026 Ana y Luis Hotel Real"):
+        assert d(raro)["nombres"] == "", raro
     tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
     try:
         for nuevo in (True, False):
@@ -3251,8 +3258,8 @@ def p102b():
             if nuevo:
                 assert v["fecha"] == "2026-11-08" and v["intro"] is True, v
                 # (7-dic-2026, con el CineSlide de verdad) sin «nombres_intro» CineSlide toma las carpetas como nombres
-                # («Ev»); vacío = «Mis XV Años». «Valeria» del nombre del evento NO se usa: ahí se escribe cualquier cosa
-                assert v["nombres_intro"] == "", v
+                # («Ev»): siempre se manda; con el formato de RawFlow, los del evento («Valeria»), y si no, "" = «Mis XV Años»
+                assert v["nombres_intro"] == "Valeria", v
             else:
                 assert "fecha" not in v and "intro" not in v and "nombres_intro" not in v, v
             shutil.rmtree(cs, ignore_errors=True)

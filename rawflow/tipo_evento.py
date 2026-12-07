@@ -156,7 +156,8 @@ _MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", 
 
 
 def datos_evento(nombre: str) -> dict:
-    """{"ocasion": "Boda" | "XV años" | "", "fecha": "AAAA-MM-DD" | ""} del nombre de la carpeta del evento, como lo escribe
+    """{"ocasion": "Boda" | "XV años" | "", "fecha": "AAAA-MM-DD" | "", "nombres": "Ana & Luis" | ""} del nombre de la carpeta
+    del evento, como lo escribe
     RawFlow: «Boda - 14 nov 2026 Ana y Luis», «XV años - 8 nov 2026», «14 nov 2026 - Evento 2» (sin tipo = «Otro»)."""
     import datetime as dt
     import re
@@ -174,4 +175,43 @@ def datos_evento(nombre: str) -> dict:
             break
         except ValueError:
             continue
-    return {"ocasion": oc, "fecha": fecha}
+    return {"ocasion": oc, "fecha": fecha, "nombres": _nombres(t, oc, fecha)}
+
+
+# (7-dic-2026, el usuario: «sí, con nombres») palabras que van en el nombre de un evento y NO son personas
+_NO_NOMBRES = set("""hotel salon zona finca jardin hacienda quinta club casa capilla iglesia parroquia catedral templo restaurante
+playa terraza villa rancho lago monte colonia ciudad centro norte sur este oeste santo santa san fiesta ceremonia civil religiosa
+recepcion evento eventos fotos foto sesion preboda postboda boda bodas xv anos quince quinceanera cumple cumpleanos bautizo
+video album parte segunda primera dia noche tarde manana cobertura completa completo extra pruebas prueba nuevo nueva final
+finales original copia respaldo zona del los las con para""".split())
+
+
+def _nombres(t: str, oc: str, fecha: str) -> str:
+    """Los nombres para la intro, SOLO si el evento sigue el formato de RawFlow: tipo - fecha nombres («Boda - 14 nov 2026 Ana y
+    Luis» → «Ana & Luis», «XV años - 8 nov 2026 Valeria Sofía» → «Valeria Sofía»). Boda: dos personas unidas por «y», «&» o «e»
+    (cada una de 1 o 2 palabras); XV: 1 o 2 palabras. Si hay algo más (lugar, números, otras palabras) → "" y la intro dice
+    «Nuestra Boda» / «Mis XV Años»: mejor sin nombres que con uno equivocado («14 NOV ZONA 11 BODA» no da «Zona»)."""
+    import re
+    import unicodedata
+    if not oc or not fecha:
+        return ""
+    m = re.match(r"\s*" + re.escape(oc) + r"\s*-?\s*(\d{1,2})\s+(" + "|".join(_MESES) + r")[a-z]*\.?\s+(\d{4})(?!\d)(.*)$", t,
+                 re.IGNORECASE)
+    if not m:
+        return ""                                          # la fecha no va justo después del tipo: no es el formato de RawFlow
+    resto = re.sub(r"\s*-\s*evento\s+\d+\s*$", "", m.group(4), flags=re.IGNORECASE)   # «… - Evento 2» (varios eventos)
+    resto = re.sub(r"\s+\d+\s*$", "", resto).strip(" -,.")                             # «… 2» (carpeta repetida)
+    if not resto:
+        return ""
+    partes = [p.split() for p in re.split(r"\s+(?:y|e|and)\s+|\s*&\s*", resto, flags=re.IGNORECASE)]
+
+    def nombre(w):
+        n = unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode().lower()
+        return w.isalpha() and 3 <= len(w) <= 14 and n not in _NO_NOMBRES
+
+    if not all(partes) or not all(nombre(w) for p in partes for w in p) or any(len(p) > 2 for p in partes):
+        return ""
+    bonito = [" ".join(w[:1].upper() + w[1:].lower() for w in p) for p in partes]
+    if oc == "Boda":
+        return " & ".join(bonito) if len(bonito) == 2 else ""
+    return bonito[0] if len(bonito) == 1 else ""

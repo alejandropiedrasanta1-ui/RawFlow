@@ -1423,7 +1423,8 @@ class Pipeline(QThread):
                     ev_datos = tipo_evento.datos_evento(self.ev_dir.name)
                     if ev_datos["ocasion"] or ev_datos["fecha"]:
                         self.detail.emit("CineSlide: " + " · ".join(x for x in (
-                            ev_datos["ocasion"], ev_datos["fecha"] and "fecha " + ev_datos["fecha"]) if x) + " (del nombre del evento)")
+                            ev_datos["ocasion"], ev_datos.get("nombres"), ev_datos["fecha"] and "fecha " + ev_datos["fecha"])
+                            if x) + " (del nombre del evento)")
                     r = s.video(final, tmp, "Presentación", PRES_THEME, PRES_SECONDS, avance, ev_datos)
                     made = [Path(v) for v in r.get("videos") or [] if Path(v).is_file()]
                     if not made:

@@ -145,6 +145,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.69 (7-dic-2026): la intro de CineSlide lleva los nombres del evento (cuando son claros)
+- **Qué cambia** (pedido: «sí, con nombres»). Si el evento sigue el formato de RawFlow —tipo, fecha y los nombres
+  («Boda - 14 nov 2026 Ana y Luis», «XV años - 8 nov 2026 Valeria Sofía»)— la intro dice «Ana & Luis» / «Valeria Sofía» y
+  debajo la fecha. Si no hay nombres o no está claro que lo sean («14 NOV ZONA 11 BODA», «Boda - 14 nov 2026 Hotel Real»,
+  una boda con un solo nombre), sale «Nuestra Boda» / «Mis XV Años», como en la 4.68: mejor ninguno que uno equivocado.
+- Boda: dos personas unidas por «y», «&» o «e» (cada una de 1 o 2 palabras); XV: 1 o 2 palabras. Se ignoran «- Evento 2» y
+  el número de carpeta repetida. Los lee `tipo_evento.datos_evento` (clave «nombres»).
+- Con CineSlide 10.3: solo mira la carpeta del evento (no daba «Ev» por una carpeta «ev_xv» de arriba) y en el video
+  vertical «Mis XV Años» ya no se parte ni se corta la «V». Probado con el CineSlide real (horizontal y vertical).
+
 ## 4.68 (7-dic-2026): Selección IA: SigLIP2 large mira los ojos y atrapa las borrosas de noche
 - **Qué cambia.** Para la cara más nítida de cada foto, a tamaño real, se pregunta si los **ojos** están nítidos o
   borrosos. Lo responde SigLIP2 large 384 (`google/siglip2-large-patch16-384`, Apache 2.0, 3,5 GB, descargado aparte
