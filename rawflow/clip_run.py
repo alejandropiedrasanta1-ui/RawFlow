@@ -1,12 +1,23 @@
 """Ayudante de la Selección IA en Windows: CLIP ViT-L/14 (openai, MIT) en la GPU, con el Python de CineCaptions
 (motor_qwen: PyTorch + transformers), el mismo CLIP que usa Tráiler automático. Lo arranca rawflow/clip_win.py.
 
-    python clip_run.py --modelo <carpeta de CLIP L/14> [--siglip <carpeta de SigLIP2 base 224>]
+    python clip_run.py --modelo <carpeta de CLIP L/14> [--siglip <SigLIP2 base 224>] [--siglip_l <SigLIP2 large 384>]
 
 Entrada (stdin, binario): por foto, 4 bytes (número, little-endian) + 224×224×3 bytes RGB (el recorte central que
-prepara RawFlow) + 1 byte (1 = sigue la cara) + [224×224×3 bytes RGB: la cara más nítida a tamaño real].
-Salida (stdout): «LISTO» al cargar y luego una línea JSON por foto: {"i", "borrosa", "suelo"[, "cara"]}
-(probabilidades 0-1 de las frases de abajo). Termina cuando RawFlow cierra la entrada. No lee ni escribe fotos.
+prepara RawFlow) + 1 byte (bit 1 = sigue la cara a 224; bit 2 = sigue la cara a 384) + [224×224×3 bytes RGB: la cara
+más nítida a tamaño real] + [384×384×3 bytes RGB: la misma cara, para SigLIP2 large].
+Salida (stdout): «LISTO» al cargar y luego una línea JSON por foto: {"i", "borrosa", "suelo"[, "cara"][, "ojos"]}
+(probabilidades 0-1 de las frases de abajo; «ojos» es una diferencia de notas, ver OJOS_*). Termina cuando RawFlow
+cierra la entrada. No lee ni escribe fotos.
+
+(7-dic-2026, el usuario: «se puede mejorar el análisis?» y «sí» a descargar SigLIP2 large, 3,5 GB) «ojos»: SigLIP2
+large 384 (google/siglip2-large-patch16-384, Apache 2.0) con frases sobre los OJOS en la misma cara a tamaño real.
+Con 184 fotos dudosas de 3 eventos revisadas a mano (tests/datos/seleccion/borrosas_revisadas.tsv): las frases de
+ojos separan mucho mejor que las de cara (AUC de los 3 eventos juntos 0,94 frente a 0,81) y el modelo large mejor que
+el base en las más dudosas (validando con cada foto fuera, junto con lo de antes: 34 de 48 borrosas frente a 26 con
+el base y 22 sin «ojos»). Calibrando solo con «30 nov» y la boda de zona 11, en «26 nov» (quince años de noche, ISO
+alto) aparta 12 de 22 borrosas (antes 1) sin ninguna nítida. Probado y peor: el large con las frases de cara (22/48),
+frases de «grano de noche» (AUC 0,60), medir la nitidez de la cara a 96-256 px (el ruido cuenta como detalle).
 
 (7-dic-2026, el usuario: «define exactamente el modelo que me conviene») «cara»: SigLIP2 base (google, Apache 2.0, el
 que trae CineCaptions) mirando la cara MÁS NÍTIDA a tamaño real: ¿borrosa? Se probaron con 102 fotos dudosas de «30 nov
@@ -37,12 +48,18 @@ BORROSA, SUELO = 4, 5
 # (7-dic-2026) SigLIP2 en la cara: las 6 frases juntas, igual que en la calibración (no cambiar sin recalibrar)
 CARA_NITIDA = ["a sharp photo of a face", "a crisp, in-focus portrait photo", "a detailed close-up of a face, in focus"]
 CARA_BORROSA = ["a blurry photo of a face", "an out-of-focus portrait photo", "a motion-blurred photo of a person"]
+# (7-dic-2026) SigLIP2 large en la misma cara a 384: ¿los ojos nítidos o borrosos? (no cambiar sin recalibrar)
+LADO_L = 384
+TAM_L = LADO_L * LADO_L * 3
+OJOS_NITIDOS = ["a photo where the eyes are in sharp focus", "crisp eyelashes and sharp eyes"]
+OJOS_BORROSOS = ["a photo where the eyes are blurry", "out of focus, soft eyes"]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--modelo", required=True)
     ap.add_argument("--siglip", default="")
+    ap.add_argument("--siglip_l", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
     import numpy as np
@@ -73,12 +90,23 @@ def main():
                 stxt = norm(sg.get_text_features(**t))
         except Exception:  # noqa: BLE001  (sin SigLIP: solo CLIP, como antes)
             sg = None
+    sl = None
+    if a.siglip_l:
+        try:
+            from transformers import AutoModel, AutoTokenizer
+            sl = AutoModel.from_pretrained(a.siglip_l, dtype=tipo).to(disp).eval()
+            ltok = AutoTokenizer.from_pretrained(a.siglip_l)
+            with torch.no_grad():
+                t = ltok(OJOS_NITIDOS + OJOS_BORROSOS, padding="max_length", max_length=64, return_tensors="pt").to(disp)
+                ltxt = norm(sl.get_text_features(**t))
+        except Exception:  # noqa: BLE001  (sin el large: sin «ojos», como antes)
+            sl = None
     out = sys.stdout
     out.write("LISTO %s\n" % disp)
     out.flush()
     ent = sys.stdin.buffer
 
-    def lote(ids, imgs, caras):
+    def lote(ids, imgs, caras, ojos):
         with torch.no_grad():
             x = torch.from_numpy(np.stack(imgs)).to(disp).permute(0, 3, 1, 2).float() / 255
             e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
@@ -92,14 +120,25 @@ def main():
                 n = len(CARA_NITIDA)
                 v = torch.sigmoid(sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()
                 pc = {k: round(float(q), 4) for k, q in zip(hay, v)}
+            po = {}
+            hay = [k for k, c in enumerate(ojos) if c is not None]
+            if sl is not None and hay:                   # SigLIP2 large: los ojos (nota «borrosos» − «nítidos»)
+                x = torch.from_numpy(np.stack([ojos[k] for k in hay])).to(disp).permute(0, 3, 1, 2).float() / 255
+                e = norm(sl.get_image_features(pixel_values=((x - 0.5) / 0.5).to(tipo)))
+                sc = 100 * e @ ltxt.T
+                n = len(OJOS_NITIDOS)
+                v = (sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()
+                po = {k: round(float(q), 3) for k, q in zip(hay, v)}
         for k, (i, v) in enumerate(zip(ids, p)):
             d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4)}
             if k in pc:
                 d["cara"] = pc[k]
+            if k in po:
+                d["ojos"] = po[k]
             out.write(json.dumps(d) + "\n")
         out.flush()
 
-    ids, imgs, caras = [], [], []
+    ids, imgs, caras, ojos = [], [], [], []
     while True:
         cab = ent.read(4)
         if len(cab) < 4:
@@ -107,20 +146,26 @@ def main():
         datos = ent.read(TAM + 1)
         if len(datos) < TAM + 1:
             break
-        cara = None
-        if datos[TAM]:                                   # 1: detrás viene la cara
+        cara = ojo = None
+        if datos[TAM] & 1:                               # bit 1: detrás viene la cara a 224
             dc = ent.read(TAM)
             if len(dc) < TAM:
                 break
             cara = np.frombuffer(dc, np.uint8).reshape(LADO, LADO, 3)
+        if datos[TAM] & 2:                               # bit 2: y la misma cara a 384 (SigLIP2 large)
+            dc = ent.read(TAM_L)
+            if len(dc) < TAM_L:
+                break
+            ojo = np.frombuffer(dc, np.uint8).reshape(LADO_L, LADO_L, 3)
         ids.append(struct.unpack("<I", cab)[0])
         imgs.append(np.frombuffer(datos[:TAM], np.uint8).reshape(LADO, LADO, 3))
         caras.append(cara)
+        ojos.append(ojo)
         if len(ids) >= LOTE:
-            lote(ids, imgs, caras)
-            ids, imgs, caras = [], [], []
+            lote(ids, imgs, caras, ojos)
+            ids, imgs, caras, ojos = [], [], [], []
     if ids:
-        lote(ids, imgs, caras)
+        lote(ids, imgs, caras, ojos)
 
 
 if __name__ == "__main__":

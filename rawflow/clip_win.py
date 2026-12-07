@@ -31,6 +31,9 @@ REPO = "models--openai--clip-vit-large-patch14"
 ARCHIVOS = ("model.safetensors", "config.json", "tokenizer.json")
 # (7-dic-2026) SigLIP2 base (el de CineCaptions) para la cara a tamaño real; si no está, solo CLIP (como antes)
 REPO_SIGLIP = "models--google--siglip2-base-patch16-224"
+# (7-dic-2026) SigLIP2 large 384 (descargado aparte, 3,5 GB) mira los OJOS de esa cara («ojos»); si no está, sin él
+REPO_SIGLIP_L = "models--google--siglip2-large-patch16-384"
+LADO_L = 384
 CARA_MIN_PX = 60         # caras más pequeñas no se mandan (igual que seleccion.BLUR_FACE_PX)
 ESPERA_FIN = 120.0       # s, al terminar, para las fotos que aún no contestó (normalmente < 2 s)
 ESPERA_LISTO = 180.0     # s para cargar CLIP (frío, desde el disco); si no, se sigue sin él
@@ -63,6 +66,24 @@ def _siglip() -> Optional[str]:
     if os.environ.get("RAWFLOW_SIGLIP") == "0":
         return None
     return _snapshot(REPO_SIGLIP)
+
+
+def _siglip_l() -> Optional[str]:
+    """La carpeta de SigLIP2 large 384 en la cache de Hugging Face, o None (RAWFLOW_SIGLIP=0 también lo apaga)."""
+    if os.environ.get("RAWFLOW_SIGLIP") == "0" or os.environ.get("RAWFLOW_SIGLIP_L") == "0":
+        return None
+    return _snapshot(REPO_SIGLIP_L)
+
+
+_OJOS: Optional[bool] = None
+
+
+def ojos_disponible() -> bool:
+    """¿Está SigLIP2 large? (se mira una vez: measure_file prepara el recorte a 384 solo si lo está)."""
+    global _OJOS
+    if _OJOS is None:
+        _OJOS = bool(_siglip_l())
+    return _OJOS
 
 
 def _snapshot(repo: str) -> Optional[str]:
@@ -99,9 +120,10 @@ def crop(img_bgr):
     return cv2.cvtColor(im[y:y + LADO, x:x + LADO], cv2.COLOR_BGR2RGB)
 
 
-def crop_cara(big_bgr, caras):
-    """(7-dic-2026) La cara principal MÁS NÍTIDA («nitn») a tamaño real, con un poco de margen, a 224 en RGB; None si
-    no hay ninguna de ≥60 px. «big_bgr» es la vista previa grande (en la que se midieron las caras)."""
+def crop_cara(big_bgr, caras, lado: int = LADO):
+    """(7-dic-2026) La cara principal MÁS NÍTIDA («nitn») a tamaño real, con un poco de margen, a «lado» (224 para
+    SigLIP2 base, 384 para el large: la MISMA zona, solo cambia a qué tamaño se lleva) en RGB; None si no hay ninguna
+    de ≥60 px. «big_bgr» es la vista previa grande (en la que se midieron las caras)."""
     import cv2
     from .seleccion import _main_faces
     fs = [f for f in _main_faces({"caras": caras}) if f.get("px", 0) >= CARA_MIN_PX and f.get("nitn", -1) >= 0]
@@ -113,8 +135,8 @@ def crop_cara(big_bgr, caras):
     cx, cy = (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H
     x0, y0 = int(min(max(0, cx - s / 2), W - s)), int(min(max(0, cy - s / 2), H - s))
     im = big_bgr[y0:y0 + s, x0:x0 + s]
-    if s != LADO:
-        im = cv2.resize(im, (LADO, LADO), interpolation=cv2.INTER_AREA if s > LADO else cv2.INTER_CUBIC)
+    if s != lado:
+        im = cv2.resize(im, (lado, lado), interpolation=cv2.INTER_AREA if s > lado else cv2.INTER_CUBIC)
     return cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
 
 
@@ -137,8 +159,9 @@ class Clip:
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
             env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
-            sig = _siglip()
-            args = [_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
+            sig, sigl = _siglip(), _siglip_l()
+            args = ([_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
+                    + (["--siglip_l", sigl] if sigl else []))
             p = subprocess.Popen(args, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=flags)
         except Exception as e:  # noqa: BLE001
@@ -147,12 +170,15 @@ class Clip:
         return cls(p, log)
 
     def add(self, i: int, rgb) -> None:
-        """rgb: el recorte de crop(), o (crop(), crop_cara() o None) (se prepara en el hilo que mide la foto)."""
+        """rgb: el recorte de crop(), o (crop(), crop_cara() o None[, crop_cara(…, LADO_L) o None]) (se prepara en el
+        hilo que mide la foto)."""
         if not self.ok or rgb is None:
             return
-        foto, cara = rgb if isinstance(rgb, tuple) else (rgb, None)
+        foto, cara, ojos = (tuple(rgb) + (None, None))[:3] if isinstance(rgb, tuple) else (rgb, None, None)
         try:
-            cola = b"\x01" + cara.tobytes() if cara is not None else b"\x00"     # (7-dic-2026) 1 = sigue la cara
+            # (7-dic-2026) bit 1 = sigue la cara a 224 (SigLIP2 base); bit 2 = sigue a 384 (SigLIP2 large, «ojos»)
+            marca = (1 if cara is not None else 0) | (2 if ojos is not None else 0)
+            cola = bytes([marca]) + (cara.tobytes() if cara is not None else b"") + (ojos.tobytes() if ojos is not None else b"")
             self.q.put(struct.pack("<I", i) + foto.tobytes() + cola)
         except Exception:  # noqa: BLE001
             pass

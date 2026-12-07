@@ -145,6 +145,40 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.68 (7-dic-2026): Selección IA: SigLIP2 large mira los ojos y atrapa las borrosas de noche
+- **Qué cambia.** Para la cara más nítida de cada foto, a tamaño real, se pregunta si los **ojos** están nítidos o
+  borrosos. Lo responde SigLIP2 large 384 (`google/siglip2-large-patch16-384`, Apache 2.0, 3,5 GB, descargado aparte
+  con permiso del usuario). Regla nueva `CLIP_EYES_*`: con la mejor cara por debajo de 0,25, si la nota de ojos menos
+  10 × su nitidez da 3,70 o más, la foto se aparta: «desenfocada o movida: los ojos se ven borrosos a tamaño real».
+  Hay una excepción: si otra cara de al menos la mitad de tamaño está nítida (0,35 o más), la foto se queda, porque lo
+  enfocado es el tema y lo borroso es alguien de paso. Sin el modelo large en el equipo (o en el Mac), todo sigue
+  como en la 4.67.
+- **Por qué este modelo (medido).** Banco: 184 fotos dudosas de 3 eventos revisadas a mano a tamaño real
+  (`tests/datos/seleccion/borrosas_revisadas.tsv`): 48 borrosas y 136 nítidas. En la 4.67 se apartaban 22 de las
+  48. Las que se colaban eran casi todas de «26 nov» (quince años de noche, ISO alto): se colaban 21 de 22.
+
+  | Prueba (dejando cada foto fuera, junto con las reglas de antes) | Borrosas apartadas |
+  |---|---|
+  | 4.67 (sin «ojos») | 22 de 48 |
+  | SigLIP2 base, frases de ojos | 26 de 48 |
+  | SigLIP2 large, frases de cara (las de la 4.67) | 22 de 48 |
+  | **SigLIP2 large, frases de ojos + nitidez de la cara** | **34 de 48** |
+
+  Lo que más pesa son las **frases**: «ojos nítidos/borrosos» separa mucho mejor que «cara nítida/borrosa»
+  (AUC 0,94 frente a 0,81 con los 3 eventos juntos). Para comprobar que sirve fuera de lo calibrado, se ajustó solo
+  con «30 nov» y zona 11: en «26 nov» aparta 12 de 22 borrosas (antes 1) sin tocar ninguna nítida.
+- **En el programa** (umbral calibrado con las notas de `analyze()`): en «26 nov» aparta 8 borrosas más (1 → 9). En
+  «30 nov» y zona 11 no cambia nada. Ninguna nítida del banco se aparta.
+- **Probado en 6 eventos que no se usaron para calibrar** (≈2.900 fotos, DNG de DxO incluidos): aparta 8 fotos más.
+  6 están mal de verdad (movidas, cortadas o de espaldas) y 2 son dudosas, algo blandas (EDN_4433 y DSC03092). La
+  excepción de «otra cara nítida» salió de ahí: OSZ_0309 (los novios saliendo de la iglesia, nítidos, con una señora
+  movida en primer plano) y DSC01325/01333 se quedan. Lo que cuesta: IMG_9851 vuelve a colarse.
+- **Lo que cuesta.** El análisis tarda lo mismo: 89 s con y sin el modelo large para las 917 fotos del 30 nov,
+  porque la tarjeta gráfica no es el cuello de botella. Usa ≈1,8 GB más de memoria de video mientras dura. Solo
+  Windows.
+- **Probado y descartado:** frases de «grano de noche» (AUC 0,60) y el modelo large con las frases de cara de la 4.67
+  (no gana nada).
+
 ## 4.67 (7-dic-2026): Selección IA más fina: SigLIP2 mira la cara a tamaño real, menos malas coladas, repetidas mejor
 - **El modelo, elegido midiendo** (pedido: «define exactamente el modelo que me conviene»). Banco: las 129 fotos
   dudosas de «30 nov 2026» (la mejor cara con nitidez 0,05-0,16), revisadas una a una a tamaño real: 24 borrosas, 78

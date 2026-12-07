@@ -279,6 +279,18 @@ CLIP_FACE_SUM = 1.20     # (la mejor cara con nitn < 0,16), CLIP en la foto + Si
 #                          real («clip_cara», rawflow/clip_run.py) ≥ 1,20: borrosa. Elegido entre 7 modelos/mezclas con
 #                          102 fotos dudosas de «30 nov 2026» revisadas a mano (24 borrosas, 78 nítidas): atrapa 15 de 24
 #                          sin apartar ninguna nítida (la nítida más alta, DSC04725, da 1,19); ver README 7-dic
+CLIP_EYES_ZONE = 0.25    # 7-dic-2026 (el usuario: «se puede mejorar el análisis?»): con la mejor cara por debajo de
+CLIP_EYES_NITN = 10.0    # 0,25, SigLIP2 LARGE mirando los OJOS de esa cara a tamaño real («clip_ojos», nota «borrosos»
+CLIP_EYES_MIN = 3.70     # − «nítidos», rawflow/clip_run.py) − 10 × su nitidez ≥ 3,70: borrosa. Calibrado con 184 fotos
+#                          dudosas de 3 eventos revisadas a mano (tests/datos/seleccion/borrosas_revisadas.tsv): la
+#                          nítida más alta da 3,55 (DSC05122); aparta 8 borrosas más, todas de «26 nov» (quince años de
+#                          noche, ISO alto), donde antes se colaban 21 de 22. Solo si el large está en el equipo
+CLIP_EYES_OTHER = 0.35   # …salvo que OTRA cara de al menos la mitad de lado que la principal esté nítida (nitn ≥ 0,35):
+#                          el tema está enfocado y lo borroso es alguien de paso («14 NOV REU» OSZ_0309: la señora del
+#                          borde movida, los novios saliendo de la iglesia a 0,85; DSC01325/01333 de un XV en DNG de
+#                          DxO: una dama movida y otra nítida a 0,39-0,41). Probado en 6 eventos más sin revisar antes
+#                          (2.900 fotos, DNG de DxO incluidos): todas las demás que aparta están movidas, cortadas o de
+#                          espaldas. Cuesta IMG_9851 (26 nov, borrosa con otra cara a 0,49): mejor una borrosa colada
 BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
@@ -302,6 +314,11 @@ def _zone_blur(r: dict) -> str:
     cc = r.get("clip_cara")
     if cc is not None and faces and max(faces) < CLIP_FACE_ZONE and cb + float(cc) >= CLIP_FACE_SUM:
         return "desenfocada o movida: la cara más nítida se ve borrosa a tamaño real"
+    co = r.get("clip_ojos")
+    if co is not None and faces and max(faces) < CLIP_EYES_ZONE and float(co) - CLIP_EYES_NITN * max(faces) >= CLIP_EYES_MIN:
+        lado = max(f.get("px", 0) for f in _main_faces(r))
+        if not any(f.get("nitn", -1) >= CLIP_EYES_OTHER and f.get("px", 0) >= lado / 2 for f in r.get("caras", [])):
+            return "desenfocada o movida: los ojos se ven borrosos a tamaño real"
     if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
         return ""                                          # con cara: manda la nitidez de la cara (_defect)
     if float(z) < ZONE_BLUR:

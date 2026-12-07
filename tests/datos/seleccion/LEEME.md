@@ -62,3 +62,5 @@ mano para elegir el modelo: ver README 4.67.
 `nitn` < 0,25 en los nuevos; 0,05-0,16 en el 30 nov), revisadas a mano con la cara a tamaño real: 48 borrosas (B) y
 136 nítidas (S). Las que no se podían juzgar (muy oscuras, de espaldas, con velo, una máscara) no están. Lo usa la
 prueba `borrosas_revisadas_a_mano`: ninguna nítida se aparta por borrosa y se apartan 22 de las 48 borrosas.
+(4.68) Los 3 (`30nov_917_win`, `26nov_343_win`, `zona14nov_394_win`) vueltos a analizar con SigLIP2 large 384 en
+el equipo: traen `clip_ojos` (nota «ojos borrosos» − «nítidos», ver `rawflow/clip_run.py`). `clip_cara` sale igual que antes.

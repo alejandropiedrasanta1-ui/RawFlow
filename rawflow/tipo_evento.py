@@ -145,3 +145,33 @@ def detect(files: List[Path], seed: Optional[int] = None, budget: float = BUDGET
         out["kind"] = ("Boda" if out["ratio"] >= WHITE_RATIO else
                        "XV años" if out["ratio"] <= XV_RATIO else "")
     return out
+
+
+# (7-dic-2026, el usuario: «que detecte también si RawFlow ya sabe si es boda o XV años y la fecha del evento: RawFlow me
+# permite colocar la fecha de una vez»). El nombre del evento ya lo dice todo: «Boda - 14 nov 2026 Ana y Luis» (el tipo lo puso
+# la detección de arriba o un clic en Boda / XV años, y la fecha el usuario). Se lee de ahí y se le pasa a CineSlide, que así no
+# vuelve a adivinar la ocasión y pone la fecha bajo los nombres de la intro (o bajo «Nuestra Boda» / «Mis XV Años»).
+KINDS = ("Boda", "XV años")
+_MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")   # los de core.date_name
+
+
+def datos_evento(nombre: str) -> dict:
+    """{"ocasion": "Boda" | "XV años" | "", "fecha": "AAAA-MM-DD" | ""} del nombre de la carpeta del evento, como lo escribe
+    RawFlow: «Boda - 14 nov 2026 Ana y Luis», «XV años - 8 nov 2026», «14 nov 2026 - Evento 2» (sin tipo = «Otro»)."""
+    import datetime as dt
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFC", str(nombre or "")).strip()
+    oc = ""
+    for k in KINDS:                                  # como app._split_kind: el tipo va DELANTE del nombre
+        if t.lower() == k.lower() or any(t.lower().startswith((k + sep).lower()) for sep in (" - ", " -", " ")):
+            oc = k
+            break
+    fecha = ""
+    for m in re.finditer(r"(?<!\d)(\d{1,2})\s+(" + "|".join(_MESES) + r")[a-z]*\.?\s+(\d{4})(?!\d)", t.lower()):
+        try:
+            fecha = dt.date(int(m.group(3)), _MESES.index(m.group(2)) + 1, int(m.group(1))).isoformat()
+            break
+        except ValueError:
+            continue
+    return {"ocasion": oc, "fecha": fecha}

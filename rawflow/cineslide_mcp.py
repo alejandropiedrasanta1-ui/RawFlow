@@ -202,14 +202,23 @@ class Sesion:
         return False
 
     def video(self, fotos: Path, salida: Path, nombre: str, tema: str, segundos: float,
-              al_avanzar: Callable[[float, str], None]) -> dict:
-        """Los dos videos (horizontal y vertical), SIN álbum (ese lo pide RawFlow aparte, donde él diga). → resultado."""
+              al_avanzar: Callable[[float, str], None], evento: Optional[dict] = None) -> dict:
+        """Los dos videos (horizontal y vertical), SIN álbum (ese lo pide RawFlow aparte, donde él diga). → resultado.
+        (7-dic-2026) `evento` = lo que RawFlow ya sabe del evento (tipo_evento.datos_evento): {"ocasion": "Boda" | "XV años" | "",
+        "fecha": "AAAA-MM-DD" | ""}. La ocasión que sabe RawFlow manda (CineSlide no la vuelve a adivinar por los colores) y,
+        con CineSlide 10.2+, la intro lleva arriba los nombres (si el evento los trae) o «Nuestra Boda» / «Mis XV Años» y abajo
+        esa fecha. Con un CineSlide anterior no se pide la intro: tomaba como nombres las carpetas de RawFlow («Presentacion»)."""
         if "cineslide_crear_video" not in self.herramientas:
             raise RuntimeError("este CineSlide no tiene la herramienta cineslide_crear_video")
         c, parar = self.c, self.parar
-        t = c.llamar("cineslide_crear_video", {"carpeta": str(fotos), "carpeta_salida": str(salida), "nombre": nombre,
-                                                "tema": str(tema), "segundos_por_foto": segundos, "formato": "los dos",
-                                                "ocasion": "auto", "album": False})
+        evento = evento or {}
+        args = {"carpeta": str(fotos), "carpeta_salida": str(salida), "nombre": nombre, "tema": str(tema),
+                "segundos_por_foto": segundos, "formato": "los dos", "ocasion": evento.get("ocasion") or "auto", "album": False}
+        if "fecha" in self.herramientas.get("cineslide_crear_video", set()):     # CineSlide 10.2+: entiende la fecha
+            args["intro"] = True
+            if evento.get("fecha"):
+                args["fecha"] = evento["fecha"]
+        t = c.llamar("cineslide_crear_video", args)
         ult, visto = (None, None), time.monotonic()
         while True:
             if parar():

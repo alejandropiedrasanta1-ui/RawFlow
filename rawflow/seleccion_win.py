@@ -564,7 +564,8 @@ class Engine:
         if self.clip:                                   # (3-dic-2026) se manda a CLIP y se quita en analyze()
             try:
                 from . import clip_win
-                o["_clip"] = (clip_win.crop(img), clip_win.crop_cara(big, caras))   # (7-dic-2026) + la cara, SigLIP2
+                o["_clip"] = (clip_win.crop(img), clip_win.crop_cara(big, caras),   # (7-dic-2026) + la cara, SigLIP2
+                              clip_win.crop_cara(big, caras, clip_win.LADO_L) if clip_win.ojos_disponible() else None)
             except Exception:  # noqa: BLE001
                 pass
         return o, self.signature(img)
@@ -864,6 +865,8 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
                     rows[i]["clip_borrosa"], rows[i]["clip_suelo"] = d.get("borrosa"), d.get("suelo")
                     if d.get("cara") is not None:            # (7-dic-2026) SigLIP2 en la cara más nítida
                         rows[i]["clip_cara"] = d["cara"]
+                    if d.get("ojos") is not None:            # (7-dic-2026) SigLIP2 large: ¿los ojos borrosos?
+                        rows[i]["clip_ojos"] = d["ojos"]
         except Exception:  # noqa: BLE001  (nunca para la selección)
             pass
     if reused[0]:

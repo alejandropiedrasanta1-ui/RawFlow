@@ -606,8 +606,10 @@ def banco_descarte():
     # en la cara («clip_cara», CLIP_FACE_SUM; el evento se volvió a analizar con el motor de hoy), miradas a tamaño real
     # 7-dic-2026: + «26 nov 2026» (343 CR2, quince años de noche) y la boda del 14 nov en zona 11 (394 CR2), analizados
     # con el motor de la 4.67 (SigLIP2 incluido): 1 y 45 apartadas; ver borrosas_revisadas_a_mano
+    # 7-dic-2026 (4.68): los 3 eventos vueltos a analizar con SigLIP2 large («clip_ojos»): 26 nov 1 → 9 (las 8 son
+    # borrosas revisadas a mano; IMG_9851 se queda: otra cara a 0,49, ver CLIP_EYES_OTHER); 30 nov y zona 11 no cambian
     ref = {"20nov_480": 44, "boda14nov_1604": 102, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91,
-           "30nov_917_win": 201, "26nov_343_win": 1, "zona14nov_394_win": 45}
+           "30nov_917_win": 201, "26nov_343_win": 9, "zona14nov_394_win": 45}
     vistas = {}
     for f in sorted(banco.DATOS.glob("*.jsonl")):
         e = banco.evaluar(banco.cargar(f))
@@ -646,6 +648,11 @@ def banco_descarte():
     for k in ("DSC04575", "DSC04587", "DSC04908", "DSC05165", "DSC04717", "DSC04692"):
         assert n.get(f"{k}.ARW") == cara, (k, n.get(f"{k}.ARW"))
     assert "DSC04725.ARW" not in n, n["DSC04725.ARW"]
+    # 7-dic-2026 (4.68), SigLIP2 large mirando los ojos: las borrosas de pista del 26 nov (de noche, ISO alto)
+    q = vistas["26nov_343_win"]["decisiones"]
+    ojos = "desenfocada o movida: los ojos se ven borrosos a tamaño real"
+    for k in ("9331", "9579", "9758", "9787", "9797", "9813", "9838", "9840"):
+        assert q.get(f"IMG_{k}.CR2") == ojos, (k, q.get(f"IMG_{k}.CR2"))
 
 
 @caso
@@ -670,7 +677,8 @@ def borrosas_revisadas_a_mano():
         if marca == "B":
             atrapadas.setdefault(ev, [0, 0])[0 if borrosa else 1] += 1
     assert not nitidas, nitidas
-    assert atrapadas == {"26nov_343_win": [1, 21], "30nov_917_win": [20, 4], "zona14nov_394_win": [1, 1]}, atrapadas
+    # (4.68) SigLIP2 large mirando los ojos: 26 nov 1 → 9 de 22; en total 22 → 30 de 48, y ninguna nítida
+    assert atrapadas == {"26nov_343_win": [9, 13], "30nov_917_win": [20, 4], "zona14nov_394_win": [1, 1]}, atrapadas
 
 
 @caso
@@ -1472,7 +1480,20 @@ def clip_de_trailer_borrosa_y_suelo():
     assert not s._zone_blur({**foco, "clip_borrosa": 0.48, "clip_cara": 0.71})
     assert not s._zone_blur({**foco, "caras": [{**cara, "nitn": 0.16}]})
     assert not s._zone_blur({k: v for k, v in foco.items() if k != "clip_cara"})
-    suelo = {"foto": "DSC04347.ARW", "lum": 90, "negro": 2, "quemado": 0, "desv": 40, "caras": [], "personas": 0,
+    # 7-dic-2026 (4.68, CLIP_EYES_*): SigLIP2 large en los ojos − 10 × nitn ≥ 3,70 con la mejor cara < 0,25 (IMG_9787:
+    # 6,60 − 0,90); la nítida más alta (DSC05122) da 3,55; con otra cara nítida (≥ 0,50) de al menos la mitad de lado
+    # (≥ 0,35: los novios detrás de alguien movido de paso, OSZ_0309) o sin «clip_ojos» (sin el large, o Mac): no
+    ojo = {**borrosa, "nitz": 0.29, "clip_borrosa": 0.0, "caras": [{**cara, "px": 259, "nitn": 0.090}],
+           "clip_ojos": 6.60}
+    assert s._zone_blur(ojo) == "desenfocada o movida: los ojos se ven borrosos a tamaño real", s._zone_blur(ojo)
+    assert not s._zone_blur({**ojo, "clip_ojos": 4.50})                          # 4,50 − 0,90 = 3,60 < 3,70
+    assert not s._zone_blur({**ojo, "caras": [{**cara, "px": 259, "nitn": 0.25}]})
+    lejos = {**cara, "px": 181, "nitn": 0.85, "x": 0.6, "w": 0.03, "h": 0.04}   # más chica: no es cara principal
+    assert not s._zone_blur({**ojo, "caras": ojo["caras"] + [lejos]})
+    assert s._zone_blur({**ojo, "caras": ojo["caras"] + [{**lejos, "px": 120}]}).startswith(s.BLUR_WHY)
+    assert s._zone_blur({**ojo, "caras": ojo["caras"] + [{**lejos, "nitn": 0.30}]}).startswith(s.BLUR_WHY)
+    assert not s._zone_blur({k: v for k, v in ojo.items() if k != "clip_ojos"})
+    suelo ={"foto": "DSC04347.ARW", "lum": 90, "negro": 2, "quemado": 0, "desv": 40, "caras": [], "personas": 0,
              "clip_suelo": 0.99}
     assert s.kind(s._accidental(suelo)) == "piso", s._accidental(suelo)
     assert not s._accidental({**suelo, "clip_suelo": 0.91})             # pista LED del XV «26 nov»: 0,909
@@ -1489,6 +1510,8 @@ def clip_de_trailer_borrosa_y_suelo():
     c = clip_win.crop_cara(big, fs)
     assert c.shape == (224, 224, 3) and c[112, 112].tolist() == [200, 20, 10], (c.shape, c[112, 112])
     assert clip_win.crop_cara(big, [{**cara, "px": 40}]) is None and clip_win.crop_cara(big, []) is None
+    c3 = clip_win.crop_cara(big, fs, clip_win.LADO_L)                  # (4.68) la misma zona a 384 para el large
+    assert c3.shape == (384, 384, 3) and c3[192, 192].tolist() == [200, 20, 10], (c3.shape, c3[192, 192])
     # lo que se manda al ayudante: número + foto + 1 + cara, o número + foto + 0 (sin cara)
     falso = clip_win.Clip.__new__(clip_win.Clip)
     falso.ok, falso.q = True, __import__("queue").Queue()
@@ -1496,9 +1519,14 @@ def clip_de_trailer_borrosa_y_suelo():
     falso.add(7, (foto, c))
     falso.add(8, (foto, None))
     falso.add(9, foto)
-    a, b, d = falso.q.get(), falso.q.get(), falso.q.get()
+    falso.add(10, (foto, c, c3))
+    falso.add(11, (foto, None, None))
+    a, b, d, e, g = falso.q.get(), falso.q.get(), falso.q.get(), falso.q.get(), falso.q.get()
     assert len(a) == 4 + 2 * 224 * 224 * 3 + 1 and a[4 + 224 * 224 * 3] == 1, len(a)
     assert len(b) == len(d) == 4 + 224 * 224 * 3 + 1 and b[-1] == 0 and b[4:] == d[4:]
+    # (4.68) marca 3 = cara a 224 + la misma a 384 (SigLIP2 large); sin caras, igual que antes
+    assert len(e) == 4 + 2 * 224 * 224 * 3 + 1 + 384 * 384 * 3 and e[4 + 224 * 224 * 3] == 3, len(e)
+    assert g[4:] == b[4:]
     os.environ["RAWFLOW_CLIP"] = "0"
     try:
         assert clip_win.Clip.start() is None
