@@ -183,9 +183,12 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   detección al conectar la memoria o un clic en Boda / XV años, y la fecha la escribes una vez). RawFlow los lee
   (`tipo_evento.datos_evento`) y se los pasa a CineSlide al pedir la presentación: la ocasión ya no se vuelve a
   adivinar por los colores de las fotos (textos y música de la ocasión correctos) y, con CineSlide 10.2+, el video
-  empieza con la intro: arriba los nombres si el evento los trae (o «Nuestra Boda» / «Mis XV Años») y abajo la fecha.
+  empieza con la intro: arriba «Nuestra Boda» / «Mis XV Años» y abajo la fecha («26 de noviembre de 2026»).
   Con «Otro» (sin tipo delante) CineSlide sigue detectando solo. Con un CineSlide anterior a la 10.2 no se pide la
   intro: tomaba como nombres las carpetas de RawFlow («Presentacion», «Original»).
+  Probado con el CineSlide instalado (12 fotos del XV del 26 nov, los dos videos en ≈18 s): si no se le manda
+  `nombres_intro` vacío, CineSlide pone como nombres el de una carpeta («Ev», «Cs»); ahora se manda vacío. Los nombres
+  NO se sacan del nombre del evento, porque ahí se escribe cualquier cosa («14 NOV ZONA 11 BODA»).
   Prueba nueva en `tests/pruebas_rawflow.py` (p102b).
 
 ## 4.67 (7-dic-2026): Selección IA más fina: SigLIP2 mira la cara a tamaño real, menos malas coladas, repetidas mejor

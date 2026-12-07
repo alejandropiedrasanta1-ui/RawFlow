@@ -3238,7 +3238,8 @@ def p102b():
                 f = cs / "CineSlide.py"
                 f.write_text(f.read_text(encoding="utf-8").replace(
                     '"cineslide_crear_video", "inputSchema": {"properties": {"carpeta": {}}}',
-                    '"cineslide_crear_video", "inputSchema": {"properties": {"carpeta": {}, "fecha": {}}}'), encoding="utf-8")
+                    '"cineslide_crear_video", "inputSchema": {"properties": {"carpeta": {}, "fecha": {}, "nombres_intro": {}}}'),
+                    encoding="utf-8")
             ev = tmp / ("nuevo" if nuevo else "viejo") / "XV años - 8 nov 2026 Valeria"
             final = pl.deliver_dir(ev, set())
             final.mkdir(parents=True)
@@ -3249,8 +3250,11 @@ def p102b():
             assert v["ocasion"] == "XV años", v
             if nuevo:
                 assert v["fecha"] == "2026-11-08" and v["intro"] is True, v
+                # (7-dic-2026, con el CineSlide de verdad) sin «nombres_intro» CineSlide toma las carpetas como nombres
+                # («Ev»); vacío = «Mis XV Años». «Valeria» del nombre del evento NO se usa: ahí se escribe cualquier cosa
+                assert v["nombres_intro"] == "", v
             else:
-                assert "fecha" not in v and "intro" not in v, v
+                assert "fecha" not in v and "intro" not in v and "nombres_intro" not in v, v
             shutil.rmtree(cs, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
