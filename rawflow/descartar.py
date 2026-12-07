@@ -54,6 +54,8 @@ class CullWorker(QThread):
     status = Signal(str)
     progress = Signal(float)
     finished_cull = Signal(dict, str)
+    begin = Signal(int, str)            # (7-dic-2026) cuántas fotos y de qué carpeta, para la animación
+    seen = Signal(str, bytes, list)     # una foto ya mirada: nombre, miniatura JPEG y sus caras [(x, y, w, h) de 0 a 1]
 
     def __init__(self, dropped: Dict[str, List[str]], parent=None):
         super().__init__(parent)
@@ -77,6 +79,8 @@ class CullWorker(QThread):
                 rf = _rfui()
             work = sorted(groups(self.dropped).items(), key=lambda kv: str(kv[0]).lower())
             total = sum(len(v) for _, v in work) or 1
+            self.begin.emit(total, work[0][0].name if len(work) == 1 else f"{len(work)} carpetas")
+            self._hook_on(motor)
             hechas = 0
             for folder, names in work:
                 if self._stop:
@@ -101,6 +105,35 @@ class CullWorker(QThread):
         except Exception as e:  # noqa: BLE001
             res["segundos"] = time.monotonic() - t0
             self.finished_cull.emit(res, str(e).splitlines()[0][:200] if str(e) else type(e).__name__)
+        finally:
+            self._hook_off()
+
+    THUMB = 420                         # px del lado mayor de la miniatura (la foto grande de la animación)
+
+    def _hook_on(self, motor: str) -> None:
+        """Windows: el análisis ya abre cada foto; aquí se saca una miniatura de ella (sin leerla otra vez)."""
+        if motor != "win":
+            return
+        from . import seleccion_win as W
+
+        def hook(path, img, caras):
+            import cv2
+            h, w = img.shape[:2]
+            k = self.THUMB / max(h, w)
+            small = cv2.resize(img, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            boxes = [(float(c.get("x", 0)), float(c.get("y", 0)), float(c.get("w", 0)), float(c.get("h", 0)))
+                     for c in caras]
+            self.seen.emit(Path(path).name, buf.tobytes() if ok else b"", boxes)
+
+        W.ON_IMAGE[0] = hook
+
+    @staticmethod
+    def _hook_off() -> None:
+        import sys
+        mod = sys.modules.get(__package__ + ".seleccion_win")
+        if mod is not None:
+            mod.ON_IMAGE[0] = None
 
 
 def only_selection(off: Iterable[int], sel_ok: bool) -> bool:

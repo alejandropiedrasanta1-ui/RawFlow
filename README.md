@@ -145,6 +145,26 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.73 (7-dic-2026): el Modo selección se ve trabajar; fuera las tomas al piso y las oscuras
+- **Animación** (pedido: «que vaya viéndose las fotos que analiza y la decisión, no un cuadro solo con porcentaje»).
+  Mientras analiza: la última foto mirada en grande, con una línea que la recorre y un recuadro en cada cara que
+  encontró; las anteriores se corren a la izquierda; a la derecha, «123 / 596 fotos analizadas» y la barra. Al
+  terminar, las descartadas pasan una a una por el centro con su motivo y caen en la pila «Descartadas»; las buenas
+  se cuentan en la suya. Las miniaturas salen de la imagen que el análisis ya abre (no se lee nada dos veces); se
+  enseña una cada 0,45 s y luego se queda quieta. En el Mac (sin miniaturas): el contador y las pilas. `cullview.py`.
+- **Tomas al piso** («aún deja tomas en el piso»: 1 (357), (358), (359) de «28 NOV BODA»). Se escapaban porque había
+  «alguien»: gente al fondo o una baldosa tomada por cara. Ahora: si TODAS las caras están en el 10 % de arriba de la
+  foto y CLIP ve algo de suelo (≥ 0,10), es toma al piso. Esas 3 dan 0,13-1,00; en los 4 eventos con CLIP las buenas
+  con las caras tan arriba dan ≤ 0,04, y la pista de baile (0,6-0,9) tiene las caras a 0,2-0,45.
+- **Oscuras** («dejaste pasar fotos oscuras»: 1 (133).jpg). Solo en JPG ya terminados: caras con luz mediana < 22 y
+  > 25 % de negro. La 133 da 18 y 35 %; las del salón con luz cálida, 26-37 y ≤ 21 %. En un RAW no se aplica (en las
+  fiestas de noche hay decenas así y se arreglan al revelar). No se rescata aunque sea la única de su momento.
+- Las borrosas claras se siguen apartando aunque sean las dos de un momento (pedido: «las obviamente borrosas,
+  descártalas»); la «menos mala» se queda para defectos menores (ojos a medio cerrar…).
+- La 4.72 no se publicó (la prueba 116 usaba OpenCV, que el Mac no tiene): ahora es «solo Windows».
+- Comprobado: con las 596 de «28 NOV BODA» se añaden justo esas 4; en los otros 8 eventos guardados (5427 fotos), ninguna
+  más. Pruebas 117 y 118.
+
 ## 4.72 (7-dic-2026): el Modo selección también mira JPG
 - **Arreglo** («no funciona: arrastré la carpeta y no analiza»). La carpeta era «FOTOS FINALES»: 596 JPG/JPEG y ningún
   RAW, y el Modo selección solo buscaba RAW («No hay fotos RAW en lo arrastrado»). Ahora mira también JPG/JPEG: se leen

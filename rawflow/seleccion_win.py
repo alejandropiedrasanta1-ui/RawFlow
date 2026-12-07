@@ -164,6 +164,11 @@ def _tiff(m) -> Optional[dict]:
     return out
 
 
+# (7-dic-2026) Quien quiera ver cada foto mientras se analiza (la animación del Modo selección): hook(ruta, imagen BGR
+# de ≤ PREVIEW px, caras). Se llama desde los hilos del análisis: que sea rápido y no toque la ventana.
+ON_IMAGE: List[Optional[Callable]] = [None]
+
+
 def _jpeg_exif(m) -> Optional[dict]:
     """(7-dic-2026) Un JPEG (Modo selección con «Fotos finales»): su EXIF va en el bloque APP1 «Exif», que lleva
     dentro una estructura TIFF. Se lee con _tiff (hora de la toma, orientación, exposición); sin JPEG incrustados: la
@@ -585,6 +590,12 @@ class Engine:
             caras.append(d)
         o["caras"] = caras
         o["personas"] = len(caras)
+        hook = ON_IMAGE[0]
+        if hook is not None:                            # (7-dic-2026) Modo selección: la foto y sus caras, para la animación
+            try:
+                hook(path, img, caras)
+            except Exception:  # noqa: BLE001  (la animación nunca para el análisis)
+                pass
         if self.clip:                                   # (3-dic-2026) se manda a CLIP y se quita en analyze()
             try:
                 from . import clip_win

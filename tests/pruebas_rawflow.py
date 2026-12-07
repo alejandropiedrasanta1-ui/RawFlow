@@ -3849,5 +3849,71 @@ def p116():
     assert sorted(g[base]) == ["Final 1.jpg", "Final 2.JPEG"], g
 
 
+@prueba("(7-dic-2026, «aún deja tomas en el piso» / «dejaste pasar fotos oscuras», con las medidas reales de 1 (357), "
+        "(358), (359) y (133) de «28 NOV BODA») Al piso con la gente solo asomando por arriba y JPG con las caras casi "
+        "negras: se apartan aunque sean la única de su momento; la pista de baile y un RAW oscuro, no")
+def p117():
+    from rawflow import seleccion as S
+    cara = lambda y, w=0.04, lum=120.0, conf=0.9: {"x": 0.4, "y": y, "w": w, "h": w * 1.3, "lum": lum, "conf": conf}  # noqa: E731
+    base = {"lum": 150.0, "negro": 1.0, "quemado": 0.0, "desv": 55.0, "nit": 200.0, "nitz": 2.0}
+    filas = {
+        "1 (357).jpeg": {**base, "clip_suelo": 0.131, "caras": [cara(-0.02, 0.058, 93, 0.62)]},
+        "1 (358).jpeg": {**base, "clip_suelo": 0.806, "caras": [cara(0.03), cara(0.02), cara(0.01)]},
+        "1 (359).jpeg": {**base, "clip_suelo": 0.996, "caras": [cara(-0.04, 0.1, 149, 0.66)]},
+        "1 (133).jpg": {**base, "lum": 38.7, "negro": 34.6, "clip_suelo": 0.001,
+                        "caras": [cara(0.4, 0.04, 13.9), cara(0.4, 0.042, 18.0), cara(0.4, 0.051, 17.6)]},
+        "PISTA.CR2": {**base, "clip_suelo": 0.91, "caras": [cara(0.33), cara(0.35)]},          # pista LED: se queda
+        "NOCHE.CR2": {**base, "lum": 38.7, "negro": 34.6, "caras": [cara(0.4, 0.05, 15.0)]},   # RAW: se revela
+        "SALON.jpeg": {**base, "lum": 57.0, "negro": 21.0, "caras": [cara(0.4, 0.04, 28.7)]},  # luz cálida: se queda
+    }
+    for n, r in filas.items():
+        r["foto"], r["personas"] = n, len(r["caras"])
+    assert S._accidental(filas["1 (357).jpeg"]).startswith("toma al piso")
+    assert S._accidental(filas["1 (358).jpeg"]).startswith("toma al piso")
+    assert S._accidental(filas["1 (359).jpeg"]).startswith("toma al piso")
+    assert S._accidental(filas["1 (133).jpg"]).startswith("oscura")
+    for n in ("PISTA.CR2", "NOCHE.CR2", "SALON.jpeg"):
+        assert S._accidental(filas[n]) == "", (n, S._accidental(filas[n]))
+    assert S.kind("oscura: las caras casi no se ven (foto ya terminada)") != S.kind("repetida: x")
+    assert any("oscura: las caras casi".startswith(p) for p in S.NOT_A_MOMENT)      # ni siendo la única se rescata
+
+
+@prueba("(7-dic-2026, «una animación que vaya viéndose las fotos que analiza y la decisión») La vista del Modo selección: "
+        "enseña la última foto que llega (sin cola), luego el desfile de descartadas y se queda QUIETA al acabar")
+def p118():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow.cullview import CullView
+    from rawflow import cullview as cvm
+    v = CullView()
+    v.resize(1100, 400)
+    v.show()
+    v.start(5, "Boda")
+    im = QImage(120, 90, QImage.Format.Format_RGB32)                # (sin OpenCV: también corre en el Mac)
+    im.fill(QColor(90, 90, 90))
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    im.save(buf, "JPG")
+    jpg = bytes(ba)
+    for k in range(5):
+        v.add(f"F{k}.jpg", jpg, [(0.4, 0.2, 0.1, 0.13)])
+    v._tick()
+    assert v.done == 5 and [s[0] for s in v.shown] == ["F4.jpg"], v.shown          # llegan 5 de golpe: solo la última
+    v.grab()
+    v.finish({"buenas": 3, "descartadas": 2, "motivos": {"F1.jpg": "repetida: x", "F3.jpg": "toma al piso"}})
+    assert v.parade == ["F1.jpg", "F3.jpg"] or cvm.T.reduce_motion()
+    v.grab()
+    v.t_result -= 60                                                                # mucho después: quieta
+    v._tick()
+    assert not v.timer.isActive()
+    v.grab()
+    v.close()
+    app.processEvents()
+
+
 if __name__ == "__main__":
     sys.exit(main())

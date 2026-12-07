@@ -1101,6 +1101,10 @@ class MainWindow(QMainWindow):
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         right.addWidget(sub)
         right.addSpacing(30)
+        from .cullview import CullView                 # (7-dic-2026) Modo selección: las fotos y la decisión, animadas
+        self.cullview = CullView()
+        self.cullview.hide()
+        right.addWidget(self.cullview)
 
         self.lobby_bar = QFrame(objectName="lobbyBar")
         self.lobby_bar.setFixedHeight(84)
@@ -1289,7 +1293,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QRect
         root = self.centralWidget()
         wide, top, bottom = QRect(), None, None
-        for name in ("lobby_title", "lobby_sub", "lobby_bar", "btn_events", "go", "retry", "open_btn", "bad_btn",
+        for name in ("lobby_title", "lobby_sub", "cullview", "lobby_bar", "btn_events", "go", "retry", "open_btn", "bad_btn",
                      "cancel", "status", "detail"):
             w = getattr(self, name, None)
             if w is None or not w.isVisibleTo(root) or w.height() <= 1 or (name == "detail" and not w.full()):
@@ -1321,8 +1325,12 @@ class MainWindow(QMainWindow):
         if self.sel_mode():                         # (7-dic-2026) Modo selección: solo «arrastra tu carpeta»
             for w in (self.go, self.lobby_bar, self.retry, self.open_btn, self.bad_btn):
                 w.setVisible(False)
-            self.lobby_title.setText(self.SEL_TITLE)
-            self.lobby_sub.setText(self.SEL_SUB)
+            cv = self.cullview
+            cv.setVisible(bool(cv.phase))
+            self.lobby_title.setText(f"Analizando «{cv.label}»" if cv.phase == "scan" else
+                                     f"«{cv.label}»" if cv.phase == "result" else self.SEL_TITLE)
+            self.lobby_sub.setText("Las malas van a «Descartadas», dentro de esa misma carpeta" if cv.phase == "scan" else
+                                   "Arrastra otra carpeta cuando quieras" if cv.phase == "result" else self.SEL_SUB)
             self.lobby_sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
             return
         import re
@@ -2200,6 +2208,8 @@ class MainWindow(QMainWindow):
             self.status.setText("Modo selección: arrastra una carpeta de fotos y se separan en buenas y malas ahí mismo.")
         else:
             self.status.setText("Modo selección apagado: el evento normal (nombre, Empezar y todos los pasos).")
+            self.cullview.clear()
+            self.cullview.hide()
             self.go.show()
             self.lobby_bar.show()
         self._update_summary()
@@ -2920,7 +2930,10 @@ class MainWindow(QMainWindow):
         self.cull = descartar.CullWorker(sel, self)
         self.cull.status.connect(self.status.setText)
         self.cull.status.connect(self._log_status)
-        self.cull.progress.connect(lambda f: self.detail.setText(f"{f * 100:.0f} %"))
+        self.cull.progress.connect(self.cullview.set_progress)
+        self.cull.begin.connect(self.cullview.start)
+        self.cull.begin.connect(lambda *_: self._sync_actions())
+        self.cull.seen.connect(self.cullview.add)
         self.cull.finished_cull.connect(self._cull_done)
         for w in (self.go, self.retry, self.open_btn, self.bad_btn):
             w.hide()
@@ -2932,6 +2945,7 @@ class MainWindow(QMainWindow):
 
     def _cull_done(self, res: dict, err: str):
         from . import descartar, seleccion
+        self.cullview.finish(res, err)
         self.cancel.hide()
         self.go.setVisible(not self.sel_mode())
         for key in list(self.dropped):             # hecho: sus tarjetas sobran (si vuelves a arrastrar, no repite)

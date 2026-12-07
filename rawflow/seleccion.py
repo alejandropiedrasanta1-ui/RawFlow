@@ -201,7 +201,23 @@ def _labels(r: dict) -> set:
 
 def _accidental(r: dict) -> str:
     """Tomas que no sirven aunque estén solas, sin nadie y sin ningún detalle (siempre se apartan)."""
-    if r.get("caras") or r.get("personas", 0):
+    caras = r.get("caras") or []
+    if caras:
+        # (7-dic-2026, el usuario: «aún deja tomas en el piso»: 1 (357)-(359) de «28 NOV BODA») La cámara apunta al
+        # suelo y la gente solo asoma por el borde de arriba (o una baldosa pasa por cara): TODAS las caras con el
+        # centro en el 10 % de arriba y CLIP ve algo de suelo. Medido: esas 3 dan suelo 0,13-1,00; en los 4 eventos con
+        # CLIP, las buenas con las caras tan arriba dan ≤ 0,04 (y la pista de baile, 0,6-0,9, con caras a 0,2-0,45)
+        ys = [float(c.get("y", 0)) + float(c.get("h", 0)) / 2 for c in caras]
+        if max(ys) < FLOOR_TOP_Y and float(r.get("clip_suelo") or 0) >= FLOOR_TOP_CLIP:
+            return "toma al piso (la gente solo asoma por el borde de arriba)"
+        # (7-dic-2026, «dejaste pasar fotos oscuras»: 1 (133).jpg) SOLO en JPG ya terminados (Modo selección): en un RAW
+        # la cara oscura se arregla al revelar (en las fiestas de noche hay decenas así y son buenas)
+        if str(r.get("foto", "")).lower().endswith((".jpg", ".jpeg")):
+            lum = sorted(float(c["lum"]) for c in caras if c.get("lum") is not None)
+            if lum and lum[len(lum) // 2] < DARK_FACE_JPG and float(r.get("negro", 0)) > DARK_BLACK_JPG:
+                return "oscura: las caras casi no se ven (foto ya terminada)"
+        return ""
+    if r.get("personas", 0):
         return ""
     lum, negro, quem = float(r.get("lum", 128)), float(r.get("negro", 0)), float(r.get("quemado", 0))
     if lum < 10 and negro > 90:
@@ -260,6 +276,10 @@ CLIP_NITZ = 0.07         # desenfocada AUNQUE se encuentre una cara (a veces YuN
 #                          borrosa). De las 14 que lo cumplían, 12 ya se apartaban por movidas y las otras 2 eran los
 #                          novios desenfocados (DSC04959, DSC04675); la buena más cercana: 0,80 con nitz 0,099. Solo con
 #                          CLIP no basta: a 224 px no distingue el bokeh de lo movido (por eso va con nitz)
+FLOOR_TOP_Y = 0.10       # (7-dic-2026) toma al piso con la gente solo arriba: centro de TODAS las caras < 10 % del alto…
+FLOOR_TOP_CLIP = 0.10    # …y CLIP ve algo de suelo (ver _accidental)
+DARK_FACE_JPG = 22       # (7-dic-2026) JPG terminado: luz mediana de las caras < 22 (de 255)… («28 NOV BODA»: la oscura
+DARK_BLACK_JPG = 25      # 1 (133) da 18 y 35 % negro; las del salón con luz cálida, 26-37 y ≤ 21 %)
 CLIP_FLOOR = 0.95        # sin nadie y CLIP ve «el suelo» con ≥ 0,95: toma al piso. Probado en 5 eventos (2509 fotos):
 #                          las dos al suelo de verdad dan 0,959 y 0,987 (ladrillos; piso verde con un zapato); las
 #                          buenas de la pista LED del XV «26 nov» llegan a 0,909 (con caras: nunca se apartan, pero el
@@ -962,7 +982,8 @@ def keep_unique(rows: List[dict], out: Dict[str, str]) -> List[str]:
 # Tomas que nunca se rescatan para que «un momento tenga foto»: las accidentales y, desde el 30-nov-2026 (el usuario:
 # «verifica que ninguna toma borrosa o desenfocada pase»), las movidas o desenfocadas. Antes, en «30 nov 2026», de 73
 # fotos con las caras movidas se quedaron 47 por ser «la única de su momento». Siguen en «Fotos malas» para recuperarlas.
-NOT_A_MOMENT = ("toma negra", "toma blanca", "toma al piso", "toma fallida") + BLUR_WHY
+NOT_A_MOMENT = ("toma negra", "toma blanca", "toma al piso", "toma fallida",
+                "oscura: las caras casi") + BLUR_WHY      # (7-dic-2026) la oscura de un JPG terminado tampoco se rescata
 
 
 def moments(rows: List[dict]) -> List[List[int]]:
