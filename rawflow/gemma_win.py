@@ -37,6 +37,8 @@ from . import clip_win
 
 REPO = "models--google--gemma-4-E4B-it"
 PATCH, TOKENS, POOL = 16, 280, 3      # los del procesador de Gemma 4 (processor_config.json): 2.520 trozos de 16 px
+# (7-dic-2026, «aplica todo», más velocidad) Probado con 140 (la mitad del detalle): las 596 de «28 NOV BODA» en 123 s
+# en vez de 184, pero dejaba de ver 5 de las 9 movidas (101, 16, 196, 21, 344). No compensa: se queda en 280.
 EN_RAM = 300                          # fotos esperando en la RAM (≈770 KB cada una en PNG); las demás, en el disco
 ESPERA_CLIP = 180.0                   # s esperando a que CLIP cargue antes de ver si Gemma cabe a su lado
 ESPERA_LISTO = 240.0                  # s para cargar Gemma (en frío, 15 GB desde el disco)

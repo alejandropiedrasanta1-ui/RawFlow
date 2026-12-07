@@ -145,6 +145,29 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.75 (7-dic-2026): la mejor de cada ráfaga, recordar lo analizado, revisar y aprender de tus correcciones
+- **Pedido**: «aplica todo» (las 6 mejoras propuestas tras la 4.74).
+- **Probado con RAW**: «14 NOV ZONA 11 BODA» (394 CR2): Gemma no aparta ninguna más (las 2 que ve borrosas no tienen
+  caras: detalles); en 87 s junto a CLIP.
+- **La mejor de cada ráfaga con Gemma** (`seleccion.GEMMA_BURST/BEST_W/BEST_CLEAR`): entre tomas casi iguales, la que
+  Gemma ve movida va detrás de la que ve nítida (justo después de los ojos), y su «buena para entregar» suma a la
+  nota, solo si difiere 0,25 o más (0,97 contra 0,94 es ruido: cambiaba la elegida sin motivo). De un momento todo
+  malo, la «menos mala» es la que Gemma no ve borrosa. En las 1.863 fotos medidas no cambia ninguna decisión: es
+  un seguro para las ráfagas donde una sale movida.
+- **Recordar lo analizado** (`seleccion_win.Cache`, `%LOCALAPPDATA%\RawFlow\seleccion_cache.sqlite`): la misma foto
+  (nombre, tamaño y fecha) no se vuelve a medir, aunque la muevas de carpeta. 40 fotos: 45 s la primera vez, 0,4 s
+  la segunda, con las mismas medidas y las mismas decisiones. Si todas están ya, ni CLIP ni Gemma se cargan.
+  Cada versión empieza de cero; lo de más de 90 días se borra. Nada se escribe en las carpetas de fotos.
+- **Revisar las descartadas**: tras el Modo selección sale «Revisar descartadas (N)». Doble clic en una foto (aquí
+  y en «Fotos malas»): grande, al lado de la buena de su momento (la que el motivo dice que se quedó, o la más
+  cercana en el tiempo), con su motivo y «Recuperar esta». En «Descartadas» vuelve a su carpeta. Lee JPG también.
+- **Aprender de tus correcciones**: cada foto apartada se anota con sus medidas (`seleccion_apartadas.jsonl`, junto a
+  registro.log) y cada una que recuperas, con «Recuperar» o moviéndola a mano (`seleccion_correcciones.jsonl`).
+  `tools\correcciones.py` resume dónde se equivoca la IA, para afinar los umbrales con tu criterio.
+- **Más velocidad**: probado Gemma con la mitad de detalle: 123 s en vez de 184 con las 596 de «28 NOV BODA», pero
+  dejaba de ver 5 de las 9 movidas. No compensa: lo que gana tiempo es recordar lo ya analizado.
+- Pruebas 121 (ráfagas), 122 (caché) y 123 (revisar y corregir).
+
 ## 4.74 (7-dic-2026): análisis profundo con Gemma 4: otra IA mira cada foto entera
 - **Pedido**: «pule más el análisis, agrega otra IA local para que analice más las tomas y mejore el descarte».
   Gemma 4 E4B (la de CineCaptions, ya en el equipo: no se descarga nada) mira cada foto ENTERA como un fotógrafo que

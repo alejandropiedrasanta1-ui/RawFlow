@@ -797,6 +797,103 @@ class Prefetch:
 _PREFETCH: List[Optional[Prefetch]] = [None]
 
 
+# ------------------------------------------------------------------ (4.75) recordar lo ya analizado
+class Cache:
+    """7-dic-2026 (el usuario: «aplica todo», mejora 3: si vuelves a pasar la misma carpeta, que no la analice otra
+    vez). Lo medido de cada foto (su fila sin lo que depende de las vecinas, su huella y lo que dijeron CLIP y Gemma)
+    se guarda en %LOCALAPPDATA%\\RawFlow\\seleccion_cache.sqlite. La clave es la FOTO, no la carpeta: nombre, tamaño
+    y fecha del archivo (moverla a «Descartadas» y devolverla no cambia ninguno de los tres; editarla, sí). Cada versión
+    de RawFlow empieza de cero (puede medir distinto) y lo de más de 90 días se borra. RAWFLOW_CACHE=0: sin caché.
+    Nada de esto escribe en las carpetas de fotos. Si algo falla, se analiza como siempre."""
+    DIAS = 90
+
+    def __init__(self, ruta: str):
+        import sqlite3
+        import threading
+        from . import __version__
+        self.ver = f"{__version__}/1"
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(ruta, timeout=5, check_same_thread=False)
+        self.db.execute("CREATE TABLE IF NOT EXISTS fotos (k TEXT PRIMARY KEY, ver TEXT, t REAL, dato BLOB)")
+        self.db.execute("DELETE FROM fotos WHERE ver != ? OR t < ?", (self.ver, time.time() - self.DIAS * 86400))
+        self.db.commit()
+
+    @classmethod
+    def open(cls) -> Optional["Cache"]:
+        if os.environ.get("RAWFLOW_CACHE") == "0":
+            return None
+        try:
+            d = os.environ.get("RAWFLOW_CACHE_DIR") or os.path.join(   # (otra carpeta: para las pruebas)
+                os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "RawFlow")
+            os.makedirs(d, exist_ok=True)
+            return cls(os.path.join(d, "seleccion_cache.sqlite"))
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def key(path: str) -> str:
+        st = os.stat(path)
+        return f"{Path(path).name.lower()}|{st.st_size}|{st.st_mtime_ns}"
+
+    def load(self, paths: List[str]) -> Dict[str, dict]:
+        """{ruta: {"o", "cur", "clip", "gemma"}} de las fotos ya analizadas con esta versión."""
+        import pickle
+        out: Dict[str, dict] = {}
+        with self.lock:
+            for p in paths:
+                try:
+                    r = self.db.execute("SELECT dato FROM fotos WHERE k = ? AND ver = ?",
+                                        (self.key(p), self.ver)).fetchone()
+                    if r is not None:
+                        out[p] = pickle.loads(r[0])
+                except Exception:  # noqa: BLE001
+                    continue
+        return out
+
+    def save(self, items: List[tuple]) -> None:
+        """items: (ruta, fila, huella, clip, gemma)."""
+        import pickle
+        filas = []
+        for p, o, cur, c, g in items:
+            try:
+                filas.append((self.key(p), self.ver, time.time(),
+                              pickle.dumps({"o": o, "cur": cur, "clip": c, "gemma": g}, protocol=4)))
+            except Exception:  # noqa: BLE001
+                continue
+        with self.lock:
+            self.db.executemany("INSERT OR REPLACE INTO fotos VALUES (?, ?, ?, ?)", filas)
+            self.db.commit()
+
+    def close(self) -> None:
+        try:
+            self.db.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _cache_ok(c: Optional[dict], clip, gemma) -> bool:
+    """¿Sirve lo guardado? Si ahora hay CLIP o Gemma y entonces no contestaron, la foto se vuelve a analizar."""
+    return bool(c) and isinstance(c.get("o"), dict) and (clip is None or c.get("clip") is not None) \
+        and (gemma is None or c.get("gemma") is not None)
+
+
+def _set_clip(row: dict, d: dict) -> None:
+    row["clip_borrosa"], row["clip_suelo"] = d.get("borrosa"), d.get("suelo")
+    if d.get("cara") is not None:                    # (7-dic-2026) SigLIP2 en la cara más nítida
+        row["clip_cara"] = d["cara"]
+    if d.get("ojos") is not None:                    # (7-dic-2026) SigLIP2 large: ¿los ojos borrosos?
+        row["clip_ojos"] = d["ojos"]
+
+
+def _set_gemma(row: dict, d: dict) -> bool:
+    p = d.get("p")
+    if isinstance(p, list) and len(p) == 7:
+        row["gemma"] = p                             # [A buena, B borrosa, C ojos, D accidental, E luz, F encuadre, G momento]
+        row["gemma_borrosa"] = p[1]
+        return True
+    return False
+
+
 def prefetch_start(n_workers: int = 2) -> Prefetch:
     prefetch_stop()
     _PREFETCH[0] = Prefetch(n_workers)
@@ -847,12 +944,21 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     lock = threading.Lock()
     pre = _PREFETCH[0]
     reused = [0]
+    cache = Cache.open()                             # (4.75) lo ya analizado antes no se vuelve a mirar
+    hits: Dict[str, dict] = {}
+    if cache is not None:
+        try:
+            hits = {p: c for p, c in cache.load(paths).items()
+                    if _cache_ok(c, True if _clip_ready() else None, True if _gemma_ready() else None)}
+        except Exception:  # noqa: BLE001
+            hits = {}
+    todo = len(hits) < len(paths)                    # todas ya analizadas: ni CLIP ni Gemma hacen falta
     clip = None
     try:                                             # (3-dic-2026) CLIP de Tráiler/CineCaptions, si está: a la par
         clip = pre.handoff_clip() if pre is not None else None    # (4.65) el que ya se cargó mientras se copiaba
         if clip is not None:
             clip.log = log
-        else:
+        elif todo:
             from . import clip_win
             clip = clip_win.Clip.start(log)
     except Exception:  # noqa: BLE001
@@ -862,18 +968,21 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
         gemma = pre.handoff_gemma() if pre is not None else None
         if gemma is not None:
             gemma.log = log
-        else:
+        elif todo:
             from . import gemma_win
             gemma = gemma_win.Gemma.start(log, clip)
     except Exception:  # noqa: BLE001
         gemma = None
     clip_ids: Dict[int, int] = {}                    # fila → número con que la Prefetch se la mandó a CLIP (y Gemma)
     total = len(paths)
+    from_cache: Dict[int, dict] = {}                 # fila → lo guardado (CLIP y Gemma de entonces)
+    to_cache: Dict[int, dict] = {}                   # fila → lo que se guarda al final (sin lo de las vecinas)
+    n_gemma = max(1, total - len(hits))              # las que Gemma mira de verdad (las demás ya las miró)
     if gemma is not None:                            # la barra: mitad medir, mitad lo que ya contestó Gemma
         _progress = progress
 
         def progress(f: float) -> None:
-            _progress(0.5 * f + 0.5 * min(1.0, gemma.hechas() / total))
+            _progress(0.5 * f + 0.5 * min(1.0, gemma.hechas() / n_gemma))
 
     def one(p):                                      # en un hilo: su propio Engine (no se comparten)
         if should_stop():
@@ -883,6 +992,25 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             if got is not None:
                 reused[0] += 1
                 return got
+        c = hits.get(p)
+        if c is not None:                            # (4.75) ya analizada antes: lo guardado
+            import copy
+            o = copy.deepcopy(c["o"])
+            o["_cache"] = c
+            hook = ON_IMAGE[0]
+            if hook is not None:                     # la animación del Modo selección también la enseña
+                try:
+                    big, _info = read_raw(p)
+                    if big is not None:
+                        import cv2
+                        H, W = big.shape[:2]
+                        kk = PREVIEW / max(H, W)
+                        img = cv2.resize(big, (max(1, int(W * kk)), max(1, int(H * kk))),
+                                         interpolation=cv2.INTER_AREA) if kk < 1 else big
+                        hook(p, img, o.get("caras") or [])
+                except Exception:  # noqa: BLE001
+                    pass
+            return o, c.get("cur")
         eng_ = getattr(local, "eng", None)
         if eng_ is None:
             eng_ = local.eng = Engine()
@@ -928,6 +1056,12 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             rgb = o.pop("_clip", None)
             gim = o.pop("_gemma", None)
             cid = o.pop("_clip_id", None)
+            got = o.pop("_cache", None)
+            if got is not None:
+                from_cache[k] = got
+            elif not o.get("error") and cache is not None:
+                import copy
+                to_cache[k] = {"p": paths[k], "o": copy.deepcopy(o), "cur": cur, "clip": None, "gemma": None}
             if cid is not None:
                 clip_ids[k] = cid                    # ya va camino de CLIP (y Gemma) desde la copia
             if clip is not None and rgb is not None:
@@ -957,11 +1091,9 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
                     res[k_] = res[cid]
             for i, d in res.items():
                 if 0 <= i < len(rows) and not rows[i].get("error"):
-                    rows[i]["clip_borrosa"], rows[i]["clip_suelo"] = d.get("borrosa"), d.get("suelo")
-                    if d.get("cara") is not None:            # (7-dic-2026) SigLIP2 en la cara más nítida
-                        rows[i]["clip_cara"] = d["cara"]
-                    if d.get("ojos") is not None:            # (7-dic-2026) SigLIP2 large: ¿los ojos borrosos?
-                        rows[i]["clip_ojos"] = d["ojos"]
+                    _set_clip(rows[i], d)
+                    if i in to_cache:
+                        to_cache[i]["clip"] = d
         except Exception:  # noqa: BLE001  (nunca para la selección)
             pass
     if gemma is not None:
@@ -975,17 +1107,15 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
                 if should_stop():
                     gemma.cancel()
                 progress(1.0)
-                if n and n < total and n % 50 < 8:
-                    log(f"Selección IA: Gemma revisó {n} de {total} fotos")
+                if n and n < n_gemma and n % 50 < 8:
+                    log(f"Selección IA: Gemma revisó {n} de {n_gemma} fotos")
             res = gemma.finish(avance)
             for k_, cid in clip_ids.items():
                 if cid in res:
                     res[k_] = res[cid]
             for i, d in res.items():
-                p = d.get("p")
-                if 0 <= i < len(rows) and not rows[i].get("error") and isinstance(p, list) and len(p) == 7:
-                    rows[i]["gemma"] = p                 # [A buena, B borrosa, C ojos, D accidental, E luz, F encuadre, G momento]
-                    rows[i]["gemma_borrosa"] = p[1]
+                if 0 <= i < len(rows) and not rows[i].get("error") and _set_gemma(rows[i], d) and i in to_cache:
+                    to_cache[i]["gemma"] = d
         except RuntimeError:
             raise
         except Exception:  # noqa: BLE001  (nunca para la selección)
@@ -994,6 +1124,22 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             raise RuntimeError("Cancelado.")
     if reused[0]:
         log(f"Selección IA: {reused[0]:,} de {len(paths):,} fotos ya medidas mientras se copiaba la memoria")
+    for i, c in from_cache.items():                  # (4.75) lo que dijeron CLIP y Gemma la otra vez
+        try:
+            if c.get("clip"):
+                _set_clip(rows[i], c["clip"])
+            if c.get("gemma"):
+                _set_gemma(rows[i], c["gemma"])
+        except Exception:  # noqa: BLE001
+            pass
+    if from_cache:
+        log(f"Selección IA: {len(from_cache):,} de {len(paths):,} fotos ya analizadas antes (no se miran otra vez)")
+    if cache is not None:
+        try:
+            cache.save([(t["p"], t["o"], t["cur"], t["clip"], t["gemma"]) for t in to_cache.values()])
+        except Exception:  # noqa: BLE001
+            pass
+        cache.close()
     if rows and all(r.get("error") for r in rows):
         raise RuntimeError("ninguna foto trae una vista previa que se pueda leer")
     try:

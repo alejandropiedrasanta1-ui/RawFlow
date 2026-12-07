@@ -2684,6 +2684,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ fotos malas (Selección IA)
     def _show_bad_btn(self, ev: Path):
         from . import seleccion
+        self._cull_folders = []                    # (el botón vuelve a ser el del evento)
         try:
             n = len(seleccion.bad_photos(Path(ev) / core.RAW_SUBFOLDER))
         except OSError:
@@ -2722,6 +2723,18 @@ class MainWindow(QMainWindow):
 
     def _review_bad(self):
         """Ventana con lo apartado; si recuperas alguna, «Seguir» la procesa desde la Selección IA (solo esas)."""
+        if getattr(self, "_cull_folders", None):  # (7-dic-2026) tras el Modo selección: sus «Descartadas»
+            from .malas_dialog import MalasDialog
+            total = 0
+            for f in list(self._cull_folders):
+                dlg = MalasDialog(None, self, folder=f)
+                dlg.exec()
+                total += dlg.restored
+            if total:
+                self.status.setText(f"✓ {total} foto{'s' if total != 1 else ''} devuelta{'s' if total != 1 else ''} a su "
+                                    "carpeta: no se vuelven a apartar.")
+                self._log(f"Descartadas: {total} recuperada(s) (Modo selección)")
+            return
         if not self.last_event:
             return
         from .malas_dialog import MalasDialog
@@ -3003,6 +3016,11 @@ class MainWindow(QMainWindow):
                 if dd:
                     core.reveal_in_file_manager(Path(f) / descartar.DIR_NAME)
                     break
+        # (7-dic-2026, «aplica todo», mejora 5) «Revisar descartadas»: cada una al lado de la buena de su momento
+        self._cull_folders = [Path(f) for f, _b, dd in res.get("carpetas", []) if dd]
+        if self._cull_folders:
+            self.bad_btn.setText(f"Revisar descartadas ({d:,})")
+            anim.reveal(self.bad_btn)
 
     def _retry(self):
         if not self.last_event:

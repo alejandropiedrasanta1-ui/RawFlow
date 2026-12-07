@@ -30,7 +30,17 @@ QListWidget::item:selected {{ background: {T.SURFACE_2}; border: 2px solid {T.AC
 
 
 def preview_image(path: Path, side: int = THUMB) -> Optional[QImage]:
-    """La vista previa JPEG incrustada en el RAW, reducida a `side` px de lado mayor y ya derecha. None si no trae."""
+    """La vista previa JPEG incrustada en el RAW, reducida a `side` px de lado mayor y ya derecha. None si no trae.
+    (7-dic-2026) Un JPG (Modo selección) se lee tal cual."""
+    if Path(path).suffix.lower() in (".jpg", ".jpeg"):
+        r = QImageReader(str(path))
+        r.setAutoTransform(True)
+        sz = r.size()
+        if sz.isValid():
+            k = min(1.0, side / max(sz.width(), sz.height()))
+            r.setScaledSize(QSize(max(1, int(sz.width() * k)), max(1, int(sz.height() * k))))
+        img = r.read()
+        return None if img.isNull() else img
     from . import seleccion_win as sw                  # (lectura del TIFF en Python puro: no necesita OpenCV)
     try:
         with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -92,20 +102,26 @@ class MalasDialog(QDialog):
     justo después de la Selección IA). Cada vez que la tocas, la cuenta vuelve a empezar. 0 = no se cierra sola."""
     AUTO = 120
 
-    def __init__(self, event_dir: Path, parent=None, auto: int = 0):
+    def __init__(self, event_dir: Optional[Path], parent=None, auto: int = 0, folder: Optional[Path] = None):
+        """(7-dic-2026) folder: una carpeta del Modo selección (sus «Descartadas», también JPG) en vez de un evento."""
         super().__init__(parent)
         from . import core
-        self.raw = Path(event_dir) / core.RAW_SUBFOLDER
+        if folder is not None:
+            from . import descartar
+            self.raw, self.bad_name, self.exts = Path(folder), descartar.DIR_NAME, descartar.EXTS
+        else:
+            self.raw, self.bad_name, self.exts = Path(event_dir) / core.RAW_SUBFOLDER, seleccion.DIR_NAME, None
+        self.sitio = folder is not None
         self.restored = 0
         self.auto = auto
         self.left = auto
-        self.setWindowTitle("Fotos malas")
+        self.setWindowTitle(f"Descartadas · {self.raw.name}" if self.sitio else "Fotos malas")
         self.setMinimumSize(900, 620)
         self.setStyleSheet(QSS)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(26, 24, 26, 22)
         lay.setSpacing(12)
-        lay.addWidget(QLabel("SELECCIÓN IA  ·  FOTOS MALAS", objectName="sectionTitle"))
+        lay.addWidget(QLabel("SELECCIÓN IA  ·  " + ("DESCARTADAS" if self.sitio else "FOTOS MALAS"), objectName="sectionTitle"))
         self.intro = QLabel("", objectName="muted")
         self.intro.setWordWrap(True)
         lay.addWidget(self.intro)
@@ -172,7 +188,7 @@ class MalasDialog(QDialog):
             self.worker.stop = True
             self.worker.wait(3000)
         self.grid.clear()
-        fotos = seleccion.bad_photos(self.raw)
+        fotos = seleccion.bad_photos(self.raw, self.bad_name, self.exts)
         self.paths = [p for p, _ in fotos]
         blank = QPixmap(THUMB, int(THUMB * 2 / 3))
         blank.fill(Qt.GlobalColor.transparent)
@@ -185,11 +201,17 @@ class MalasDialog(QDialog):
             self.grid.addItem(it)
         n = len(fotos)
         self._fill_kinds(fotos)
-        self.intro.setText(
-            (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «1 Original/Fotos malas» (ninguna se "
-             "borró). Elige las que sí valen y pulsa «Recuperar»: pasan a «Fotos buenas», RawFlow las procesa y no "
-             "las vuelve a apartar. Doble clic para verla grande.") if n else
-            "No queda ninguna foto en «Fotos malas».")
+        if self.sitio:
+            self.intro.setText(
+                (f"{n} foto{'s' if n != 1 else ''} en «{self.raw.name}/{self.bad_name}» (ninguna se borró). Elige las "
+                 "que sí valen y pulsa «Recuperar»: vuelven a su carpeta y no se vuelven a apartar. Doble clic: la "
+                 "ves grande junto a la buena de su momento.") if n else f"No queda ninguna foto en «{self.bad_name}».")
+        else:
+            self.intro.setText(
+                (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «1 Original/Fotos malas» (ninguna se "
+                 "borró). Elige las que sí valen y pulsa «Recuperar»: pasan a «Fotos buenas», RawFlow las procesa y no "
+                 "las vuelve a apartar. Doble clic: la ves grande junto a la buena de su momento.") if n else
+                "No queda ninguna foto en «Fotos malas».")
         self._sel_changed()
         if self.paths:
             self.worker = ThumbWorker(list(self.paths), self)
@@ -238,23 +260,58 @@ class MalasDialog(QDialog):
 
     def _restore(self):
         names = [it.data(Qt.ItemDataRole.UserRole) for it in self.grid.selectedItems()]
-        self.restored += seleccion.restore(self.raw, names)
+        self.restored += seleccion.restore(self.raw, names, self.bad_name)
         self._fill()
 
     def _big(self, it: QListWidgetItem):
-        p = self.raw / seleccion.DIR_NAME / it.data(Qt.ItemDataRole.UserRole)
+        """(7-dic-2026, «aplica todo», mejora 5) La apartada grande, al lado de la buena de su momento (la que se quedó),
+        con su motivo y «Recuperar esta»."""
+        self._touch()
+        name = it.data(Qt.ItemDataRole.UserRole)
+        why = it.data(Qt.ItemDataRole.UserRole + 1) or ""
+        p = self.raw / self.bad_name / name
         img = preview_image(p, 1400)
         if img is None:
             return
+        try:
+            mate = seleccion.kept_partner(self.raw, p, why, self.bad_name, self.exts)
+        except OSError:
+            mate = None
+        img2 = preview_image(mate, 1400) if mate is not None else None
         d = QDialog(self)
-        d.setWindowTitle(f"{p.name} · {it.toolTip().splitlines()[-1]}")
-        d.setStyleSheet(f"QDialog {{ background: {T.BG}; }}")
+        d.setWindowTitle(f"{p.name} · {why}" if why else p.name)
+        d.setStyleSheet(QSS)
         v = QVBoxLayout(d)
-        lab = QLabel()
-        lab.setPixmap(QPixmap.fromImage(img).scaled(1200, 800, Qt.AspectRatioMode.KeepAspectRatio,
-                                                    Qt.TransformationMode.SmoothTransformation))
-        v.addWidget(lab)
-        d.exec()
+        v.setContentsMargins(20, 18, 20, 16)
+        scr = self.screen().availableGeometry() if self.screen() else None
+        w = (min(1700, scr.width() - 120) if scr else 1500) // (2 if img2 is not None else 1) - 20
+        h = (min(900, scr.height() - 220) if scr else 800)
+        fila = QHBoxLayout()
+        for im, titulo in ((img, f"Apartada · {p.stem}"), (img2, f"Se quedó · {mate.stem}" if mate else "")):
+            if im is None:
+                continue
+            col = QVBoxLayout()
+            col.addWidget(QLabel(titulo, objectName="sectionTitle"))
+            lab = QLabel()
+            lab.setPixmap(QPixmap.fromImage(im).scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
+                                                       Qt.TransformationMode.SmoothTransformation))
+            col.addWidget(lab, 1)
+            fila.addLayout(col)
+        v.addLayout(fila, 1)
+        pie = QHBoxLayout()
+        txt = QLabel(why or "", objectName="muted")
+        txt.setWordWrap(True)
+        pie.addWidget(txt, 1)
+        cerrar = QPushButton("Cerrar")
+        cerrar.clicked.connect(d.reject)
+        pie.addWidget(cerrar)
+        volver = QPushButton("Recuperar esta", objectName="primary")
+        volver.clicked.connect(d.accept)
+        pie.addWidget(volver)
+        v.addLayout(pie)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self.restored += seleccion.restore(self.raw, [name], self.bad_name)
+            self._fill()
 
     def done(self, r):
         t = getattr(self, "timer", None)

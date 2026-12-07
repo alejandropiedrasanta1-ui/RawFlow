@@ -3981,5 +3981,94 @@ def p120():
             os.environ["RAWFLOW_GEMMA"] = viejo
 
 
+@prueba("(7-dic-2026, «aplica todo») La mejor de cada ráfaga con Gemma: entre dos casi iguales se queda la que Gemma ve "
+        "nítida si la otra la ve movida; 0,97 contra 0,94 de «buena» es ruido y no cambia nada; y de un momento todo "
+        "malo, la menos mala es la que Gemma no ve borrosa")
+def p121():
+    from rawflow import seleccion as S
+    cara = lambda nitn=0.5: {"x": 0.4, "y": 0.3, "w": 0.1, "h": 0.13, "px": 400, "nitn": nitn, "conf": 0.9,  # noqa: E731
+                             "lum": 120.0, "ojoD": 0.3, "ojoI": 0.3, "calidad": 0.6}
+    base = {"lum": 150.0, "negro": 1.0, "quemado": 0.0, "desv": 55.0, "nit": 200.0, "nitz": 2.0}
+
+    def filas(g0, g1, a0=0.9, a1=0.9, q0=0.6, q1=0.6):
+        rs = [{**base, "foto": "A.jpg", "caras": [{**cara(), "calidad": q0}], "gemma_borrosa": g0, "gemma": [a0, g0] + [0] * 5},
+              {**base, "foto": "B.jpg", "caras": [{**cara(), "calidad": q1}], "gemma_borrosa": g1, "gemma": [a1, g1] + [0] * 5}]
+        for r in rs:
+            r["personas"] = 1
+        return rs
+    assert S.best_of(filas(0.9, 0.05, q0=0.7), [0, 1])[0][0] == 1          # A mejor cara, pero Gemma la ve movida
+    assert S.best_of(filas(0.05, 0.05, a0=0.94, a1=0.97, q0=0.62), [0, 1])[0][0] == 0   # ruido: manda la cara
+    assert S.best_of(filas(0.05, 0.05, a0=0.30, a1=0.97, q0=0.62), [0, 1])[0][0] == 1   # diferencia clara: Gemma
+    sin = filas(0.9, 0.05, q0=0.7)
+    for r in sin:
+        r.pop("gemma"), r.pop("gemma_borrosa")
+    assert S.best_of(sin, [0, 1])[0][0] == 0                                  # sin Gemma (Mac): como antes
+    a, b = filas(0.9, 0.1)
+    why = "ojos medio cerrados"
+    assert S._least_bad(b, why) > S._least_bad(a, why)
+
+
+@prueba("(7-dic-2026, «aplica todo») Lo ya analizado se recuerda: la misma foto (nombre, tamaño y fecha) no se mide otra "
+        "vez, aunque se mueva de carpeta; editada, sí; con otra versión de RawFlow se empieza de cero",
+        solo_win="la caché es del motor de Windows")
+def p122():
+    import tempfile
+    from rawflow import seleccion_win as W
+    d = Path(tempfile.mkdtemp(prefix="rf_cache_"))
+    viejo = os.environ.get("RAWFLOW_CACHE_DIR")
+    os.environ["RAWFLOW_CACHE_DIR"] = str(d)
+    try:
+        f = d / "IMG_1.CR2"
+        f.write_bytes(b"x" * 100)
+        c = W.Cache.open()
+        c.save([(str(f), {"foto": "IMG_1.CR2", "nit": 3.0}, ("huella", 1), {"borrosa": 0.1}, {"p": [0.9] + [0.0] * 6})])
+        got = c.load([str(f)])[str(f)]
+        assert got["o"]["nit"] == 3.0 and got["cur"] == ("huella", 1) and got["gemma"]["p"][0] == 0.9
+        assert W._cache_ok(got, True, True) and not W._cache_ok({**got, "gemma": None}, None, True)
+        sub = d / "Descartadas"
+        sub.mkdir()
+        os.replace(f, sub / f.name)                                   # moverla no cambia nada
+        assert str(sub / f.name) in c.load([str(sub / f.name)])
+        (sub / f.name).write_bytes(b"y" * 101)                       # editarla, sí
+        assert not c.load([str(sub / f.name)])
+        c.close()
+        c2 = W.Cache.open()
+        c2.ver = "otra"
+        assert not c2.load([str(sub / f.name)])
+        c2.close()
+        os.environ["RAWFLOW_CACHE"] = "0"
+        assert W.Cache.open() is None
+    finally:
+        os.environ.pop("RAWFLOW_CACHE", None)
+        if viejo is None:
+            os.environ.pop("RAWFLOW_CACHE_DIR", None)
+        else:
+            os.environ["RAWFLOW_CACHE_DIR"] = viejo
+
+
+@prueba("(7-dic-2026, «aplica todo») Revisar y corregir: «Recuperar» en «Descartadas» devuelve la foto a su carpeta; la "
+        "buena de su momento es la que dice el motivo (o la más cercana); y cada foto que recuperas queda anotada UNA "
+        "vez con su motivo y sus medidas, para afinar la IA")
+def p123():
+    import tempfile
+    from rawflow import seleccion as S
+    d = Path(tempfile.mkdtemp(prefix="rf_corr_"))
+    for n in ("FOTO 1.jpg", "FOTO 2.jpg", "FOTO 3.jpg"):
+        (d / n).write_bytes(b"j")
+    rows = [{"foto": "FOTO 2.jpg", "nit": 1.5, "gemma_borrosa": 0.8}]
+    dec = {"FOTO 2.jpg": "repetida: se queda FOTO 3 (la mejor de las dos: casi idénticas)"}
+    S.apply(d, dec, "Descartadas")
+    S.remember(d, rows, dec)
+    bad = d / "Descartadas" / "FOTO 2.jpg"
+    assert bad.exists() and S.bad_photos(d, "Descartadas", {".jpg"})[0][0] == bad
+    assert S.kept_partner(d, bad, dec["FOTO 2.jpg"], "Descartadas", {".jpg"}).name == "FOTO 3.jpg"
+    assert S.kept_partner(d, bad, "movida", "Descartadas", {".jpg"}) is not None       # la más cercana
+    assert S.restore(d, ["FOTO 2.jpg"], "Descartadas") == 1 and (d / "FOTO 2.jpg").exists()
+    corr = [r for r in S._read(S.CORRECCIONES_FILE) if r["carpeta"] == str(d)]
+    assert len(corr) == 1 and corr[0]["motivo"].startswith("repetida") and corr[0]["fila"]["nit"] == 1.5
+    assert S.note_corrections(d, S.kept_restored(d, "Descartadas"), "Descartadas") == 0   # una vez cada una
+    assert S.corrections_summary().get("repetida", 0) >= 1
+
+
 if __name__ == "__main__":
     sys.exit(main())

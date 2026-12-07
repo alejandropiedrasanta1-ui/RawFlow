@@ -323,6 +323,11 @@ GEMMA_SHARP_FACE = 0.60   # + ninguna cara principal medida nítida (nitn ≥ 0,
 BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
+GEMMA_BURST = 0.35        # 7-dic-2026 («aplica todo»: la mejor de cada ráfaga con Gemma). Entre tomas casi iguales, la
+GEMMA_BEST_W = 0.3        # que Gemma ve borrosa (≥ GEMMA_BLUR) cuando otra ve nítida (< 0,35) va detrás, justo después
+#                           de los ojos; y su «buena para entregar» (0-1) suma a la nota con peso 0,3 (como la nitidez)
+GEMMA_BEST_CLEAR = 0.25   # si entre las tomas difiere 0,25 o más (si no, es ruido: en «14 NOV ZONA 11» cambiaba la
+#                           elegida por 0,97 contra 0,94). En el Mac (sin Gemma) no cambia nada.
 
 
 def _zone_blur(r: dict) -> str:
@@ -695,9 +700,26 @@ def better_in(x: dict, y: dict) -> str:
     return ""
 
 
+def _gemma_good(r: dict) -> float:
+    """(7-dic-2026) Lo que Gemma da a «buena, para entregar» (0 si no la miró: en el Mac, o con Gemma apagada)."""
+    p = r.get("gemma")
+    return float(p[0]) if isinstance(p, list) and p else 0.0
+
+
+def _gemma_blurred(rows: List[dict], g: List[int]) -> Dict[int, int]:
+    """(7-dic-2026) En un grupo de tomas casi iguales: 1 a las que Gemma ve borrosas (≥ GEMMA_BLUR) cuando otra del
+    grupo la ve claramente nítida (< GEMMA_BURST). Si las ve todas igual, no cuenta (0 a todas)."""
+    gb = {i: rows[i].get("gemma_borrosa") for i in g}
+    seen = [float(v) for v in gb.values() if v is not None]
+    if not seen or min(seen) >= GEMMA_BURST:
+        return {i: 0 for i in g}
+    return {i: int(v is not None and float(v) >= GEMMA_BLUR) for i, v in gb.items()}
+
+
 def best_of(rows: List[dict], g: List[int]):
     """(tomas del grupo de mejor a peor, {toma: personas con los ojos cerrados que en otra toma los tienen abiertos}).
-    La mejor: menos ojos cerrados, luego menos a medio cerrar; luego mejor calidad de cara (pesan más las caras grandes: los protagonistas),
+    La mejor: menos ojos cerrados, luego menos a medio cerrar, luego la que Gemma no ve movida (si otra del grupo
+    sí sale nítida); luego mejor calidad de cara (pesan más las caras grandes: los protagonistas),
     más nítida y más estética."""
     faces = {i: _people(rows[i]) for i in g}
     ref = max(g, key=lambda i: len(faces[i]))               # la toma donde se ven más caras
@@ -713,6 +735,10 @@ def best_of(rows: List[dict], g: List[int]):
         for i in g:
             half[i] += any(_more_open(seen[j][k], seen[i][k]) for j in g if j != i) and states[i] != "c"
     sharp_max = max(_sharp(rows[i]) for i in g) or 1.0
+    gemma_blur = _gemma_blurred(rows, g)
+    ga = {i: _gemma_good(rows[i]) for i in g}
+    if max(ga.values()) - min(ga.values()) < GEMMA_BEST_CLEAR:      # 0,97 contra 0,94 es ruido: no cuenta
+        ga = {i: 0.0 for i in g}
 
     weights = [_area(p) ** 0.5 for p in persons]
 
@@ -724,7 +750,8 @@ def best_of(rows: List[dict], g: List[int]):
         e = sum(w * v for w, v in ew) / sum(w for w, _ in ew) if ew else 0.0
         est = rows[i].get("estetica")
         est = float(est) if est is not None else float(rows[i].get("nota", 0) or 0)
-        return (-closed[i], -half[i], q + 0.4 * e + 0.3 * _sharp(rows[i]) / sharp_max + 0.2 * est, -i)
+        return (-closed[i], -half[i], -gemma_blur[i],
+                q + 0.4 * e + 0.3 * _sharp(rows[i]) / sharp_max + 0.2 * est + GEMMA_BEST_W * ga[i], -i)
 
     return sorted(g, key=score, reverse=True), closed
 
@@ -1019,7 +1046,9 @@ def _least_bad(r: dict, why: str):
     """Para quedarse con una de un momento donde todas salieron mal: con caras, sin ojos cerrados, la más nítida."""
     fs = [f for f in _main_faces(r) if f.get("px", 0) >= BLUR_FACE_PX]
     nn = [f.get("nitn", -1) for f in fs if f.get("nitn", -1) >= 0]
-    return (bool(_main_faces(r)), "ojos cerrados" not in why, max(nn) if nn else 0.0, _sharp(r))
+    gb = r.get("gemma_borrosa")                         # (7-dic-2026) la que Gemma no ve borrosa, antes
+    return (bool(_main_faces(r)), "ojos cerrados" not in why, not (gb is not None and float(gb) >= GEMMA_BLUR),
+            max(nn) if nn else 0.0, _sharp(r))
 
 
 def keep_one_per_moment(rows: List[dict], out: Dict[str, str]) -> List[str]:
@@ -1100,10 +1129,12 @@ def kept_restored(raw_dir: Path, bad_name: str = DIR_NAME) -> set:
     return {n for n in names if (Path(raw_dir) / n).exists() or (Path(raw_dir) / GOOD_NAME / n).exists()}
 
 
-def bad_photos(raw_dir: Path) -> List[tuple]:
-    """[(ruta, motivo)] de las fotos que siguen en «1 Original/Fotos malas», en orden de nombre (el de la toma)."""
+def bad_photos(raw_dir: Path, bad_name: str = DIR_NAME, exts=None) -> List[tuple]:
+    """[(ruta, motivo)] de las fotos que siguen en «1 Original/Fotos malas», en orden de nombre (el de la toma).
+    (7-dic-2026) bad_name/exts: las de «Descartadas» del Modo selección (también JPG)."""
     from . import core
-    bad = Path(raw_dir) / DIR_NAME
+    exts = core.RAW_EXTENSIONS if exts is None else exts
+    bad = Path(raw_dir) / bad_name
     if not bad.is_dir():
         return []
     why: Dict[str, str] = {}
@@ -1113,18 +1144,46 @@ def bad_photos(raw_dir: Path) -> List[tuple]:
             if "\t" in line:
                 n, w = line.split("\t", 1)
                 why[n] = w
-    fotos = sorted(q for q in bad.iterdir() if q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS
+    fotos = sorted(q for q in bad.iterdir() if q.is_file() and q.suffix.lower() in exts
                    and not q.name.startswith("."))
     return [(q, why.get(q.name, "")) for q in fotos]
 
 
-def restore(raw_dir: Path, names: List[str]) -> int:
-    """Devuelve a «Fotos buenas» las fotos elegidas de «Fotos malas» (con su .xmp). Su línea en «motivos.txt» se queda:
-    así kept_restored() sabe que tú la recuperaste y nunca se vuelve a apartar. Devuelve cuántas movió."""
+def kept_partner(raw_dir: Path, bad: Path, why: str, bad_name: str = DIR_NAME, exts=None) -> Optional[Path]:
+    """(7-dic-2026, «aplica todo», mejora 5) La buena de su momento, para verlas lado a lado: la que el motivo dice que se
+    quedó («se queda FOTO 288…», «se quedan A y B»), o si no, la buena de la misma cámara tomada más cerca en el tiempo."""
+    from . import core
+    exts = core.RAW_EXTENSIONS if exts is None else exts
     raw_dir = Path(raw_dir)
-    bad, good = raw_dir / DIR_NAME, raw_dir / GOOD_NAME
+    places = [raw_dir / GOOD_NAME, raw_dir] if bad_name == DIR_NAME else [raw_dir]
+    good = [q for d in places if d.is_dir() for q in d.iterdir()
+            if q.is_file() and q.suffix.lower() in exts and not q.name.startswith(".")]
+    if not good:
+        return None
+    k = (why or "").find("se queda")
+    if k >= 0:                                           # el nombre que dice el motivo (el más largo que encaje)
+        named = [q for q in good if q.stem and q.stem in why[k:]]
+        if named:
+            return max(named, key=lambda q: len(q.stem))
+    try:
+        t = bad.stat().st_mtime
+        cam = _camera(bad.stem)
+        same = [q for q in good if _camera(q.stem) == cam] or good
+        return min(same, key=lambda q: abs(q.stat().st_mtime - t))
+    except OSError:
+        return None
+
+
+def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
+    """Devuelve a «Fotos buenas» las fotos elegidas de «Fotos malas» (con su .xmp). Su línea en «motivos.txt» se queda:
+    así kept_restored() sabe que tú la recuperaste y nunca se vuelve a apartar. Devuelve cuántas movió.
+    (7-dic-2026) bad_name «Descartadas» (Modo selección): vuelven a la carpeta misma, no a «Fotos buenas»."""
+    raw_dir = Path(raw_dir)
+    bad = raw_dir / bad_name
+    good = raw_dir / GOOD_NAME if bad_name == DIR_NAME else raw_dir
     good.mkdir(exist_ok=True)
     n = 0
+    done = []
     for name in names:
         src = bad / name
         if not src.is_file():
@@ -1134,10 +1193,103 @@ def restore(raw_dir: Path, names: List[str]) -> int:
             continue
         os.replace(src, target)
         n += 1
+        done.append(name)
         for side in (src.with_suffix(".xmp"), src.with_suffix(".XMP")):
             if side.exists():
                 os.replace(side, good / side.name)
+    note_corrections(raw_dir, done, bad_name)
     return n
+
+
+# ------------------------------------------------------------ (4.75) aprender de lo que tú corriges
+APARTADAS_FILE = "seleccion_apartadas.jsonl"         # cada foto apartada, con sus medidas (para comparar luego)
+CORRECCIONES_FILE = "seleccion_correcciones.jsonl"   # las que tú devolviste: la IA se equivocó con ellas
+MAX_BYTES = 20 * 1024 * 1024
+
+
+def _data_dir() -> Path:
+    """7-dic-2026 (el usuario: «aplica todo», mejora 4: aprender de tus correcciones). Junto a registro.log; en las
+    pruebas, en su carpeta temporal."""
+    import sys
+    from . import core
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        d = core.TEST_DIR
+    elif sys.platform == "win32":
+        d = Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow"
+    else:
+        d = Path.home() / "Library/Application Support/RawFlow"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _append(name: str, recs: List[dict]) -> None:
+    if not recs:
+        return
+    f = _data_dir() / name
+    try:
+        if f.exists() and f.stat().st_size > MAX_BYTES:          # muy grande: se queda la mitad más reciente
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            f.write_text("\n".join(lines[len(lines) // 2:]) + "\n", encoding="utf-8")
+        with open(f, "a", encoding="utf-8") as fh:
+            for r in recs:
+                fh.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+    except OSError:
+        pass
+
+
+def _read(name: str) -> List[dict]:
+    f = _data_dir() / name
+    out = []
+    try:
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def remember(raw_dir: Path, rows: List[dict], decisions: Dict[str, str]) -> None:
+    """Apunta cada foto apartada con su motivo y sus medidas (fuera de la carpeta de fotos: junto a registro.log)."""
+    by = {r.get("foto"): r for r in rows}
+    t = time.strftime("%Y-%m-%d %H:%M")
+    _append(APARTADAS_FILE, [{"t": t, "carpeta": str(raw_dir), "foto": n, "motivo": why, "fila": by.get(n, {})}
+                             for n, why in decisions.items()])
+
+
+def note_corrections(raw_dir: Path, names, bad_name: str = DIR_NAME) -> int:
+    """Las que tú sacaste de lo apartado (con «Recuperar» o a mano): se apuntan, una vez cada una, con el motivo y las
+    medidas que tenían. Devuelve cuántas son nuevas."""
+    names = set(names)
+    if not names:
+        return 0
+    carpeta = str(raw_dir)
+    ya = {r.get("foto") for r in _read(CORRECCIONES_FILE) if r.get("carpeta") == carpeta}
+    nuevas = names - ya
+    if not nuevas:
+        return 0
+    last = {r.get("foto"): r for r in _read(APARTADAS_FILE) if r.get("carpeta") == carpeta and r.get("foto") in nuevas}
+    why: Dict[str, str] = {}                             # (si no hay medidas guardadas: el motivo de «motivos.txt»)
+    try:
+        for line in (Path(raw_dir) / bad_name / REASONS_FILE).read_text(encoding="utf-8", errors="replace").splitlines():
+            if "\t" in line:
+                a, b = line.split("\t", 1)
+                why[a] = b
+    except OSError:
+        pass
+    t = time.strftime("%Y-%m-%d %H:%M")
+    _append(CORRECCIONES_FILE, [{"t": t, "carpeta": carpeta, "foto": n,
+                                 "motivo": (last.get(n) or {}).get("motivo") or why.get(n, ""),
+                                 "fila": (last.get(n) or {}).get("fila", {})} for n in sorted(nuevas)])
+    return len(nuevas)
+
+
+def corrections_summary() -> Dict[str, int]:
+    """{tipo de motivo: cuántas te ha hecho recuperar la IA}: dónde se equivoca más (para afinar sus umbrales)."""
+    from collections import Counter
+    return dict(Counter(kind(r.get("motivo", "")) or "otras" for r in _read(CORRECCIONES_FILE)))
 
 
 def move_rest_to_good(raw_dir: Path) -> int:
@@ -1185,6 +1337,13 @@ def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = 
     from . import core
     raw_dir = Path(raw_dir)
     keep = kept_restored(raw_dir, bad_name)
+    try:                                                 # (4.75) las que devolviste a mano: aprender de ellas
+        n_new = note_corrections(raw_dir, keep, bad_name)
+        if n_new:
+            log(f"Selección IA: recuperaste {n_new} foto{'s' if n_new != 1 else ''} que había apartado: queda "
+                "anotado para afinarla")
+    except Exception:  # noqa: BLE001
+        pass
     exts = core.RAW_EXTENSIONS if exts is None else exts
     fotos = [q for q in raw_dir.iterdir() if q.is_file() and q.suffix.lower() in exts
              and not q.name.startswith(".") and q.stem.lower() not in done_stems and q.name not in keep
@@ -1210,6 +1369,10 @@ def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = 
     if should_stop():                                    # cancelado al final del análisis: no se mueve nada
         raise RuntimeError("Cancelado.")
     apply(raw_dir, decisions, bad_name)
+    try:
+        remember(raw_dir, rows, decisions)
+    except Exception:  # noqa: BLE001  (nunca para la selección)
+        pass
     return decisions
 
 
