@@ -982,6 +982,13 @@ class MainWindow(QMainWindow):
         self.btn_mine.toggled.connect(self._mine_toggled)
         self.btn_mine.setVisible(core.SYSTEM == "Windows")
         self._mine_toggled(self.btn_mine.isChecked())
+        # 7-dic-2026 (pedido): «Modo selección»: sin nombre ni Empezar; arrastras una carpeta y se analiza en su sitio
+        # (las malas a «Descartadas», dentro de esa misma carpeta)
+        self.btn_sel = SwitchButton("Modo selección")
+        self.btn_sel.setToolTip("Encendido: solo arrastras una carpeta y RawFlow separa sus fotos en buenas y malas ahí "
+                                "mismo (las malas, a «Descartadas»). Sin evento, sin DxO ni lo demás.")
+        self.btn_sel.setChecked(self.settings.value("modo_seleccion", False, type=bool))
+        self.btn_sel.toggled.connect(self._sel_mode_toggled)
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
@@ -990,7 +997,7 @@ class MainWindow(QMainWindow):
         self.btn_vm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_vm.clicked.connect(self._install_vm)
         self.btn_vm.setVisible(core.SYSTEM == "Darwin")
-        for b in (self.btn_auto, self.btn_mine, self.btn_perms, self.btn_vm):
+        for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
         # Imagen AI: su app con Bridge, o una clave API; aquí se escribe la clave y se eligen el perfil y el tipo de
         # foto (Mac y Windows)
@@ -1292,6 +1299,8 @@ class MainWindow(QMainWindow):
             bottom = g.bottom() if bottom is None else max(bottom, g.bottom())
             if name not in ("lobby_title", "lobby_sub", "status", "detail"):   # (esos ocupan todo el ancho: no cuentan)
                 wide = wide.united(g)
+        if top is not None and not wide.isValid() and self.sel_mode():   # (7-dic-2026) solo el título: cristal de 900 px
+            wide = QRect(root.width() // 2 - 450, top, 900, 1)
         if top is None or not wide.isValid():
             return None
         return QRect(wide.left() - 48, top - 34, wide.width() + 96, bottom - top + 34 + 28)
@@ -1299,6 +1308,8 @@ class MainWindow(QMainWindow):
     KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple", "Otro": "ph.star"}
     LOBBY_TITLE = "¿Cómo se llama el evento?"
     LOBBY_SUB = "Así se llamará la carpeta"
+    SEL_TITLE = "Arrastra tu carpeta"
+    SEL_SUB = "Modo selección: se separan en buenas y malas ahí mismo (las malas, a «Descartadas»)"
 
     def _sync_actions(self):
         """(4-dic-2026) Con un evento de RawFlow delante (arrastrado, fallado o recién terminado) la acción es
@@ -1307,6 +1318,13 @@ class MainWindow(QMainWindow):
         empezar, vuelve el lobby normal."""
         if self.pipe is not None and self.pipe.isRunning():
             return                                  # durante el proceso manda la pantalla de proceso
+        if self.sel_mode():                         # (7-dic-2026) Modo selección: solo «arrastra tu carpeta»
+            for w in (self.go, self.lobby_bar, self.retry, self.open_btn, self.bad_btn):
+                w.setVisible(False)
+            self.lobby_title.setText(self.SEL_TITLE)
+            self.lobby_sub.setText(self.SEL_SUB)
+            self.lobby_sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
+            return
         import re
         prim = (self.retry if self.retry.isVisibleTo(self) else
                 self.open_btn if self.open_btn.isVisibleTo(self) else None)
@@ -1350,7 +1368,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ menú ⚙: pasos y ajustes (4-dic-2026)
     def _build_menu(self):
-        """Menú que se abre bajo el engranaje: los pasos de este evento (interruptores; Mover y DxO, siempre) y los
+        """Menú que se abre bajo el engranaje: los pasos de este evento (interruptores; Mover, siempre) y los
         ajustes que antes llenaban la barra de arriba y la caja del evento (carpeta, copia, Autoejecutar…)."""
         m = self.menu = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -1400,7 +1418,8 @@ class MainWindow(QMainWindow):
             bl.addSpacing(8)
         sep()
         bl.addWidget(label("AJUSTES", "sectionTitle"))
-        for group in ((self.btn_auto, self.btn_mine), (self.btn_imagen, self.btn_perms, self.btn_vm), (self.btn_report,)):
+        for group in ((self.btn_auto, self.btn_mine), (self.btn_sel,), (self.btn_imagen, self.btn_perms, self.btn_vm),
+                      (self.btn_report,)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila
             r.setSpacing(8)
             for w in group:
@@ -2025,7 +2044,9 @@ class MainWindow(QMainWindow):
         else:
             self.progress.setIndeterminate(False)
             if not self.cards:
-                self.status.setText(getattr(self, "pending_msg", "") or "Conecta una memoria o arrastra una carpeta de fotos para empezar.")
+                self.status.setText(getattr(self, "pending_msg", "") or (
+                    "Suelta aquí la carpeta: las malas van a «Descartadas», dentro de ella." if self.sel_mode() else
+                    "Conecta una memoria o arrastra una carpeta de fotos para empezar."))
             elif not files:
                 self.status.setText("No hay fotos RAW en las memorias seleccionadas.")
             else:
@@ -2091,7 +2112,7 @@ class MainWindow(QMainWindow):
         if files and not scanning and keys:
             self._detect_kind(keys, files)
         if (self.btn_auto.isChecked() and files and not scanning and not self.countdown_left and not updating
-                and keys and keys != self.autorun_keys):
+                and keys and keys != self.autorun_keys and not self.sel_mode()):
             self.autorun_keys = keys
             self._begin_countdown()
 
@@ -2165,6 +2186,24 @@ class MainWindow(QMainWindow):
                 winscreen.MOVE_USERS[0] = bool(on)
             except Exception:  # noqa: BLE001
                 pass
+
+    def sel_mode(self) -> bool:
+        b = self.__dict__.get("btn_sel")
+        return bool(b is not None and b.isChecked())
+
+    def _sel_mode_toggled(self, on: bool):
+        """(7-dic-2026) Modo selección: el centro dice «Arrastra tu carpeta»; al soltarla se analiza en su sitio."""
+        self.settings.setValue("modo_seleccion", bool(on))
+        self._log(f"Modo selección: {'encendido' if on else 'apagado'}")
+        if on:
+            self._stop_countdown()
+            self.status.setText("Modo selección: arrastra una carpeta de fotos y se separan en buenas y malas ahí mismo.")
+        else:
+            self.status.setText("Modo selección apagado: el evento normal (nombre, Empezar y todos los pasos).")
+            self.go.show()
+            self.lobby_bar.show()
+        self._update_summary()
+        self._sync_actions()
 
     def _auto_toggled(self, on: bool):
         self.settings.setValue("autorun", on)
@@ -2518,7 +2557,9 @@ class MainWindow(QMainWindow):
         if e.mimeData().hasUrls() and any(u.isLocalFile() for u in e.mimeData().urls()):
             e.acceptProposedAction()
             if not (self.pipe is not None and self.pipe.isRunning()):
-                self.status.setText("Suelta aquí: carpetas de fotos, fotos sueltas o un evento de RawFlow.")
+                self.status.setText("Suelta aquí: se separan en buenas y malas en esa misma carpeta."
+                                    if self.sel_mode() else
+                                    "Suelta aquí: carpetas de fotos, fotos sueltas o un evento de RawFlow.")
                 self._overlay(True)
         else:
             e.ignore()
@@ -2543,6 +2584,10 @@ class MainWindow(QMainWindow):
         cull = getattr(self, "cull", None)
         if (self.pipe is not None and self.pipe.isRunning()) or (cull is not None and cull.isRunning()):
             self.status.setText("Mientras trabaja no se pueden añadir fotos: espera a que termine.")
+            return
+        if MainWindow.sel_mode(self):              # (7-dic-2026) Modo selección: se analiza ya, sin tarjeta ni Empezar
+            self._log(f"Arrastrado a RawFlow (modo selección): {', '.join(str(p) for p in paths)[:300]}")
+            self._start_cull({str(p): [str(p)] for p in paths if p.exists()})
             return
         sueltas, nuevas = [], 0
         for p in paths:
@@ -2856,13 +2901,17 @@ class MainWindow(QMainWindow):
         return (bool(keys) and all(k in self.dropped for k in keys)
                 and descartar.only_selection(self.steps_off, bool(getattr(self, "sel_engine", "x"))))
 
-    def _start_cull(self):
-        from . import descartar
+    def _start_cull(self, sel=None):
+        from . import descartar, seleccion
         cull = getattr(self, "cull", None)
         if cull is not None and cull.isRunning():
             return
         self._stop_countdown()
-        sel = {k: self.dropped[k] for k, c in self.cards.items() if c.selected and k in self.dropped}
+        if sel is None:
+            sel = {k: self.dropped[k] for k, c in self.cards.items() if c.selected and k in self.dropped}
+        if not seleccion.engine(quick=True):
+            self.status.setText("La Selección IA no está disponible en este equipo.")
+            return
         n = descartar.count(sel)
         if not n:
             self.status.setText("No hay fotos RAW en lo arrastrado.")
@@ -2884,7 +2933,12 @@ class MainWindow(QMainWindow):
     def _cull_done(self, res: dict, err: str):
         from . import descartar, seleccion
         self.cancel.hide()
-        self.go.show()
+        self.go.setVisible(not self.sel_mode())
+        for key in list(self.dropped):             # hecho: sus tarjetas sobran (si vuelves a arrastrar, no repite)
+            if key in self.cards and self.cards[key].selected and not err:
+                self.dropped.pop(key, None)
+                self._remove_drive(key)
+        self._update_summary()                     # (antes del resultado: si no, lo tapaba «Conecta una memoria…»)
         lines = [f"«{Path(f).name}»: {b:,} buenas · {d:,} a «{descartar.DIR_NAME}»" for f, b, d in res.get("carpetas", [])]
         for ln in lines:
             self._log("    " + ln)
@@ -2899,11 +2953,6 @@ class MainWindow(QMainWindow):
                                 + f" · {res.get('segundos', 0) / 60:.1f} min")
         self.detail.setText("  ·  ".join(lines)[:400] + ("  ·  Ninguna se borra: el motivo de cada una está en "
                                                           "«motivos.txt»." if d else ""))
-        for key in list(self.dropped):             # hecho: sus tarjetas sobran (si vuelves a arrastrar, no repite)
-            if key in self.cards and self.cards[key].selected and not err:
-                self.dropped.pop(key, None)
-                self._remove_drive(key)
-        self._update_summary()
         if d and not err:                          # se abre la «Descartadas» (la primera, si hay varias)
             for f, _b, dd in res.get("carpetas", []):
                 if dd:
@@ -3712,6 +3761,10 @@ class MainWindow(QMainWindow):
                 pass
         if self.pipe is not None and self.pipe.isRunning():
             self.pipe.stop()
+        cull = getattr(self, "cull", None)           # (7-dic-2026) Selección en el sitio: se para sin mover nada
+        if cull is not None and cull.isRunning():
+            cull.stop()
+            cull.wait(15000)
         try:
             self._premove_stop()              # (4.65) la copia adelantada de la memoria (cada foto queda entera)
         except Exception:  # noqa: BLE001
@@ -3753,7 +3806,8 @@ class MainWindow(QMainWindow):
             pass
 
     def threads_alive(self) -> bool:
-        for th in [self.pipe, self.watcher, self.inputlock] + list(getattr(self, "backups", ())) + list(self.scanners.values()):
+        for th in ([self.pipe, self.watcher, self.inputlock, getattr(self, "cull", None)] + list(getattr(self, "backups", ()))
+                   + list(self.scanners.values())):
             try:
                 if th is not None and th.isRunning():
                     return True

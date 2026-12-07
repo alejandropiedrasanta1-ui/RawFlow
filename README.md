@@ -145,6 +145,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.71 (7-dic-2026): ajuste «Modo selección»: arrastras la carpeta y listo
+- **Qué cambia** (pedido: «agrega el ajuste modo de selección… solo saldría arrastra tu carpeta, analiza las fotos por
+  buenas y malas en esa misma carpeta»). En ⚙ › Ajustes, «Modo selección». Encendido, el centro dice «Arrastra tu
+  carpeta»: sin nombre del evento, sin Boda/XV/Otro y sin Empezar. Al soltar una carpeta (o fotos sueltas) se analiza
+  YA, sin tarjeta: las malas a «Descartadas» dentro de esa misma carpeta, como en la 4.70. Las memorias no arrancan nada
+  aunque Autoejecutar esté encendido. Apagado, vuelve el lobby normal. Se recuerda al cerrar RawFlow.
+- Medido en la ventana (sin pantalla) con 15 RAW reales de la boda del 14 nov: 0,3 min, 12 buenas y 3 repetidas en
+  «Descartadas». Al cerrar RawFlow a medias, el análisis se para sin mover ninguna foto. Prueba 115.
+- La 4.70 no llegó a publicarse (GitHub no tuvo un Mac libre en 15 min y la canceló): la 4.71 lleva también lo suyo.
+
 ## 4.70 (7-dic-2026): DxO se puede apagar y «solo Selección IA» trabaja en la carpeta arrastrada
 - **Qué cambia** (pedido: «si solo dejo activa la selección y arrastro una carpeta, que la analice y cree otra que diga
   Descartadas»; «y que DxO se pueda desactivar»). DxO ya tiene interruptor. Sin DxO no hay DNG, así que Imagen,

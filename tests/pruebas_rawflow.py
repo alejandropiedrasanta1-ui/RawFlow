@@ -3772,5 +3772,55 @@ def p114():
     assert [s for k, s in dicho if k >= STEP_DXO and s != "run"] == ["off"] * (len(pl.STEPS) - STEP_DXO), dicho
 
 
+@prueba("(7-dic-2026) Ajuste «Modo selección»: el centro dice «Arrastra tu carpeta» (sin nombre ni Empezar); al soltar "
+        "una carpeta se analiza YA en su sitio (sin tarjeta) y las malas van a «Descartadas»; apagado, vuelve el lobby")
+def p115():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, core, seleccion
+    import rawflow.seleccion_win as sw
+    base = td.fresh("p115")
+    for n in ("A.CR2", "B.CR2", "C.CR2"):
+        td.write(base / "Fotos" / n, b"R" * 10)
+    orig = (seleccion.engine, seleccion.decide, seleccion.rescue_requests, sw.analyze, core.reveal_in_file_manager)
+    abiertas = []
+    try:
+        seleccion.engine = lambda quick=False: "win"
+        sw.analyze = lambda paths, *a, **k: [{"foto": Path(x).name} for x in paths]
+        seleccion.rescue_requests = lambda rows: {}
+        seleccion.decide = lambda rows: {"B.CR2": "repetida: prueba"}
+        core.reveal_in_file_manager = abiertas.append
+        w = ra.MainWindow()
+        w.btn_auto.blockSignals(True)
+        w.btn_auto.setChecked(False)
+        w.btn_auto.blockSignals(False)
+        w._log = lambda m: None
+        w.show()
+        w.btn_sel.setChecked(True)
+        app.processEvents()
+        assert w.lobby_title.text() == w.SEL_TITLE and not w.go.isVisible() and not w.lobby_bar.isVisible()
+        w._add_dropped([base / "Fotos"])
+        assert w.cull is not None and not w.cards, w.status.text()
+        t0 = time.monotonic()
+        while w.cull.isRunning() and time.monotonic() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
+        assert sorted(p.name for p in (base / "Fotos" / "Descartadas").iterdir()) == ["B.CR2", "motivos.txt"]
+        assert (base / "Fotos" / "A.CR2").exists() and "1 en «Descartadas»" in w.status.text(), w.status.text()
+        assert abiertas == [base / "Fotos" / "Descartadas"], abiertas
+        w.btn_sel.setChecked(False)
+        app.processEvents()
+        assert w.go.isVisible() and w.lobby_title.text() == w.LOBBY_TITLE
+        w.shutdown()
+        assert not w.threads_alive()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    finally:
+        seleccion.engine, seleccion.decide, seleccion.rescue_requests, sw.analyze, core.reveal_in_file_manager = orig
+
+
 if __name__ == "__main__":
     sys.exit(main())
