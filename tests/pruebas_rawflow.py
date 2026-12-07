@@ -3823,7 +3823,8 @@ def p115():
 
 
 @prueba("(7-dic-2026, «no funciona»: arrastró «FOTOS FINALES», 596 JPG sin ningún RAW) El Modo selección también mira "
-        "JPG/JPEG: se leen enteros, con la hora de la toma de su EXIF (sin ella no se ven las repetidas)")
+        "JPG/JPEG: se leen enteros, con la hora de la toma de su EXIF (sin ella no se ven las repetidas)",
+        solo_win="el lector de fotos con OpenCV (seleccion_win) es de Windows")
 def p116():
     import struct
     import cv2
