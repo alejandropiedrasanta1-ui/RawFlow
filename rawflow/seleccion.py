@@ -311,6 +311,15 @@ CLIP_EYES_OTHER = 0.35   # …salvo que OTRA cara de al menos la mitad de lado q
 #                          DxO: una dama movida y otra nítida a 0,39-0,41). Probado en 6 eventos más sin revisar antes
 #                          (2.900 fotos, DNG de DxO incluidos): todas las demás que aparta están movidas, cortadas o de
 #                          espaldas. Cuesta IMG_9851 (26 nov, borrosa con otra cara a 0,49): mejor una borrosa colada
+GEMMA_BLUR = 0.65         # 7-dic-2026 (el usuario: «agrega otra IA local para que analice más las tomas»): Gemma 4 E4B
+GEMMA_MAX_FACES = 12      # mira la foto ENTERA (rawflow/gemma_run.py) y da ≥ 0,65 a «borrosa» + hay gente (1-12 caras)
+GEMMA_SHARP_FACE = 0.60   # + ninguna cara principal medida nítida (nitn ≥ 0,60): movida o desenfocada. En «28 NOV BODA/
+#                           FOTOS FINALES» (596 JPG) aparta 9 que se colaban, TODAS movidas o con el foco en otra cosa
+#                           mirándolas a tamaño real (la novia movida, el foco en la planta y no en la cara, el que firma).
+#                           En 873 fotos ENTREGADAS de dos eventos aparta 1 (desenfocada de verdad). Con más de 12
+#                           caras es la pista de baile, donde la foto movida (barrido con flash) se entrega a propósito;
+#                           con una cara nítida (el velo sobre los novios) Gemma ve suave lo que es estilo. Sin caras
+#                           no cuenta: los detalles (anillos, vestido) con el fondo desenfocado le parecen borrosos
 BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
@@ -339,6 +348,9 @@ def _zone_blur(r: dict) -> str:
         lado = max(f.get("px", 0) for f in _main_faces(r))
         if not any(f.get("nitn", -1) >= CLIP_EYES_OTHER and f.get("px", 0) >= lado / 2 for f in r.get("caras", [])):
             return "desenfocada o movida: los ojos se ven borrosos a tamaño real"
+    gb = r.get("gemma_borrosa")
+    if gb is not None and float(gb) >= GEMMA_BLUR and 1 <= len(r.get("caras") or []) <= GEMMA_MAX_FACES             and not (faces and max(faces) >= GEMMA_SHARP_FACE):
+        return "desenfocada o movida: la IA que revisa cada foto entera (Gemma) la ve borrosa"
     if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
         return ""                                          # con cara: manda la nitidez de la cara (_defect)
     if float(z) < ZONE_BLUR:

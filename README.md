@@ -145,6 +145,32 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.74 (7-dic-2026): análisis profundo con Gemma 4: otra IA mira cada foto entera
+- **Pedido**: «pule más el análisis, agrega otra IA local para que analice más las tomas y mejore el descarte».
+  Gemma 4 E4B (la de CineCaptions, ya en el equipo: no se descarga nada) mira cada foto ENTERA como un fotógrafo que
+  revisa antes de entregar y dice si está movida o desenfocada. Corre en la GPU (≈0,3 s por foto) a la par que CLIP
+  si caben los dos; si no (DaVinci abierto), entra cuando CLIP termina: las 596 de «28 NOV BODA» en ≈3 min en vez de
+  ≈2. `gemma_run.py` (el ayudante) y `gemma_win.py`.
+- **Regla** (`seleccion.GEMMA_*`): Gemma da ≥ 0,65 a «borrosa», hay gente (1-12 caras) y ninguna cara principal
+  medida nítida (nitn ≥ 0,60) → «desenfocada o movida» (no se rescata, como las demás borrosas). En «28 NOV BODA/FOTOS
+  FINALES» aparta 9 más (63 → 72), todas mal mirándolas a tamaño real: la novia movida (101), el foco en la
+  planta y no en la cara (16, 19), el que firma (196), el novio aplaudiendo (172), 21, 48, 57, 344. En 873 fotos ENTREGADAS de dos
+  eventos aparta 1 más (la 445), desenfocada de verdad. No cuenta sin caras (anillos y vestido con el fondo suave le
+  parecen borrosos), con más de 12 caras (la pista de baile con barrido a propósito) ni con una cara nítida (el velo).
+- Lo demás que dice Gemma (ojos cerrados, toma al piso, encuadre, mal momento) se guarda pero NO decide: confundía el
+  vestido colgado con «pared» y los ojos cerrados del maquillaje. Unas instrucciones más largas separaban peor.
+- **Sin Pillow**: el Python de CineCaptions no lo trae; la foto va ya del tamaño de Gemma y la entrada se arma a mano
+  (comprobado igual, número a número, que el procesador de transformers).
+- **Memoria de video**: Gemma 9,0 GB cargada, 9,6 de pico (solo se calcula la palabra siguiente: antes +1,7 GB);
+  CLIP + los dos SigLIP ≈3,5 (devuelve lo que no usa: antes llegaba a 7,2). Gemma necesita una tarjeta de 15 GB y 10
+  libres: si no los hay al lado de CLIP, espera su turno; si tampoco sola, la selección sigue como antes. Nunca se
+  deja llenar la memoria (Windows la pasa a la RAM y 596 fotos tardaban más de 15 minutos).
+- **Las fotos esperan en PNG**, sin pérdida: en JPEG, aun al 95 %, Gemma ve los bloques de la compresión como
+  detalle y deja de ver movidas (la 101: 0,98 «borrosa» tal cual, 0,07 en JPEG). Pasadas 300 en espera, al disco
+  (carpeta temporal que se borra al acabar). Lo que diga, en `%TEMP%\rawflow_gemma.log`.
+- ⚙ › Ajustes › **Análisis profundo** (encendido; solo Windows y si Gemma está en el equipo): apagado, sin Gemma.
+- Pruebas 119 (la regla) y 120 (tamaño y entrada de Gemma).
+
 ## 4.73 (7-dic-2026): el Modo selección se ve trabajar; fuera las tomas al piso y las oscuras
 - **Animación** (pedido: «que vaya viéndose las fotos que analiza y la decisión, no un cuadro solo con porcentaje»).
   Mientras analiza: la última foto mirada en grande, con una línea que la recorre y un recuadro en cada cara que

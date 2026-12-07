@@ -101,6 +101,8 @@ def main():
                 ltxt = norm(sl.get_text_features(**t))
         except Exception:  # noqa: BLE001  (sin el large: sin «ojos», como antes)
             sl = None
+    if disp == "cuda":
+        torch.cuda.empty_cache()
     out = sys.stdout
     out.write("LISTO %s\n" % disp)
     out.flush()
@@ -129,6 +131,8 @@ def main():
                 n = len(OJOS_NITIDOS)
                 v = (sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()
                 po = {k: round(float(q), 3) for k, q in zip(hay, v)}
+        if disp == "cuda":                               # (7-dic-2026) lo de los cálculos se devuelve: con todo
+            torch.cuda.empty_cache()                     # reservado el proceso llegaba a 7,2 GB y Gemma no cabía
         for k, (i, v) in enumerate(zip(ids, p)):
             d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4)}
             if k in pc:

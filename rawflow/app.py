@@ -989,6 +989,16 @@ class MainWindow(QMainWindow):
                                 "mismo (las malas, a «Descartadas»). Sin evento, sin DxO ni lo demás.")
         self.btn_sel.setChecked(self.settings.value("modo_seleccion", False, type=bool))
         self.btn_sel.toggled.connect(self._sel_mode_toggled)
+        # 7-dic-2026 (el usuario: «agrega otra IA local para que analice más las tomas»): Gemma 4 revisa cada foto
+        # entera en la Selección IA (rawflow/gemma_win.py). Encendido por defecto; apagado, la selección va más rápida
+        self.btn_gemma = SwitchButton("Análisis profundo")
+        self.btn_gemma.setToolTip("Encendido: además de medir cada foto, una IA local (Gemma 4, la de CineCaptions) la "
+                                  "mira entera como un fotógrafo y aparta las movidas o desenfocadas que se colaban. "
+                                  "Tarda unos 0,3 s más por foto (mientras se copia la memoria, casi nada).")
+        self.btn_gemma.setChecked(self.settings.value("seleccion_gemma", True, type=bool))
+        self.btn_gemma.toggled.connect(self._gemma_toggled)
+        self.btn_gemma.setVisible(core.SYSTEM == "Windows" and self._gemma_here())
+        self._gemma_toggled(self.btn_gemma.isChecked(), quiet=True)
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
@@ -997,7 +1007,7 @@ class MainWindow(QMainWindow):
         self.btn_vm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_vm.clicked.connect(self._install_vm)
         self.btn_vm.setVisible(core.SYSTEM == "Darwin")
-        for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_perms, self.btn_vm):
+        for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_gemma, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
         # Imagen AI: su app con Bridge, o una clave API; aquí se escribe la clave y se eligen el perfil y el tipo de
         # foto (Mac y Windows)
@@ -1426,7 +1436,7 @@ class MainWindow(QMainWindow):
             bl.addSpacing(8)
         sep()
         bl.addWidget(label("AJUSTES", "sectionTitle"))
-        for group in ((self.btn_auto, self.btn_mine), (self.btn_sel,), (self.btn_imagen, self.btn_perms, self.btn_vm),
+        for group in ((self.btn_auto, self.btn_mine), (self.btn_sel, self.btn_gemma), (self.btn_imagen, self.btn_perms, self.btn_vm),
                       (self.btn_report,)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila
             r.setSpacing(8)
@@ -2194,6 +2204,27 @@ class MainWindow(QMainWindow):
                 winscreen.MOVE_USERS[0] = bool(on)
             except Exception:  # noqa: BLE001
                 pass
+
+    @staticmethod
+    def _gemma_here() -> bool:
+        """¿Está Gemma 4 (CineCaptions) en este equipo? (sin el interruptor RAWFLOW_GEMMA)"""
+        try:
+            from . import gemma_win
+            return bool(gemma_win.clip_win._python() and gemma_win._modelo() and gemma_win._script())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _gemma_toggled(self, on: bool, quiet: bool = False):
+        """(7-dic-2026) «Análisis profundo»: Gemma en la Selección IA (gemma_win.available mira RAWFLOW_GEMMA)."""
+        self.settings.setValue("seleccion_gemma", bool(on))
+        if on:
+            os.environ.pop("RAWFLOW_GEMMA", None)
+        else:
+            os.environ["RAWFLOW_GEMMA"] = "0"
+        if not quiet:
+            self._log(f"Análisis profundo (Gemma): {'encendido' if on else 'apagado'}")
+            self.status.setText("Análisis profundo encendido: una IA local revisa cada foto entera y aparta las movidas."
+                                if on else "Análisis profundo apagado: la selección va más rápida, sin Gemma.")
 
     def sel_mode(self) -> bool:
         b = self.__dict__.get("btn_sel")

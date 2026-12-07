@@ -3915,5 +3915,71 @@ def p118():
     app.processEvents()
 
 
+@prueba("(7-dic-2026, «agrega otra IA local para que analice más las tomas») Gemma ve la foto borrosa: se aparta si hay "
+        "gente (1-12 caras) y ninguna cara principal está nítida; nunca los detalles sin caras, la pista de baile llena "
+        "ni la foto con la cara nítida (el velo); y como borrosa, ni siendo la única del momento se rescata")
+def p119():
+    from rawflow import seleccion as S
+    cara = lambda nitn, px=400: {"x": 0.4, "y": 0.3, "w": 0.1, "h": 0.13, "px": px, "nitn": nitn, "conf": 0.9,  # noqa: E731
+                                 "lum": 120.0, "ojoD": 0.3, "ojoI": 0.3, "calidad": 0.6}
+    base = {"lum": 150.0, "negro": 1.0, "quemado": 0.0, "desv": 55.0, "nit": 200.0, "nitz": 2.0, "clip_borrosa": 0.05}
+    filas = {
+        "NOVIA_MOVIDA.jpg": {**base, "gemma_borrosa": 0.97, "caras": [cara(0.21), cara(0.15), cara(0.1)]},
+        "FOCO_PLANTA.jpg": {**base, "gemma_borrosa": 0.68, "caras": [cara(0.085), cara(0.05)]},
+        "ANILLO.jpg": {**base, "gemma_borrosa": 0.99, "caras": []},                                  # detalle
+        "PISTA.jpg": {**base, "gemma_borrosa": 0.99, "caras": [cara(0.1, 200)] * 24},               # baile
+        "VELO.jpg": {**base, "gemma_borrosa": 0.98, "caras": [cara(0.64, 1600)]},                    # estilo
+        "DUDA.jpg": {**base, "gemma_borrosa": 0.50, "caras": [cara(0.1)]},                           # no basta
+        "SIN_GEMMA.jpg": {**base, "caras": [cara(0.3)]},                                             # como antes
+    }
+    for n, r in filas.items():
+        r["foto"], r["personas"] = n, len(r["caras"])
+    for n in ("NOVIA_MOVIDA.jpg", "FOCO_PLANTA.jpg"):
+        assert S._zone_blur(filas[n]).startswith(S.BLUR_WHY) and "Gemma" in S._zone_blur(filas[n]), n
+    for n in ("ANILLO.jpg", "PISTA.jpg", "VELO.jpg", "DUDA.jpg", "SIN_GEMMA.jpg"):
+        assert "Gemma" not in S._zone_blur(filas[n]), (n, S._zone_blur(filas[n]))
+    assert any(S._zone_blur(filas["NOVIA_MOVIDA.jpg"]).startswith(p) for p in S.NOT_A_MOMENT)   # no se rescata
+
+
+@prueba("(7-dic-2026) Gemma sin Pillow: cada foto va ya del tamaño de Gemma 4 (≤ 2.520 trozos de 16 px, múltiplo de 48) "
+        "y la entrada se arma igual que su procesador (trozos, posiciones, un <|image|> por cada 3×3 entre <|image> e "
+        "<image|>); con RAWFLOW_GEMMA=0 no se usa", solo_win="Gemma de CineCaptions (y numpy/OpenCV) es de Windows")
+def p120():
+    import numpy as np
+    from rawflow import gemma_run as R, gemma_win as G
+    for h, w, esp in ((4000, 6000, (624, 960)), (6000, 4000, (960, 624)), (1600, 1600, (768, 768)), (300, 6000, (144, 3552))):
+        assert G.tamano(h, w) == esp, (h, w, G.tamano(h, w))
+        th, tw = G.tamano(h, w)
+        assert th % 48 == 0 and tw % 48 == 0 and (th // 16) * (tw // 16) <= 2520
+    png = G.prep(np.full((1067, 1600, 3), (10, 20, 30), np.uint8))                              # espera en PNG
+    im = G._rgb(png)
+    assert isinstance(png, bytes) and im.shape == (624, 960, 3) and tuple(im[5, 5]) == (30, 20, 10)  # y sale en RGB
+    ruido = np.random.default_rng(7).integers(0, 256, (624, 960, 3), dtype=np.uint8)            # ya de su tamaño:
+    assert np.array_equal(G._rgb(G.prep(ruido)), ruido[:, :, ::-1])                             # sin pérdida (JPEG no)
+
+    class Tok:
+        image_token, boi_token, eoi_token = "<|image|>", "<|image>", "<image|>"
+
+        def __call__(self, textos, **k):
+            self.textos = textos
+            return {"input_ids": None}
+    tok = Tok()
+    a = np.arange(48 * 96 * 3, dtype=np.uint8).reshape(48, 96, 3)
+    t, pv, pos = R.entradas(tok, "<bos>user <|image|>Pregunta", [a], np)
+    assert pv.shape == (1, 2520, 768) and pos.shape == (1, 2520, 2)
+    assert pos[0, 6].tolist() == [0, 1] and pos[0, 17].tolist() == [5, 2] and pos[0, 18].tolist() == [-1, -1]                    # 3×6 trozos, luego relleno
+    assert abs(pv[0, 0, 0] - a[0, 0, 0] / 255) < 1e-6 and abs(pv[0, 0, 3] - a[0, 1, 0] / 255) < 1e-6
+    assert tok.textos[0] == "<bos>user <|image>" + "<|image|>" * 2 + "<image|>Pregunta"         # 18 trozos / 9
+    viejo = os.environ.get("RAWFLOW_GEMMA")
+    os.environ["RAWFLOW_GEMMA"] = "0"
+    try:
+        assert not G.available() and G.Gemma.start() is None
+    finally:
+        if viejo is None:
+            os.environ.pop("RAWFLOW_GEMMA", None)
+        else:
+            os.environ["RAWFLOW_GEMMA"] = viejo
+
+
 if __name__ == "__main__":
     sys.exit(main())

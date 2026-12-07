@@ -431,6 +431,7 @@ class Engine:
         except Exception:  # noqa: BLE001
             self.rec = None
         self.clip = False                               # True: measure_file prepara el recorte para CLIP («_clip»)
+        self.gemma = False                              # (7-dic-2026) True: y la foto para Gemma («_gemma»)
 
     # ---- caras
     def detect(self, img, score: float = DET_SCORE, raw: Optional[list] = None):
@@ -603,6 +604,12 @@ class Engine:
                               clip_win.crop_cara(big, caras, clip_win.LADO_L) if clip_win.ojos_disponible() else None)
             except Exception:  # noqa: BLE001
                 pass
+        if self.gemma:                                  # (7-dic-2026) la foto entera, a su tamaño, para Gemma
+            try:
+                from . import gemma_win
+                o["_gemma"] = gemma_win.prep(img)
+            except Exception:  # noqa: BLE001
+                pass
         return o, self.signature(img)
 
 
@@ -667,14 +674,15 @@ class Prefetch:
         # 15,6 s de 16 en CARGAR CLIP (60 fotos reales; mirar una foto son 3,7 ms). Cada recorte va con un número
         # propio (CLIP_BASE + n) y el paso 2 lo traduce a su orden de toma; luego hereda el CLIP ya cargado.
         self.clip = None
+        self.gemma = None                            # (7-dic-2026) Gemma también, igual que CLIP
         self._clip_tried = False
         self._clip_n = 0
 
     CLIP_BASE = 1_000_000
 
     def _clip_add(self, row: dict) -> None:
-        rgb = row.get("_clip")
-        if rgb is None:
+        rgb, gim = row.get("_clip"), row.get("_gemma")
+        if rgb is None and gim is None:
             return
         with self.lock:
             if not self._clip_tried and not self.closed:
@@ -684,13 +692,26 @@ class Prefetch:
                     self.clip = clip_win.Clip.start()
                 except Exception:  # noqa: BLE001
                     self.clip = None
-            c = self.clip
-            if c is None:
+                try:
+                    from . import gemma_win
+                    self.gemma = gemma_win.Gemma.start(clip=self.clip)   # (carga cuando CLIP ya cargó)
+                except Exception:  # noqa: BLE001
+                    self.gemma = None
+            c, g = self.clip, self.gemma
+            if g is None:                            # sin Gemma aquí: la foto para ella no se guarda
+                row.pop("_gemma", None)
+                gim = None
+            if c is None and g is None:
                 return
             cid = self.CLIP_BASE + self._clip_n
             self._clip_n += 1
-        c.add(cid, rgb)
-        row.pop("_clip", None)
+        # lo que no se mandó se queda en la fila: el paso 2 lo manda con su número de toma
+        if c is not None and rgb is not None:
+            c.add(cid, rgb)
+            row.pop("_clip", None)
+        if g is not None and gim is not None:
+            g.add(cid, gim)                          # (queda en su cola: no espera)
+            row.pop("_gemma", None)
         row["_clip_id"] = cid
 
     def handoff_clip(self):
@@ -699,6 +720,13 @@ class Prefetch:
             c, self.clip = self.clip, None
             self._clip_tried = True
         return c
+
+    def handoff_gemma(self):
+        """(7-dic-2026) Igual con Gemma (llamar después de handoff_clip)."""
+        with self.lock:
+            g, self.gemma = self.gemma, None
+            self._clip_tried = True
+        return g
 
     @staticmethod
     def _key(path: str):
@@ -712,6 +740,7 @@ class Prefetch:
         if eng is None:
             eng = self.local.eng = Engine()
             eng.clip = _clip_ready()
+            eng.gemma = _gemma_ready()
         res = eng.measure_file(path)
         try:
             if res is not None and isinstance(res[0], dict):
@@ -759,8 +788,10 @@ class Prefetch:
         with self.lock:
             self.jobs.clear()
             c, self.clip = self.clip, None
-        if c is not None:                            # no llegó al paso 2 (Selección apagada, evento parado…)
-            c.cancel()
+            g, self.gemma = self.gemma, None
+        for x in (c, g):                             # no llegó al paso 2 (Selección apagada, evento parado…)
+            if x is not None:
+                x.cancel()
 
 
 _PREFETCH: List[Optional[Prefetch]] = [None]
@@ -792,6 +823,15 @@ def _clip_ready() -> bool:
         return False
 
 
+def _gemma_ready() -> bool:
+    """(7-dic-2026) ¿Hay Gemma 4 E4B (CineCaptions) en este equipo? Si no, la foto no guarda la imagen para ella."""
+    try:
+        from . import gemma_win
+        return bool(gemma_win.available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # ------------------------------------------------------------------------------------------- lo que usa seleccion.py
 def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             should_stop: Callable[[], bool] = lambda: False,
@@ -817,7 +857,23 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             clip = clip_win.Clip.start(log)
     except Exception:  # noqa: BLE001
         clip = None
-    clip_ids: Dict[int, int] = {}                    # fila → número con que la Prefetch se la mandó a CLIP
+    gemma = None
+    try:                                             # (7-dic-2026) Gemma 4: la otra IA que mira cada foto entera
+        gemma = pre.handoff_gemma() if pre is not None else None
+        if gemma is not None:
+            gemma.log = log
+        else:
+            from . import gemma_win
+            gemma = gemma_win.Gemma.start(log, clip)
+    except Exception:  # noqa: BLE001
+        gemma = None
+    clip_ids: Dict[int, int] = {}                    # fila → número con que la Prefetch se la mandó a CLIP (y Gemma)
+    total = len(paths)
+    if gemma is not None:                            # la barra: mitad medir, mitad lo que ya contestó Gemma
+        _progress = progress
+
+        def progress(f: float) -> None:
+            _progress(0.5 * f + 0.5 * min(1.0, gemma.hechas() / total))
 
     def one(p):                                      # en un hilo: su propio Engine (no se comparten)
         if should_stop():
@@ -831,6 +887,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
         if eng_ is None:
             eng_ = local.eng = Engine()
             eng_.clip = clip is not None
+            eng_.gemma = gemma is not None
             with lock:
                 engines.append(eng_)
         try:
@@ -869,20 +926,23 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             if should_stop():
                 raise RuntimeError("Cancelado.")
             rgb = o.pop("_clip", None)
+            gim = o.pop("_gemma", None)
             cid = o.pop("_clip_id", None)
-            if clip is not None:
-                if cid is not None:
-                    clip_ids[k] = cid                # ya va camino de CLIP desde la copia
-                else:
-                    clip.add(k, rgb)
+            if cid is not None:
+                clip_ids[k] = cid                    # ya va camino de CLIP (y Gemma) desde la copia
+            if clip is not None and rgb is not None:
+                clip.add(k, rgb)
+            if gemma is not None and gim is not None:
+                gemma.add(k, gim)                    # (queda en su cola: no espera)
             k += 1
             link(o, cur, prev, raw_metrics)
             rows.append(o)
             sigs.append(cur)
             _after_one(k, len(paths), t0, log, progress)
     except BaseException:
-        if clip is not None:
-            clip.cancel()
+        for x in (clip, gemma):
+            if x is not None:
+                x.cancel()
         raise
     finally:
         if pool:
@@ -904,6 +964,34 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
                         rows[i]["clip_ojos"] = d["ojos"]
         except Exception:  # noqa: BLE001  (nunca para la selección)
             pass
+    if gemma is not None:
+        gemma.clip_cerrado()                         # si no cabía al lado de CLIP, entra ahora
+        try:
+            if should_stop():
+                gemma.cancel()
+                raise RuntimeError("Cancelado.")
+
+            def avance(n: int) -> None:
+                if should_stop():
+                    gemma.cancel()
+                progress(1.0)
+                if n and n < total and n % 50 < 8:
+                    log(f"Selección IA: Gemma revisó {n} de {total} fotos")
+            res = gemma.finish(avance)
+            for k_, cid in clip_ids.items():
+                if cid in res:
+                    res[k_] = res[cid]
+            for i, d in res.items():
+                p = d.get("p")
+                if 0 <= i < len(rows) and not rows[i].get("error") and isinstance(p, list) and len(p) == 7:
+                    rows[i]["gemma"] = p                 # [A buena, B borrosa, C ojos, D accidental, E luz, F encuadre, G momento]
+                    rows[i]["gemma_borrosa"] = p[1]
+        except RuntimeError:
+            raise
+        except Exception:  # noqa: BLE001  (nunca para la selección)
+            pass
+        if should_stop():
+            raise RuntimeError("Cancelado.")
     if reused[0]:
         log(f"Selección IA: {reused[0]:,} de {len(paths):,} fotos ya medidas mientras se copiaba la memoria")
     if rows and all(r.get("error") for r in rows):
