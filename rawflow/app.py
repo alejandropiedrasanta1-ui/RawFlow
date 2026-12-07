@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
 
 from . import core
 from . import theme as T
-from .core import STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
-from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, event_root,
+from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
+from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, effective_off, event_root,
                        folders, luminar_on, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
 from . import anim
@@ -1237,7 +1237,7 @@ class MainWindow(QMainWindow):
             p = StepPill(i, t, sub_)
             p.setProperty("n", i)
             p.double_clicked.connect(self._toggle_step)
-            p.set_off(i - 1 in self.steps_off)
+            p.set_off(i - 1 in effective_off(self.steps_off))   # (7-dic-2026) sin DxO, los de después también
             self.pills.append(p)
             leg.addWidget(p)
         from . import seleccion
@@ -2066,7 +2066,7 @@ class MainWindow(QMainWindow):
                 for p in self.pills:
                     p.set_note("", "")
             self.showing_result = False
-            self.timepanel.off = set(self.steps_off)
+            self.timepanel.off = effective_off(self.steps_off)
             est = self.estimator.estimate(len(files), res.total_bytes, move_bytes=self._copy_bytes(files),
                                           review=self._review_expected())
             self.timepanel.show_estimate(self._apply_off(est, len(files)))
@@ -2085,6 +2085,8 @@ class MainWindow(QMainWindow):
             n_ev = len(self._event_groups(files)) if files and not scanning else 1
             self.go.setText((f"Empezar  ·  {n_ev} eventos  ·  {len(files):,} fotos" if n_ev > 1 else
                              f"Empezar  ·  {len(files):,} fotos") if files else "Empezar")
+            if files and self._cull_wanted():      # (7-dic-2026) solo Selección: se analiza en su carpeta
+                self.go.setText(f"Seleccionar en su carpeta  ·  {len(files):,} fotos")
         keys = tuple(sorted(k for k, c in self.cards.items() if c.selected and self.results.get(k)))
         if files and not scanning and keys:
             self._detect_kind(keys, files)
@@ -2538,7 +2540,8 @@ class MainWindow(QMainWindow):
     def _add_dropped(self, paths: List[Path]):
         """Lo que se suelta en RawFlow: cada carpeta (con sus subcarpetas) es una tarjeta más, como una memoria; las
         fotos sueltas van juntas en otra; un evento de RawFlow se ofrece para seguir (o revisar) donde se quedó."""
-        if self.pipe is not None and self.pipe.isRunning():
+        cull = getattr(self, "cull", None)
+        if (self.pipe is not None and self.pipe.isRunning()) or (cull is not None and cull.isRunning()):
             self.status.setText("Mientras trabaja no se pueden añadir fotos: espera a que termine.")
             return
         sueltas, nuevas = [], 0
@@ -2673,6 +2676,9 @@ class MainWindow(QMainWindow):
         return {names_by_step[n] for n in str(raw).split(",") if n in names_by_step and names_by_step[n] in TOGGLEABLE}
 
     STEP_OFF_TXT = {STEP_SEL: "Selección IA desactivada: todas las fotos pasan por DxO, Imagen y Retouch4me.",
+                    # (7-dic-2026) pedido: «que DxO se pueda desactivar»
+                    STEP_DXO: "DxO desactivado: sin DNG no se hacen Imagen, Retouch4me, Luminar, CineSlide ni JPEGmini. "
+                              "Con la Selección IA encendida, una carpeta arrastrada se analiza en su sitio (las malas, a «Descartadas»).",
                     STEP_IMG: "Imagen AI desactivado: Bridge exporta los JPEG sin Imagen (a «1 Original/JPEG sin Imagen»).",
                     STEP_RET: "Retouch4me desactivado: las fotos finales salen de Imagen sin retocar.",
                     # (30-nov-2026) faltaba Luminar: su doble clic fallaba (KeyError: 5 en fallos.log) y el paso quedaba
@@ -2698,7 +2704,9 @@ class MainWindow(QMainWindow):
             msg = self.STEP_OFF_TXT.get(i) or f"{STEPS[i][0]} desactivado."   # (un paso nuevo sin su frase no falla)
         if not getattr(self, "steps_test", False):       # en una prueba con RAWFLOW_PASOS no se guarda nada
             self.settings.setValue("pasos_apagados", ",".join(STEPS[k][0] for k in sorted(self.steps_off)))
-        self.pills[i].set_off(i in self.steps_off)
+        eff = effective_off(self.steps_off)              # (7-dic-2026) DxO arrastra a los de después
+        for k, pill in enumerate(self.pills):
+            pill.set_off(k in eff)
         if hasattr(self, "tree"):
             self._update_dest()                          # carpetas del evento en la vista previa
         self._log(f"Paso {i + 1} ({STEPS[i][0]}): {'desactivado' if i in self.steps_off else 'activado'}")
@@ -2724,6 +2732,9 @@ class MainWindow(QMainWindow):
             est[STEP_PRES] = 0.0
         if STEP_MINI in self.steps_off and len(est) > STEP_MINI:
             est[STEP_MINI] = 0.0
+        if STEP_DXO in self.steps_off:                   # (7-dic-2026) sin DxO no se hace nada de ahí en adelante
+            for k in range(STEP_DXO, len(est)):
+                est[k] = 0.0
         from .timing import overlap_mini
         return overlap_mini(est, n)
 
@@ -2778,7 +2789,10 @@ class MainWindow(QMainWindow):
         files = self._selected_files()
         if not files or self._updating():
             return
-        miss = self._missing_apps()
+        if self._cull_wanted():                    # (7-dic-2026) solo Selección + carpeta arrastrada: en su sitio
+            self._start_cull()
+            return
+        miss = [] if STEP_DXO in self.steps_off else self._missing_apps()   # sin DxO: solo Mover y Selección
         if miss:
             QMessageBox.warning(self, APP_NAME, "Para la secuencia completa falta:\n\n• " + "\n• ".join(miss))
             return
@@ -2832,6 +2846,69 @@ class MainWindow(QMainWindow):
             self._run(d, g, ej, 0, copy_roots=roots)
             return
         self._run(dest, files, eject, 0, copy_roots=self._copy_roots(dest))
+
+    # ------------------------------------------------------------ solo Selección IA, en el sitio (7-dic-2026)
+    def _cull_wanted(self) -> bool:
+        """Selección encendida, DxO apagado y TODO lo elegido arrastrado (carpetas o fotos sueltas): se analiza donde
+        está, sin carpeta de evento. Con una memoria elegida, el evento normal (Mover + Selección)."""
+        from . import descartar
+        keys = [k for k, c in self.cards.items() if c.selected]
+        return (bool(keys) and all(k in self.dropped for k in keys)
+                and descartar.only_selection(self.steps_off, bool(getattr(self, "sel_engine", "x"))))
+
+    def _start_cull(self):
+        from . import descartar
+        cull = getattr(self, "cull", None)
+        if cull is not None and cull.isRunning():
+            return
+        self._stop_countdown()
+        sel = {k: self.dropped[k] for k, c in self.cards.items() if c.selected and k in self.dropped}
+        n = descartar.count(sel)
+        if not n:
+            self.status.setText("No hay fotos RAW en lo arrastrado.")
+            return
+        self._log(f"=== SOLO SELECCIÓN IA en el sitio ({n} fotos): " + " · ".join(sel)[:300])
+        self.cull = descartar.CullWorker(sel, self)
+        self.cull.status.connect(self.status.setText)
+        self.cull.status.connect(self._log_status)
+        self.cull.progress.connect(lambda f: self.detail.setText(f"{f * 100:.0f} %"))
+        self.cull.finished_cull.connect(self._cull_done)
+        for w in (self.go, self.retry, self.open_btn, self.bad_btn):
+            w.hide()
+        self.cancel.setText("Cancelar")
+        self.cancel.show()
+        self.status.setText(f"Selección IA: analizando {n:,} fotos en su carpeta…")
+        self.detail.setText("")
+        self.cull.start()
+
+    def _cull_done(self, res: dict, err: str):
+        from . import descartar, seleccion
+        self.cancel.hide()
+        self.go.show()
+        lines = [f"«{Path(f).name}»: {b:,} buenas · {d:,} a «{descartar.DIR_NAME}»" for f, b, d in res.get("carpetas", [])]
+        for ln in lines:
+            self._log("    " + ln)
+        b, d = res.get("buenas", 0), res.get("descartadas", 0)
+        if err:
+            self._log(f"    Selección IA en el sitio: {err}")
+            self.status.setText(("Cancelado. " if err == "Cancelado." else f"⚠ {err} · ")
+                                + (f"Hechas: {b:,} buenas · {d:,} descartadas." if lines else "No se movió ninguna foto."))
+        else:
+            self.status.setText(f"✓ Selección IA: {b:,} buenas · {d:,} en «{descartar.DIR_NAME}»"
+                                + (f" ({seleccion.summary(res.get('motivos', {}))})" if d else "")
+                                + f" · {res.get('segundos', 0) / 60:.1f} min")
+        self.detail.setText("  ·  ".join(lines)[:400] + ("  ·  Ninguna se borra: el motivo de cada una está en "
+                                                          "«motivos.txt»." if d else ""))
+        for key in list(self.dropped):             # hecho: sus tarjetas sobran (si vuelves a arrastrar, no repite)
+            if key in self.cards and self.cards[key].selected and not err:
+                self.dropped.pop(key, None)
+                self._remove_drive(key)
+        self._update_summary()
+        if d and not err:                          # se abre la «Descartadas» (la primera, si hay varias)
+            for f, _b, dd in res.get("carpetas", []):
+                if dd:
+                    core.reveal_in_file_manager(Path(f) / descartar.DIR_NAME)
+                    break
 
     def _retry(self):
         if not self.last_event:
@@ -2930,7 +3007,7 @@ class MainWindow(QMainWindow):
                                             review=self._review_expected(), off=set(self.steps_off))
         est = self._apply_off(est, self.run_n)
         self._left_mode("run")
-        self.timepanel.off = set(self.steps_off)
+        self.timepanel.off = effective_off(self.steps_off)
         self.timepanel.begin_run(est, start)
         self.clock.start()
         for i, p in enumerate(self.pills):
@@ -2968,7 +3045,7 @@ class MainWindow(QMainWindow):
         self.monbtn.open(self.runscreen.target)
         for w in (self.runscreen, self.mini, self.curtain, self.stopbtn, self.monbtn):  # Windows: no tapan lo que se lee
             hide_from_capture(w)
-        for k in self.steps_off:
+        for k in effective_off(self.steps_off):
             if k >= start:
                 self.runscreen.set_step(k, "off")
         self.runscreen.set_texts(status="Empezando…", detail="")
@@ -3154,6 +3231,10 @@ class MainWindow(QMainWindow):
         if self.pipe:
             self.pipe.stop()
             self.status.setText("Cancelando…")
+        cull = getattr(self, "cull", None)
+        if cull is not None and cull.isRunning():
+            cull.stop()
+            self.status.setText("Cancelando… (no se mueve ninguna foto de la carpeta que se esté analizando)")
 
     # ------------------------------------------------------------ registro (registro.log)
     LOG = (Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow/registro.log" if sys.platform == "win32"
@@ -3590,6 +3671,14 @@ class MainWindow(QMainWindow):
         return super().nativeEvent(kind, message)
 
     def closeEvent(self, e):  # noqa: N802
+        cull = getattr(self, "cull", None)
+        if cull is not None and cull.isRunning():          # (7-dic-2026) Selección en el sitio a medias
+            if QMessageBox.question(self, APP_NAME, "La Selección IA está analizando. ¿Detenerla y salir?") \
+                    != QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
+            cull.stop()
+            cull.wait(15000)
         if self.pipe and self.pipe.isRunning():
             r = QMessageBox.question(self, APP_NAME, "Hay un evento en proceso. ¿Detenerlo y salir?")
             if r != QMessageBox.StandardButton.Yes:

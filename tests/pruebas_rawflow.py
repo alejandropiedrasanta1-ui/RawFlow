@@ -1139,7 +1139,7 @@ def p47():
 
 
 @prueba("Doble clic en la pantalla: la pastilla avisa (Desactivado, «–»), se recuerda para el próximo evento (por "
-        "nombre); Mover y DxO no se pueden desactivar; la Selección IA sí")
+        "nombre); Mover no se puede desactivar; DxO y la Selección IA sí")
 def p48():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QPoint, Qt
@@ -1186,9 +1186,13 @@ def p48():
     assert w.steps_off == {3, 4} and w.settings["pasos_apagados"] == "Imagen AI,Retouch4me" and w.pills[4].off
     ra.MainWindow._toggle_step(w, 3)                                    # otro doble clic: activado otra vez
     assert w.steps_off == {4} and w.settings["pasos_apagados"] == "Retouch4me" and not w.pills[3].off
-    for i in (0, 2):                                                    # Mover y DxO: siempre se hacen
-        ra.MainWindow._toggle_step(w, i)
-        assert w.steps_off == {4} and "siempre se hace" in w.status.t, w.status.t
+    ra.MainWindow._toggle_step(w, 0)                                    # Mover: siempre se hace
+    assert w.steps_off == {4} and "siempre se hace" in w.status.t, w.status.t
+    # (7-dic-2026) DxO sí se apaga: sin DNG, los pasos de después se ven apagados (y vuelven al encenderlo)
+    ra.MainWindow._toggle_step(w, 2)
+    assert w.steps_off == {2, 4} and "DxO desactivado" in w.status.t and all(w.pills[k].off for k in (2, 3, 4, 5))
+    ra.MainWindow._toggle_step(w, 2)
+    assert w.steps_off == {4} and not w.pills[3].off and w.pills[4].off
     ra.MainWindow._toggle_step(w, 1)                                    # Selección IA: se desactiva con doble clic
     assert w.steps_off == {1, 4} and w.settings["pasos_apagados"] == "Selección IA,Retouch4me"
 
@@ -3693,6 +3697,79 @@ def p112():
         assert not list(ev.glob(".presentacion-fotos-*"))
     finally:
         jm.available, jm.pending, jm.setup_problem, jm.run, jm.close = orig
+
+
+@prueba("(7-dic-2026) Solo Selección IA (DxO apagado) + carpeta arrastrada: se analiza EN SU SITIO, las malas van a "
+        "«Descartadas» de su misma carpeta (cada subcarpeta la suya), las buenas no se mueven, nada se borra; con DxO "
+        "encendido o una memoria, el evento normal; y un evento con DxO apagado acaba tras la Selección")
+def p114():
+    import types
+    from rawflow import app as ra, descartar, seleccion
+    from rawflow import pipeline as pl
+    from rawflow.core import STEP_DXO, STEP_SEL
+    base = td.fresh("p114")
+    for n in ("A.CR2", "B.CR2", "C.CR2", "nota.txt"):
+        td.write(base / n, b"R" * 10)
+    td.write(base / "Sub" / "D.CR2", b"R" * 10)
+    td.write(base / "Sub" / "E.CR2", b"R" * 10)
+    td.write(base / "Descartadas" / "VIEJA.CR2", b"R" * 10)          # lo ya apartado no se vuelve a mirar
+    g = descartar.groups({str(base): [str(base)]})
+    assert {k.name: sorted(v) for k, v in g.items()} == {"p114": ["A.CR2", "B.CR2", "C.CR2"], "Sub": ["D.CR2", "E.CR2"]}, g
+    g = descartar.groups({"sueltas": [str(base / "A.CR2"), str(base / "Sub" / "E.CR2")]})   # fotos sueltas: solo esas
+    assert {k.name: sorted(v) for k, v in g.items()} == {"p114": ["A.CR2"], "Sub": ["E.CR2"]}, g
+    # la decisión, de mentira (la de verdad se midió con 55 RAW de una boda: 4 repetidas apartadas en 53 s)
+    orig = (seleccion.engine, seleccion.decide, seleccion.rescue_requests)
+    import rawflow.seleccion_win as sw
+    orig_an = sw.analyze
+    try:
+        seleccion.engine = lambda quick=False: "win"
+        sw.analyze = lambda paths, *a, **k: [{"foto": Path(x).name} for x in paths]
+        seleccion.rescue_requests = lambda rows: {}
+        seleccion.decide = lambda rows: {r["foto"]: "repetida: prueba" for r in rows if r["foto"] in ("B.CR2", "D.CR2")}
+        w = descartar.CullWorker({str(base): [str(base)]})
+        out = {}
+        w.finished_cull.connect(lambda r, e: out.update(r=r, e=e))
+        w.run()
+        assert out["e"] == "" and out["r"]["buenas"] == 3 and out["r"]["descartadas"] == 2, out
+        assert sorted(p.name for p in (base / "Descartadas").iterdir()) == ["B.CR2", "VIEJA.CR2", "motivos.txt"]
+        assert sorted(p.name for p in (base / "Sub" / "Descartadas").iterdir()) == ["D.CR2", "motivos.txt"]
+        assert (base / "A.CR2").exists() and (base / "C.CR2").exists() and (base / "Sub" / "E.CR2").exists()
+        assert not (base / "Fotos buenas").exists() and not (base / "Fotos malas").exists()
+        (base / "Descartadas" / "B.CR2").replace(base / "B.CR2")        # la devuelves: no se vuelve a apartar
+        w = descartar.CullWorker({str(base): [str(base)]})
+        w.finished_cull.connect(lambda r, e: out.update(r=r, e=e))
+        w.run()
+        assert (base / "B.CR2").exists() and out["r"]["descartadas"] == 0, out
+    finally:
+        seleccion.engine, seleccion.decide, seleccion.rescue_requests = orig
+        sw.analyze = orig_an
+    # cuándo se hace en el sitio
+    win = types.SimpleNamespace(cards={"c": types.SimpleNamespace(selected=True)}, dropped={"c": ["x"]},
+                                steps_off={STEP_DXO}, sel_engine="win")
+    assert ra.MainWindow._cull_wanted(win)
+    win.steps_off = set()                                               # todo encendido: el evento normal
+    assert not ra.MainWindow._cull_wanted(win)
+    win.steps_off = {STEP_DXO, STEP_SEL}                                # sin análisis: el evento normal (solo Mover)
+    assert not ra.MainWindow._cull_wanted(win)
+    win.steps_off, win.dropped = {STEP_DXO}, {}                         # una memoria: nunca en el sitio
+    assert not ra.MainWindow._cull_wanted(win)
+    # evento con DxO apagado: los pasos 3-8 salen «off» sin llamar a nada
+    llamados = []
+    marca = lambda n: (lambda: llamados.append(n) or "done")            # noqa: E731
+    ev = td.fresh("p114ev")
+    dicho = []
+    nada = lambda *a, **k: None                                         # noqa: E731
+    falso = types.SimpleNamespace(
+        start_at=0, ev_dir=ev, _stop=False, _quitter=None, summary={}, off=pl.effective_off({STEP_DXO}),
+        step=types.SimpleNamespace(emit=lambda *a: dicho.append(a)), finished_all=types.SimpleNamespace(emit=nada),
+        detail=types.SimpleNamespace(emit=nada), progress=types.SimpleNamespace(emit=nada), _verify_step=nada,
+        _emit_check=nada, _join_archiver=nada, _audit_imagen=marca("audit"), _final_check=marca("final"),
+        _close_apps=nada, _clean_traces=nada, _with_retries=lambda i, fn: fn(), _move=marca("mover"),
+        _select=marca("sel"), _dxo=marca("dxo"), _imagen=marca("img"), _retouch=marca("ret"),
+        _luminar=marca("lum"), _present=marca("pres"), _jpegmini=marca("mini"))
+    pl.Pipeline._run_steps(falso)
+    assert llamados == ["mover", "sel"], llamados
+    assert [s for k, s in dicho if k >= STEP_DXO and s != "run"] == ["off"] * (len(pl.STEPS) - STEP_DXO), dicho
 
 
 if __name__ == "__main__":

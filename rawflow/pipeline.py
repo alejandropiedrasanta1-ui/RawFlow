@@ -61,7 +61,15 @@ DNG_DIR = core.OUTPUT_SUBFOLDER       # «1 Original/DNGs» (4.38-4.58: «2 DNGs
 IMAGEN_DIR = core.IMAGEN_SUBFOLDER    # «1 Original/Imagen AI» (4.15-4.37: «3 Imagen AI»)
 JPEG_SIN_DIR = core.JPEG_SIN_SUBFOLDER  # «1 Original/JPEG sin Imagen», si Imagen está DESACTIVADO (doble clic en su paso)
 from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_MOVE, STEP_PRES, STEP_RET, STEP_SEL  # noqa: E402
-TOGGLEABLE = (STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # con doble clic (Mover y DxO, siempre)
+TOGGLEABLE = (STEP_SEL, STEP_DXO, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # con doble clic (Mover, siempre)
+AFTER_DXO = (STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # (7-dic-2026) sin DNG no hay nada que hacer en estos
+
+
+def effective_off(off=()) -> set:
+    """(7-dic-2026, pedido: «que DxO se pueda desactivar») Pasos apagados de verdad: con DxO apagado no hay DNG, así
+    que Imagen, Retouch4me, Luminar, CineSlide y JPEGmini tampoco se hacen (sus interruptores se guardan como estaban)."""
+    off = {int(i) for i in off}
+    return off | set(AFTER_DXO) if STEP_DXO in off else off
 FINAL_DIR = core.FINAL_SUBFOLDER      # «1 Original/Retouch4me» (con Luminar desactivado: «2 Fotos finales»)
 LUM_DIR = core.LUMINAR_SUBFOLDER      # «2 Fotos finales» (luego JPEGmini las aligera en su sitio)
 PRES_DIR = core.PRES_SUBFOLDER        # «3 Presentación de fotos»
@@ -187,6 +195,8 @@ def resume_step(ev: Path, off=()):
     from . import seleccion
     if sueltas and STEP_SEL not in off and seleccion.engine():
         return STEP_SEL, "separar las fotos buenas y malas"
+    if STEP_DXO in off:                                # (7-dic-2026) DxO apagado: el evento acaba en la Selección
+        return STEP_DXO, ""
     aparte = set(core.apartadas(ev))
     want = {q.stem.lower() for q in goods} - aparte
     if not want <= done:
@@ -887,7 +897,7 @@ class Pipeline(QThread):
         self.ev_dir, self.files, self.dxo_path, self.preset = event, files, dxo_path, preset
         self.eject, self.start_at = eject, start
         self.copy_roots = set(copy_roots)   # carpetas arrastradas de OTRO disco: se copian (el original se queda)
-        self.off = {int(i) for i in off if int(i) in TOGGLEABLE}   # pasos desactivados (doble clic)
+        self.off = effective_off(int(i) for i in off if int(i) in TOGGLEABLE)   # pasos desactivados (doble clic)
         self._stop = False
         self.summary: dict = {}
         self.retried: set = set()
@@ -1053,6 +1063,11 @@ class Pipeline(QThread):
                     self._quitter.join(20)
                     self._quitter = None
                 live.clear("mover", "dxo", "imagen", "bridge", "ret", "lum", "pres", "mini")   # la subida sigue entre pasos
+                if i >= STEP_DXO and STEP_DXO in getattr(self, "off", ()):     # (7-dic-2026) DxO apagado: sin DNG, ni él ni los demás
+                    self.step.emit(i, "off")
+                    self._emit_check(i, "off", "desactivado (sin DxO no hay DNG)", "desactivado")
+                    i += 1
+                    continue
                 self.step.emit(i, "run")
                 self.progress.emit(0.0)
                 try:
@@ -1072,8 +1087,9 @@ class Pipeline(QThread):
                 i += 1
             live.reset()
             self._join_archiver()
-            self._audit_imagen()                # nada se entrega sin Imagen: si falta, vuelve al paso 3
-            self._final_check()
+            if STEP_DXO not in getattr(self, "off", ()):   # (7-dic-2026) sin DxO el evento acaba en la Selección: nada que revisar
+                self._audit_imagen()            # nada se entrega sin Imagen: si falta, vuelve al paso 3
+                self._final_check()
             self._close_apps()
             self._clean_traces()
             restore_stage_manager()

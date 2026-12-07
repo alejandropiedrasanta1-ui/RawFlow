@@ -145,6 +145,17 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.70 (7-dic-2026): DxO se puede apagar y «solo Selección IA» trabaja en la carpeta arrastrada
+- **Qué cambia** (pedido: «si solo dejo activa la selección y arrastro una carpeta, que la analice y cree otra que diga
+  Descartadas»; «y que DxO se pueda desactivar»). DxO ya tiene interruptor. Sin DxO no hay DNG, así que Imagen,
+  Retouch4me, Luminar, CineSlide y JPEGmini tampoco se hacen (se ven apagados; sus interruptores se guardan como estaban).
+- Con la Selección encendida y DxO apagado, lo ARRASTRADO (carpetas o fotos sueltas) no va a una carpeta de evento: el
+  botón dice «Seleccionar en su carpeta» y las malas pasan a «Descartadas» dentro de su misma carpeta (cada subcarpeta
+  con RAW, la suya), con su motivo en «motivos.txt». Las buenas no se mueven; nada se borra. Una foto que devuelvas no
+  se vuelve a apartar. Al acabar se abre la «Descartadas». Con todo encendido, o con una memoria, el evento normal.
+- Medido con 55 RAW reales (boda del 14 nov, copiados): 53 s, 4 repetidas a «Descartadas» (1 arriba, 3 en la subcarpeta),
+  ninguna foto perdida. Prueba 114; la 48 ahora comprueba que DxO se apaga y arrastra a los de después.
+
 ## 4.69 (7-dic-2026): la intro de CineSlide lleva los nombres del evento (cuando son claros)
 - **Qué cambia** (pedido: «sí, con nombres»). Si el evento sigue el formato de RawFlow —tipo, fecha y los nombres
   («Boda - 14 nov 2026 Ana y Luis», «XV años - 8 nov 2026 Valeria Sofía»)— la intro dice «Ana & Luis» / «Valeria Sofía» y

@@ -1025,12 +1025,13 @@ def summary(decisions: Dict[str, str]) -> str:
 
 
 # ------------------------------------------------------------------------------------------------- apartar
-def apply(raw_dir: Path, decisions: Dict[str, str]) -> int:
+def apply(raw_dir: Path, decisions: Dict[str, str], bad_name: str = DIR_NAME) -> int:
     """Mueve las apartadas a «1 Original/Fotos malas» (mismo disco: instantáneo; nunca se borran) y apunta el
-    motivo de cada una en «motivos.txt». Devuelve cuántas movió."""
+    motivo de cada una en «motivos.txt». Devuelve cuántas movió. bad_name: otra carpeta (7-dic-2026: «Descartadas»,
+    al analizar una carpeta arrastrada en su sitio)."""
     if not decisions:
         return 0
-    dest = Path(raw_dir) / DIR_NAME
+    dest = Path(raw_dir) / bad_name
     dest.mkdir(exist_ok=True)
     moved = []
     for name, why in sorted(decisions.items()):
@@ -1049,15 +1050,17 @@ def apply(raw_dir: Path, decisions: Dict[str, str]) -> int:
         with open(dest / REASONS_FILE, "a", encoding="utf-8") as f:
             if f.tell() == 0:
                 f.write("Fotos que la Selección IA de RawFlow apartó (no se borró ninguna).\n"
-                        "Para recuperar una: muévela a «Fotos buenas» y pulsa «Seguir» en RawFlow.\n\n")
+                        + ("Para recuperar una: muévela a «Fotos buenas» y pulsa «Seguir» en RawFlow.\n\n"
+                           if bad_name == DIR_NAME else
+                           "Para recuperar una: devuélvela a la carpeta de arriba (no se vuelve a apartar).\n\n"))
             for n, why in moved:
                 f.write(f"{n}\t{why}\n")
     return len(moved)
 
 
-def kept_restored(raw_dir: Path) -> set:
+def kept_restored(raw_dir: Path, bad_name: str = DIR_NAME) -> set:
     """Fotos que tú sacaste de «Fotos malas» (a «1 Original» o a «Fotos buenas»): no se vuelven a apartar nunca."""
-    f = Path(raw_dir) / DIR_NAME / REASONS_FILE
+    f = Path(raw_dir) / bad_name / REASONS_FILE
     if not f.exists():
         return set()
     names = {line.split("\t", 1)[0] for line in f.read_text(encoding="utf-8").splitlines() if "\t" in line}
@@ -1139,15 +1142,18 @@ def _camera(stem: str) -> str:
 
 def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = lambda m: None,
         should_stop: Callable[[], bool] = lambda: False,
-        progress: Callable[[float], None] = lambda f: None) -> Dict[str, str]:
+        progress: Callable[[float], None] = lambda f: None, bad_name: str = DIR_NAME,
+        only: Optional[set] = None) -> Dict[str, str]:
     """Selección IA de las fotos de «1 Original» que aún no tienen DNG (las recuperadas a mano nunca se vuelven a
     apartar): las analiza en el orden de la toma, decide y aparta. Devuelve {foto: motivo} de las apartadas.
-    rfui: el ayudante del Mac; vacío o None = el motor de Windows (seleccion_win)."""
+    rfui: el ayudante del Mac; vacío o None = el motor de Windows (seleccion_win).
+    (7-dic-2026) bad_name: carpeta donde van las apartadas; only: solo estas fotos (nombres) de la carpeta."""
     from . import core
     raw_dir = Path(raw_dir)
-    keep = kept_restored(raw_dir)
+    keep = kept_restored(raw_dir, bad_name)
     fotos = [q for q in raw_dir.iterdir() if q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS
-             and not q.name.startswith(".") and q.stem.lower() not in done_stems and q.name not in keep]
+             and not q.name.startswith(".") and q.stem.lower() not in done_stems and q.name not in keep
+             and (only is None or q.name in only)]
     fotos.sort(key=lambda q: (_camera(q.stem), q.stat().st_mtime, q.name))    # orden de la toma, cámara por cámara
     if not fotos:
         return {}
@@ -1166,7 +1172,9 @@ def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = 
     except Exception:  # noqa: BLE001
         pass
     decisions = {k: v for k, v in decide(rows).items() if k not in keep}
-    apply(raw_dir, decisions)
+    if should_stop():                                    # cancelado al final del análisis: no se mueve nada
+        raise RuntimeError("Cancelado.")
+    apply(raw_dir, decisions, bad_name)
     return decisions
 
 
