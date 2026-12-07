@@ -1,6 +1,6 @@
 # Compila RawFlow para Windows y crea su instalador:
 #   dist\windows\RawFlow\RawFlow.exe                             (el programa; no necesita Python)
-#   ..\INSTALADORES\RawFlow <versión> para Windows (Instalador).exe  (lo único que hay que llevar a la PC)
+#   ..\INSTALADORES\WINDOWS\RawFlow <versión> para Windows (Instalador).exe  (lo único que hay que llevar a la PC)
 # Necesita: Python 3.15 (py) e Inno Setup 6.6 o más nuevo (modo oscuro del asistente; https://jrsoftware.org/isdl.php).
 # Las librerías se bajan solas, las últimas.
 # No toca dist\RawFlow ni build\RawFlow (son los del Mac).
@@ -97,11 +97,19 @@ if (-not $iscc) { throw 'Falta Inno Setup 6 (https://jrsoftware.org/isdl.php). R
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup terminó con el código $LASTEXITCODE" }
 
 $exe = Get-Item "dist\windows\RawFlow $ver para Windows (Instalador).exe"
-# (30-nov-2026) ..\INSTALADORES lleva SOLO el instalador más nuevo: los viejos (de ahí y de dist\windows) a la Papelera
+# (30-nov-2026) ..\INSTALADORES lleva SOLO el instalador más nuevo. (7-dic-2026, el usuario: «ordena tu carpeta con
+# los instaladores y en la otra el programa») Va en INSTALADORES\WINDOWS; los anteriores, a «Versiones anteriores»
+# (los de dist\windows, a la Papelera)
 $inst = Join-Path (Split-Path -Parent $raiz) 'INSTALADORES'
+if (Test-Path (Join-Path $inst 'WINDOWS')) { $inst = Join-Path $inst 'WINDOWS' }
 if (Test-Path $inst) {
     Add-Type -AssemblyName Microsoft.VisualBasic
-    Get-ChildItem $inst, 'dist\windows' -File -Filter 'RawFlow * para Windows (Instalador).exe' |
+    $viejas = Join-Path $inst 'Versiones anteriores'
+    New-Item -ItemType Directory -Force $viejas | Out-Null
+    Get-ChildItem $inst -File -Filter 'RawFlow * para Windows (Instalador).exe' |
+        Where-Object { $_.Name -ne $exe.Name } |
+        ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination $viejas -Force }
+    Get-ChildItem 'dist\windows' -File -Filter 'RawFlow * para Windows (Instalador).exe' |
         Where-Object { $_.FullName -ne $exe.FullName } |
         ForEach-Object { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($_.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin') }
     Move-Item -LiteralPath $exe.FullName -Destination $inst -Force
