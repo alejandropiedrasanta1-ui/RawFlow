@@ -29,6 +29,9 @@ from typing import Callable, Dict, Optional
 LADO = 224
 REPO = "models--openai--clip-vit-large-patch14"
 ARCHIVOS = ("model.safetensors", "config.json", "tokenizer.json")
+# (7-dic-2026) SigLIP2 base (el de CineCaptions) para la cara a tamaño real; si no está, solo CLIP (como antes)
+REPO_SIGLIP = "models--google--siglip2-base-patch16-224"
+CARA_MIN_PX = 60         # caras más pequeñas no se mandan (igual que seleccion.BLUR_FACE_PX)
 ESPERA_FIN = 120.0       # s, al terminar, para las fotos que aún no contestó (normalmente < 2 s)
 ESPERA_LISTO = 180.0     # s para cargar CLIP (frío, desde el disco); si no, se sigue sin él
 
@@ -52,9 +55,20 @@ def _modelo() -> Optional[str]:
     propia = os.path.join(base, "TrailerAutomatico", "ia", "modelos", "clip")
     if all(os.path.exists(os.path.join(propia, f)) for f in ARCHIVOS):
         return propia
+    return _snapshot(REPO)
+
+
+def _siglip() -> Optional[str]:
+    """La carpeta de SigLIP2 base 224 en la cache de Hugging Face (CineCaptions), o None."""
+    if os.environ.get("RAWFLOW_SIGLIP") == "0":
+        return None
+    return _snapshot(REPO_SIGLIP)
+
+
+def _snapshot(repo: str) -> Optional[str]:
     hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
-    snaps = os.path.join(hub, REPO, "snapshots")
+    snaps = os.path.join(hub, repo, "snapshots")
     try:
         carpetas = sorted((os.path.join(snaps, d) for d in os.listdir(snaps)), key=os.path.getmtime, reverse=True)
     except OSError:
@@ -85,6 +99,25 @@ def crop(img_bgr):
     return cv2.cvtColor(im[y:y + LADO, x:x + LADO], cv2.COLOR_BGR2RGB)
 
 
+def crop_cara(big_bgr, caras):
+    """(7-dic-2026) La cara principal MÁS NÍTIDA («nitn») a tamaño real, con un poco de margen, a 224 en RGB; None si
+    no hay ninguna de ≥60 px. «big_bgr» es la vista previa grande (en la que se midieron las caras)."""
+    import cv2
+    from .seleccion import _main_faces
+    fs = [f for f in _main_faces({"caras": caras}) if f.get("px", 0) >= CARA_MIN_PX and f.get("nitn", -1) >= 0]
+    if not fs:
+        return None
+    f = max(fs, key=lambda f: f["nitn"])
+    H, W = big_bgr.shape[:2]
+    s = min(H, W, max(LADO, int(1.3 * f["w"] * W)))
+    cx, cy = (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H
+    x0, y0 = int(min(max(0, cx - s / 2), W - s)), int(min(max(0, cy - s / 2), H - s))
+    im = big_bgr[y0:y0 + s, x0:x0 + s]
+    if s != LADO:
+        im = cv2.resize(im, (LADO, LADO), interpolation=cv2.INTER_AREA if s > LADO else cv2.INTER_CUBIC)
+    return cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
+
+
 class Clip:
     def __init__(self, proc: subprocess.Popen, log: Callable[[str], None]):
         self.p, self.log = proc, log
@@ -104,7 +137,9 @@ class Clip:
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
             env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
-            p = subprocess.Popen([_python(), "-u", str(_script()), "--modelo", _modelo()], stdin=subprocess.PIPE,
+            sig = _siglip()
+            args = [_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
+            p = subprocess.Popen(args, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=flags)
         except Exception as e:  # noqa: BLE001
             log(f"Selección IA: CLIP no arrancó ({type(e).__name__}); sigo sin él")
@@ -112,11 +147,13 @@ class Clip:
         return cls(p, log)
 
     def add(self, i: int, rgb) -> None:
-        """rgb: el recorte de crop() (se prepara en el hilo que mide la foto)."""
+        """rgb: el recorte de crop(), o (crop(), crop_cara() o None) (se prepara en el hilo que mide la foto)."""
         if not self.ok or rgb is None:
             return
+        foto, cara = rgb if isinstance(rgb, tuple) else (rgb, None)
         try:
-            self.q.put(struct.pack("<I", i) + rgb.tobytes())
+            cola = b"\x01" + cara.tobytes() if cara is not None else b"\x00"     # (7-dic-2026) 1 = sigue la cara
+            self.q.put(struct.pack("<I", i) + foto.tobytes() + cola)
         except Exception:  # noqa: BLE001
             pass
 

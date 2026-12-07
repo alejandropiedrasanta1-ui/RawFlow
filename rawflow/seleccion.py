@@ -64,6 +64,12 @@ MAX_SHARE = 0.15         # por comparación con la de al lado, más que esto = a
 
 DUP_GAP = 5.0            # s entre una toma y la siguiente de la misma pose (medido: «otra más» en fotos de grupo ≤4 s)
 DUP_DIST = 0.16          # parecido máximo entre TODAS las tomas de un grupo de repetidas (0,18+ = otra foto)
+DUP_DIST_WIN = 0.20      # …con el motor de Windows (6-dic-2026, el usuario: «repetidas mal»). En «30 nov 2026» (Sony,
+#                          917 fotos) se quedaban 29 pares seguidos a 0,163-0,20 y, mirados uno a uno, eran la MISMA
+#                          foto disparada otra vez (fotos de grupo, detalles, maquillaje); de 0,21 a 0,25 ya se mezclan
+#                          momentos distintos (desfiles, gestos que cambian). Con 0,20: +21 repetidas, revisadas a ojo
+#                          (se queda la de los ojos abiertos, la de mejor cara o la más nítida). En el Mac (Vision) sigue
+#                          0,16: allí se calibró a ojo que 0,18 ya es otra foto
 DUP_STRICT = 0.10        # si con 0,16 saliera repetida más de la mitad del evento, algo no cuadra: solo las clavadas
 DUP_MAX_SHARE = 0.5
 DUP_EV = 0.7             # misma toma con ≥0,7 EV de diferencia = horquillado (HDR), no repetida
@@ -259,6 +265,20 @@ CLIP_FLOOR = 0.95        # sin nadie y CLIP ve «el suelo» con ≥ 0,95: toma a
 #                          buenas de la pista LED del XV «26 nov» llegan a 0,909 (con caras: nunca se apartan, pero el
 #                          margen es por si no se les ve la cara). La nota de belleza de LAION se probó y NO sirve aquí: no separa las movidas
 #                          de las buenas y entre repetidas acierta menos que lo de ahora (9 de 22)
+CLIP_SOFT = 0.35         # (6-dic-2026, el usuario: «se cuelan malas»; idea de Tráiler automático: la IA de imagen
+CLIP_SOFT_NITZ = 0.07    # dice «borrosa» Y una medida de nitidez lo confirma) CLIP algo seguro (≥ 0,35) + nada nítido en
+CLIP_SOFT_FACE = 0.15    # la foto (nitz < 0,07) + ninguna cara nítida (nitn < 0,15). En «30 nov 2026» se quedaban 10
+#                          así, todas desenfocadas o movidas mirándolas a tamaño real (los novios cortando el pastel,
+#                          el photobooth, el brindis…); las buenas más parecidas (caras nítidas con poca luz) dan
+#                          CLIP ≤ 0,16
+CLIP_SOFT_ALLFACE = 0.07  # 7-dic-2026: CLIP ≥ 0,35 + TODAS las caras (≥60 px) por debajo de 0,07, aunque el fondo esté
+#                          nítido (el foco se fue atrás). En «30 nov 2026» atrapa DSC04686 y DSC04661 (los novios,
+#                          movidos, mirados a tamaño real); las buenas con CLIP ≥ 0,35 tienen la mejor cara a ≥ 0,089
+CLIP_FACE_ZONE = 0.16    # 7-dic-2026 (el usuario: «define exactamente el modelo que me conviene»): en la zona dudosa
+CLIP_FACE_SUM = 1.20     # (la mejor cara con nitn < 0,16), CLIP en la foto + SigLIP2 en la cara más nítida a tamaño
+#                          real («clip_cara», rawflow/clip_run.py) ≥ 1,20: borrosa. Elegido entre 7 modelos/mezclas con
+#                          102 fotos dudosas de «30 nov 2026» revisadas a mano (24 borrosas, 78 nítidas): atrapa 15 de 24
+#                          sin apartar ninguna nítida (la nítida más alta, DSC04725, da 1,19); ver README 7-dic
 BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
@@ -271,8 +291,17 @@ def _zone_blur(r: dict) -> str:
     z = r.get("nitz")
     if z is None or float(z) < 0:
         return ""
-    if float(r.get("clip_borrosa") or 0) >= CLIP_BLUR and float(z) < CLIP_NITZ:     # 3-dic-2026: con CLIP, aunque
-        return "desenfocada o movida: la IA la ve borrosa y no hay nada nítido"     # haya cara
+    cb = float(r.get("clip_borrosa") or 0)
+    if cb >= CLIP_BLUR and float(z) < CLIP_NITZ:     # 3-dic-2026: con CLIP, aunque haya cara
+        return "desenfocada o movida: la IA la ve borrosa y no hay nada nítido"
+    faces = [f.get("nitn", -1) for f in _main_faces(r) if f.get("px", 0) >= BLUR_FACE_PX and f.get("nitn", -1) >= 0]
+    if cb >= CLIP_SOFT and float(z) < CLIP_SOFT_NITZ and (not faces or max(faces) < CLIP_SOFT_FACE):
+        return "desenfocada o movida: la IA la ve borrosa y ni la cara ni nada más está nítido"
+    if cb >= CLIP_SOFT and faces and max(faces) < CLIP_SOFT_ALLFACE:    # 7-dic-2026: aunque el fondo salga nítido
+        return "desenfocada o movida: la IA la ve borrosa y ninguna cara está nítida"
+    cc = r.get("clip_cara")
+    if cc is not None and faces and max(faces) < CLIP_FACE_ZONE and cb + float(cc) >= CLIP_FACE_SUM:
+        return "desenfocada o movida: la cara más nítida se ve borrosa a tamaño real"
     if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
         return ""                                          # con cara: manda la nitidez de la cara (_defect)
     if float(z) < ZONE_BLUR:
@@ -305,8 +334,10 @@ def _defect(r: dict, face_med: float = 0.0) -> str:
         return "movida o desenfocada: ninguna cara está nítida"
     shut = [f for f in fs if _measurable(f) and f["ojoI"] < EYES_SHUT and f["ojoD"] < EYES_SHUT]
     if shut and not _hugging(fs):
-        return ("ojos cerrados" + (" (una persona del grupo)" if len(fs) > 1 else "")
-                + ": no hay otra toma igual con los ojos abiertos")
+        # 6-dic-2026 (el usuario: «motivos confusos»): antes «no hay otra toma igual con los ojos abiertos», que se leía
+        # al revés; solo se aparta si queda otra toma casi igual de ese momento (keep_unique)
+        return ("ojos cerrados del todo" + (" (una persona del grupo)" if len(fs) > 1 else "")
+                + ": queda otra toma casi igual de ese momento")
     return ""
 
 
@@ -408,7 +439,7 @@ def rescue_requests(rows: List[dict]) -> Dict[int, List[list]]:
     """{toma: [zonas]} donde volver a buscar una cara: en cada par de tomas que se van a comparar (repetidas y vecinas
     casi iguales), las caras de una que no salen en la otra, en el sitio donde estarían (corregido el movimiento)."""
     pairs = set()
-    for g in repeat_groups(rows, DUP_DIST):
+    for g in repeat_groups(rows, dup_limit(rows)):
         pairs |= {(a, b) for a in g for b in g if a != b}
     for i in range(1, len(rows)):
         a, b = rows[i - 1], rows[i]
@@ -509,6 +540,12 @@ def _twins(rows: List[dict], i: int, j: int, limit: float) -> Optional[float]:
     if "ev" in a and "ev" in b and abs(float(a["ev"]) - float(b["ev"])) >= DUP_EV:
         return None                                      # horquillado (HDR)
     return d
+
+
+def dup_limit(rows: List[dict]) -> float:
+    """Parecido máximo de las repetidas para estas medidas: DUP_DIST_WIN si las midió el motor de Windows."""
+    ok = [r for r in rows if not r.get("error")]
+    return DUP_DIST_WIN if ok and sum(r.get("motor") == "win" for r in ok) * 2 > len(ok) else DUP_DIST
 
 
 def repeat_groups(rows: List[dict], limit: float = DUP_DIST, skip=()) -> List[List[int]]:
@@ -728,6 +765,29 @@ DEFECT = {"ojos cerrados": ", con ojos cerrados", "movida o desenfocada": ", mov
           "caras oscuras": ", más oscura", "caras quemadas": ", quemada"}
 
 
+def _why_best(k: dict, x: dict) -> str:
+    """(6-dic-2026, el usuario: «motivos confusos») Por qué se queda k y no x, su repetida, en pocas palabras."""
+    why = better_in(k, x)
+    if why == "se le ve la cara":
+        return "se ven mejor las caras"
+    if why:
+        return why
+    fk = _people(k)
+    if fk:
+        gx = pair_faces(fk, [f for f in x.get("caras", []) if _area(f) >= 0.0004])
+        ek = [e for e in (_expr(f) for f in fk) if e is not None]
+        ex = [e for e in (_expr(g) for g in gx) if e is not None]
+        if ek and ex and sum(ek) / len(ek) - sum(ex) / len(ex) >= 0.15:
+            return "mejor gesto"
+        qk = [float(f.get("calidad", 0) or 0) for f in fk]
+        qx = [float((g or {}).get("calidad", 0) or 0) for g in gx]
+        if qk and sum(qk) / len(qk) - sum(qx) / len(qx) >= 0.05:
+            return "caras algo mejores"
+    if _sharp(x) > 0 and _sharp(k) >= 1.15 * _sharp(x):
+        return "algo más nítida"
+    return "casi idénticas"
+
+
 def _repeats(rows: List[dict], skip, limit: float = DUP_DIST, kept_better: Optional[dict] = None) -> Dict[str, str]:
     """Repetidas que sobran. De cada grupo se queda la mejor, y TAMBIÉN cualquier otra que tenga algo claramente mejor
     que todas las que se quedan (una persona con los ojos abiertos, más nítida o con mejor cara): solo sobra la toma
@@ -750,7 +810,8 @@ def _repeats(rows: List[dict], skip, limit: float = DUP_DIST, kept_better: Optio
             # el defecto solo se nombra si es CLARO (misma persona, ver _worse_than); si no, es la misma foto, peor nota
             extra = ", con ojos cerrados" if closed[i] > closed[k] else DEFECT.get(_worse_than(rows[i], rows[k]), "")
             if len(g) == 2:
-                tail = " (la mejor de las dos)" if k == best else " (igual o mejor en todo)"
+                tail = f" (la mejor de las dos: {_why_best(rows[k], rows[i])})" if k == best else \
+                    " (igual o mejor en todo)"
                 quedan = Path(rows[k]["foto"]).stem
             else:                                         # se nombran las dos que se quedan
                 tail = f" (las 2 mejores de las {len(g)}: una de respaldo)"
@@ -791,7 +852,7 @@ def decide(rows: List[dict]) -> Dict[str, str]:
     shut = {k: v for k, v in defects.items() if v.startswith("ojos cerrados")}   # al final: si hay una toma gemela,
     defects = {k: v for k, v in defects.items() if k not in shut}                # su motivo («en A1… está bien») vale más
     lone = {**accidental, **soft, **defects}
-    repes = _repeats(rows, lone)
+    repes = _repeats(rows, lone, dup_limit(rows))
     if len(repes) > max(10, DUP_MAX_SHARE * n):          # más de la mitad repetida: solo las clavadas
         repes = _repeats(rows, lone, DUP_STRICT)
     taken = set(lone) | set(repes)

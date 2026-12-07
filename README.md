@@ -145,6 +145,71 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.67 (7-dic-2026): Selección IA más fina: SigLIP2 mira la cara a tamaño real, menos malas coladas, repetidas mejor
+- **El modelo, elegido midiendo** (pedido: «define exactamente el modelo que me conviene»). Banco: las 129 fotos
+  dudosas de «30 nov 2026» (la mejor cara con nitidez 0,05-0,16), revisadas una a una a tamaño real: 24 borrosas, 78
+  nítidas, 27 sin juzgar. AUC = qué tan bien separa (1 = perfecto); «sin error» = borrosas atrapadas sin tocar ninguna
+  nítida:
+
+  | Modelo (todos ya instalados en este PC) | AUC | sin error |
+  |---|---|---|
+  | nitidez medida de la cara (`nitn`) | 0,835 | 0/24 |
+  | CLIP ViT-L/14 en la foto (el de la 4.60) | 0,911 | 6/24 |
+  | SigLIP2 base en la cara a tamaño real | 0,888 | 4/24 |
+  | CLIP L/14 en la cara | 0,610 | 0/24 |
+  | SigLIP2 en la foto | 0,520 | 2/24 |
+  | Gemma 4 E4B (IA grande, foto entera) | 0,769 | 3/24 |
+  | Gemma 4 E2B (la «chica» de Tráiler) | 0,798 | 3/24 |
+  | **CLIP L/14 en la foto + SigLIP2 en la cara** | **0,931** | **15/24** |
+
+  Gana la mezcla: CLIP sigue mirando la foto entera y **SigLIP2 base** (google, Apache 2.0; ya está en el PC con
+  CineCaptions, no se descarga nada) mira la cara más nítida recortada a tamaño real. Si en la zona dudosa la suma da ≥
+  1,20, la foto es borrosa (la nítida más alta da 1,19). Validando con cada foto fuera: 16 de 24 con 2 errores. Gemma,
+  15 GB, 9 GB de tarjeta y 7 min por evento, separa peor que CLIP y no se usa. La 12B no está bajada.
+- **Comprobado fuera del banco**: «26 nov 2026» (343 CR2, Canon) y «14 NOV ZONA 11 BODA» (394 CR2) se analizaron de
+  nuevo. La regla salta en 1 foto de 737 (IMG_9427, la quinceañera y una invitada, las dos caras borrosas) y acierta.
+- **En «30 nov 2026», 195 → 201**: DSC04575, 04587, 04908 (el foco se fue al fondo), DSC05165 (entrada de la novia,
+  caras borradas), DSC04717 (tapada por la cámara de un invitado) y DSC04692 (el novio movido; queda la 04691).
+  Coste: el análisis de 917 fotos pasa de 62 a 75 s, y la tarjeta usa ≈0,8 GB más mientras dura. Solo Windows (en
+  el Mac no hay CLIP); `RAWFLOW_SIGLIP=0` lo apaga.
+
+### Selección IA: menos malas coladas y repetidas mejor detectadas (6/7-dic-2026)
+Pedido: «se cuelan malas, repetidas mal, motivos confusos». Medido con las 917 fotos de «30 nov 2026» analizadas de
+nuevo con el motor de Windows de hoy y mirando las fotos dudosas a tamaño real (no solo en miniatura):
+- **Borrosas que se colaban** (idea de Tráiler automático: lo que dice la IA de imagen se confirma con una medida de
+  nitidez): CLIP «borrosa» ≥ 0,35 + nada nítido en la foto (nitz < 0,07) + ninguna cara nítida (nitn < 0,15). Atrapa
+  10 que se quedaban (novios cortando el pastel, photobooth, brindis…), las 10 borrosas de verdad; las buenas con
+  cara nítida y poca luz dan CLIP ≤ 0,16 y se quedan.
+- **Repetidas** (motor de Windows): el parecido máximo pasa de 0,16 a 0,20 (`DUP_DIST_WIN`). Se quedaban 29 pares
+  seguidos a 0,163-0,20 que eran la MISMA foto disparada otra vez; de 0,21 a 0,25 ya son momentos distintos (se
+  quedan). +19 repetidas en ese evento, mirada cada pareja: se queda la de los ojos abiertos (DSC04769 con la novia
+  con los ojos cerrados → se queda DSC04768), la de mejor cara o la más nítida. El Mac sigue con 0,16.
+- **Motivos más claros**: la repetida dice por qué se queda la otra («la mejor de las dos: ojos abiertos / más
+  nítida / mejor gesto / caras algo mejores / casi idénticas»); «ojos cerrados: no hay otra toma igual con los ojos
+  abiertos» (se leía al revés) ahora es «ojos cerrados del todo: queda otra toma casi igual de ese momento».
+- Total en «30 nov 2026»: 165 → 194 apartadas (117 movidas, 41 repetidas…). Los otros 5 eventos del banco no cambian.
+  El evento queda en `tests/datos/seleccion/30nov_917_win.jsonl` y la prueba `banco_descarte` vigila las fotos
+  revisadas (las borrosas, las repetidas y las que deben quedarse).
+- Ojo: las reglas «a solas» tienen un tope (12 % del evento): aquí van 90 de 110. En un evento con mucho baile
+  borroso podría pasarse y entonces no se apartaría ninguna por defecto a solas. No se ha tocado.
+- **Parpadeo del modelo de expresiones (idea de Tráiler, 7-dic-2026): medido, NO se usa.** El motor de Windows guarda
+  ahora `parpI`/`parpD` (eyeBlink, 0-1) y `entorna` (eyeSquint) de cada cara. En las 944 caras medibles de «30 nov»
+  coincide con la altura del ojo: las 21 que hoy cuentan como «ojos cerrados» dan parpadeo 0,51-0,73. Pero marca
+  ≥ 0,8 caras con los ojos abiertos mirando abajo, de perfil o en falsos positivos (una copa, unas manos), así que
+  usarlo solo apartaría buenas. El único caso dudoso (DSC05196, un invitado riendo con los ojos achinados) tiene otra
+  toma con los ojos abiertos (DSC05195), así que está bien apartada.
+- **IA grande, Gemma 4 E4B (la de CineCaptions/Tráiler; la 12B no está bajada), 7-dic-2026: probada, NO se usa.**
+  Miró las 917 fotos de «30 nov» en 7 min (≈9 GB de la tarjeta). Marcó 62 borrosas, y RawFlow ya apartaba 59. Pero da
+  por «nítidas, nota 9» borrosas confirmadas a tamaño real (DSC04724, 04887, 04909, 05167) y casi todas las que
+  RawFlow aparta por cara movida. Como segunda mirada solo con las caras a tamaño real, dice «borrosa» a casi todo,
+  incluidas las nítidas con poca luz (DSC05038, 04445, 04863). Tampoco sirve para las fotos dudosas, el método de
+  Tráiler. Lo útil fue el aviso: **DSC04686** (los novios movidos con el fondo nítido) se colaba. Regla nueva
+  `CLIP_SOFT_ALLFACE`: CLIP ≥ 0,35 y todas las caras (≥ 60 px) por debajo de 0,07, aunque el fondo esté nítido.
+  Las buenas parecidas tienen la mejor cara a ≥ 0,089. Ahora son 194 → 195. DSC04661 se queda a propósito: es la
+  única de un momento en que todas salieron movidas.
+- DSC04575 y DSC04908 ya las atrapa SigLIP2 (arriba). **Sigue pasando** DSC05164 (entrada de la novia, foco en la
+  puerta del fondo): da 1,192, pegada a la nítida más alta (1,190). No hay margen para bajar el límite.
+
 ## 4.66 (5-dic-2026): comprobado con carga y fotos reales
 - **Aviso de CPU a 65 W, corregido**: la 4.65 comparaba la punta del principio con la sostenida, pero aquí no hay
   punta. Medido con los 28 hilos ocupados: 145 % de la nominal (3,06 GHz) desde el primer segundo; con poca carga,

@@ -600,7 +600,12 @@ def banco_descarte():
     # 30-nov-2026 (pedido del usuario: «ninguna toma borrosa debe pasar»): las movidas ya no se rescatan por ser la única
     # de su momento ni por ser protagonistas: boda 14 nov 84 → 102 (+18 movidas, las mismas revisadas a ojo el 25-nov).
     # (Estos datos no traen «nitz»: la regla nueva de la zona más nítida no cambia nada aquí; ver Prueba 96.)
-    ref = {"20nov_480": 44, "boda14nov_1604": 102, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91}
+    # 6-dic-2026 (el usuario: «se cuelan malas, repetidas mal»): «30 nov 2026» con el motor de Windows de hoy (CLIP,
+    # nitz, nitn, marca «motor»). 165 → 194: +10 borrosas (CLIP_SOFT) y +19 repetidas (DUP_DIST_WIN), miradas a ojo.
+    # 7-dic-2026: 194 → 195, DSC04686 (CLIP_SOFT_ALLFACE: los novios movidos con el fondo nítido); 195 → 201 con SigLIP2
+    # en la cara («clip_cara», CLIP_FACE_SUM; el evento se volvió a analizar con el motor de hoy), miradas a tamaño real
+    ref = {"20nov_480": 44, "boda14nov_1604": 102, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91,
+           "30nov_917_win": 201}
     vistas = {}
     for f in sorted(banco.DATOS.glob("*.jsonl")):
         e = banco.evaluar(banco.cargar(f))
@@ -615,6 +620,30 @@ def banco_descarte():
                "DSC02649.ARW", "DSC02652.ARW", "DSC02712.ARW", "DSC02730.ARW"}
     assert sueltas == {"DSC02296.ARW", "DSC02628.ARW", "DSC02653.ARW"} | movidas, sorted(sueltas)
     assert all(b[k].startswith("movida") for k in movidas)
+    # 6-dic-2026, «30 nov 2026», revisadas a tamaño real: las borrosas que se colaban y las repetidas que se quedaban
+    n = vistas["30nov_917_win"]["decisiones"]
+    borrosas = {"DSC04468", "DSC04687", "DSC04724", "DSC04875", "DSC04887", "DSC04888", "DSC04909", "DSC04915",
+                "DSC05163", "DSC05167"}
+    assert all(n.get(f"{k}.ARW", "").startswith("desenfocada o movida") for k in borrosas), \
+        {k: n.get(f"{k}.ARW") for k in borrosas}
+    assert n["DSC04769.ARW"] == "repetida: se queda DSC04768 (la mejor de las dos: ojos abiertos)", n["DSC04769.ARW"]
+    for k in ("DSC04766", "DSC04771", "DSC04775", "DSC04785", "DSC04882", "DSC05022", "DSC05177"):   # misma foto
+        assert n.get(f"{k}.ARW", "").startswith("repetida"), (k, n.get(f"{k}.ARW"))
+    for k in ("DSC05038", "DSC04445", "DSC04987", "DSC05044", "DSC04986", "DSC04863"):   # caras nítidas con poca luz
+        assert f"{k}.ARW" not in n, (k, n[f"{k}.ARW"])
+    for k in ("DSC05152", "DSC05148", "DSC05130", "DSC04613", "DSC04619"):   # 0,22-0,25: otro momento, se quedan
+        assert f"{k}.ARW" not in n and f"DSC{int(k[3:]) + 1:05d}.ARW" not in n, k
+    # 7-dic-2026: todas las caras movidas aunque el fondo salga nítido → fuera; las de cara 0,089-0,094 (nítidas a
+    # tamaño real) se quedan; DSC04661 se queda por ser la única de un momento donde todas salieron movidas
+    assert n.get("DSC04686.ARW", "").startswith("desenfocada o movida"), n.get("DSC04686.ARW")
+    for k in ("DSC05178", "DSC04585", "DSC04705", "DSC04691", "DSC05118", "DSC04661"):
+        assert f"{k}.ARW" not in n, (k, n[f"{k}.ARW"])
+    # 7-dic-2026, SigLIP2 en la cara: las que se colaban (el foco se fue al fondo, la entrada de la novia…) fuera; las
+    # nítidas dudosas más altas (DSC04725 1,19; 04691; 05178) se quedan
+    cara = "desenfocada o movida: la cara más nítida se ve borrosa a tamaño real"
+    for k in ("DSC04575", "DSC04587", "DSC04908", "DSC05165", "DSC04717", "DSC04692"):
+        assert n.get(f"{k}.ARW") == cara, (k, n.get(f"{k}.ARW"))
+    assert "DSC04725.ARW" not in n, n["DSC04725.ARW"]
 
 
 @caso
@@ -1397,9 +1426,25 @@ def clip_de_trailer_borrosa_y_suelo():
     cara = {"px": 120, "nitn": 0.117, "x": 0.4, "y": 0.3, "w": 0.05, "h": 0.07}
     borrosa = {"foto": "DSC04959.ARW", "nitz": 0.016, "caras": [cara], "personas": 1, "clip_borrosa": 0.90}
     assert s._zone_blur(borrosa).startswith(s.BLUR_WHY), s._zone_blur(borrosa)
-    assert not s._zone_blur({**borrosa, "clip_borrosa": 0.80})          # la buena más cercana medida: 0,80
+    # la buena más cercana medida (DSC04568, «30 nov 2026»): CLIP 0,81 sin caras, con algo nítido (nitz 0,099)
+    assert not s._zone_blur({"foto": "DSC04568.ARW", "nitz": 0.0993, "caras": [], "clip_borrosa": 0.81})
     assert not s._zone_blur({**borrosa, "nitz": 0.099})                 # con algo nítido (bokeh), no
+    # 6-dic-2026 (CLIP_SOFT): CLIP algo seguro + nada nítido + ninguna cara nítida = borrosa (DSC04909: 0,77 / 0,030
+    # / cara 0,074); con la cara nítida (DSC05038, 0,136… o más) o con CLIP bajo (≤ 0,16 en las buenas), no
+    medio = {**borrosa, "nitz": 0.030, "clip_borrosa": 0.40, "caras": [{**cara, "nitn": 0.074}]}
+    assert s._zone_blur(medio).startswith(s.BLUR_WHY), s._zone_blur(medio)
+    assert not s._zone_blur({**medio, "caras": [{**cara, "nitn": 0.16}]})
+    assert not s._zone_blur({**medio, "clip_borrosa": 0.16})
+    assert not s._zone_blur({**medio, "nitz": 0.08})
     assert not s._zone_blur({k: v for k, v in borrosa.items() if k != "clip_borrosa"})   # sin CLIP: como antes
+    # 7-dic-2026 (CLIP_FACE_SUM): CLIP en la foto + SigLIP2 en la cara ≥ 1,20 con la mejor cara en la zona dudosa
+    # (DSC04908: 0,50 + 0,78, cara 0,096, fondo nítido); la nítida más alta (DSC04725: 0,48 + 0,71) no; cara nítida
+    # (≥ 0,16) o sin «clip_cara» (Mac, o sin SigLIP2): como antes
+    foco = {**borrosa, "nitz": 0.5, "clip_borrosa": 0.50, "clip_cara": 0.78, "caras": [{**cara, "nitn": 0.096}]}
+    assert s._zone_blur(foco).startswith(s.BLUR_WHY), s._zone_blur(foco)
+    assert not s._zone_blur({**foco, "clip_borrosa": 0.48, "clip_cara": 0.71})
+    assert not s._zone_blur({**foco, "caras": [{**cara, "nitn": 0.16}]})
+    assert not s._zone_blur({k: v for k, v in foco.items() if k != "clip_cara"})
     suelo = {"foto": "DSC04347.ARW", "lum": 90, "negro": 2, "quemado": 0, "desv": 40, "caras": [], "personas": 0,
              "clip_suelo": 0.99}
     assert s.kind(s._accidental(suelo)) == "piso", s._accidental(suelo)
@@ -1410,6 +1455,23 @@ def clip_de_trailer_borrosa_y_suelo():
     from rawflow import clip_win
     import numpy as np
     assert clip_win.crop(np.zeros((1067, 1600, 3), np.uint8)).shape == (224, 224, 3)
+    # la cara más nítida a tamaño real: 224×224 RGB; sin caras de ≥60 px, None (no se manda)
+    big = np.zeros((4000, 6000, 3), np.uint8)
+    big[1300:1500, 2500:2700] = (10, 20, 200)                          # la cara nítida (BGR rojo → RGB)
+    fs = [{**cara, "nitn": 0.05, "x": 0.1}, {**cara, "nitn": 0.12, "x": 0.42, "y": 0.33}]
+    c = clip_win.crop_cara(big, fs)
+    assert c.shape == (224, 224, 3) and c[112, 112].tolist() == [200, 20, 10], (c.shape, c[112, 112])
+    assert clip_win.crop_cara(big, [{**cara, "px": 40}]) is None and clip_win.crop_cara(big, []) is None
+    # lo que se manda al ayudante: número + foto + 1 + cara, o número + foto + 0 (sin cara)
+    falso = clip_win.Clip.__new__(clip_win.Clip)
+    falso.ok, falso.q = True, __import__("queue").Queue()
+    foto = np.zeros((224, 224, 3), np.uint8)
+    falso.add(7, (foto, c))
+    falso.add(8, (foto, None))
+    falso.add(9, foto)
+    a, b, d = falso.q.get(), falso.q.get(), falso.q.get()
+    assert len(a) == 4 + 2 * 224 * 224 * 3 + 1 and a[4 + 224 * 224 * 3] == 1, len(a)
+    assert len(b) == len(d) == 4 + 224 * 224 * 3 + 1 and b[-1] == 0 and b[4:] == d[4:]
     os.environ["RAWFLOW_CLIP"] = "0"
     try:
         assert clip_win.Clip.start() is None

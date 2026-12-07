@@ -443,6 +443,10 @@ class Engine:
                 v = self.bs.forward().ravel()
                 d["sonrisa"] = round(float(v[44] + v[45]) / 2, 3)
                 d["boca"] = round(float(v[25]), 3)
+                # 7-dic-2026 (idea de Tráiler automático): «parpadeo» de cada ojo (eyeBlink, 0 abierto → 1 cerrado) y
+                # «entorna» (eyeSquint, ojos achinados al reír): el modelo los separa, la altura del ojo no
+                d["parpI"], d["parpD"] = round(float(v[9]), 3), round(float(v[10]), 3)
+                d["entorna"] = round(float(v[19] + v[20]) / 2, 3)
             except Exception:  # noqa: BLE001
                 pass
         if abs(float(d.get("yaw", 0.0))) < 0.35:
@@ -560,7 +564,7 @@ class Engine:
         if self.clip:                                   # (3-dic-2026) se manda a CLIP y se quita en analyze()
             try:
                 from . import clip_win
-                o["_clip"] = clip_win.crop(img)
+                o["_clip"] = (clip_win.crop(img), clip_win.crop_cara(big, caras))   # (7-dic-2026) + la cara, SigLIP2
             except Exception:  # noqa: BLE001
                 pass
         return o, self.signature(img)
@@ -858,6 +862,8 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             for i, d in res.items():
                 if 0 <= i < len(rows) and not rows[i].get("error"):
                     rows[i]["clip_borrosa"], rows[i]["clip_suelo"] = d.get("borrosa"), d.get("suelo")
+                    if d.get("cara") is not None:            # (7-dic-2026) SigLIP2 en la cara más nítida
+                        rows[i]["clip_cara"] = d["cara"]
         except Exception:  # noqa: BLE001  (nunca para la selección)
             pass
     if reused[0]:
@@ -870,6 +876,8 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             log(f"Selección IA: {n} tomas casi iguales entre las dos cámaras")
     except Exception:  # noqa: BLE001  (nunca para la selección)
         pass
+    for r in rows:                                   # (6-dic-2026) las repetidas se miden con su propio límite
+        r["motor"] = "win"                           # (seleccion.DUP_DIST_WIN)
     return rows
 
 

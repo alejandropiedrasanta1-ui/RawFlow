@@ -1631,7 +1631,7 @@ def p57():
     abajo = [a1, _foto("A2.NEF", 0.4, 0.20, caras=[_cara(ojos=(0.06, 0.08), pitch=0.45)])]    # mira abajo
     assert S.decide(abajo) == {}, S.decide(abajo)
     # 25-nov-2026 (el usuario: «dejó tomas con ojos cerrados»): cerrados DEL TODO se apartan aunque no haya otra toma
-    solo = "ojos cerrados: no hay otra toma igual con los ojos abiertos"
+    solo = "ojos cerrados del todo: queda otra toma casi igual de ese momento"      # (texto del 6-dic-2026)
     otro = [a1, _foto("A2.NEF", 0.4, 0.40, caras=[_cara(ojos=(0.06, 0.08))])]        # otro momento (no casi igual)
     assert S.decide(otro) == {}, S.decide(otro)      # 29-nov-2026: la ÚNICA foto de su momento se queda (keep_unique)
     lejos = [a1, _foto("A2.NEF", 9.0, 0.20, caras=[_cara(ojos=(0.06, 0.08))])]       # 9 s después: otra toma

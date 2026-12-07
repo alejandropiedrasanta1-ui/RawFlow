@@ -1,11 +1,18 @@
 """Ayudante de la Selección IA en Windows: CLIP ViT-L/14 (openai, MIT) en la GPU, con el Python de CineCaptions
 (motor_qwen: PyTorch + transformers), el mismo CLIP que usa Tráiler automático. Lo arranca rawflow/clip_win.py.
 
-    python clip_run.py --modelo <carpeta de CLIP L/14>
+    python clip_run.py --modelo <carpeta de CLIP L/14> [--siglip <carpeta de SigLIP2 base 224>]
 
 Entrada (stdin, binario): por foto, 4 bytes (número, little-endian) + 224×224×3 bytes RGB (el recorte central que
-prepara RawFlow). Salida (stdout): «LISTO» al cargar y luego una línea JSON por foto: {"i", "borrosa", "suelo"}
+prepara RawFlow) + 1 byte (1 = sigue la cara) + [224×224×3 bytes RGB: la cara más nítida a tamaño real].
+Salida (stdout): «LISTO» al cargar y luego una línea JSON por foto: {"i", "borrosa", "suelo"[, "cara"]}
 (probabilidades 0-1 de las frases de abajo). Termina cuando RawFlow cierra la entrada. No lee ni escribe fotos.
+
+(7-dic-2026, el usuario: «define exactamente el modelo que me conviene») «cara»: SigLIP2 base (google, Apache 2.0, el
+que trae CineCaptions) mirando la cara MÁS NÍTIDA a tamaño real: ¿borrosa? Se probaron con 102 fotos dudosas de «30 nov
+2026» revisadas a mano (24 borrosas, 78 nítidas): CLIP L/14 en la foto (AUC 0,911), SigLIP2 en la cara (0,888), los dos
+juntos (0,941: 16 de 24 borrosas con 2 errores, validando con cada foto fuera), CLIP en la cara (0,610), SigLIP2 en la
+foto (0,520), Gemma 4 E4B (0,769) y E2B (0,798). Ganan CLIP en la foto + SigLIP2 en la cara (rawflow/seleccion.py).
 """
 import argparse
 import json
@@ -27,11 +34,15 @@ FRASES = [
     "a photo with heads cut off by the frame",
 ]
 BORROSA, SUELO = 4, 5
+# (7-dic-2026) SigLIP2 en la cara: las 6 frases juntas, igual que en la calibración (no cambiar sin recalibrar)
+CARA_NITIDA = ["a sharp photo of a face", "a crisp, in-focus portrait photo", "a detailed close-up of a face, in focus"]
+CARA_BORROSA = ["a blurry photo of a face", "an out-of-focus portrait photo", "a motion-blurred photo of a person"]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--modelo", required=True)
+    ap.add_argument("--siglip", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
     import numpy as np
@@ -51,36 +62,65 @@ def main():
     with torch.no_grad():
         t = tok(FRASES, padding=True, return_tensors="pt").to(disp)
         txt = norm(m.get_text_features(**t))
+    sg = None
+    if a.siglip:
+        try:
+            from transformers import AutoModel, AutoTokenizer
+            sg = AutoModel.from_pretrained(a.siglip, dtype=tipo).to(disp).eval()
+            stok = AutoTokenizer.from_pretrained(a.siglip)
+            with torch.no_grad():
+                t = stok(CARA_NITIDA + CARA_BORROSA, padding="max_length", max_length=64, return_tensors="pt").to(disp)
+                stxt = norm(sg.get_text_features(**t))
+        except Exception:  # noqa: BLE001  (sin SigLIP: solo CLIP, como antes)
+            sg = None
     out = sys.stdout
     out.write("LISTO %s\n" % disp)
     out.flush()
     ent = sys.stdin.buffer
 
-    def lote(ids, imgs):
+    def lote(ids, imgs, caras):
         with torch.no_grad():
             x = torch.from_numpy(np.stack(imgs)).to(disp).permute(0, 3, 1, 2).float() / 255
             e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
             p = (100 * e @ txt.T).softmax(dim=-1).cpu()
-        for i, v in zip(ids, p):
-            out.write(json.dumps({"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4)})
-                      + "\n")
+            pc = {}
+            hay = [k for k, c in enumerate(caras) if c is not None]
+            if sg is not None and hay:                   # SigLIP2: la cara a tamaño real, (x - 0,5) / 0,5
+                x = torch.from_numpy(np.stack([caras[k] for k in hay])).to(disp).permute(0, 3, 1, 2).float() / 255
+                e = norm(sg.get_image_features(pixel_values=((x - 0.5) / 0.5).to(tipo)))
+                sc = 100 * e @ stxt.T
+                n = len(CARA_NITIDA)
+                v = torch.sigmoid(sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()
+                pc = {k: round(float(q), 4) for k, q in zip(hay, v)}
+        for k, (i, v) in enumerate(zip(ids, p)):
+            d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4)}
+            if k in pc:
+                d["cara"] = pc[k]
+            out.write(json.dumps(d) + "\n")
         out.flush()
 
-    ids, imgs = [], []
+    ids, imgs, caras = [], [], []
     while True:
         cab = ent.read(4)
         if len(cab) < 4:
             break
-        datos = ent.read(TAM)
-        if len(datos) < TAM:
+        datos = ent.read(TAM + 1)
+        if len(datos) < TAM + 1:
             break
+        cara = None
+        if datos[TAM]:                                   # 1: detrás viene la cara
+            dc = ent.read(TAM)
+            if len(dc) < TAM:
+                break
+            cara = np.frombuffer(dc, np.uint8).reshape(LADO, LADO, 3)
         ids.append(struct.unpack("<I", cab)[0])
-        imgs.append(np.frombuffer(datos, np.uint8).reshape(LADO, LADO, 3))
+        imgs.append(np.frombuffer(datos[:TAM], np.uint8).reshape(LADO, LADO, 3))
+        caras.append(cara)
         if len(ids) >= LOTE:
-            lote(ids, imgs)
-            ids, imgs = [], []
+            lote(ids, imgs, caras)
+            ids, imgs, caras = [], [], []
     if ids:
-        lote(ids, imgs)
+        lote(ids, imgs, caras)
 
 
 if __name__ == "__main__":

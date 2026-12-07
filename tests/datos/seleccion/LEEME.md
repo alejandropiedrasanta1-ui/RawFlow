@@ -45,3 +45,12 @@ revisadas a ojo. La buena sin caras más blanda de los 5 eventos está a ≥0,05
 `BLUR_REL`/`BLUR_ABS` en `_soft_bad`; los otros 4 eventos no cambian (JUTIAPA 103, 20 nov 45, 15 nov 49, 8 nov 102).
 En esa boda RawFlow no aparta ninguna buena de verdad: DSC02626 (sin flash) y DSC02628 (ojos cerrados) estaban mal
 marcadas por la otra IA. La otra IA aparta muchas más (40 %): sobre todo gusto y repetidas que RawFlow deja a propósito.
+
+## `30nov_917_win.jsonl` (6-dic-2026)
+«30 nov 2026/1 Original» (917 ARW Sony, boda), medido con el motor de Windows de hoy: CLIP (`clip_borrosa`,
+`clip_suelo`), zona más nítida (`nitz`), nitidez de cara normalizada (`nitn`), expresión, huella SFace y `"motor":
+"win"` (activa `DUP_DIST_WIN`). Calibró `CLIP_SOFT` y `DUP_DIST_WIN` mirando las fotos a tamaño real. Ver un caso en
+Windows: leer la vista previa con `seleccion_win.read_raw` y recortar la cara (hoja.py es solo del Mac).
+(7-dic-2026) Vuelto a analizar con el motor de la 4.67: trae además `clip_cara` (SigLIP2 en la cara más nítida a
+tamaño real) y `parpI`/`parpD`/`entorna` en cada cara. Las 129 fotos dudosas (mejor cara 0,05-0,16) se revisaron a
+mano para elegir el modelo: ver README 4.67.
