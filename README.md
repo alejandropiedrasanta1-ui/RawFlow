@@ -173,6 +173,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   Coste: el análisis de 917 fotos pasa de 62 a 75 s, y la tarjeta usa ≈0,8 GB más mientras dura. Solo Windows (en
   el Mac no hay CLIP); `RAWFLOW_SIGLIP=0` lo apaga.
 
+### Comprobado con más eventos (7-dic-2026)
+Banco ampliado a 184 fotos dudosas revisadas a mano con la cara a tamaño real: 26 nov (quince años de noche) y la
+boda del 14 nov en zona 11, además del 30 nov. **Ninguna foto nítida se aparta por borrosa** en ninguno de los tres;
+de las 48 borrosas se apartan 22. Las que se cuelan son casi todas del 26 nov: fotos de noche con ISO alto, donde CLIP
+no ve el desenfoque y SigLIP2 las puntúa igual que nítidas del 30 nov. Se probó medir la nitidez de la cara a 96, 128,
+192 y 256 px en vez de 64: separa peor (el ruido cuenta como detalle). Una regla que mezcla CLIP, SigLIP2 y la nitidez
+solo mejora en el evento con el que se calibra (30 nov) y no en los otros dos: no se usa. Queda como prueba
+(`borrosas_revisadas_a_mano`) para que ningún ajuste futuro aparte nítidas sin que se note.
+
 ### Selección IA: menos malas coladas y repetidas mejor detectadas (6/7-dic-2026)
 Pedido: «se cuelan malas, repetidas mal, motivos confusos». Medido con las 917 fotos de «30 nov 2026» analizadas de
 nuevo con el motor de Windows de hoy y mirando las fotos dudosas a tamaño real (no solo en miniatura):

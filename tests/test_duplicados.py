@@ -604,8 +604,10 @@ def banco_descarte():
     # nitz, nitn, marca «motor»). 165 → 194: +10 borrosas (CLIP_SOFT) y +19 repetidas (DUP_DIST_WIN), miradas a ojo.
     # 7-dic-2026: 194 → 195, DSC04686 (CLIP_SOFT_ALLFACE: los novios movidos con el fondo nítido); 195 → 201 con SigLIP2
     # en la cara («clip_cara», CLIP_FACE_SUM; el evento se volvió a analizar con el motor de hoy), miradas a tamaño real
+    # 7-dic-2026: + «26 nov 2026» (343 CR2, quince años de noche) y la boda del 14 nov en zona 11 (394 CR2), analizados
+    # con el motor de la 4.67 (SigLIP2 incluido): 1 y 45 apartadas; ver borrosas_revisadas_a_mano
     ref = {"20nov_480": 44, "boda14nov_1604": 102, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91,
-           "30nov_917_win": 201}
+           "30nov_917_win": 201, "26nov_343_win": 1, "zona14nov_394_win": 45}
     vistas = {}
     for f in sorted(banco.DATOS.glob("*.jsonl")):
         e = banco.evaluar(banco.cargar(f))
@@ -644,6 +646,31 @@ def banco_descarte():
     for k in ("DSC04575", "DSC04587", "DSC04908", "DSC05165", "DSC04717", "DSC04692"):
         assert n.get(f"{k}.ARW") == cara, (k, n.get(f"{k}.ARW"))
     assert "DSC04725.ARW" not in n, n["DSC04725.ARW"]
+
+
+@caso
+def borrosas_revisadas_a_mano():
+    """7-dic-2026 (el usuario: «se puede mejorar el análisis?»): 184 fotos dudosas de 3 eventos (mejor cara con nitn <
+    0,25), revisadas a mano con la cara a tamaño real (borrosas_revisadas.tsv). Ninguna NÍTIDA se aparta por borrosa;
+    de las 48 borrosas se apartan 22. Las que se cuelan son sobre todo del 26 nov (quince años de noche, ISO alto):
+    ni CLIP, ni SigLIP2, ni la nitidez medida a 96-256 px las separan de las nítidas del 30 nov (medido: con 128 px el
+    ruido cuenta como detalle y separa PEOR). Si esto sube, mirar las fotos nuevas antes de cambiar las cifras."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "calibrar"))
+    import banco
+    marcas = [l.split("\t") for l in (banco.DATOS / "borrosas_revisadas.tsv").read_text(encoding="utf-8").splitlines()
+              if l and not l.startswith("#")]
+    assert len(marcas) == 184, len(marcas)
+    dec, atrapadas, nitidas = {}, {}, []
+    for ev, foto, marca in marcas:
+        if ev not in dec:
+            dec[ev] = banco.evaluar(banco.cargar(banco.DATOS / f"{ev}.jsonl"))["decisiones"]
+        borrosa = dec[ev].get(foto, "").startswith(("desenfocada o movida", "movida o desenfocada"))
+        if marca == "S" and borrosa:
+            nitidas.append((ev, foto, dec[ev][foto]))
+        if marca == "B":
+            atrapadas.setdefault(ev, [0, 0])[0 if borrosa else 1] += 1
+    assert not nitidas, nitidas
+    assert atrapadas == {"26nov_343_win": [1, 21], "30nov_917_win": [20, 4], "zona14nov_394_win": [1, 1]}, atrapadas
 
 
 @caso

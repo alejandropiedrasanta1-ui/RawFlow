@@ -54,3 +54,11 @@ Windows: leer la vista previa con `seleccion_win.read_raw` y recortar la cara (h
 (7-dic-2026) Vuelto a analizar con el motor de la 4.67: trae además `clip_cara` (SigLIP2 en la cara más nítida a
 tamaño real) y `parpI`/`parpD`/`entorna` en cada cara. Las 129 fotos dudosas (mejor cara 0,05-0,16) se revisaron a
 mano para elegir el modelo: ver README 4.67.
+
+## `26nov_343_win.jsonl`, `zona14nov_394_win.jsonl` y `borrosas_revisadas.tsv` (7-dic-2026)
+«26 nov 2026/1 Original/Fotos buenas» (343 CR2 Canon, quince años de noche) y «14 NOV ZONA 11 BODA/ORIGINAL/FOTOS»
+(394 CR2 Canon, boda), analizados con el motor de Windows de la 4.67 (CLIP, SigLIP2 `clip_cara`, `nitn`, `nitz`).
+`borrosas_revisadas.tsv`: 184 fotos dudosas de estos dos eventos y de `30nov_917_win` (mejor cara principal con
+`nitn` < 0,25 en los nuevos; 0,05-0,16 en el 30 nov), revisadas a mano con la cara a tamaño real: 48 borrosas (B) y
+136 nítidas (S). Las que no se podían juzgar (muy oscuras, de espaldas, con velo, una máscara) no están. Lo usa la
+prueba `borrosas_revisadas_a_mano`: ninguna nítida se aparta por borrosa y se apartan 22 de las 48 borrosas.
