@@ -3213,8 +3213,45 @@ def p102():
         assert [x[0] for x in ll] == ["video"], ll                          # sin álbum
         v = ll[0][1]
         assert v["album"] is False and v["tema"] == "4" and v["segundos_por_foto"] == 3.0 and v["formato"] == "los dos"
+        assert v["ocasion"] == "Boda", v                     # (7-dic-2026) «BODA ANA Y LUIS»: RawFlow ya sabe que es boda
         assert not any("lbum" in d for d in detalles) and 0.5 in avances, (detalles, avances)
         assert "album" not in p.summary
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("CineSlide sabe lo que ya sabe RawFlow (7-dic-2026): el tipo (Boda / XV años) y la fecha del nombre del evento van a "
+        "CineSlide; con CineSlide 10.2+ además la intro (nombres o «Mis XV Años» y debajo la fecha); con uno anterior, sin intro")
+def p102b():
+    import shutil
+    import tempfile
+    from rawflow import pipeline as pl, tipo_evento
+    assert tipo_evento.datos_evento("Boda - 14 nov 2026 Ana y Luis") == {"ocasion": "Boda", "fecha": "2026-11-14"}
+    assert tipo_evento.datos_evento("XV años - 8 nov 2026 - Evento 2") == {"ocasion": "XV años", "fecha": "2026-11-08"}
+    assert tipo_evento.datos_evento("14 nov 2026") == {"ocasion": "", "fecha": "2026-11-14"}       # «Otro»: CineSlide detecta
+    assert tipo_evento.datos_evento("Bodega 30 feb 2026") == {"ocasion": "", "fecha": ""}
+    tmp = Path(tempfile.mkdtemp(prefix="rf_mcp_"))
+    try:
+        for nuevo in (True, False):
+            cs = _cs_falso(tmp)
+            if nuevo:                                       # CineSlide 10.2+: cineslide_crear_video entiende 'fecha'
+                f = cs / "CineSlide.py"
+                f.write_text(f.read_text(encoding="utf-8").replace(
+                    '"cineslide_crear_video", "inputSchema": {"properties": {"carpeta": {}}}',
+                    '"cineslide_crear_video", "inputSchema": {"properties": {"carpeta": {}, "fecha": {}}}'), encoding="utf-8")
+            ev = tmp / ("nuevo" if nuevo else "viejo") / "XV años - 8 nov 2026 Valeria"
+            final = pl.deliver_dir(ev, set())
+            final.mkdir(parents=True)
+            for k in range(3):
+                (final / f"f{k}.jpg").write_bytes(b"jpg")
+            _present_con(cs, ev)
+            v = _llamadas(cs)[0][1]
+            assert v["ocasion"] == "XV años", v
+            if nuevo:
+                assert v["fecha"] == "2026-11-08" and v["intro"] is True, v
+            else:
+                assert "fecha" not in v and "intro" not in v, v
+            shutil.rmtree(cs, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

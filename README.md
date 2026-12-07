@@ -178,6 +178,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   Windows.
 - **Probado y descartado:** frases de «grano de noche» (AUC 0,60) y el modelo large con las frases de cara de la 4.67
   (no gana nada).
+- **También en la 4.68: CineSlide sabe lo que ya sabe RawFlow (boda o XV años y la fecha del evento).**
+  El nombre del evento ya dice el tipo y la fecha («Boda - 14 nov 2026 Ana y Luis»: el tipo lo pone la
+  detección al conectar la memoria o un clic en Boda / XV años, y la fecha la escribes una vez). RawFlow los lee
+  (`tipo_evento.datos_evento`) y se los pasa a CineSlide al pedir la presentación: la ocasión ya no se vuelve a
+  adivinar por los colores de las fotos (textos y música de la ocasión correctos) y, con CineSlide 10.2+, el video
+  empieza con la intro: arriba los nombres si el evento los trae (o «Nuestra Boda» / «Mis XV Años») y abajo la fecha.
+  Con «Otro» (sin tipo delante) CineSlide sigue detectando solo. Con un CineSlide anterior a la 10.2 no se pide la
+  intro: tomaba como nombres las carpetas de RawFlow («Presentacion», «Original»).
+  Prueba nueva en `tests/pruebas_rawflow.py` (p102b).
 
 ## 4.67 (7-dic-2026): Selección IA más fina: SigLIP2 mira la cara a tamaño real, menos malas coladas, repetidas mejor
 - **El modelo, elegido midiendo** (pedido: «define exactamente el modelo que me conviene»). Banco: las 129 fotos
