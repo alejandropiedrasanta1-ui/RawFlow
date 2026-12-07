@@ -2914,7 +2914,7 @@ class MainWindow(QMainWindow):
             return
         n = descartar.count(sel)
         if not n:
-            self.status.setText("No hay fotos RAW en lo arrastrado.")
+            self.status.setText("No hay fotos (RAW o JPG) en lo arrastrado.")
             return
         self._log(f"=== SOLO SELECCIÓN IA en el sitio ({n} fotos): " + " · ".join(sel)[:300])
         self.cull = descartar.CullWorker(sel, self)

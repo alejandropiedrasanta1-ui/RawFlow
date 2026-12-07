@@ -1143,15 +1143,17 @@ def _camera(stem: str) -> str:
 def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = lambda m: None,
         should_stop: Callable[[], bool] = lambda: False,
         progress: Callable[[float], None] = lambda f: None, bad_name: str = DIR_NAME,
-        only: Optional[set] = None) -> Dict[str, str]:
+        only: Optional[set] = None, exts=None) -> Dict[str, str]:
     """Selección IA de las fotos de «1 Original» que aún no tienen DNG (las recuperadas a mano nunca se vuelven a
     apartar): las analiza en el orden de la toma, decide y aparta. Devuelve {foto: motivo} de las apartadas.
     rfui: el ayudante del Mac; vacío o None = el motor de Windows (seleccion_win).
-    (7-dic-2026) bad_name: carpeta donde van las apartadas; only: solo estas fotos (nombres) de la carpeta."""
+    (7-dic-2026) bad_name: carpeta donde van las apartadas; only: solo estas fotos (nombres) de la carpeta;
+    exts: extensiones que se miran (Modo selección: también JPG). Por defecto, los RAW."""
     from . import core
     raw_dir = Path(raw_dir)
     keep = kept_restored(raw_dir, bad_name)
-    fotos = [q for q in raw_dir.iterdir() if q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS
+    exts = core.RAW_EXTENSIONS if exts is None else exts
+    fotos = [q for q in raw_dir.iterdir() if q.is_file() and q.suffix.lower() in exts
              and not q.name.startswith(".") and q.stem.lower() not in done_stems and q.name not in keep
              and (only is None or q.name in only)]
     fotos.sort(key=lambda q: (_camera(q.stem), q.stat().st_mtime, q.name))    # orden de la toma, cámara por cámara

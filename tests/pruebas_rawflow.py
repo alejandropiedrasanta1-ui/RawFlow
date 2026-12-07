@@ -3822,5 +3822,31 @@ def p115():
         seleccion.engine, seleccion.decide, seleccion.rescue_requests, sw.analyze, core.reveal_in_file_manager = orig
 
 
+@prueba("(7-dic-2026, «no funciona»: arrastró «FOTOS FINALES», 596 JPG sin ningún RAW) El Modo selección también mira "
+        "JPG/JPEG: se leen enteros, con la hora de la toma de su EXIF (sin ella no se ven las repetidas)")
+def p116():
+    import struct
+    import cv2
+    import numpy as np
+    from rawflow import descartar, seleccion_win as sw
+    base = td.fresh("p116")
+    ok, enc = cv2.imencode(".jpg", np.full((300, 400, 3), 128, np.uint8))
+    fecha = b"2026:11:28 20:54:44\x00"
+    tiff = (b"II*\x00" + struct.pack("<I", 8)
+            + struct.pack("<H", 1) + struct.pack("<HHII", 0x8769, 4, 1, 26) + struct.pack("<I", 0)
+            + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(fecha), 44) + struct.pack("<I", 0) + fecha)
+    app1 = b"\xff\xe1" + struct.pack(">H", 2 + 6 + len(tiff)) + b"Exif\x00\x00" + tiff
+    data = enc.tobytes()
+    (base / "Final 1.jpg").write_bytes(data[:2] + app1 + data[2:])
+    (base / "Final 2.JPEG").write_bytes(data)                                   # sin EXIF: se lee igual, sin hora
+    img, info = sw.read_raw(str(base / "Final 1.jpg"))
+    assert img is not None and img.shape[:2] == (300, 400), None if img is None else img.shape
+    assert info.get("t") == time.mktime(time.strptime("2026:11:28 20:54:44", "%Y:%m:%d %H:%M:%S")), info
+    img2, info2 = sw.read_raw(str(base / "Final 2.JPEG"))
+    assert img2 is not None and "t" not in info2
+    g = descartar.groups({str(base): [str(base)]})
+    assert sorted(g[base]) == ["Final 1.jpg", "Final 2.JPEG"], g
+
+
 if __name__ == "__main__":
     sys.exit(main())

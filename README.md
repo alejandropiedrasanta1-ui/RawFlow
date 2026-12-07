@@ -145,6 +145,14 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.72 (7-dic-2026): el Modo selección también mira JPG
+- **Arreglo** («no funciona: arrastré la carpeta y no analiza»). La carpeta era «FOTOS FINALES»: 596 JPG/JPEG y ningún
+  RAW, y el Modo selección solo buscaba RAW («No hay fotos RAW en lo arrastrado»). Ahora mira también JPG/JPEG: se leen
+  enteros, con la hora de la toma y la orientación de su EXIF (sin la hora no se ven las repetidas). El evento normal
+  sigue siendo solo de RAW.
+- Medido con 80 de esas fotos (copiadas): 21 s, 78 buenas y 2 desenfocadas a «Descartadas» (revisadas a tamaño real:
+  la cara, fuera de foco). Prueba 116.
+
 ## 4.71 (7-dic-2026): ajuste «Modo selección»: arrastras la carpeta y listo
 - **Qué cambia** (pedido: «agrega el ajuste modo de selección… solo saldría arrastra tu carpeta, analiza las fotos por
   buenas y malas en esa misma carpeta»). En ⚙ › Ajustes, «Modo selección». Encendido, el centro dice «Arrastra tu

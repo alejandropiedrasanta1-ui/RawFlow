@@ -164,6 +164,29 @@ def _tiff(m) -> Optional[dict]:
     return out
 
 
+def _jpeg_exif(m) -> Optional[dict]:
+    """(7-dic-2026) Un JPEG (Modo selección con «Fotos finales»): su EXIF va en el bloque APP1 «Exif», que lleva
+    dentro una estructura TIFF. Se lee con _tiff (hora de la toma, orientación, exposición); sin JPEG incrustados: la
+    imagen es el propio archivo. None si no es un JPEG o no trae EXIF."""
+    if bytes(m[0:2]) != b"\xff\xd8":
+        return None
+    pos = 2
+    while pos + 4 <= min(len(m), 1 << 20):
+        if m[pos] != 0xFF:
+            return None
+        marker = m[pos + 1]
+        if marker in (0xD9, 0xDA):                        # fin o comienzo de la imagen: ya no hay más cabeceras
+            return None
+        seg = struct.unpack(">H", bytes(m[pos + 2:pos + 4]))[0]
+        if marker == 0xE1 and bytes(m[pos + 4:pos + 10]) == b"Exif\0\0":
+            t = _tiff(bytes(m[pos + 10:pos + 2 + seg]))
+            if t:
+                t["jpegs"] = []
+            return t
+        pos += 2 + seg
+    return None
+
+
 def _scan_jpegs(m, limit: int = 6) -> List[Tuple[int, int]]:
     """Sin estructura TIFF que valga (CR3, RAF, RW2…): los JPEG incrustados se buscan por su cabecera."""
     out, pos = [], 0
@@ -197,8 +220,9 @@ def read_raw(path) -> Tuple[Optional["object"], dict]:
     best = None
     try:
         with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            t = _tiff(m)
-            cands = list(t["jpegs"]) if t else []
+            jpg = bytes(m[0:2]) == b"\xff\xd8"           # (7-dic-2026) un JPEG: la imagen es el archivo entero
+            t = _jpeg_exif(m) if jpg else _tiff(m)
+            cands = [(0, len(m))] if jpg else (list(t["jpegs"]) if t else [])
             if t:
                 tt = _exif_time(t["exif"])
                 if tt is not None:

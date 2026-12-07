@@ -17,6 +17,9 @@ from PySide6.QtCore import QThread, Signal
 from . import core
 
 DIR_NAME = "Descartadas"
+# (7-dic-2026) «no funciona»: la carpeta arrastrada eran «FOTOS FINALES» (596 JPG/JPEG, ningún RAW) y no se miraba nada.
+# Aquí también se analizan los JPEG (el evento normal sigue siendo solo de RAW).
+EXTS = frozenset(core.RAW_EXTENSIONS) | {".jpg", ".jpeg"}
 SKIP_DIRS = {DIR_NAME.lower(), core.BAD_SUBFOLDER.lower()}     # lo ya apartado no se vuelve a mirar
 
 
@@ -26,7 +29,7 @@ def groups(dropped: Dict[str, List[str]]) -> Dict[Path, set]:
     out: Dict[Path, set] = {}
 
     def add(f: Path):
-        if (f.suffix.lower() in core.RAW_EXTENSIONS and not f.name.startswith(".")
+        if (f.suffix.lower() in EXTS and not f.name.startswith(".")
                 and not any(p.name.lower() in SKIP_DIRS for p in f.parents)):
             out.setdefault(f.parent, set()).add(f.name)
 
@@ -86,7 +89,7 @@ class CullWorker(QThread):
                     self.progress.emit(min(1.0, (base + f * n) / total))
 
                 dec = seleccion.run(folder, rf, set(), self.status.emit, lambda: self._stop, prog,
-                                    bad_name=DIR_NAME, only=names)
+                                    bad_name=DIR_NAME, only=names, exts=EXTS)
                 hechas += n
                 self.progress.emit(hechas / total)
                 res["carpetas"].append((str(folder), n - len(dec), len(dec)))
