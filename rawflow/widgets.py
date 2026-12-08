@@ -459,6 +459,7 @@ class SegmentSlider(QWidget):
         self._lit: dict = {}
         self._a = QVariantAnimation(self, duration=300, easingCurve=QEasingCurve.Type.OutCubic)
         self._a.valueChanged.connect(self._step)
+        self._a.finished.connect(self._relit)
         self.hide()
         self.lower()
 
@@ -470,9 +471,18 @@ class SegmentSlider(QWidget):
         """El texto y el icono pasan a oscuro cuando la pieza lima tapa más de la mitad del botón (no antes: a
         medio camino salía texto oscuro sobre la barra oscura)."""
         g = self.geometry()
+        # (8-dic-2026) quieta, en oscuro SOLO el botón elegido: al cambiar la barra de ancho (al entrar una memoria, a
+        # 1280×720) «Boda» se quedaba en oscuro sobre la barra oscura con la pieza en «Otro» (se miraba solo al moverse
+        # el elegido). Mientras se desliza, por lo que tapa.
+        moving = self._a.state() == QVariantAnimation.State.Running
         for b in self.buttons:
             bg = b.geometry()
-            lit = self.isVisible() and bg.width() > 0 and g.intersected(bg).width() > bg.width() * 0.5
+            if not self.isVisible() or bg.width() <= 0:
+                lit = False
+            elif not moving:
+                lit = b is self.target
+            else:
+                lit = g.intersected(bg).width() > bg.width() * 0.5
             if self._lit.get(id(b)) != lit:
                 self._lit[id(b)] = lit
                 if self.on_lit:

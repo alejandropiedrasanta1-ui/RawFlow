@@ -2695,6 +2695,96 @@ def ventana_481():
         w.close()
 
 
+@caso
+def pantallas_sin_cortes():
+    """8-dic-2026 (el usuario: «tiene algunos bugs y problemas visuales y adaptabilidad en las pantallas y no me gusta
+    que el fondo se mueva con el mouse»):
+    · el muro de fotos ya no se mueve con el ratón (sin paralaje);
+    · el menú ⚙ se abre DEBAJO de ⚙ (a 1080 se abría arriba del todo, tapando ⚙ y «Todo listo») y se desplaza por dentro;
+    · el calendario va oscuro: cabecera sin blanco, sábados y domingos sin rojo, días de después de hoy apagados;
+    · en pantallas bajas, el tiempo estimado enseña solo el total (los pasos, al pasar el ratón);
+    · Boda / XV años / Otro: con la pieza lima quieta, solo el elegido va en oscuro;
+    · proceso: «Apagar la PC» y «Apagar monitores» en una fila (a 720 y 768 tapaban «JPEGmini»); en la
+      ultrapanorámica los botones van dentro del bloque centrado; «8:20 · faltan 6 min» se ve entero (o queda el
+      reloj, nunca «faltan 6 …»); al terminar, el paso que iba ya no dice «faltan…»."""
+    from PySide6.QtCore import QDate, QRect, Qt
+    from PySide6.QtGui import QColor, QFont, QFontMetrics
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, muro, runscreen
+    import time as _t
+
+    def pump(sec):
+        t0 = _t.monotonic()
+        while _t.monotonic() - t0 < sec:
+            app.processEvents()
+            _t.sleep(0.01)
+    assert not hasattr(muro.Muro, "_parallax") and not hasattr(muro, "PARALLAX")
+    # --- proceso
+    assert runscreen._inset(QRect(0, 0, 1920, 1080)) == 0 and runscreen._inset(QRect(0, 0, 2752, 1152)) == 352
+    mb = runscreen.MonitorsButton()
+    mb.adjustSize()
+    if mb.btn.isVisibleTo(mb):
+        assert mb.pc.geometry().top() == mb.btn.geometry().top() and mb.height() < 60, (mb.pc.geometry(), mb.height())
+    mb.deleteLater()
+    rs = runscreen.RunScreen(list(ra.STEPS))
+    rs.state = ["done", "done", "done", "run", "wait", "wait", "wait", "wait"]
+    rs.times = ["0:42", "3:10", "1:05", "8:20  ·  faltan 6 min", "", "", "", ""]
+    W, H = 1920, 1080
+    rs._seg_rs = rs._seg_rects(W, H)
+    fm = QFontMetrics(rs._f(max(11.0, H * 0.016), QFont.Weight.Medium, tnum=True))
+    r = rs._seg_rs[3]
+    w0 = r.width() - 30
+    tw, txt = rs._seg_time(3, rs.times[3], fm, w0)
+    assert txt == rs.times[3] and fm.horizontalAdvance(txt) <= tw, (tw, txt)            # cabe alargándose
+    rs.times[4] = "≈ 4 min"                                    # la columna de al lado ocupada: queda el reloj
+    tw, txt = rs._seg_time(3, rs.times[3], fm, 60)
+    assert txt == "8:20" and "…" not in txt, txt
+    rs.times[4] = ""
+    rs.finish(False, "Parado", "", lambda: None, hold=60)
+    assert rs.times[3] == "8:20" and rs.times[0] == "0:42", rs.times
+    rs.timer.stop()
+    rs.deleteLater()
+    # --- ventana
+    s = ra.user_settings()
+    s.setValue("autorun", False)
+    w = ra.MainWindow()
+    try:
+        w.resize(1280, 720)
+        w.show()
+        pump(0.8)
+        assert w.timepanel.rows_box.isHidden() and "Mover" in w.timepanel.total.toolTip()     # (720: solo el total)
+        w._open_menu()
+        pump(0.5)
+        gear = w.btn_gear.mapToGlobal(w.btn_gear.rect().bottomLeft()).y()
+        scr = w.screen().availableGeometry()
+        if scr.bottom() - gear > 380:
+            assert w.menu.y() >= gear, (w.menu.y(), gear)
+            assert w.menu.geometry().bottom() <= scr.bottom(), (w.menu.geometry(), scr)
+        w.menu.hide()
+        w._pick_date()
+        pump(0.3)
+        cal = w._cal
+        assert cal.headerTextFormat().background().color() != QColor("white")
+        for d in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            assert cal.weekdayTextFormat(d).foreground().color() != QColor(Qt.GlobalColor.red)
+        assert cal.dateTextFormat(QDate.currentDate().addDays(1)).foreground().color() == QColor(w.CAL_OFF)
+        assert cal.width() >= 340 and scr.contains(cal.geometry()), cal.geometry()
+        cal.hide()
+        sl = w.kind_slider                                      # quieta: solo el elegido en oscuro
+        w.kind_btns["Boda"].setProperty("lit", True)
+        sl._lit[id(w.kind_btns["Boda"])] = True
+        sl._relit()
+        lit = {k: bool(b.property("lit")) for k, b in w.kind_btns.items()}
+        assert sum(lit.values()) == 1 and lit[next(k for k, b in w.kind_btns.items() if b is sl.target)], lit
+        w.resize(1920, 1040)
+        pump(0.4)
+        assert not w.timepanel.rows_box.isHidden()
+    finally:
+        w.shutdown()
+        w.close()
+
+
 def main() -> int:
     ok = 0
     for fn in RESULTS:

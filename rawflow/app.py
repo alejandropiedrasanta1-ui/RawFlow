@@ -13,7 +13,7 @@ from typing import Dict, List
 
 from PySide6.QtCore import (QByteArray, QDate, QEasingCurve, QEvent, QLocale, QPoint, QRectF, Qt, QThread, QTimer,
                             QVariantAnimation, Signal, Slot)
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QTextCharFormat
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -608,6 +608,13 @@ class TimePanel(QFrame):
         lay.addSpacing(10)
         self.rows = []
         self.bars: List[CompareBar] = []
+        # (8-dic-2026) los 8 pasos van en una caja que se esconde en pantallas bajas (set_compact): a 1280×720 o
+        # 1366×768 ocupaban el panel y la tarjeta de la memoria salía cortada
+        self.rows_box = QWidget()
+        rbl = QVBoxLayout(self.rows_box)
+        rbl.setContentsMargins(0, 0, 0, 0)
+        rbl.setSpacing(0)
+        lay.addWidget(self.rows_box)
         for i, (t, _) in enumerate(STEPS, 1):
             r = QHBoxLayout()
             r.setContentsMargins(0, 7, 0, 7 - CompareBar.H)        # (la barra de abajo ocupa lo que se quita)
@@ -618,9 +625,9 @@ class TimePanel(QFrame):
             val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             r.addWidget(name, 1)
             r.addWidget(val)
-            lay.addLayout(r)
+            rbl.addLayout(r)
             bar = CompareBar()
-            lay.addWidget(bar)
+            rbl.addWidget(bar)
             self.bars.append(bar)
             self.rows.append((name, val))
         line = QFrame()
@@ -657,6 +664,19 @@ class TimePanel(QFrame):
         self.off: set = set()
         self.unavailable: Dict[int, str] = {}       # pasos que no existen en este equipo: {paso: «solo en Mac»}
 
+    def set_compact(self, on: bool) -> None:
+        """(8-dic-2026) En pantallas bajas, solo el total (los pasos, al pasar el ratón por él)."""
+        if self.rows_box.isHidden() == on:
+            return
+        self.rows_box.setVisible(not on)
+        self._total_tip()
+
+    def _total_tip(self) -> None:
+        tip = "\n".join(f"{i}. {STEPS[i - 1][0]}: {v.text()}" for i, (_, v) in enumerate(self.rows, 1)) \
+            if self.rows_box.isHidden() else ""
+        self.total.setToolTip(tip)
+        self.total_name.setToolTip(tip)
+
     @staticmethod
     def _put(lbl: QLabel, text: str):
         """Cambia un valor con un fundido corto (no salta de golpe); si no cambió, nada."""
@@ -689,6 +709,7 @@ class TimePanel(QFrame):
         self.total_name.setText("Total")
         self._put(self.total, approx(sum(est)))
         self.foot.setText(f"Si empiezas ahora, termina {end_phrase(sum(est))}")
+        self._total_tip()
 
     def set_basis(self, per_step: List[str], summary: str):
         """De dónde sale cada tiempo (30-nov-2026, «datos más reales»): al pasar el ratón por un paso, cuántas veces se
@@ -1225,7 +1246,7 @@ class MainWindow(QMainWindow):
         comp.popup().setObjectName("rfCompleter")
         comp.popup().setStyleSheet(
             f"QListView#rfCompleter {{ background:{T.SURFACE_2}; border:1px solid {T.BORDER_HI}; border-radius:10px; "
-            f"padding:4px; font-size:15px; color:{T.TEXT}; }} QListView#rfCompleter::item {{ padding:6px 10px; }}"
+            f"padding:0px; font-size:15px; color:{T.TEXT}; }} QListView#rfCompleter::item {{ padding:6px 10px; }}"
             f"QListView#rfCompleter::item:selected {{ background:rgba(215,255,79,0.14); color:{T.ACCENT}; }}")
         self.name_edit.setCompleter(comp)
         self.name_edit.textEdited.connect(self._name_typed)
@@ -1770,10 +1791,20 @@ class MainWindow(QMainWindow):
         inner.layout().activate()
         want = max(inner.sizeHint().height(), inner.layout().totalHeightForWidth(self.MENU_W - 2)) + 4
         scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        h = min(want, scr.height() - 16)
+        room = self._menu_room()[1]
+        h = min(want, room if room else scr.height() - 16)
         m.setFixedHeight(h)
         if keep_pos and m.y() + h > scr.bottom() - 8:
             m.move(m.x(), max(scr.top() + 8, scr.bottom() - 8 - h))
+
+    def _menu_room(self):
+        """(8-dic-2026) (arriba, alto) del hueco bajo ⚙. El menú entero mide ~1030 px: a 1080 no cabía debajo y se abría
+        arriba del todo, tapando ⚙ y «Todo listo». Ahora va siempre debajo de ⚙ y, si no cabe, se desplaza por dentro;
+        solo si el hueco es muy bajo (< 360 px, ventana pequeña) vuelve a ponerse donde quepa (alto 0 = sin hueco)."""
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        top = self.btn_gear.mapToGlobal(self.btn_gear.rect().bottomRight()).y() + 8
+        room = scr.bottom() - 8 - top
+        return top, (room if room >= 360 else 0)
 
     def _open_menu(self):
         self._sync_menu()
@@ -1783,7 +1814,7 @@ class MainWindow(QMainWindow):
         scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         x = max(scr.left() + 8, min(g.x() - m.width(), scr.right() - m.width() - 8))
         y = g.y() + 8
-        if y + m.height() > scr.bottom() - 8:      # no cabe debajo: arriba del todo de la pantalla, entero
+        if y + m.height() > scr.bottom() - 8:      # no cabe debajo (hueco muy bajo): donde quepa, entero
             y = max(scr.top() + 8, scr.bottom() - 8 - m.height())
         # (4.81, mejora 29) aparece con un fundido y bajando 8 px (Esc o un clic fuera lo cierran)
         if T.decorative():
@@ -2087,13 +2118,56 @@ class MainWindow(QMainWindow):
             cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
             cal.clicked.connect(self._date_chosen)
             cal.activated.connect(self._date_chosen)
-        cal.setMaximumDate(QDate.currentDate())
-        cal.setSelectedDate(QDate.currentDate())
+            self._style_calendar(cal)
+        today = QDate.currentDate()
+        cal.setMaximumDate(today)
+        cal.setDateTextFormat(QDate(), QTextCharFormat())            # (los días de después de hoy, apagados)
+        off = QTextCharFormat()
+        off.setForeground(QColor(self.CAL_OFF))
+        for k in range(1, 46):
+            cal.setDateTextFormat(today.addDays(k), off)
+        cal.setSelectedDate(today)
         cal.adjustSize()
         g = self.date_btn.mapToGlobal(self.date_btn.rect().bottomLeft())
-        cal.move(g.x() - cal.width() // 2 + 20, g.y() + 6)
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        x = max(scr.left() + 8, min(g.x() - cal.width() // 2 + 20, scr.right() - cal.width() - 8))
+        y = g.y() + 6 if g.y() + 6 + cal.height() <= scr.bottom() - 8 else \
+            self.date_btn.mapToGlobal(self.date_btn.rect().topLeft()).y() - cal.height() - 6
+        cal.move(x, max(scr.top() + 8, y))                          # (dentro de la pantalla, aunque la ventana no)
         cal.show()
         anim.fade_in_window(cal, anim.ENTER_MS)
+
+    CAL_OFF = "#4C515D"        # días que no se pueden elegir (después de hoy) y los de otro mes
+
+    def _style_calendar(self, cal) -> None:
+        """(8-dic-2026) El calendario salía con el estilo de Windows: la fila de los días en blanco, sábados y domingos
+        en rojo y los días de después de hoy igual que los demás. Ahora, oscuro como el resto de RawFlow."""
+        cal.setStyleSheet(f"""
+            QCalendarWidget {{ background-color: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; }}
+            QCalendarWidget QWidget#qt_calendar_navigationbar {{ background-color: {T.SURFACE_2};
+                border-bottom: 1px solid {T.BORDER}; padding: 4px; }}
+            QCalendarWidget QToolButton {{ color: {T.TEXT}; background: transparent; border: none;
+                border-radius: 6px; padding: 4px 8px; font-weight: 600; }}
+            QCalendarWidget QToolButton:hover {{ background-color: {T.SURFACE_HOVER}; }}
+            QCalendarWidget QToolButton:disabled {{ color: {self.CAL_OFF}; }}
+            QCalendarWidget QToolButton::menu-indicator {{ image: none; width: 0; }}
+            QCalendarWidget QSpinBox {{ color: {T.TEXT}; background-color: {T.SURFACE}; border: 1px solid {T.BORDER};
+                border-radius: 6px; padding: 2px 6px; selection-background-color: {T.ACCENT};
+                selection-color: {T.ACCENT_INK}; }}
+            QCalendarWidget QAbstractItemView {{ color: {T.TEXT}; background-color: {T.SURFACE_2};
+                alternate-background-color: {T.SURFACE_2}; selection-background-color: {T.ACCENT};
+                selection-color: {T.ACCENT_INK}; outline: 0; border: none; font-size: 14px; }}
+            QCalendarWidget QAbstractItemView:disabled {{ color: {self.CAL_OFF}; }}
+            QCalendarWidget QMenu {{ background-color: {T.SURFACE_2}; color: {T.TEXT}; border: 1px solid {T.BORDER_HI}; }}
+            QCalendarWidget QMenu::item:selected {{ background-color: {T.SURFACE_HOVER}; }}
+        """)
+        head = QTextCharFormat()
+        head.setForeground(QColor(T.MUTED))
+        head.setBackground(QColor(T.SURFACE_2))
+        cal.setHeaderTextFormat(head)
+        for d in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):      # (sin rojo: un formato vacío deja el de todos)
+            cal.setWeekdayTextFormat(d, QTextCharFormat())
+        cal.setMinimumSize(340, 270)                                # (a 1080 salía de 275×160, con letra diminuta)
 
     def _date_chosen(self, qd):
         import datetime as _dt
@@ -4736,12 +4810,16 @@ class MainWindow(QMainWindow):
         self.vm_install_dialog.raise_()
 
     MAX_CONTENT = 1840                              # en un monitor ultrapanorámico el contenido no se estira: se centra
+    COMPACT_H = 900                                 # (8-dic-2026) más bajo que esto: tiempo estimado solo con el total
 
     def resizeEvent(self, e):  # noqa: N802
         super().resizeEvent(e)
         if getattr(self, "muro", None) is not None and self.centralWidget() is not None:
             self.muro.setGeometry(self.centralWidget().rect())
         self._place_probbtn()
+        tp = getattr(self, "timepanel", None)
+        if tp is not None:
+            tp.set_compact(self.height() < self.COMPACT_H)
         lay = getattr(self, "_outer", None)
         if lay is not None:
             side = max(28, (self.width() - self.MAX_CONTENT) // 2)

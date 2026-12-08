@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QRegion, QTransform
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QRegion, QTransform
 from PySide6.QtWidgets import QWidget
 
 from . import anim
@@ -54,8 +54,6 @@ RAMP = 0.6                        # …y luego coge velocidad en 0,6 s (igual al
 CALM_SPEED = 0.35                 # (mejora 10) mientras se escribe el nombre del evento: a esta velocidad…
 CALM_DIM = 0.15                   # …y un 15 % más oscuro,
 CALM_S = 0.4                      # entrando y saliendo en 0,4 s
-PARALLAX = 10.0                   # (mejora 65) px como mucho que se desplaza el muro, al revés que el ratón
-PARALLAX_S = 0.35                 # lo que tarda en llegar (muelle sin rebote)
 TILE_FADE = 0.35                  # (mejora 92) fundido de cada foto al llegar del otro hilo
 
 
@@ -154,23 +152,6 @@ def _worker(files, todo, r, gen, mine, inbox) -> None:
             tile = None
         inbox.append((mine, c, k, tile))
         time.sleep(min(0.02, max(0.001, time.perf_counter() - t0)))
-
-
-def _adornos() -> bool:
-    """¿Paralaje? Es un adorno: solo con ⚙ › Animaciones «completas» y sin «Reducir movimiento»
-    (theme.decorative)."""
-    f = getattr(T, "decorative", None)
-    return f() if f is not None else not T.reduce_motion()
-
-
-def _damp(x: float, v: float, to: float, dt: float, t: float):
-    """Muelle sin rebote (amortiguado crítico) de x hacia `to` en ≈t s; con el reloj (vale a cualquier fps)."""
-    w = 2.0 / t
-    e = w * dt
-    d = 1.0 / (1.0 + e + 0.48 * e * e + 0.235 * e * e * e)
-    c = x - to
-    tmp = (v + w * c) * dt
-    return to + (c + tmp) * d, (v - w * tmp) * d
 
 
 class Column:
@@ -428,7 +409,7 @@ class Muro(QWidget):
         if self._live:
             self.moved += dt * speed
             self._dirty = True
-        drift = self._parallax(dt, shown, active and not busy, still or not _adornos())
+        drift = False     # (8-dic-2026, el usuario: «no me gusta que el fondo se mueva con el mouse»): sin paralaje
         fading = now < self._fade_end
         if fading:
             self._dirty = True
@@ -440,42 +421,6 @@ class Muro(QWidget):
             self.timer.setInterval(want)
         if self._dirty:
             self.update()
-
-    def _parallax(self, dt: float, shown: bool, on: bool, flat: bool) -> bool:
-        """(8-dic-2026, mejora 65) El muro entero se desplaza un poco (PARALLAX px como mucho) al revés que el ratón,
-        respecto al centro, con un muelle suave. Solo con RawFlow delante y el ratón dentro; si sale, vuelve al
-        centro. Al fondo, minimizada o durante un evento se queda donde estaba (sin gastar); sin adornos
-        (`flat`: «Reducir movimiento» o Animaciones «suaves»/«ninguna»): nada. Lee la posición del ratón en cada
-        tick (no hace falta seguir el ratón). Devuelve si aún se mueve."""
-        if flat:
-            if self.par != [0.0, 0.0]:
-                self.par, self._pv = [0.0, 0.0], [0.0, 0.0]
-                self._dirty = True
-            return False
-        if not (shown and on):            # al fondo, minimizada o durante un evento: se queda donde estaba
-            self._pv = [0.0, 0.0]
-            return False
-        if dt <= 0.0:
-            return False
-        tx = ty = 0.0
-        w, h = self.width(), self.height()
-        pos = self.mapFromGlobal(QCursor.pos())
-        if w > 1 and h > 1 and self.rect().contains(pos):
-            tx = -PARALLAX * max(-1.0, min(1.0, (pos.x() - w / 2) / (w / 2)))
-            ty = -PARALLAX * max(-1.0, min(1.0, (pos.y() - h / 2) / (h / 2)))
-        moving = False
-        for i, to in ((0, tx), (1, ty)):
-            x, v = self.par[i], self._pv[i]
-            if x == to and v == 0.0:
-                continue
-            x, v = _damp(x, v, to, dt, PARALLAX_S)
-            if abs(x - to) < 0.02 and abs(v) < 0.05:
-                x, v = to, 0.0
-            else:
-                moving = True
-            self.par[i], self._pv[i] = x, v
-            self._dirty = True
-        return moving
 
     def _render(self) -> None:
         t0 = time.perf_counter()
@@ -498,7 +443,7 @@ class Muro(QWidget):
         a = math.radians(TILT)
         ca, sa = math.cos(a), math.sin(a)
         lim = self.cover
-        pad = PARALLAX * 1.5 if self.par != [0.0, 0.0] else 0.0     # (65) con paralaje, un poco más allá del borde
+        pad = 0.0
         # (10) en calma, las fotos un 15 % más oscuras: mientras cambia, cada foto con algo de transparencia sobre el
         # fondo (≈+0,4 ms por fotograma); ya en calma, gratis: la viñeta es del MISMO color que ese oscurecido, así
         # que va todo en una viñeta más oscura hecha una vez (mismo resultado, sin transparencias en cada foto)

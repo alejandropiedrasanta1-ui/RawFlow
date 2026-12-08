@@ -145,6 +145,25 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.82 (8-dic-2026): arreglos de pantalla («bugs visuales y adaptabilidad en las pantallas»)
+- **Pedido**: «tiene algunos bugs y problemas visuales y adaptabilidad en las pantallas y no me gusta que el fondo
+  se mueva con el mouse». Revisado sin abrir RawFlow, con capturas en los dos monitores del equipo (1920×1080 al
+  100 % y 3440×1440 al 125 %) y en 1366×768, 1280×720, 1536×864 y 3440×1440.
+- **Fondo**: el muro de fotos ya no se mueve con el ratón (sin paralaje).
+- **Menú ⚙**: siempre debajo de ⚙ (a 1080 se abría arriba del todo tapando ⚙ y «Todo listo»); si no cabe, se
+  desplaza por dentro.
+- **Calendario**: oscuro como el resto (antes, cabecera blanca y fines de semana en rojo), más grande, días después
+  de hoy apagados y siempre dentro de la pantalla. Las sugerencias del nombre, sin barra de desplazamiento sobrante.
+- **Boda / XV años / Otro**: con la pieza lima quieta, solo el elegido va en oscuro (a 1280×720, al entrar una
+  memoria, «Boda» se quedaba en oscuro sobre la barra oscura).
+- **Pantallas bajas** (menos de 900 px): «Tiempo estimado» enseña solo el total (los pasos, al pasar el ratón);
+  la tarjeta de la memoria ya no sale cortada.
+- **Pantalla de proceso**: «Apagar la PC al terminar» y «Apagar monitores» en una fila (a 720 y 768 tapaban
+  «JPEGmini»); en la ultrapanorámica los botones de abajo van dentro del bloque centrado; «8:20 · faltan 6 min» se
+  ve entero (se alarga a la columna de al lado si está libre; si no, queda el reloj); al terminar o parar, el paso
+  que iba ya no dice «faltan…».
+- Prueba nueva: `pantallas_sin_cortes` (tests/test_duplicados.py).
+
 ## 4.81 (8-dic-2026): interfaz y animaciones («Dame 100 mejoras» → «Aplica todo»)
 - **Pedido**: «DAME 100 MEJORAS MEJORAR INTERFAZ-MEJORAR ANIMACIONES» → «APLICA TODO». Todo se probó sin abrir
   RawFlow (sin pantalla), con capturas.

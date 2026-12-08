@@ -521,6 +521,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {
+    "4.82": ["El fondo de fotos ya no se mueve con el ratón.",
+             "El menú ⚙ se abre debajo de ⚙ y el calendario va oscuro como el resto.",
+             "Pantallas pequeñas y ultrapanorámicas: nada se tapa ni se corta, tampoco durante el proceso."],
     "4.81": ["Interfaz pulida: avisos que entran deslizando, botones que se aclaran suave y foco con Tab.",
              "Al terminar: mosaico de las fotos finales, antes y después, historial y sonido suave.",
              "En ⚙: animaciones completas, suaves o ninguna; exportar e importar ajustes; atajos de teclado."],

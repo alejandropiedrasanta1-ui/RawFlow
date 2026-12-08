@@ -24,7 +24,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, Sl
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
                            QImageReader, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion,
                            QTransform)
-from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from . import theme as T
 from .overlays import LEVEL_MAIN, set_level
@@ -59,6 +59,12 @@ FPS_HUD = os.environ.get("RAWFLOW_FPS") == "1"
 # (8-dic-2026, mejora 77) en pantallas muy anchas (3440×1440) el contenido va en un bloque centrado, como mucho tan ancho
 # como una pantalla 16:9 de su mismo alto (y nunca menos de 1800 px): a 1920×1080, 1440×900 o 4K no cambia nada
 MAX_ASPECT, MIN_MAXW = 16 / 9, 1800.0
+
+
+def _inset(g) -> int:
+    """(8-dic-2026) Cuánto se mete el bloque centrado de RunScreen en una pantalla muy ancha: «Parar», «Ver carpeta» y
+    «Apagar monitores» van en sus esquinas (antes, en las de la pantalla, lejos de todo lo demás a 3440×1440)."""
+    return RunScreen._content(g.width(), g.height())[0]
 # (8-dic-2026, mejora 31) nombres cortos para las barras de abajo cuando el entero no cabe (pantallas de 1366 o 1440 px)
 SHORT = {"Selección IA": "Selección", "Imagen AI": "Imagen", "Retouch4me": "Retouch", "Nivelar · RawFlow": "Nivelar"}
 # (8-dic-2026, mejora 35) cada paso tiñe el fondo con su color, muy tenue (va en el fondo pequeño: no cuesta nada)
@@ -485,6 +491,10 @@ class RunScreen(QWidget):
         n, of = self._last_big
         v = self._int(n) if of.startswith("/ ") and re.fullmatch(r"\d[\d.,]*", n or "") else 0
         self._fin_from = int(v) if 0 < v <= self._fin_total else 0
+        self.times = list(self.times or [])
+        for i, s in enumerate(self.state):                 # (8-dic-2026) al terminar o parar, el paso que iba ya no
+            if s == "run" and i < len(self.times) and self.times[i]:        # «faltan 6 min»: queda solo su reloj
+                self.times[i] = re.sub(r"\s*·?\s*faltan?\b[^·]*", "", self.times[i]).strip(" ·")
         if ok:
             self.overall = 1.0
         QTimer.singleShot(int(hold * 1000), self._fade_out)
@@ -837,9 +847,9 @@ class RunScreen(QWidget):
             p.save()
             p.scale(u, u)
             # (las ventanitas de abajo van en px de pantalla: «Parar» + «Ver carpeta» a la izquierda, ≈380 px; «Apagar
-            # monitores» a la derecha, 210 px)
-            lo = (28 + StopButton.WIDTH + 12 + 150 + 16 - x0) / u
-            hi = (x0 + W - 28 - 210 - 16) / u
+            # monitores» y «Apagar la PC» a la derecha, ROW_W)
+            lo = (28 + StopButton.WIDTH + 12 + 150 + 16) / u      # (8-dic-2026: los botones van dentro del bloque)
+            hi = (W - 28 - MonitorsButton.ROW_W - 16) / u
             self._esc_hint(p, W / u, H / u, lo, hi)
             p.restore()
         # los paneles, en la capa guardada: solo cambian cuando llega una medición o un problema nuevo (la clave de la
@@ -1602,13 +1612,29 @@ class RunScreen(QWidget):
             p.drawText(QRectF(xs, 32, limit - xs, 36), Qt.AlignmentFlag.AlignVCenter,
                        QFontMetrics(fsub).elidedText(self.subtitle, Qt.TextElideMode.ElideMiddle, int(limit - xs)))
 
+    def _seg_time(self, i: int, tm: str, fm: QFontMetrics, w: float):
+        """(8-dic-2026) El tiempo bajo la barra i: «8:20 · faltan 6 min» no cabía en su columna a 1920 (salía «8:20 ·
+        faltan 6 …»). Si el renglón de la columna siguiente está libre (sin tiempo), se alarga hasta ella; si aun así no
+        cabe, queda solo el reloj (lo que falta ya está arriba a la derecha). → (ancho, texto)."""
+        if fm.horizontalAdvance(tm) <= w:
+            return w, tm
+        rs = getattr(self, "_seg_rs", None) or []
+        nxt = i + 1
+        if nxt < len(rs) and not (nxt < len(self.times) and self.times[nxt]) and self.state[nxt] != "off":
+            w2 = w + rs[nxt].right() - rs[i].right() - 8
+            if fm.horizontalAdvance(tm) <= w2:
+                return w2, tm
+        short = tm.split("·")[0].strip()
+        return w, fm.elidedText(short, Qt.TextElideMode.ElideRight, int(w))
+
     def _segments(self, p: QPainter, W, H, now):
         """Una barra por paso: verde lo hecho, lima el de ahora (con su avance), gris lo que falta, a rayas lo
         desactivado y roja la que falló. Debajo, su nombre y su tiempo."""
         fn, ft = self._f(max(12.0, H * 0.0185), QFont.Weight.DemiBold), self._f(max(11.0, H * 0.016), QFont.Weight.Medium,
                                                                                   tnum=True)
         fmn = QFontMetrics(fn)
-        for i, r in enumerate(self._seg_rects(W, H)):
+        self._seg_rs = rs = self._seg_rects(W, H)
+        for i, r in enumerate(rs):
             st = self.state[i]
             rad = r.height() / 2
             age = now - self.changed[i] if self.changed[i] else 9.0
@@ -1667,9 +1693,9 @@ class RunScreen(QWidget):
                 p.setFont(ft)
                 p.setPen(self._bar_col(i, now) if st == "run" else
                          QColor({"done": T.OK, "skip": T.OK, "error": T.DANGER}.get(st, T.FAINT)))
-                p.drawText(QRectF(r.left() + off, r.bottom() + 12 + lh, r.width() - off, QFontMetrics(ft).height()),
-                           Qt.AlignmentFlag.AlignLeft,
-                           QFontMetrics(ft).elidedText(tm, Qt.TextElideMode.ElideRight, int(r.width() - off)))
+                tw, txt = self._seg_time(i, tm, QFontMetrics(ft), r.width() - off)
+                p.drawText(QRectF(r.left() + off, r.bottom() + 12 + lh, tw, QFontMetrics(ft).height()),
+                           Qt.AlignmentFlag.AlignLeft, txt)
 
     def _seg_name(self, i: int, fm: QFontMetrics, w: int) -> str:
         """(8-dic-2026, mejora 31) El nombre bajo la barra: entero si cabe; si no, el corto («Selección IA» →
@@ -1875,9 +1901,11 @@ class MonitorsButton(QWidget):
             f"QPushButton:checked {{ color: {T.ACCENT_INK}; background: {T.ACCENT}; border-color: {T.ACCENT}; }}")
         self.pc.toggled.connect(self._pc_text)
         self._pc_text(False)
-        lay = QVBoxLayout(self)
+        # (8-dic-2026) uno AL LADO del otro, en la línea de «Parar» (antes uno encima del otro: 106 px de alto, y a
+        # 1280×720 o 1366×768 tapaban el nombre del último paso, «JPEGmini»)
+        lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(12)
         lay.addWidget(self.pc)
         lay.addWidget(self.btn)
         # (4-dic-2026) En el Mac no hay «Apagar monitores»: ahí RawFlow lee la pantalla con rfui y, con los monitores
@@ -1886,6 +1914,7 @@ class MonitorsButton(QWidget):
         self.btn.setVisible(sys.platform == "win32")
 
     PC = "el Mac" if sys.platform == "darwin" else "la PC"
+    ROW_W = 470 if sys.platform == "win32" else 240      # lo que ocupa a lo ancho (para el aviso de Esc, en medio)
 
     def _pc_text(self, on: bool):
         self.pc.setText(f"{'✓' if on else '○'}  Apagar {self.PC} al terminar")
@@ -1897,8 +1926,9 @@ class MonitorsButton(QWidget):
         """Abajo a la derecha de `screen` (la pantalla de proceso)."""
         self.pc.setChecked(False)                          # cada evento empieza sin apagar la PC
         self.adjustSize()
+        MonitorsButton.ROW_W = self.width()                # (el aviso de Esc, en medio, se aparta lo justo)
         g = (screen or QGuiApplication.primaryScreen()).geometry()
-        self.move(g.right() - self.width() - 28, g.bottom() - self.height() - 28)
+        self.move(g.right() - _inset(g) - self.width() - 28, g.bottom() - self.height() - 28)
         self.show()
         self.raise_()
         set_level(self, LEVEL_MAIN + 1)
@@ -2153,7 +2183,7 @@ class StopButton(QWidget):
         self._reset()
         self.adjustSize()
         g = (screen or QGuiApplication.primaryScreen()).geometry()
-        self.move(g.left() + 28, g.bottom() - self.height() - 28)
+        self.move(g.left() + _inset(g) + 28, g.bottom() - self.height() - 28)
         _float_on_top(self)
 
 
@@ -2217,5 +2247,5 @@ class FolderButton(QWidget):
         """Abajo a la izquierda de `screen`, a la derecha de «Parar» (mismo alto y misma línea)."""
         self.adjustSize()
         g = (screen or QGuiApplication.primaryScreen()).geometry()
-        self.move(g.left() + 28 + StopButton.WIDTH + 12, g.bottom() - self.height() - 28)
+        self.move(g.left() + _inset(g) + 28 + StopButton.WIDTH + 12, g.bottom() - self.height() - 28)
         _float_on_top(self)
