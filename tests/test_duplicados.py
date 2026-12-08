@@ -1006,9 +1006,11 @@ class _Falsos:
         return min((t for names, t in self.quits if any(app in n for n in names)), default=float("inf"))
 
 
-def _correr(ev: Path, desde: int):
+def _correr(ev: Path, desde: int, off=(core.STEP_SEL,)):
+    """(7-dic-2026, 4.77) La Selección IA va después de DxO y, encendida, no hay tandas mientras DxO trabaja: estas
+    pruebas de tandas la apagan (antes, empezar en DxO ya se la saltaba)."""
     from rawflow.pipeline import Pipeline
-    p = Pipeline(ev, [], "/Applications/PureRAW 6/DxO PureRAW 6.app", "CINEMA", [], desde)
+    p = Pipeline(ev, [], "/Applications/PureRAW 6/DxO PureRAW 6.app", "CINEMA", [], desde, off=off)
     p._run_steps()
     return p
 
@@ -1081,7 +1083,8 @@ def tandas_cancelar_cierra_dxo():
     from rawflow.pipeline import Pipeline
     ev = _evento_tandas(100)
     with _Falsos() as f:
-        p = Pipeline(ev, [], "/Applications/PureRAW 6/DxO PureRAW 6.app", "CINEMA", [], 2)
+        p = Pipeline(ev, [], "/Applications/PureRAW 6/DxO PureRAW 6.app", "CINEMA", [], core.STEP_DXO,
+                     off=(core.STEP_SEL,))
         orig = imagen_ui.start_project
 
         def subir_y_cancelar(ev_, sub, *a, **k):
@@ -1094,7 +1097,7 @@ def tandas_cancelar_cierra_dxo():
             p._run_steps()
         finally:
             imagen_ui.start_project = orig
-    assert p.summary.get("failed_step") == 2, p.summary
+    assert p.summary.get("failed_step") == core.STEP_DXO, p.summary
     assert f.quit_time("DxO PureRAW") < float("inf"), "DxO tenía que cerrarse"
     assert f.ret_calls == [] and f.bridges == [], (f.ret_calls, f.bridges)
 
@@ -1179,7 +1182,7 @@ def tiempos_se_aprenden_con_lo_que_falta():
     with _Falsos() as f:
         p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
-    assert p.work[2] == (30, 30 * 64), p.work                 # 30 RAW de 64 bytes
+    assert p.work[core.STEP_DXO] == (30, 30 * 64), p.work                 # 30 RAW de 64 bytes
     assert p.work[4][0] == 45, p.work
     assert [c[0] for c in f.ret_calls] == [45], f.ret_calls
     assert sorted(int(q.stem) for q in (ev / core.FINAL_SUBFOLDER).glob("*.jpg")) == list(range(1, 51))
