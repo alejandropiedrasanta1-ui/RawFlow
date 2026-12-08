@@ -180,6 +180,24 @@ def event_root(path: Path) -> "Path | None":
     return None
 
 
+def event_cleaned(ev: Path, off=()) -> bool:
+    """(7-dic-2026) ¿Evento terminado y ya limpio? Al acabar bien se borran los RAW y los JPEG de paso (Imagen AI,
+    Retouch4me…) y en «1 Original» quedan solo los DNG: sin esas carpetas, lo que falta no se puede medir como antes
+    (se rehacía Bridge y Retouch4me). Mientras un evento trabaja, sus RAW siguen ahí hasta el final: sin RAW, con DNG
+    y con fotos entregadas solo puede ser uno ya terminado."""
+    ev = Path(ev)
+    raw = ev / RAW_DIR
+    if not raw.is_dir() or (ev / IMAGEN_DIR).is_dir() or (ev / JPEG_SIN_DIR).is_dir():
+        return False
+    if any(q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS and "-DxO" not in q.stem
+           and not q.name.startswith(".") for q in raw.rglob("*")):
+        return False
+    if not core.processed_stems(ev / DNG_DIR):
+        return False
+    fin = deliver_dir(ev, off)
+    return fin.is_dir() and any(not q.name.startswith(".") for q in fin.glob("*.jp*g"))
+
+
 def resume_step(ev: Path, off=()):
     """(paso por el que seguir, qué falta) de un evento. Si está todo: (Imagen, ""): ese paso revisa foto a foto que
     todo lleve Imagen, y Retouch4me y CineSlide rehacen solo lo que no esté al día (como se arregló JUTIAPA).
@@ -191,6 +209,8 @@ def resume_step(ev: Path, off=()):
     goods = core.good_raws(ev)
     done = core.processed_stems(dngs)
     if not goods and not done:                         # (7-dic-2026) sin RAW pero con DNG: ya se borraron los originales
+        return None
+    if event_cleaned(ev, off):                         # (7-dic-2026) terminado y limpio: nada que seguir
         return None
     sueltas = [q for q in goods if q.parent == raw]    # aún sin separar en buenas y malas
     from . import seleccion
@@ -1071,6 +1091,15 @@ class Pipeline(QThread):
             stop_after = int(os.environ.get("RAWFLOW_PARAR_TRAS", "0") or 0)   # solo para pruebas
             steps = (self._move, self._dxo, self._select, self._imagen, self._retouch, self._luminar, self._present,
                      self._jpegmini)
+            if not getattr(self, "files", None) and event_cleaned(self.ev_dir, getattr(self, "off", ())):
+                # (7-dic-2026) ya terminado y limpio (solo DNG en «1 Original»): no se rehace nada
+                for k in range(len(steps)):
+                    self.step.emit(k, "done")
+                self.detail.emit("Este evento ya terminó: en «1 Original» quedan solo los DNG y las fotos finales "
+                                 "están entregadas. No hay nada que rehacer.")
+                live.reset()
+                self.finished_all.emit(str(self.ev_dir), "")
+                return
             for k in range(self.start_at):
                 self.step.emit(k, "done")
                 self._verify_step(k, "done")       # lo de antes también se comprueba (y se ve)
@@ -2042,7 +2071,7 @@ class Pipeline(QThread):
     def _delete_originals(self):
         """(7-dic-2026, pedido: «elimina las originales y deja solo la de DxO») Con el evento entregado y revisado, cada
         RAW cuyo DNG de DxO está completo se borra para siempre (los de la memoria ya los quitó Mover). Las fotos malas
-        siguen en «Fotos malas», ya como DNG. Lo que DxO no reveló se queda. Si algo falla, avisa y no para el evento."""
+        se borran después (core.clean_original: en «1 Original» quedan solo los DNG). Lo que DxO no reveló se queda. Si algo falla, avisa y no para el evento."""
         if not self.dxo_path or STEP_DXO in getattr(self, "off", ()):
             return
         try:
@@ -2058,6 +2087,15 @@ class Pipeline(QThread):
             self.summary["originales_quedan"] = kept
             self.detail.emit(f"{len(kept)} RAW sin DNG de DxO se quedan en «{RAW_DIR}» ({', '.join(kept[:3])}"
                              f"{'…' if len(kept) > 3 else ''})")
+        try:                                    # (7-dic-2026, pedido) en «1 Original» quedan solo los DNG comprimidos
+            k, size = core.clean_original(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"No pude limpiar «{RAW_DIR}» ({str(e).splitlines()[0][:80]}).")
+            return
+        if k:
+            self.summary["limpieza_original"] = k
+            self.detail.emit(f"«{RAW_DIR}»: fuera Imagen AI, Retouch4me y Fotos malas ({k:,} archivos, "
+                             f"{core.human_size(size)}) · quedan solo los DNG")
 
     def _clean_traces(self):
         """Evento terminado bien: no deja rastro de trabajo (marcas internas, carpetas temporales, copias

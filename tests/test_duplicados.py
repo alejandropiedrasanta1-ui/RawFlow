@@ -1045,7 +1045,7 @@ def tandas_flujo_completo():
     dngs = ev / core.OUTPUT_SUBFOLDER
     assert not Pipeline._tanda_dirs(dngs)
     assert len(list(dngs.glob("*.dng"))) == 100 and all(core.has_imagen_edits(q) for q in dngs.glob("*.dng"))
-    assert len(core.jpg_stems(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER)) == 100
+    assert not (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).exists()     # (7-dic-2026) JPEG de paso: borrados al acabar
     assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 101))
 
 

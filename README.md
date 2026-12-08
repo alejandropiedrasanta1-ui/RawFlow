@@ -145,6 +145,19 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.78 (7-dic-2026): en «1 Original» quedan solo los DNG comprimidos
+- **Pedido** (con captura de «1 Original»: Fotos malas, Imagen AI, Retouch4me, `.rawflow_jpegmini_…json`): «ESOS LOS
+  ELIMINAS Y EN ORIGINAL DEJAS LOS DNGS COMPRIMIDOS».
+- **Al acabar bien** (después de borrar los RAW, `core.clean_original`): se borran para siempre «Imagen AI», «JPEG sin
+  Imagen», «Retouch4me», «Fotos malas» y las marcas de RawFlow. Nunca la carpeta que se entrega (`deliver_dir`: con
+  Luminar apagado es «1 Original/Retouch4me»), ni nada si no hay fotos finales, ni «Fotos malas» si guarda un RAW sin
+  DNG (única copia). Las fotos malas ya no se pueden recuperar después de acabar el evento.
+- **Evento terminado y vuelto a lanzar** (`pipeline.event_cleaned`): sin RAW, con DNG y con fotos entregadas solo
+  puede ser uno ya terminado (mientras trabaja, sus RAW siguen ahí): no se rehace nada (antes, sin «Imagen AI», se
+  habría vuelto a pasar por Bridge y Retouch4me).
+- Probado con el evento real de 5 fotos: «1 Original» quedó solo con «DNGs» (5 DNG), 12 archivos de paso borrados
+  (135 MB), las 5 finales intactas.
+
 ## 4.77 (7-dic-2026): DxO antes de la Selección, DNG comprimido, se borran los RAW; cada paso con su animación
 - **Pedido**: «primero moves… después… que sea primero el DXO. Después que venga el paso de selección. Y elimina las
   originales y deja solo la de DXO. Siempre comprimida». Respuestas: borrar para siempre (solo con el DNG comprobado) y

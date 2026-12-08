@@ -1156,7 +1156,7 @@ STEP_FINAL = 8                               # la revisión final (panel COMPROB
 
 RAW_SUBFOLDER = "1 Original"                 # 1 Mover: los RAW
 GOOD_SUBFOLDER = "Fotos buenas"              # 2 Selección IA: dentro de «1 Original», las que siguen el proceso
-BAD_SUBFOLDER = "Fotos malas"                #   … y las apartadas (con su motivo en «motivos.txt»; nunca se borran)
+BAD_SUBFOLDER = "Fotos malas"                #   … y las apartadas (con su motivo en «motivos.txt»; desde 4.78 se borran al acabar bien)
 # 4-dic-2026 (4.59, orden pedido): en el evento SOLO 1 Original · 2 Fotos finales · 3 Presentación de fotos. Todo lo
 # intermedio (DNG de DxO, Imagen y Retouch4me) va DENTRO de «1 Original», junto a «Fotos buenas» y «Fotos malas».
 # (27-nov-2026, 4.38-4.58: 1 Original · 2 DNGs · 3 Fotos finales · 4 Presentación de fotos; se migra solo)
@@ -1790,6 +1790,44 @@ def delete_originals(event_dir: Path) -> Tuple[int, int, List[str]]:
         except OSError:
             pass
     return n, freed, kept
+
+
+def clean_original(event_dir: Path, final: Path) -> Tuple[int, int]:
+    """(7-dic-2026, pedido: «Fotos malas, Imagen AI, Retouch4me, .rawflow_jpegmini… ESOS LOS ELIMINAS, y en Original
+    dejas los DNGs comprimidos») Con el evento terminado y revisado, en «1 Original» queda solo la carpeta «DNGs».
+    Se borran para siempre los JPEG de paso («Imagen AI», «JPEG sin Imagen», «Retouch4me»), «Fotos malas» y las marcas
+    de RawFlow. Nunca lo que todavía hace falta: un RAW que DxO no reveló se queda (y su carpeta), y `final` (la
+    carpeta de las fotos entregadas, que según los pasos encendidos puede ser «1 Original/Retouch4me») no se toca;
+    sin fotos en `final` no se borra nada.
+    Devuelve (archivos borrados, bytes liberados)."""
+    import shutil
+    ev = Path(event_dir)
+    raw = raw_dir(ev)
+    if not raw.is_dir():
+        return 0, 0
+    final = Path(final).resolve()
+    if not final.is_dir() or not any(not q.name.startswith(".") for q in final.glob("*.jp*g")):
+        return 0, 0
+    gone = [ev / IMAGEN_SUBFOLDER, ev / JPEG_SIN_SUBFOLDER, ev / FINAL_SUBFOLDER]
+    gone = [d for d in gone if d.resolve() != final and d.resolve() not in final.parents]
+    bad = raw / BAD_SUBFOLDER
+    if not _raw_files(bad):
+        gone.append(bad)                                 # (un RAW sin DNG dentro: se queda, es la única copia)
+    n = size = 0
+    for d in gone:
+        if not d.is_dir():
+            continue
+        for q in d.rglob("*"):
+            if q.is_file():
+                try:
+                    n, size = n + 1, size + q.stat().st_size
+                except OSError:
+                    pass
+        shutil.rmtree(d, ignore_errors=True)
+    for q in list(raw.glob(".rawflow_*")):               # marcas (JPEGmini…): sueltas en «1 Original»
+        if q.is_file():
+            q.unlink(missing_ok=True)
+    return n, size
 
 
 def pending_raws(event_dir: Path, subfolder: str = OUTPUT_SUBFOLDER, exts: Optional[set] = None) -> List[str]:

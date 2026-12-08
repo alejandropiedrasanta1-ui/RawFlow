@@ -1106,7 +1106,8 @@ def p45():
     assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
     assert exportadas == [(core.OUTPUT_SUBFOLDER, Path(core.JPEG_SIN_SUBFOLDER).name)], exportadas
     dngs = ev / core.OUTPUT_SUBFOLDER
-    assert not (ev / core.IMAGEN_SUBFOLDER).exists() and len(list((ev / core.JPEG_SIN_SUBFOLDER).glob("*.jpg"))) == 40
+    # (7-dic-2026) al acabar bien, los JPEG de paso se borran: en «1 Original» quedan solo los DNG
+    assert not (ev / core.IMAGEN_SUBFOLDER).exists() and not (ev / core.JPEG_SIN_SUBFOLDER).exists()
     assert (3, "off") in estados and [c[0] for c in f.ret_calls] == [40], (estados, f.ret_calls)
     assert finales(ev) == list(range(1, 41))
 
@@ -1122,7 +1123,8 @@ def p46():
     assert f.ret_calls == [] and (4, "off") in estados, (f.ret_calls, estados)
     fin = td.fin_dir(ev)
     assert finales(ev) == list(range(1, 6)) and all(q.read_bytes() == JPG_IMAGEN for q in fin.glob("*.jpg"))
-    assert not core.without_imagen(fin.glob("*.jpg")) and len(list((core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).glob("*.jpg"))) == 5
+    assert not core.without_imagen(fin.glob("*.jpg"))
+    assert not (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).exists()      # (7-dic-2026) JPEG de paso: borrados
 
 
 @prueba("Doble clic · CineSlide desactivado: sin video (y sin tocar CineSlide); el resto del evento, igual")
@@ -1690,11 +1692,11 @@ def p57():
 
 
 @prueba("Selección IA (paso 3, después de DxO): la toma mala va a «Fotos malas» (con su motivo) y las buenas a «Fotos "
-        "buenas»; Imagen y Retouch4me SOLO trabajan con las buenas; al final los RAW se borran y la mala queda como DNG "
-        "(se puede recuperar); si la IA falla, pasan todas")
+        "buenas»; Imagen y Retouch4me SOLO trabajan con las buenas; al final los RAW se borran y en «1 Original» quedan "
+        "solo los DNG (sin la mala, sin Imagen AI ni Retouch4me); si la IA falla, pasan todas")
 def p58():
     from rawflow import seleccion as S
-    from rawflow.pipeline import Pipeline
+    from rawflow.pipeline import Pipeline, deliver_dir
     for falla in (False, True):
         base = td.fresh(f"p58_{falla}")
         for i in range(5):
@@ -1718,17 +1720,47 @@ def p58():
         dngs = {core.dng_base(q) for q in (ev / core.OUTPUT_SUBFOLDER).glob("*.dng")}
         assert not list(raw.rglob("*.ARW")), "(7-dic-2026) los RAW originales se borran: quedan solo sus DNG"
         assert p.summary.get("originales_borrados") == 5, p.summary
+        # (7-dic-2026, pedido) en «1 Original» queda solo «DNGs»: fuera Fotos malas, Imagen AI, Retouch4me y marcas
+        entrega = deliver_dir(ev)                                  # (sin Luminar se entrega «1 Original/Retouch4me»)
+        quedan = sorted(["DNGs"] + ([entrega.name] if entrega.parent == raw else []))
+        assert sorted(q.name for q in raw.iterdir()) == quedan, sorted(q.name for q in raw.iterdir())
+        assert p.summary.get("limpieza_original"), p.summary
         if falla:
             assert not mala.exists() and len(dngs) == 5 and finales(ev) == [1, 2, 3, 4, 5]
         else:
-            motivos = (mala.parent / S.REASONS_FILE).read_text(encoding="utf-8")
-            assert mala.exists() and "negra" in motivos and mala.name + "\t" in motivos, motivos
+            assert not mala.exists() and not mala.parent.exists()
             assert "dsc1002" not in dngs and len(dngs) == 4, dngs                      # Imagen ni la vio
-            assert not core.parked_dir(ev).exists()
             assert finales(ev) == [1, 2, 3, 4] and p.summary.get("descartadas") == 1, p.summary
             assert p.summary["checks"][core.STEP_SEL][1].startswith("4 buenas · 1 malas"), p.summary["checks"]
-            assert S.restore(raw, [mala.name]) == 1                                     # recuperarla: vuelve con los DNG
-            assert (ev / core.OUTPUT_SUBFOLDER / mala.name).exists() and not mala.exists()
+
+
+@prueba("(7-dic-2026) Limpieza de «1 Original» al acabar: fuera Imagen AI, JPEG sin Imagen, Retouch4me, Fotos malas y "
+        "las marcas; nunca la carpeta que se entrega, ni un RAW sin DNG, ni nada si no hay fotos finales")
+def p127():
+    base = td.fresh("p127")
+    raw = base / core.RAW_SUBFOLDER
+
+    def armar():
+        td.write(raw / "DNGs" / "A-DxO_DeepPRIME XD3.dng", b"d" * 10)
+        td.write(base / core.IMAGEN_SUBFOLDER / "A.jpg", b"i" * 10)
+        td.write(base / core.FINAL_SUBFOLDER / "1.jpg", b"r" * 10)
+        td.write(raw / core.BAD_SUBFOLDER / "B-DxO_DeepPRIME XD3.dng", b"b" * 10)
+        td.write(raw / core.BAD_SUBFOLDER / "motivos.txt", b"m")
+        td.write(raw / ".rawflow_jpegmini_2 Fotos finales.json", b"{}")
+    armar()
+    fin = base / core.LUMINAR_SUBFOLDER
+    assert core.clean_original(base, fin) == (0, 0) and (base / core.IMAGEN_SUBFOLDER).is_dir()   # sin finales: nada
+    td.write(fin / "1.jpg", b"f" * 10)
+    n, size = core.clean_original(base, fin)
+    assert n == 4 and size == 31, (n, size)
+    assert sorted(q.name for q in raw.iterdir()) == ["DNGs"] and (fin / "1.jpg").exists()
+    armar()                                                     # Luminar apagado: se entrega «1 Original/Retouch4me»
+    core.clean_original(base, base / core.FINAL_SUBFOLDER)
+    assert sorted(q.name for q in raw.iterdir()) == ["DNGs", "Retouch4me"]
+    armar()                                                     # una mala sin DNG (única copia): «Fotos malas» se queda
+    td.write(raw / core.BAD_SUBFOLDER / "C.CR2", b"c" * 10)
+    core.clean_original(base, fin)
+    assert sorted(q.name for q in raw.iterdir()) == ["DNGs", core.BAD_SUBFOLDER]
 
 
 @prueba("Selección IA: una foto apartada que tú devuelves a «1 Original» nunca se vuelve a apartar")

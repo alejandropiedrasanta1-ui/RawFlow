@@ -3691,18 +3691,24 @@ class MainWindow(QMainWindow):
             k = summary.get("descartadas", 0)
             from . import seleccion
             por = seleccion.summary(summary.get("malas") or {})          # «10 repetidas · 2 con ojos cerrados»
+            # (7-dic-2026) al acabar bien, «Fotos malas» se borra (en «1 Original» quedan solo los DNG)
+            donde = (f"en «{core.RAW_SUBFOLDER}/{core.BAD_SUBFOLDER}»" if (ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER).is_dir()
+                     else "y borrada(s) al terminar")
             if k:
-                self._log(f"    Selección IA: {k} apartada(s) en «{core.RAW_SUBFOLDER}/{core.BAD_SUBFOLDER}»"
+                self._log(f"    Selección IA: {k} apartada(s) {donde}"
                           + (f": {por}" if por else ""))
             if summary.get("originales_borrados"):        # (7-dic-2026) quedan solo los DNG de DxO
                 self._log(f"    RAW originales borrados: {summary['originales_borrados']:,} (quedan sus DNG de DxO)")
             if summary.get("originales_quedan"):
                 self._log(f"    {len(summary['originales_quedan'])} RAW sin DNG siguen en «{core.RAW_SUBFOLDER}»")
+            if summary.get("limpieza_original"):
+                self._log(f"    «{core.RAW_SUBFOLDER}»: quedan solo los DNG ({summary['limpieza_original']:,} archivos de "
+                          "paso borrados: Imagen AI, Retouch4me, Fotos malas)")
             self.status.setText(f"✓  Listo: «{ev.name}» · {n:,} fotos finales"
                                 + (f" · {len(avisos)} aviso(s)" if avisos else
                                    (" retocadas" if STEP_RET not in self.steps_off else ""))
                                 + (f" · {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''} "
-                                   "en «1 Original/Fotos malas»" + (f" ({por})" if por else "") if k else "")
+                                   + donde + (f" ({por})" if por else "") if k else "")
                                 + (f" · desactivado: {', '.join(off)}" if off else ""))
             self.detail.setText(f"{core.RAW_SUBFOLDER} · {final.name} ({n})"
                                 + (f" · {PRES_DIR}" if STEP_PRES not in self.steps_off else ""))
