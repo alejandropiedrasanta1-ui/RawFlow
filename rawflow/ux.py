@@ -1,0 +1,651 @@
+"""(4.81, «APLICA TODO» de las 100 mejoras de interfaz y animaciones, 8-dic-2026) Piezas comunes de la interfaz:
+
+- AppPolish: en TODA la app, la mano en lo que se pulsa (79), el foco visible solo con Tab (81) y el fondo de los
+  botones que se aclara suave al pasar el ratón (67), en vez de saltar.
+- Toast: avisos leves que entran deslizando abajo y se van solos (52).
+- friendly_path: «Escritorio › 8 dic 2026» en vez de la ruta entera (27).
+- TaskbarProgress: el avance en el botón de la barra de tareas de Windows y en el Dock del Mac (40).
+- progress_icon: el icono de la bandeja con un anillo de avance (97, 98).
+- chime: un sonido suave al terminar, que se puede apagar (47).
+- historial: los últimos eventos con su duración y sus fotos (49).
+- export_settings / import_settings: pasar los ajustes a otro equipo, sin claves (100).
+- NOVEDADES: lo nuevo de cada versión, en 3 líneas, la primera vez que se abre (99).
+"""
+from __future__ import annotations
+
+import json
+import re
+import math
+import os
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QWidget)
+
+from . import anim
+from . import theme as T
+
+
+# ------------------------------------------------------------------ AppPolish (mejoras 67, 79, 81)
+class _HoverVeil(QWidget):
+    """Capa encima de un botón que lo aclara al pasar el ratón con un fundido de 120 ms (el QSS solo sabe saltar)."""
+
+    def __init__(self, b: QAbstractButton, radius: float, peak: int):
+        super().__init__(b)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.r, self.peak, self.k = radius, peak, 0.0
+        self.a = QVariantAnimation(self, duration=120, easingCurve=QEasingCurve.Type.OutCubic)
+        self.a.valueChanged.connect(self._step)
+        self.setGeometry(b.rect())
+        self.hide()
+
+    def _step(self, v):
+        self.k = float(v)
+        self.setVisible(self.k > 0.01)
+        self.update()
+
+    def to(self, on: bool):
+        target = 1.0 if on else 0.0
+        if T.reduce_motion():
+            self.a.stop()
+            self._step(target)
+            return
+        self.a.stop()
+        self.a.setDuration(anim.dur(120 if on else 160))
+        self.a.setStartValue(self.k)
+        self.a.setEndValue(target)
+        self.a.start()
+
+    def paintEvent(self, _):  # noqa: N802
+        if self.k <= 0.01:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        rad = min(self.r, r.height() / 2)
+        path.addRoundedRect(r, rad, rad)
+        p.fillPath(path, QColor(255, 255, 255, int(self.peak * self.k)))
+
+
+_NO_VEIL = {"primary", "ghost", "kindPill", "gearButton", "danger"}
+
+
+def _veil_for(b) -> Optional[_HoverVeil]:
+    v = getattr(b, "_rf_veil", None)
+    if v is not None:
+        return v
+    from .widgets import SwitchButton
+    if not isinstance(b, QPushButton) or isinstance(b, SwitchButton) or b.objectName() in _NO_VEIL \
+            or b.isFlat() or b.property("noveil"):
+        return None
+    rad = T.R_CHIP if b.objectName() == "chipButton" else T.R_BTN
+    v = b._rf_veil = _HoverVeil(b, rad, 12)
+    return v
+
+
+class AppPolish(QObject):
+    """Filtro de eventos de TODA la app (QApplication.installEventFilter). Solo mira 6 tipos de evento: barato."""
+    _TYPES = {QEvent.Type.Polish, QEvent.Type.FocusIn, QEvent.Type.FocusOut, QEvent.Type.Enter, QEvent.Type.Leave,
+              QEvent.Type.Resize}
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        t = ev.type()
+        if t not in self._TYPES:
+            return False
+        try:
+            if t == QEvent.Type.Polish:
+                if isinstance(obj, QAbstractButton) and obj.cursor().shape() == Qt.CursorShape.ArrowCursor:
+                    obj.setCursor(Qt.CursorShape.PointingHandCursor)          # (79) la mano en todo lo que se pulsa
+            elif t in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+                if isinstance(obj, (QAbstractButton, QLineEdit)):
+                    kb = t == QEvent.Type.FocusIn and ev.reason() in (Qt.FocusReason.TabFocusReason,
+                                                                       Qt.FocusReason.BacktabFocusReason)
+                    if bool(obj.property("kbfocus")) != kb:                   # (81) anillo SOLO con el teclado
+                        obj.setProperty("kbfocus", kb)
+                        obj.style().unpolish(obj)
+                        obj.style().polish(obj)
+            elif t in (QEvent.Type.Enter, QEvent.Type.Leave):
+                if isinstance(obj, QPushButton):
+                    v = _veil_for(obj)
+                    if v is not None:
+                        v.setGeometry(obj.rect())
+                        v.raise_()
+                        v.to(t == QEvent.Type.Enter and obj.isEnabled())
+            elif t == QEvent.Type.Resize:
+                v = getattr(obj, "_rf_veil", None)
+                if v is not None:
+                    v.setGeometry(obj.rect())
+        except RuntimeError:          # (el widget se está borrando)
+            pass
+        return False
+
+
+def install(app: QApplication) -> AppPolish:
+    f = AppPolish(app)
+    app.installEventFilter(f)
+    app._rf_polish = f
+    return f
+
+
+# ------------------------------------------------------------------ Toast (mejora 52)
+class Toast(QWidget):
+    """Aviso leve abajo en el centro: entra deslizando, se va solo. `kind`: info, ok, warn, error."""
+    COLORS = {"info": T.TEXT, "ok": T.OK, "warn": T.WARN, "error": T.DANGER}
+    ICONS = {"info": "ph.info", "ok": "ph.check-circle", "warn": "ph.warning", "error": "ph.warning-circle"}
+    _live: List["Toast"] = []
+
+    def __init__(self, host: QWidget, text: str, kind: str = "info", ms: int = 4200,
+                 action: Optional[tuple] = None, icon: str = ""):
+        super().__init__(host)
+        self.host, self.kind = host, kind
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setObjectName("toast")
+        c = self.COLORS.get(kind, T.TEXT)
+        self.setStyleSheet(f"#toast {{ background: rgba(28,31,38,0.97); border: 1px solid {T.BORDER_HI}; "
+                           f"border-radius: {T.R_CARD}px; }} #toast QLabel {{ background: transparent; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 10, 12 if action else 18, 10)
+        lay.setSpacing(10)
+        ic = QLabel()
+        try:
+            import qtawesome as qta
+            ic.setPixmap(qta.icon(icon or self.ICONS.get(kind, "ph.info"), color=c).pixmap(18, 18))
+            lay.addWidget(ic)
+        except Exception:  # noqa: BLE001
+            pass
+        self.lbl = QLabel(text)
+        self.lbl.setStyleSheet(f"color:{T.TEXT}; font-size:{T.FS['base']}px; font-weight:500;")
+        self.lbl.ensurePolished()
+        one_line = self.lbl.sizeHint().width()          # en una línea si cabe (antes partía hasta los cortos)
+        if one_line > 560:
+            self.lbl.setWordWrap(True)
+            self.lbl.setFixedWidth(560)
+        else:
+            self.lbl.setFixedWidth(one_line + 2)
+        lay.addWidget(self.lbl, 1)
+        if action:
+            b = QPushButton(action[0], objectName="chipButton")
+            b.setFixedHeight(28)
+            b.setProperty("tone", "accent")
+            b.clicked.connect(lambda: (action[1](), self.close_now()))
+            lay.addWidget(b)
+        self.adjustSize()
+        self.eff = QGraphicsOpacityEffect(self)
+        self.eff.setOpacity(0.0)
+        self.setGraphicsEffect(self.eff)
+        self.k = 0.0
+        self.a = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=anim.dur(anim.ENTER_MS + 60),
+                                   easingCurve=anim.EASE_ENTER)
+        self.a.valueChanged.connect(self._step)
+        mine = [t for t in Toast._live if t.host is host and not getattr(t, "_closing", False)]
+        for old in mine[:max(0, len(mine) - 2)]:        # como mucho 3 a la vez: el más viejo se va
+            old.close_now()
+        Toast._live.append(self)
+        self._place()
+        self.show()
+        self.raise_()
+        if T.reduce_motion():
+            self._step(1.0)
+        else:
+            self.a.start()
+        self.timer = QTimer(self, singleShot=True, interval=ms, timeout=self.close_now)
+        self.timer.start()
+        host.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if obj is self.host and ev.type() == QEvent.Type.Resize:
+            self._place()
+        return False
+
+    def _slot(self) -> int:
+        live = [t for t in Toast._live if t.host is self.host]
+        return live.index(self) if self in live else 0
+
+    def _place(self):
+        try:
+            h = self.host
+            y0 = h.height() - 70 - self.height() - self._slot() * (self.height() + 10)
+            dy = int(16 * (1.0 - self.k))
+            self.move(QPoint((h.width() - self.width()) // 2, y0 + dy))
+        except RuntimeError:
+            pass
+
+    def _step(self, v):
+        self.k = float(v)
+        try:
+            self.eff.setOpacity(self.k)
+        except RuntimeError:
+            return
+        self._place()
+
+    def close_now(self):
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
+
+        def gone():
+            if self in Toast._live:
+                Toast._live.remove(self)
+            for t in list(Toast._live):
+                try:
+                    t._place()
+                except RuntimeError:
+                    pass
+            self.deleteLater()
+        if T.reduce_motion():
+            gone()
+            return
+        self.a.stop()
+        self.a.setDuration(anim.dur(anim.EXIT_MS))
+        self.a.setEasingCurve(anim.EASE_EXIT)
+        self.a.setStartValue(self.k)
+        self.a.setEndValue(0.0)
+        self.a.finished.connect(gone)
+        self.a.start()
+
+
+def toast(host: QWidget, text: str, kind: str = "info", ms: int = 4200, action=None, icon: str = "") -> Optional[Toast]:
+    try:
+        if host is None or not host.isVisible():
+            return None
+        return Toast(host, text, kind, ms, action, icon)
+    except RuntimeError:
+        return None
+
+
+# ------------------------------------------------------------------ rutas amables (mejora 27)
+def friendly_path(p) -> str:
+    """«C:/Users/ana/Desktop/8 dic 2026» → «Escritorio › 8 dic 2026». Lo que no cuelga de una carpeta conocida va
+    con su unidad («E: › Eventos › Boda»)."""
+    try:
+        p = Path(p)
+        home = Path.home()
+        known = [(home / "OneDrive" / "Escritorio", "Escritorio"), (home / "OneDrive" / "Desktop", "Escritorio"),
+                 (home / "Desktop", "Escritorio"), (home / "Escritorio", "Escritorio"),
+                 (home / "Documents", "Documentos"), (home / "Pictures", "Imágenes"), (home / "Downloads", "Descargas"),
+                 (home, "Inicio")]
+        for base, name in known:
+            try:
+                rel = p.relative_to(base)
+            except ValueError:
+                continue
+            return " › ".join([name] + list(rel.parts))
+        parts = list(p.parts)
+        if parts and (parts[0].endswith("\\") or parts[0].endswith("/")):
+            parts[0] = parts[0].rstrip("\\/") or "/"
+        if len(parts) > 1 and parts[0] == "/" and parts[1] == "Volumes" and len(parts) > 2:
+            parts = parts[2:]                                      # Mac: «/Volumes/Disco/…» → «Disco › …»
+        return " › ".join(parts)
+    except Exception:  # noqa: BLE001
+        return str(p)
+
+
+# ------------------------------------------------------------------ barra de tareas / Dock (mejora 40)
+class TaskbarProgress:
+    """El avance del evento en el botón de RawFlow de la barra de tareas (Windows, ITaskbarList3) o en el Dock (Mac,
+    con el porcentaje en el globo, si PyObjC está). Si algo falla, no hace nada (es solo un adorno)."""
+    NOPROGRESS, INDETERMINATE, NORMAL, ERROR, PAUSED = 0, 1, 2, 4, 8
+
+    def __init__(self, win: QWidget):
+        self.win, self.tb, self.ok = win, None, False
+        self._last = None
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class GUID(ctypes.Structure):
+                    _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort),
+                                ("d", ctypes.c_ubyte * 8)]
+                ole32 = ctypes.windll.ole32
+                ole32.CoInitialize(None)          # (ya iniciado por Qt: no pasa nada)
+                clsid, iid = GUID(), GUID()
+                ole32.CLSIDFromString("{56FDF344-FD6D-11d0-958A-006097C9A090}", ctypes.byref(clsid))
+                ole32.CLSIDFromString("{ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf}", ctypes.byref(iid))
+                ptr = ctypes.c_void_p()
+                if ole32.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(ptr)) != 0 \
+                        or not ptr.value:
+                    return
+                vt = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                HR = ctypes.c_long
+                self._init = ctypes.WINFUNCTYPE(HR, ctypes.c_void_p)(vt[3])
+                self._val = ctypes.WINFUNCTYPE(HR, ctypes.c_void_p, wintypes.HWND, ctypes.c_ulonglong,
+                                               ctypes.c_ulonglong)(vt[9])
+                self._state = ctypes.WINFUNCTYPE(HR, ctypes.c_void_p, wintypes.HWND, ctypes.c_int)(vt[10])
+                self._rel = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
+                self.tb = ptr
+                self.ok = self._init(ptr) == 0
+            except Exception:  # noqa: BLE001
+                self.ok = False
+        elif sys.platform == "darwin":
+            try:
+                import AppKit  # noqa: F401  (PyObjC; si no está, el Dock se queda como siempre)
+                self.ok = True
+            except Exception:  # noqa: BLE001
+                self.ok = False
+
+    def set(self, frac: Optional[float], state: int = NORMAL) -> None:
+        """frac 0..1; None = sin barra. state: NORMAL, INDETERMINATE, ERROR, PAUSED."""
+        if not self.ok:
+            return
+        key = (None if frac is None else round(frac, 3), state)
+        if key == self._last:
+            return
+        self._last = key
+        try:
+            if sys.platform == "win32":
+                hwnd = int(self.win.winId())
+                if frac is None:
+                    self._state(self.tb, hwnd, self.NOPROGRESS)
+                else:
+                    self._state(self.tb, hwnd, state)
+                    if state != self.INDETERMINATE:
+                        self._val(self.tb, hwnd, int(max(0.0, min(1.0, frac)) * 1000), 1000)
+            elif sys.platform == "darwin":
+                import AppKit
+                tile = AppKit.NSApp.dockTile()
+                tile.setBadgeLabel_("" if frac is None else f"{int(round(max(0.0, min(1.0, frac)) * 100))}%")
+        except Exception:  # noqa: BLE001
+            self.ok = False
+
+    def close(self):
+        self.set(None)
+        if sys.platform == "win32" and self.tb is not None:
+            try:
+                self._rel(self.tb)
+            except Exception:  # noqa: BLE001
+                pass
+            self.tb = None
+            self.ok = False
+
+
+# ------------------------------------------------------------------ icono con anillo de avance (mejoras 97 y 98)
+def progress_icon(base: QIcon, frac: Optional[float], fail: bool = False) -> QIcon:
+    """El icono de RawFlow con un anillo lima que se llena (bandeja de Windows y barra de menús del Mac)."""
+    S = 64
+    pm = QPixmap(S, S)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    base.paint(p, 10, 10, S - 20, S - 20)
+    if frac is not None:
+        pen = QPen(QColor(255, 255, 255, 50), 6)
+        p.setPen(pen)
+        p.drawEllipse(QRectF(4, 4, S - 8, S - 8))
+        pen.setColor(QColor(T.DANGER if fail else T.ACCENT))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        span = int(-360 * 16 * max(0.02, min(1.0, frac)))
+        p.drawArc(QRectF(4, 4, S - 8, S - 8), 90 * 16, span)
+    p.end()
+    return QIcon(pm)
+
+
+# ------------------------------------------------------------------ sonido al terminar (mejora 47)
+_CHIME: list = []
+
+
+def _chime_wav() -> Optional[str]:
+    """Dos notas suaves (Mi y Si, con caída) en un .wav temporal: se hace una vez."""
+    if _CHIME:
+        return _CHIME[0]
+    try:
+        import struct
+        import tempfile
+        import wave
+        rate = 44100
+        path = Path(tempfile.gettempdir()) / "rawflow_fin.wav"
+        frames = bytearray()
+        n = int(rate * 1.1)
+        for i in range(n):
+            t = i / rate
+            v = 0.0
+            for f0, t0 in ((659.25, 0.0), (987.77, 0.16)):
+                if t >= t0:
+                    tt = t - t0
+                    env = min(1.0, tt / 0.012) * math.exp(-tt * 4.2)
+                    v += 0.22 * env * (math.sin(2 * math.pi * f0 * tt) + 0.25 * math.sin(4 * math.pi * f0 * tt))
+            frames += struct.pack("<h", int(max(-1.0, min(1.0, v)) * 32767))
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(bytes(frames))
+        _CHIME.append(str(path))
+        return str(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def chime(ok: bool = True) -> None:
+    """Suena el aviso de fin (o el del sistema si falló). Se apaga en ⚙ › «Sonido al terminar»."""
+    try:
+        if sys.platform == "win32":
+            import winsound
+            wav = _chime_wav() if ok else None
+            if wav:
+                winsound.PlaySound(wav, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            else:
+                winsound.PlaySound("SystemHand", winsound.SND_ALIAS | winsound.SND_ASYNC)
+        elif sys.platform == "darwin":
+            import subprocess
+            snd = "/System/Library/Sounds/Glass.aiff" if ok else "/System/Library/Sounds/Basso.aiff"
+            subprocess.Popen(["afplay", snd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            QApplication.beep()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ------------------------------------------------------------------ historial de eventos (mejora 49)
+def history_path(log: Path) -> Path:
+    return Path(log).with_name("historial.json")
+
+
+def history_load(log: Path) -> list:
+    try:
+        data = json.loads(history_path(log).read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def history_add(log: Path, entry: dict, keep: int = 300) -> None:
+    items = history_load(log)
+    items.append(entry)
+    try:
+        p = history_path(log)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items[-keep:], ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+# ------------------------------------------------------------------ exportar / importar ajustes (mejora 100)
+_SECRET = ("key", "clave", "token", "api", "apikey", "password", "contrasena", "secret")
+_SKIP = ("geometry", "window", "ventana", "pantalla", "screen", "pendiente", "telemetr")
+# de este equipo y nada más: lo que ya vio, lo que se pidió una vez, el usuario de la máquina virtual
+_LOCAL = {"problemas_vistos", "perms_shown_v2", "version_vista", "tour_visto", "vm_user", "pasos_version"}
+_PATHS = {"dxo_path", "dest_base_v2", "copia_destino"}     # rutas: solo si existen en el equipo que importa
+
+
+def _exportable(k: str) -> bool:
+    low = k.lower()
+    words = [w for w in re.split(r"[^a-z0-9]+", low) if w]       # por palabras: «modo_rapido» no es «api»
+    return (not any(w in _SECRET or w.endswith(("key", "token", "password")) for w in words)
+            and not any(x in low for x in _SKIP) and low not in _LOCAL)
+
+
+def export_settings(settings, path: Path) -> int:
+    """Los ajustes a un .json (sin claves ni contraseñas, ni el tamaño/sitio de la ventana). Devuelve cuántos."""
+    out = {}
+    for k in settings.allKeys():
+        if not _exportable(k):
+            continue
+        v = settings.value(k)
+        try:
+            json.dumps(v)
+        except (TypeError, ValueError):
+            v = str(v)
+        out[k] = v
+    from . import __version__
+    Path(path).write_text(json.dumps({"rawflow": __version__, "ajustes": out}, ensure_ascii=False, indent=1),
+                          encoding="utf-8")
+    return len(out)
+
+
+def import_settings(settings, path: Path) -> int:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    items = data.get("ajustes") if isinstance(data, dict) else None
+    if not isinstance(items, dict):
+        raise ValueError("Ese archivo no tiene ajustes de RawFlow.")
+    n = 0
+    for k, v in items.items():
+        if not _exportable(k):
+            continue
+        if k in _PATHS and v and not Path(str(v)).exists():
+            continue                                   # esa carpeta / ese programa no está en este equipo
+        settings.setValue(k, v)
+        n += 1
+    settings.sync()
+    return n
+
+
+# ------------------------------------------------------------------ novedades (mejora 99)
+NOVEDADES = {
+    "4.81": ["Interfaz pulida: avisos que entran deslizando, botones que se aclaran suave y foco con Tab.",
+             "Al terminar: mosaico de las fotos finales, antes y después, historial y sonido suave.",
+             "En ⚙: animaciones completas, suaves o ninguna; exportar e importar ajustes; atajos de teclado."],
+}
+
+
+def news_for(version: str) -> List[str]:
+    return NOVEDADES.get(version, [])
+
+
+# ------------------------------------------------------------------ tarjetas: días, cámaras, ya copiadas, miniaturas
+CAMS = {"CR2": "Canon", "CR3": "Canon", "CRW": "Canon", "NEF": "Nikon", "NRW": "Nikon", "ARW": "Sony", "SR2": "Sony",
+        "SRF": "Sony", "RAF": "Fujifilm", "ORF": "OM", "RW2": "Panasonic", "PEF": "Pentax", "3FR": "Hasselblad",
+        "IIQ": "Phase One", "DNG": "DNG", "X3F": "Sigma", "RWL": "Leica"}
+_WD = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+
+
+def card_info(files) -> tuple:
+    """(días [(«sáb 6», fotos)], cámaras [(«Canon», fotos)]) de una memoria (11, 13, 14). El día es el de la toma."""
+    import datetime as _dt
+    from collections import Counter
+    from . import core
+    days, cams = Counter(), Counter()
+    cache = getattr(core, "_SHOT_CACHE", {})          # (ya leídas al analizar la memoria: aquí no se lee nada)
+    for f in files:
+        t = cache.get((f.path, f.size, f.mtime)) or getattr(f, "mtime", 0) or 0
+        if t:
+            d = _dt.date.fromtimestamp(t)
+            days[d] += 1
+        cams[CAMS.get(getattr(f, "ext", ""), getattr(f, "ext", "") or "RAW")] += 1
+    dl = [(f"{_WD[d.weekday()]} {d.day}", n) for d, n in sorted(days.items())]
+    return dl, cams.most_common()
+
+
+_IMP: dict = {}
+
+
+def _imp_path(log) -> Path:
+    return Path(log).with_name("importadas.json")
+
+
+def _key(f) -> str:
+    return f"{os.path.basename(getattr(f, 'path', str(f))).lower()}|{int(getattr(f, 'size', 0) or 0)}"
+
+
+def imported_load(log) -> set:
+    p = str(_imp_path(log))
+    if p not in _IMP:
+        try:
+            _IMP[p] = set(json.loads(Path(p).read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            _IMP[p] = set()
+    return _IMP[p]
+
+
+def imported_add(log, files, keep: int = 250_000) -> None:
+    """(15) Lo que se pasó por RawFlow (nombre + tamaño): la próxima vez, la tarjeta dice «N ya copiadas»."""
+    s = imported_load(log)
+    s.update(_key(f) for f in files)
+    if len(s) > keep:
+        for k in list(s)[:len(s) - keep]:
+            s.discard(k)
+    try:
+        p = _imp_path(log)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted(s)), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def imported_count(log, files) -> int:
+    s = imported_load(log)
+    return sum(1 for f in files if _key(f) in s) if s else 0
+
+
+def _embedded_jpeg(path, side: int):
+    """La vista previa JPEG más grande que lleva un RAW en sus primeros 8 MB (CR2, NEF, ARW, CR3, RAF…), leída a
+    escala (rápido: el decodificador reduce al leer). None si no hay."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize
+    from PySide6.QtGui import QImageReader
+    with open(path, "rb") as f:
+        data = f.read(8 * 1024 * 1024)
+    best, best_w, i = None, 0, 0
+    for _ in range(16):                                    # (como mucho 16 candidatos: no se recorre todo)
+        i = data.find(b"\xff\xd8\xff", i)
+        if i < 0:
+            break
+        chunk = QByteArray(data[i:i + 6 * 1024 * 1024])
+        buf = QBuffer(chunk)
+        buf.open(QIODevice.OpenModeFlag.ReadOnly)
+        r = QImageReader(buf, b"jpg")
+        sz = r.size()
+        if sz.isValid() and sz.width() > best_w:
+            best, best_w = chunk, sz.width()
+            if best_w >= 1000:                             # ya es grande de sobra para una miniatura
+                break
+        i += 3
+    if best is None or best_w < 100:
+        return None
+    buf = QBuffer(best)
+    buf.open(QIODevice.OpenModeFlag.ReadOnly)
+    r = QImageReader(buf, b"jpg")
+    sz = r.size()
+    k = min(1.0, side * 2 / max(1, max(sz.width(), sz.height())))
+    r.setScaledSize(QSize(max(1, int(sz.width() * k)), max(1, int(sz.height() * k))))
+    img = r.read()
+    return None if img.isNull() else img
+
+
+def raw_thumb(path, side: int = 160):
+    """La vista previa JPEG que lleva dentro un RAW (CR2, NEF, ARW, CR3, DNG…), reducida. None si no hay.
+    (8-dic-2026: antes solo entendía DNG; con CR2 de Canon las tarjetas salían sin miniaturas.)"""
+    try:
+        from PySide6.QtGui import QImage
+        img = None
+        if Path(path).suffix.lower() == ".dng":
+            from . import nivelar
+            data = nivelar._preview_bytes(Path(path))
+            if data:
+                img = QImage.fromData(data)
+        if img is None or img.isNull():
+            img = _embedded_jpeg(path, side)
+        if img is None or img.isNull():
+            return None
+        return img.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    except Exception:  # noqa: BLE001
+        return None

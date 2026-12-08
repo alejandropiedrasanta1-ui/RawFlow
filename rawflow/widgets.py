@@ -197,8 +197,12 @@ class PathLabel(QWidget):
 
     def paintEvent(self, _):  # noqa: N802
         t = self._text
-        cut = max(t.rfind("\\"), t.rfind("/"))
-        base, name = (t[:cut + 1], t[cut + 1:]) if cut >= 0 else ("", t)
+        sep = t.rfind(" › ")                          # (4.81, mejora 27) «Escritorio › 8 dic 2026»
+        if sep >= 0:
+            base, name = t[:sep + 3], t[sep + 3:]
+        else:
+            cut = max(t.rfind("\\"), t.rfind("/"))
+            base, name = (t[:cut + 1], t[cut + 1:]) if cut >= 0 else ("", t)
         fm1, fm2 = QFontMetrics(self._f1), QFontMetrics(self._f2)
         w, h = self.width(), self.height()
         if fm2.horizontalAdvance(name) >= w - 40:                 # ni el nombre cabe: solo él, recortado al final
@@ -228,6 +232,8 @@ class SwitchButton(QPushButton):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setFont(font(12, QFont.Weight.DemiBold))
         self._k, self._hov = 0.0, False
+        self.soft = False                 # (4.81, mejora 75) lima más apagado: listas de interruptores (el lima vivo,
+        #                                   para la acción principal)
         self._a = QVariantAnimation(self, duration=180, easingCurve=QEasingCurve.Type.OutCubic)
         self._a.valueChanged.connect(self._step)
         self.toggled.connect(self._animate)
@@ -242,6 +248,15 @@ class SwitchButton(QPushButton):
         if T.reduce_motion() or not self.isVisible():
             self._step(to)
             return
+        # (4.81, mejora 68) la palanca da un pequeño rebote al llegar (solo con las animaciones «completas»)
+        bounce = T.decorative()
+        self._a.setDuration(260 if bounce else 180)
+        if bounce:
+            c = QEasingCurve(QEasingCurve.Type.OutBack)
+            c.setOvershoot(2.2)
+            self._a.setEasingCurve(c)
+        else:
+            self._a.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._a.setStartValue(self._k)
         self._a.setEndValue(to)
         self._a.start()
@@ -266,13 +281,15 @@ class SwitchButton(QPushButton):
     def paintEvent(self, _):  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        k = self._k
+        kp = self._k                                     # (con el rebote pasa un poco de 0..1: solo la palanca)
+        k = 0.0 if kp < 0 else 1.0 if kp > 1 else kp
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        lime = T.ACCENT_DIM if self.soft else T.ACCENT
         off_bg = QColor(T.SURFACE_2)
         off_bg.setAlpha(0)
-        on_bg = QColor(T.ACCENT)
+        on_bg = QColor(lime)
         on_bg.setAlpha(22)
-        on_border = QColor(T.ACCENT)
+        on_border = QColor(lime)
         on_border.setAlpha(115)
         p.setPen(QPen(mix(QColor(T.BORDER_HI if self._hov else T.BORDER), on_border, k), 1))
         p.setBrush(mix(off_bg, on_bg, k))
@@ -280,12 +297,12 @@ class SwitchButton(QPushButton):
         tw, th = 28.0, 16.0                                           # la palanca
         tr = QRectF(r.left() + 11, r.center().y() - th / 2, tw, th)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(mix(QColor(T.BORDER_HI), QColor(T.ACCENT), k))
+        p.setBrush(mix(QColor(T.BORDER_HI), QColor(lime), k))
         p.drawRoundedRect(tr, th / 2, th / 2)
         d = th - 4
         p.setBrush(mix(QColor(T.MUTED if not self._hov else T.TEXT), QColor(T.ACCENT_INK), k))
-        p.drawEllipse(QRectF(tr.left() + 2 + (tw - d - 4) * k, tr.top() + 2, d, d))
-        p.setPen(mix(QColor(T.TEXT if self._hov else T.MUTED), QColor(T.ACCENT), k))
+        p.drawEllipse(QRectF(tr.left() + 2 + (tw - d - 4) * kp, tr.top() + 2, d, d))
+        p.setPen(mix(QColor(T.TEXT if self._hov else T.MUTED), QColor(lime), k))
         p.setFont(self.font())
         p.drawText(QRectF(tr.right() + 9, r.top(), r.right() - tr.right() - 9, r.height()),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
@@ -665,6 +682,7 @@ class DriveCard(QFrame):
 
     toggled = Signal(str, bool)
     H = 116
+    H2 = 174                                     # (4.81) con miniaturas, días y cámaras
 
     def __init__(self, drive: Drive, parent=None):
         super().__init__(parent)
@@ -688,6 +706,14 @@ class DriveCard(QFrame):
         self._now = _time.monotonic
         self._born = self._now()                 # (26-nov-2026) «¡encontré una!»: ondas desde el icono al aparecer
         self._done_t = 0.0                       # …y al contar sus fotos: el número sube y el icono da un salto
+        # (4.81, mejoras 11, 13, 14, 15 y 18) miniaturas, días con sus fotos, cámaras, cuántas ya se copiaron antes y
+        # el tiempo estimado; con eso la tarjeta crece (animada) de H a H2
+        self.thumbs: List = []                   # [(QPixmap, hora en que llegó)]
+        self.days: List = []                     # [("sáb 6", 820)]
+        self.cams: List = []                     # [("Canon", 620)]
+        self.copied = 0
+        self.est = ""
+        self._h_anim = None
         self.setFixedHeight(self.H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
@@ -727,6 +753,42 @@ class DriveCard(QFrame):
         now = self._now()
         return now - self._born < self.RIPPLE or (self._done_t and now - self._done_t < self.COUNT)
 
+    def set_info(self, days=None, cams=None, copied: int = 0, est: str = "") -> None:
+        changed = (days or []) != self.days or (cams or []) != self.cams or copied != self.copied or est != self.est
+        self.days, self.cams, self.copied, self.est = list(days or []), list(cams or []), int(copied or 0), est or ""
+        if changed:
+            self._grow()
+            self.update()
+
+    def add_thumb(self, img) -> None:
+        """Una miniatura más (QImage), que entra con un fundido."""
+        from PySide6.QtGui import QPixmap
+        if len(self.thumbs) >= 4 or img is None or img.isNull():
+            return
+        self.thumbs.append((QPixmap.fromImage(img), self._now()))
+        self._grow()
+        if not T.reduce_motion():
+            self._timer.start()
+        self.update()
+
+    def _tall(self) -> bool:
+        return bool(self.thumbs or self.days or self.cams)
+
+    def _grow(self) -> None:
+        to = self.H2 if self._tall() else self.H
+        if self.maximumHeight() == to or getattr(self, "_rf_slide", None) is not None and \
+                self._rf_slide.state() == QVariantAnimation.State.Running:
+            if self.maximumHeight() != to and self.minimumHeight() == self.maximumHeight():
+                QTimer.singleShot(450, self._grow)          # aún entrando: crece al acabar
+            return
+        if T.reduce_motion() or not self.isVisible():
+            self.setFixedHeight(to)
+            return
+        a = self._h_anim = QVariantAnimation(self, startValue=float(self.height()), endValue=float(to), duration=320,
+                                             easingCurve=QEasingCurve.Type.OutCubic)
+        a.valueChanged.connect(lambda v: self.setFixedHeight(int(float(v))))
+        a.start()
+
     def set_events(self, n: int):
         if n != self.events:
             self.events = n
@@ -735,9 +797,13 @@ class DriveCard(QFrame):
     def _tick(self):
         from .anim import smooth                 # con el reloj (no contando vueltas): cruza siempre a la misma velocidad
         self._phase = smooth(((self._now() - self._born) / 1.5) % 1.0)
-        if self.state != "scanning" and not self._animating():
+        if self.state != "scanning" and not self._animating() and not self._thumbs_fading():
             self._timer.stop()                   # terminó todo: no se repinta más
         self.update()
+
+    def _thumbs_fading(self) -> bool:
+        now = self._now()
+        return any(now - t < 0.5 for _, t in self.thumbs) and not T.reduce_motion()
 
     # --- interacción ----------------------------------------------------
     def _blend(self, attr: str, v) -> None:
@@ -785,9 +851,17 @@ class DriveCard(QFrame):
         p.setOpacity(1.0 if v is None else float(v))
         # mientras entra o sale (su alto se anima) se dibuja ENTERA y se ve lo que cabe: con el alto del momento,
         # la barra y los textos de abajo se montaban sobre el nombre
-        r = QRectF(0, 0, self.width(), max(self.height(), self.H)).adjusted(1, 1, -1, -1)
+        full_h = self.H2 if self._tall() else self.H
+        r = QRectF(0, 0, self.width(), max(self.height(), full_h)).adjusted(1, 3, -1, -1)
 
         sel, hov = self._sel, self._hov
+        if hov > 0.01 and self.isEnabled() and T.decorative():   # (4.81, mejora 19) sube 2 px con su sombra
+            p.setPen(Qt.PenStyle.NoPen)
+            for k in range(3):
+                sh = QColor(0, 0, 0, int((34 - 10 * k) * hov))
+                p.setBrush(sh)
+                p.drawRoundedRect(r.adjusted(2 - k, 3 + k, -2 + k, 2 + k), 14 + k, 14 + k)
+            p.translate(0, -2.0 * hov)
         bg = mix(mix(QColor(T.SURFACE_2), QColor("#20232B"), hov), QColor("#1E2318"), sel)
         if self._pressed:
             bg = bg.darker(112)                   # se «hunde» un poco mientras se pulsa
@@ -806,6 +880,20 @@ class DriveCard(QFrame):
         p.setPen(QPen(border, 1.3 + 1.7 * max(glow, flash)))
         p.setBrush(bg)
         p.drawRoundedRect(r, 14, 14)
+        if self.state == "scanning" and not T.reduce_motion():   # (4.81, mejora 70) un brillo cruza la tarjeta leyendo
+            band = r.width() * 0.55
+            x = r.left() - band + (r.width() + band * 2) * self._phase
+            g = QLinearGradient(x, r.top(), x + band, r.bottom())
+            c0, c1 = QColor(255, 255, 255, 0), QColor(255, 255, 255, 16)
+            g.setColorAt(0, c0)
+            g.setColorAt(0.5, c1)
+            g.setColorAt(1, c0)
+            clip = QPainterPath()
+            clip.addRoundedRect(r, 14, 14)
+            p.save()
+            p.setClipPath(clip)
+            p.fillRect(r, g)
+            p.restore()
 
         # icono: tarjeta SD, o carpeta si se arrastró a RawFlow
         ix, iy = r.left() + 18, r.top() + 18
@@ -878,7 +966,49 @@ class DriveCard(QFrame):
             kind = "Memoria" if self.drive.removable else "Disco externo"
             sub = f"{kind} · {human_size(self.drive.total)} · {self.drive.fstype or '—'}"
         fm = QFontMetrics(p.font())
-        p.drawText(QPointF(tx, iy + 36), fm.elidedText(sub, Qt.TextElideMode.ElideRight, int(r.right() - 18 - tx)))
+        sub_w = int(r.right() - 18 - tx)
+        if self.copied:                                    # (4.81, mejora 15) ya pasaron por RawFlow antes
+            tag = f"  ·  {self.copied:,} ya copiadas".replace(",", ".")
+            sub_t = fm.elidedText(sub, Qt.TextElideMode.ElideRight, max(40, sub_w - fm.horizontalAdvance(tag)))
+            p.drawText(QPointF(tx, iy + 36), sub_t)
+            p.setPen(QColor(T.WARN))
+            p.drawText(QPointF(tx + fm.horizontalAdvance(sub_t), iy + 36), tag)
+            p.setPen(QColor(T.MUTED))
+        else:
+            p.drawText(QPointF(tx, iy + 36), fm.elidedText(sub, Qt.TextElideMode.ElideRight, sub_w))
+        if self._tall():                                   # (4.81, mejoras 11, 13 y 14) miniaturas, días y cámaras
+            ty0 = iy + 52
+            room = (r.right() - 18) - ix                    # (las 4 caben siempre: antes la 4.ª se cortaba)
+            tw_ = max(30.0, min(56.0, (room - 3 * 7) / 4))
+            th_ = round(tw_ * 37 / 56)
+            now2 = self._now()
+            for i, (pm, t0) in enumerate(self.thumbs[:4]):
+                tr = QRectF(ix + i * (tw_ + 7), ty0, tw_, th_)
+                op = 1.0 if T.reduce_motion() else min(1.0, (now2 - t0) / 0.45)
+                k_ = max(tr.width() / pm.width(), tr.height() / pm.height())
+                sw_, sh_ = tr.width() / k_, tr.height() / k_
+                src = QRectF((pm.width() - sw_) / 2, (pm.height() - sh_) / 2, sw_, sh_)
+                clip = QPainterPath()
+                clip.addRoundedRect(tr, 6, 6)
+                p.save()
+                p.setClipPath(clip)
+                p.setOpacity(p.opacity() * op)
+                p.drawPixmap(tr, pm, src)
+                p.restore()
+            # «dom 16 · Sony»; con varios días o cámaras, cuántas de cada: «vie 13 (1) · sáb 14 (4) · Canon 4 · Sony 1»
+            one_d = len(self.days) == 1
+            bits = [d if one_d else f"{d} ({n:,})".replace(",", ".") for d, n in self.days[:3]]
+            if len(self.days) > 3:
+                bits.append(f"+{len(self.days) - 3} días")
+            one_c = len(self.cams) == 1
+            bits += [c if one_c else f"{c} {n:,}".replace(",", ".") for c, n in self.cams[:3]]
+            line = "  ·  ".join(bits)
+            if line:
+                p.setFont(font(11, QFont.Weight.Medium))
+                p.setPen(QColor(T.MUTED))
+                fm3 = QFontMetrics(p.font())
+                p.drawText(QPointF(ix, ty0 + th_ + 17), fm3.elidedText(line, Qt.TextElideMode.ElideRight,
+                                                                       int(r.width() - 36)))
 
         # check
         cr = QRectF(r.right() - 38, r.top() + 18, 22, 22)
@@ -958,6 +1088,8 @@ class DriveCard(QFrame):
             txt = f"{shown:,} RAW  ·  {human_size(self.found_bytes)}"
             if self.events:
                 txt += f"  ·  {self.events} evento{'s' if self.events != 1 else ''}"
+            if self.est and self.selected:               # (4.81, mejora 18) cuánto tardará
+                txt += f"  ·  {self.est}"
             p.drawText(QPointF(bar.left(), ty), txt)
             fm = QFontMetrics(p.font())
             p.setPen(QColor(T.MUTED))
@@ -1115,6 +1247,12 @@ class DropOverlay(QWidget):
         p.drawText(QRectF(r.left() + 30, c.y() + 42, r.width() - 60, 50),
                    Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap,
                    "Carpetas de fotos (con sus subcarpetas), fotos sueltas o un evento de RawFlow")
+        if getattr(self, "count_text", ""):                # (4.81, mejora 9) lo que trae, antes de soltar
+            acc2 = QColor(T.ACCENT)
+            acc2.setAlphaF(k)
+            p.setPen(acc2)
+            p.setFont(font(17, QFont.Weight.Bold))
+            p.drawText(QRectF(r.left(), c.y() + 96, r.width(), 30), Qt.AlignmentFlag.AlignHCenter, self.count_text)
 
 
 # --------------------------------------------------------------------------

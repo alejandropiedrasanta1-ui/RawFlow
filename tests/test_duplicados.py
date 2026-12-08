@@ -2121,7 +2121,7 @@ def apagar_al_terminar_tambien_en_el_mac():
     w._log = logs.append
     try:
         with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {"RAWFLOW_SIN_APPS": "0"}), \
-                mock.patch.object(ra.QMessageBox, "show", lambda self: None), \
+                mock.patch("rawflow.ux_dialogos.CardDialog.show", lambda self: None), \
                 mock.patch.object(w, "showNormal", lambda: None):
             w._shutdown_when_idle()
         assert w._mac_off.isActive() and w._mac_off.interval() == 60_000, logs
@@ -2431,6 +2431,268 @@ def muro_de_fotos_del_lobby():
     busy[0] = True
     assert not m.moving()                               # durante un evento: quieto
     win.close()
+
+
+# ---------------------------------------------------------------- 4.81: las 100 mejoras de interfaz y animaciones
+def _contraste(a: str, b: str) -> float:
+    def lum(hx):
+        hx = hx.lstrip("#")
+        r, g, b_ = (int(hx[i:i + 2], 16) / 255 for i in (0, 2, 4))
+        f = lambda c: c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4  # noqa: E731
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b_)
+    la, lb = sorted((lum(a), lum(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+@caso
+def contraste_de_los_textos():
+    """8-dic-2026 (mejora 86): cada color de texto del tema se lee (WCAG AA, 4,5:1) sobre los tres fondos donde va:
+    la ventana, los paneles y el menú ⚙. FAINT daba 4,4:1 sobre el menú: ahora 4,6:1."""
+    from rawflow import theme as T
+    fondos = {"BG": T.BG, "SURFACE": T.SURFACE, "SURFACE_2": T.SURFACE_2}
+    for fg in ("TEXT", "MUTED", "FAINT", "ACCENT", "OK", "WARN", "DANGER"):
+        for k, bg in fondos.items():
+            c = _contraste(getattr(T, fg), bg)
+            assert c >= 4.5, (fg, k, round(c, 2))
+    assert _contraste(T.ACCENT_INK, T.ACCENT) >= 7                    # el texto del botón lima
+    assert _contraste(T.ACCENT_DIM, T.SURFACE_2) >= 3                 # interruptores de los pasos (no es texto: 3:1)
+
+
+def _jpg_con_xmp(p: Path, raw_name: str) -> Path:
+    """Un JPEG como los finales: numerado, y de qué foto viene solo lo dicen sus metadatos (crs:RawFileName)."""
+    from PySide6.QtGui import QColor, QImage
+    im = QImage(96, 64, QImage.Format.Format_RGB32)
+    im.fill(QColor("#808a90"))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    im.save(str(p))
+    data = p.read_bytes()
+    xmp = (b'http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.'
+           b'org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" '
+           b'crs:RawFileName="' + raw_name.encode() + b'"/></rdf:RDF></x:xmpmeta>')
+    p.write_bytes(data[:2] + b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp + data[2:])
+    return p
+
+
+@caso
+def interfaz_481_piezas():
+    """8-dic-2026 (mejoras 13-15, 27, 44, 49, 54, 100): las piezas nuevas, sin ventana.
+    · la ruta se dice como «Escritorio › 8 dic 2026»;
+    · la tarjeta sabe sus días y cámaras, y cuántas fotos ya pasaron por RawFlow (importadas.json);
+    · el historial guarda cada evento;
+    · los ajustes se exportan SIN claves ni lo que es de este equipo, y las rutas que no existen aquí no se importan;
+    · «Antes y después» empareja la foto final numerada («2.jpg») con su DNG por los metadatos, no por el nombre;
+    · antes de cerrar tus programas hay CLOSE_GRACE s con «No cerrar», y con él no se cierra nada."""
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from PySide6.QtCore import QSettings
+    from rawflow import pipeline, ux
+    from rawflow.ux_dialogos import find_pair
+    home = Path.home()
+    assert ux.friendly_path(home / "Desktop" / "8 dic 2026") == "Escritorio › 8 dic 2026"
+    assert ux.friendly_path(Path("E:/") / "Eventos" / "Boda") in ("E: › Eventos › Boda", "E:/ › Eventos › Boda") or \
+        sys.platform != "win32", ux.friendly_path(Path("E:/") / "Eventos" / "Boda")
+    d = fresh("ui481")
+    log = d / "registro.log"
+    card = fresh("ui481-memoria")
+    files = [raw(card, f"DSC_{i:04d}.NEF", i) for i in range(4)] + [raw(card, "IMG_0001.CR3", 9)]
+    days, cams = ux.card_info(files)
+    assert sum(n for _, n in days) == 5 and dict(cams) == {"Nikon": 4, "Canon": 1}, (days, cams)
+    assert ux.imported_count(log, files) == 0
+    ux.imported_add(log, files[:3])
+    ux._IMP.clear()                                        # (otra vez desde el disco, como al abrir RawFlow)
+    assert ux.imported_count(log, files) == 3
+    ux.history_add(log, {"nombre": "Boda A", "ok": True, "fotos": 820})
+    ux.history_add(log, {"nombre": "XV B", "ok": False, "fotos": 0})
+    assert [x["nombre"] for x in ux.history_load(log)] == ["Boda A", "XV B"]
+    s1 = QSettings(str(d / "a.ini"), QSettings.Format.IniFormat)
+    for k, v in {"pasos_apagados": "3", "imagen_api_key": "SECRETO", "modo_rapido": "1", "ventana": "x",
+                 "problemas_vistos": 7, "dest_base_v2": str(d / "no-existe"), "copia_destino": str(d)}.items():
+        s1.setValue(k, v)
+    n = ux.export_settings(s1, d / "aj.json")
+    txt = (d / "aj.json").read_text(encoding="utf-8")
+    assert "SECRETO" not in txt and "problemas_vistos" not in txt and '"ventana"' not in txt, txt
+    assert "modo_rapido" in txt and n == 4, (n, txt)       # «rapido» lleva «api» dentro: no es una clave
+    s2 = QSettings(str(d / "b.ini"), QSettings.Format.IniFormat)
+    m = ux.import_settings(s2, d / "aj.json")
+    assert m == 3 and s2.value("pasos_apagados") == "3" and s2.value("dest_base_v2") is None, m
+    assert s2.value("copia_destino") == str(d) and s2.value("imagen_api_key") is None
+    # antes y después
+    ev = fresh("ui481-evento")
+    for st in ("DSC_0001", "DSC_0002", "DSC_0003"):
+        write(ev / core.OUTPUT_SUBFOLDER / f"{st}-DxO_DeepPRIME XD2s.dng", b"II*\x00" + bytes(64))
+    final = ev / core.LUMINAR_SUBFOLDER
+    for i, st in enumerate(("DSC_0003", "DSC_0001", "DSC_0002"), 1):
+        _jpg_con_xmp(final / f"{i}.jpg", f"{st}-DxO_DeepPRIME XD2s.dng")
+    pair = find_pair(ev, final)
+    assert pair is not None, "sin pareja"
+    dng, jpg = pair
+    assert core.source_stem(jpg) == core.dng_base(dng), (dng.name, jpg.name)
+    assert find_pair(fresh("ui481-vacio")) is None
+    # mejora 54: el aviso antes de cerrar programas
+    assert pipeline.apps_to_close_names() == []            # en las pruebas: nada (no se cierra nada de verdad)
+    from unittest import mock
+    p = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    p.keep_apps, p._stop = True, False
+    seen, quit_calls = [], []
+    p.closing_soon = mock.Mock(emit=seen.append)
+    p.detail = mock.Mock(emit=lambda s: None)
+    with mock.patch.object(pipeline, "apps_to_close_names", lambda: ["Chrome", "Word"]), \
+            mock.patch.object(pipeline, "quit_other_apps", lambda *a, **k: quit_calls.append(1)), \
+            mock.patch.object(pipeline, "CLOSE_GRACE", 0.3):
+        p._quit_others()
+        assert seen == ["Chrome, Word"] and quit_calls == []          # «No cerrar»: nada se cierra
+        p.keep_apps = False
+        p._quit_others()
+        assert quit_calls == [1]                                      # sin pulsarlo: se cierran, como siempre
+
+
+def _cortados(win) -> list:
+    """Lo que se ve de la ventana y se sale de ella o queda más angosto de lo que necesita (mejoras 95 y 96)."""
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtWidgets import QAbstractButton, QLabel, QLineEdit, QWidget
+    out = []
+    full = QRect(QPoint(0, 0), win.size())
+    for w in win.findChildren(QWidget):
+        if not isinstance(w, (QAbstractButton, QLabel, QLineEdit)) or not w.isVisible() or w.window() is not win or w.width() <= 2 or w.height() <= 2:
+            continue
+        r = QRect(w.mapTo(win, QPoint(0, 0)), w.size())
+        txt = (getattr(w, "text", lambda: "")() or "").strip()
+        if not full.contains(r):
+            out.append(("fuera", type(w).__name__, txt[:30], r.getRect()))
+        elif isinstance(w, QAbstractButton) and txt and w.width() < w.minimumSizeHint().width() - 1:
+            out.append(("angosto", txt[:30], w.width(), w.minimumSizeHint().width()))
+    return out
+
+
+def _captura(nombre: str, img) -> str:
+    """(mejora 94) Guarda la captura y la compara con la de la vez anterior en este equipo; dice cuánto cambió."""
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "Library/Caches") / "RawFlow" / "capturas-pruebas"
+    base.mkdir(parents=True, exist_ok=True)
+    p = base / f"{nombre}.png"
+    from PySide6.QtGui import QImage
+    prev = QImage(str(p)) if p.exists() else None
+    img.save(str(p))
+    if prev is None or prev.size() != img.size():
+        return "nueva"
+    a, b = prev.scaled(160, 100), img.scaled(160, 100)
+    diff = sum(1 for x in range(160) for y in range(100)
+               if abs(a.pixelColor(x, y).lightness() - b.pixelColor(x, y).lightness()) > 24)
+    return f"{diff / 160:.0f} % distinta"
+
+
+@caso
+def ventana_481():
+    """8-dic-2026 (mejoras 4, 5, 9, 17, 23, 41-43, 54, 80, 82, 94-96): la ventana con lo nuevo.
+    · el cursor llega al nombre; Enter empieza; hay 6 atajos (Ctrl+, Ctrl+N Ctrl+O F1 Ctrl+L Ctrl+H);
+    · el menú ⚙ tiene secciones que se pliegan y se recuerdan;
+    · la fecha del nombre se cambia con un calendario, sin tocar «Boda -» ni lo que va detrás;
+    · lo escrito tras la fecha se recuerda y se sugiere;
+    · el espacio del disco de destino se dice antes de empezar; al arrastrar se cuentan los RAW;
+    · al terminar: tira de fotos finales (con ancho: antes se quedaba en 0 px) y los botones de después;
+    · los avisos cortos van en una línea, como mucho 3 a la vez;
+    · a 1280×720 y a 1536×864 (Windows al 150 % y al 125 % en 1080p) nada se corta ni se sale."""
+    from PySide6.QtCore import QDate
+    from PySide6.QtGui import QImage, QColor
+    from PySide6.QtWidgets import QApplication, QPushButton
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, theme as T, ux
+    import time as _t
+
+    def pump(sec):
+        t0 = _t.monotonic()
+        while _t.monotonic() - t0 < sec:
+            app.processEvents()
+            _t.sleep(0.01)
+    s = ra.user_settings()
+    s.setValue("autorun", False)
+    s.remove("menu_plegado")
+    s.remove("nombres_recientes")
+    w = ra.MainWindow()
+    try:
+        w.resize(1280, 720)
+        w.show()
+        pump(0.8)
+        assert len(w._sc) == 6
+        assert app.focusWidget() is w.name_edit and not w.name_edit.hasSelectedText()
+        corte = _cortados(w)
+        assert not corte, corte
+        print(f"      captura 1280×720: {_captura('inicio_1280x720', w.grab().toImage())}")
+        w._open_menu()
+        pump(0.5)
+        assert set(w.menu_sections) >= {"pasos", "ajustes", "carpeta", "mas"}
+        w.menu_sections["carpeta"][0].setChecked(False)
+        assert "carpeta" in str(s.value("menu_plegado", ""))
+        w.menu_sections["carpeta"][0].setChecked(True)
+        assert "carpeta" not in str(s.value("menu_plegado", ""))
+        w.menu.hide()
+        # nombre: fecha, sugerencias
+        w.name_edit.setText("Boda - " + core.date_name() + " Ana y Luis")
+        w._date_chosen(QDate(2026, 11, 28))
+        assert w.name_edit.text() == "Boda - 28 nov 2026 Ana y Luis", w.name_edit.text()
+        w._remember_name(w.name_edit.text())
+        w._name_typed(core.date_name() + " A")
+        assert w._name_model.stringList()[0] == core.date_name() + " Ana y Luis", w._name_model.stringList()
+        w._new_event()
+        assert w.name_edit.text().strip() == core.date_name()
+        # espacio y arrastre
+        w._space_text(10 * 1024 ** 3)
+        assert w.space_line.isVisibleTo(w) and "libres" in w.space_line.text(), w.space_line.text()
+        card = fresh("ui481-arrastre")
+        for i in range(7):
+            raw(card, f"DSC_{i:04d}.NEF", i)
+        assert w._drop_count([card]) == "7 fotos RAW"
+        # avisos
+        t1 = ux.toast(w.centralWidget(), "Ruta copiada", "ok")
+        assert t1 is not None and not t1.lbl.wordWrap() and t1.height() < 60, t1.height()
+        for i in range(4):
+            ux.toast(w.centralWidget(), f"aviso {i}", "info")
+        pump(0.1)
+        vivos = [t for t in ux.Toast._live if t.host is w.centralWidget() and not getattr(t, "_closing", False)]
+        assert len(vivos) == 3, len(vivos)
+        # mejora 54 en la ventana: «No cerrar»
+        class _P:
+            keep_apps = False
+
+            def isRunning(self):
+                return False
+        w.pipe = _P()
+        w._closing_soon("Chrome, Word")
+        pump(0.1)
+        b = [x for x in w.centralWidget().findChildren(QPushButton) if x.text() == "No cerrar"]
+        assert b, "sin «No cerrar»"
+        b[-1].click()
+        assert w.pipe.keep_apps
+        w.pipe = None
+        # final del evento: tira de fotos y botones
+        fin = fresh("ui481-fin") / "2 Fotos finales"
+        for i in range(14):
+            im = QImage(300, 200, QImage.Format.Format_RGB32)
+            im.fill(QColor.fromHsv(i * 25, 120, 200))
+            fin.mkdir(parents=True, exist_ok=True)
+            im.save(str(fin / f"{i + 1}.jpg"))
+        w._open_target = fin
+        w.result_strip.set_folder(fin)
+        w.after_row.show()
+        pump(1.0)
+        st = w.result_strip
+        assert st.width() > 600 and len(st.imgs) == 12, (st.width(), len(st.imgs))
+        assert [q.name for q in st.paths][:3] == ["1.jpg", "2.jpg", "3.jpg"], [q.name for q in st.paths]
+        corte = _cortados(w)
+        assert not corte, corte
+        print(f"      captura final 1280×720: {_captura('final_1280x720', w.grab().toImage())}")
+        w._hide_result()
+        assert not st.isVisibleTo(w) and not w.after_row.isVisibleTo(w)
+        w.resize(1536, 864)
+        pump(0.4)
+        corte = _cortados(w)
+        assert not corte, corte
+        T.set_motion_level("ninguna")
+        assert T.reduce_motion() and not T.decorative()
+        T.set_motion_level("completas")
+    finally:
+        T.set_motion_level("completas")
+        w.shutdown()
+        w.close()
 
 
 def main() -> int:

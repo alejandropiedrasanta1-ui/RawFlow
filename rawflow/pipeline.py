@@ -426,6 +426,35 @@ def _kill_tree(p) -> None:
             pass
 
 
+CLOSE_GRACE = 6.0      # (4.81, mejora 54) segundos de aviso en pantalla antes de cerrar los programas de la persona
+
+
+def apps_to_close_names() -> list:
+    """Los programas que quit_other_apps cerraría ahora, sin cerrar nada. [] con el modo tranquilo, en las pruebas o si
+    no se puede saber (entonces se cierra como siempre, sin aviso)."""
+    import os
+    import subprocess
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return []
+    extra = [x.strip() for x in os.environ.get("RAWFLOW_NO_CERRAR", "").split(",") if x.strip()]
+    try:
+        if core.SYSTEM == "Windows":
+            from . import winscreen
+            if winscreen.QUIET[0]:
+                return []
+            apps = windows_apps_to_close([x if x.lower().endswith(".exe") else x + ".exe" for x in extra])
+            return sorted({exe[:-4] if exe.lower().endswith(".exe") else exe for exe, _ in apps.values()},
+                          key=str.lower)
+        if core.SYSTEM == "Darwin":
+            keep = _KEEP | set(extra)
+            out = subprocess.run(["osascript", "-e", 'tell application "System Events" to get name of every process '
+                                  'whose background only is false'], capture_output=True, text=True, timeout=20).stdout
+            return [n.strip() for n in out.strip().split(",") if n.strip() and n.strip() not in keep]
+    except Exception:  # noqa: BLE001
+        return []
+    return []
+
+
 def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=None) -> dict:
     """Windows: cierra TODAS las apps con ventana (primero como su X, para que las que pueden guarden solas) y luego
     termina, con sus subprocesos, las que se quedan en segundo plano o en la bandeja (Claude, Chrome, Steam…) y las
@@ -939,6 +968,7 @@ class Pipeline(QThread):
     ejected = Signal(str)              # JSON [{name, disk}] de las memorias soltadas (para el aviso hasta sacarlas)
     check = Signal(int, str, str, str)  # paso (5 = revisión final), "ok" | "warn" | "off", lo comprobado, corto
     review = Signal(str)               # 29-nov-2026: carpeta del evento → ventana «Fotos malas» para revisar lo apartado
+    closing_soon = Signal(str)         # (4.81, mejora 54) «Chrome, Word»: se cierran en CLOSE_GRACE s (salvo «No cerrar»)
 
     def __init__(self, event: Path, files: List[core.RawFile], dxo_path: str, preset: str,
                  eject: List[str], start: int = 0, parent=None, off=(), copy_roots=()):
@@ -954,6 +984,7 @@ class Pipeline(QThread):
         self.work: dict = {}            # paso → (fotos, bytes) que hizo DE VERDAD esta vez (al reanudar, solo lo que
         #                                 faltaba): con eso se aprende su tiempo, no con el total del evento
         self._quitter = None            # hilo que cierra las demás apps al empezar (lo arranca run())
+        self.keep_apps = False          # (4.81) «No cerrar» del aviso: esta vez no se cierra ningún programa
         self._archiver = None           # (compatibilidad) archivado en segundo plano
         self._preps = {}                # «abrir antes» (27-nov-2026): nombre → [hilo, resultado, error]
         self._to_archive: List[str] = []        # proyectos de Imagen ya descargados, para archivar
@@ -971,6 +1002,22 @@ class Pipeline(QThread):
         if t is not None and t.is_alive():
             t.join(timeout)
         self._archiver = None
+
+    def _quit_others(self):
+        """(4.81, mejora 54) Antes de cerrar los programas de la persona: CLOSE_GRACE s de aviso en la pantalla de
+        proceso, con «No cerrar» (keep_apps). Mientras, el paso 1 ya va copiando la memoria."""
+        names = apps_to_close_names()
+        if names:
+            self.closing_soon.emit(", ".join(names))
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < CLOSE_GRACE and not self.keep_apps and not self._stop:
+                time.sleep(0.2)
+            if self.keep_apps:
+                self.detail.emit(f"Tus programas siguen abiertos ({', '.join(names)}): pediste no cerrarlos.")
+                return
+            if self._stop:
+                return
+        quit_other_apps(self.detail.emit)
 
     def stopped(self) -> bool:
         return self._stop
@@ -1055,7 +1102,7 @@ class Pipeline(QThread):
         import threading
         # cerrar TODAS las demás apps, siempre: al empezar y al reintentar desde cualquier paso (Retouch4me y CineSlide
         # también necesitan el Mac entero); mientras, el paso 1 ya va copiando la memoria
-        self._quitter = threading.Thread(target=quit_other_apps, args=(self.detail.emit,), daemon=True)
+        self._quitter = threading.Thread(target=self._quit_others, daemon=True)
         self._quitter.start()
         stage_manager(False)            # con el Stage Manager, macOS esconde y recoloca las apps que RawFlow maneja
         try:
@@ -1118,7 +1165,7 @@ class Pipeline(QThread):
                 if self._stop:
                     raise RuntimeError("Cancelado.")
                 if i >= 1 and self._quitter is not None:   # el cierre de apps tiene que haber acabado
-                    self._quitter.join(20)
+                    self._quitter.join(20 + CLOSE_GRACE)
                     self._quitter = None
                 live.clear("mover", "dxo", "imagen", "bridge", "ret", "lum", "pres", "mini")   # la subida sigue entre pasos
                 if i >= STEP_DXO and i != STEP_SEL and STEP_DXO in getattr(self, "off", ()):   # (7-dic-2026) DxO apagado: sin DNG, ni él ni los de después (la Selección sí)
@@ -2767,7 +2814,7 @@ class Pipeline(QThread):
                 self.detail.emit("Imagen ya estaba hecho.")
                 return "done"
             self.progress.emit(-1)
-            self.status.emit("Imagen AI editando…")
+            self.status.emit(f"Imagen AI editando {len(hechos):,} fotos…" if hechos else "Imagen AI editando…")
             tipo = imagen_type()
             self._prep_result("imagen", timeout=150)       # (se abrió mientras DxO acababa: que termine antes)
             imagen_win.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, photo_type=tipo,
@@ -2789,7 +2836,7 @@ class Pipeline(QThread):
                 self.detail.emit("Imagen ya estaba hecho.")
                 return "done"
             self.progress.emit(-1)
-            self.status.emit("Imagen AI editando…")
+            self.status.emit(f"Imagen AI editando {n_dng:,} fotos…" if n_dng else "Imagen AI editando…")
             if imagen.get_api_key():
                 st = core.user_settings()                 # perfil y tipo elegidos en «Configurar Imagen»
                 imagen.edit_event(self.ev_dir, DNG_DIR, self.detail.emit, self.progress.emit,
@@ -2850,7 +2897,7 @@ class Pipeline(QThread):
                 imagen_ui.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, out_dir=img,
                               photo_type=imagen_type(), progress=self.progress.emit, archive=False)
         else:
-            self.status.emit("Imagen AI editando…")
+            self.status.emit(f"Imagen AI editando {n_dng:,} fotos…" if n_dng else "Imagen AI editando…")
             imagen_ui.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, out_dir=img,
                           photo_type=imagen_type(), progress=self.progress.emit, archive=False)
         self._finish_imagen(dngs)                             # archivar y cerrar Imagen y Bridge

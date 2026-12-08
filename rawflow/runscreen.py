@@ -15,12 +15,15 @@ import math
 import os
 import re
 import sys
+import threading
 import time
+from pathlib import Path
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QPixmap, QRadialGradient, QRegion)
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
+                           QImageReader, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion,
+                           QTransform)
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from . import theme as T
@@ -51,6 +54,24 @@ PARTIAL = sys.platform == "win32" and os.environ.get("RAWFLOW_PINTAR_TODO") != "
 # dar saltitos). Si el equipo va muy cargado y pintar pasa de SLOW s, vuelve a 30 fps; al aliviarse (FAST s), a 60.
 FAST_MS = 16 if PARTIAL else FRAME_MS
 FAST, SLOW = 0.0030, 0.0055
+# (8-dic-2026, mejora 93) RAWFLOW_FPS=1: en la esquina de abajo a la izquierda, los fps de verdad y lo que cuesta pintar
+FPS_HUD = os.environ.get("RAWFLOW_FPS") == "1"
+# (8-dic-2026, mejora 77) en pantallas muy anchas (3440×1440) el contenido va en un bloque centrado, como mucho tan ancho
+# como una pantalla 16:9 de su mismo alto (y nunca menos de 1800 px): a 1920×1080, 1440×900 o 4K no cambia nada
+MAX_ASPECT, MIN_MAXW = 16 / 9, 1800.0
+# (8-dic-2026, mejora 31) nombres cortos para las barras de abajo cuando el entero no cabe (pantallas de 1366 o 1440 px)
+SHORT = {"Selección IA": "Selección", "Imagen AI": "Imagen", "Retouch4me": "Retouch", "Nivelar · RawFlow": "Nivelar"}
+# (8-dic-2026, mejora 35) cada paso tiñe el fondo con su color, muy tenue (va en el fondo pequeño: no cuesta nada)
+TINT = {"Mover": "#8DA2C0", "DxO": "#2EC4B6", "Selección IA": "#A585FF", "Imagen AI": T.ACCENT,
+        "Nivelar · RawFlow": T.ACCENT, "Retouch4me": "#FF5FC8", "Luminar": T.WARN, "CineSlide": "#4FD8FF",
+        "JPEGmini": T.OK}
+TINT_S = 0.8                          # s que tarda el color de un paso en dejar paso al del siguiente
+# (8-dic-2026, mejora 33) la última foto terminada: dónde se busca (en este orden), cada cuánto y a qué tamaño
+THUMB_DIRS = ("2 Fotos finales", "1 Original/Retouch4me", "1 Original/Imagen AI", "1 Original/JPEG sin Imagen")
+THUMB_EVERY, THUMB_FADE, THUMB_SIDE = 4.0, 0.4, 360
+# (8-dic-2026, mejora 56) la franja de avisos bajo la cabecera: su color según el tono
+BANNER_TONES = {"warn": T.WARN, "error": T.DANGER, "info": T.ACCENT}
+BANNER_S = 0.35
 
 
 _CV: list = []
@@ -77,6 +98,85 @@ def _col(hex_: str, a: float = 1.0) -> QColor:
     c = QColor(hex_)
     c.setAlphaF(max(0.0, min(1.0, a)))
     return c
+
+
+def _back(x: float) -> float:
+    """«Ease out back» (0→1): crece, se pasa un poco y se asienta."""
+    x = max(0.0, min(1.0, x))
+    c1 = 1.70158
+    return 1 + (c1 + 1) * (x - 1) ** 3 + c1 * (x - 1) ** 2
+
+
+def _mix(a: str, b: str, k: float, alpha: float = 1.0) -> QColor:
+    """El color de `a` a `b` (k de 0 a 1)."""
+    ca, cb = QColor(a), QColor(b)
+    k = max(0.0, min(1.0, k))
+    return QColor.fromRgbF(ca.redF() + (cb.redF() - ca.redF()) * k, ca.greenF() + (cb.greenF() - ca.greenF()) * k,
+                           ca.blueF() + (cb.blueF() - ca.blueF()) * k, max(0.0, min(1.0, alpha)))
+
+
+def _dec(v: float, d: int = 1) -> str:
+    return f"{v:.{d}f}".replace(".", ",")
+
+
+def _newest_jpeg(ev: str):
+    """(ruta, fecha, tamaño) del JPEG más nuevo YA ESCRITO (lleva ≥ 1,5 s sin cambiar) de la primera carpeta de
+    THUMB_DIRS que tenga alguno, o None. Se llama en otro hilo, nunca en el de la pantalla."""
+    limit = time.time() - 1.5
+    for sub in THUMB_DIRS:
+        best = None
+        try:
+            with os.scandir(os.path.join(ev, *sub.split("/"))) as it:
+                for d in it:
+                    n = d.name
+                    if n.startswith(".") or not n.lower().endswith((".jpg", ".jpeg")):
+                        continue
+                    try:
+                        if not d.is_file():
+                            continue
+                        st = d.stat()
+                    except OSError:
+                        continue
+                    if st.st_mtime <= limit and (best is None or st.st_mtime > best[1]):
+                        best = (d.path, st.st_mtime, st.st_size)
+        except OSError:
+            continue
+        if best is not None:
+            return best
+    return None
+
+
+def _decode_thumb(path: str, side: int) -> Optional[QImage]:
+    """La foto en pequeño (lado largo ≈ `side`). Con OpenCV (Windows) se lee y se decodifica ya reducida a 1/2, 1/4 u
+    1/8 SOLTANDO el intérprete (no frena la pantalla); sin él (Mac), QImageReader ya escalado. Con su giro (EXIF)."""
+    r = QImageReader(path)
+    sz = r.size()                                        # (solo lee la cabecera)
+    long_ = max(sz.width(), sz.height()) if sz.isValid() else 0
+    cv = _cv_resize()
+    if cv is not None and long_ > 0:
+        try:
+            import cv2
+            np = cv[0]
+            red = next((f for f in (8, 4, 2) if long_ / f >= side), 1)
+            flag = {8: cv2.IMREAD_REDUCED_COLOR_8, 4: cv2.IMREAD_REDUCED_COLOR_4, 2: cv2.IMREAD_REDUCED_COLOR_2,
+                    1: cv2.IMREAD_COLOR}[red]
+            a = cv2.imdecode(np.fromfile(path, dtype=np.uint8), flag)   # (fromfile: rutas con tildes en Windows)
+            if a is not None and a.size:
+                h, w = a.shape[:2]
+                s = side / max(w, h)
+                if s < 1:
+                    a = cv2.resize(a, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+                a = np.ascontiguousarray(a)
+                h, w = a.shape[:2]
+                return QImage(a.data, w, h, w * 3, QImage.Format.Format_BGR888).copy()
+        except Exception:  # noqa: BLE001  (con Qt, abajo)
+            pass
+    r = QImageReader(path)
+    r.setAutoTransform(True)
+    if long_ > side:
+        r.setScaledSize(sz.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio))
+    img = r.read()
+    return None if img.isNull() else img
 
 
 class RunScreen(QWidget):
@@ -126,6 +226,21 @@ class RunScreen(QWidget):
         self.problems_path = None          # problemas.log (lo pone la ventana principal)
         self.problems: List[dict] = []
         self._prob_since, self._prob_t, self._prob_size = "", 0.0, -1
+        # (8-dic-2026) mejoras 33-38, 56, 64 y 93 (ver set_late, set_banner, set_event_dir, finish…)
+        self._late, self._late_t = [False] * n, [0.0] * n      # (38) paso que va tarde: su barra en ámbar
+        self._hdr_anim: dict = {}          # (37) {"left"/"end": (texto anterior, cuándo cambió)}
+        self._banner_txt, self._banner_tone, self._banner_on, self._banner_t = "", "warn", False, 0.0    # (56)
+        self._speed: list = []             # (34) [(momento, fotos)] del paso en marcha
+        self._speed_key, self._speed_t, self._speed_rate, self._speed_txt = None, 0.0, 0.0, ""
+        self._bg_key, self._bg_old, self._bg_xt = None, None, 0.0    # (35) el fondo con el color del paso, y el de antes
+        self._bg_mix = None                # (35) la mezcla de los dos mientras cambia: (escalón, imagen)
+        self._ev_dir: Optional[Path] = None                    # (33) la carpeta del evento (la última foto terminada)
+        self._thumb = self._thumb_old = self._thumb_next = None
+        self._thumb_t0 = self._thumb_poll = 0.0
+        self._thumb_busy, self._thumb_area, self._thumb_cache = False, None, {}
+        self._last_big = ("", "")          # (64) el último número gigante (y su «/ total»): al acabar cuenta desde ahí
+        self._fin_total, self._fin_from = 0, 0
+        self._hud = [0.0, 0.0]             # (93) [último pintado, intervalo medio entre pintados]
 
     def set_eco(self, on: bool):
         """Modo ahorro: mientras Retouch4me/DxO/CineSlide usan la tarjeta gráfica al 100 %, la pantalla de RawFlow
@@ -141,7 +256,7 @@ class RunScreen(QWidget):
     def _fade(self, now: float):
         """Fundido de entrada/salida. Se cambia la opacidad AQUÍ (fuera del pintado): cambiarla dentro de
         paintEvent hace que macOS rehaga la ventana a mitad de pintar y Qt se cierra."""
-        op = _ease((now - self.t0) / 0.45)
+        op = _ease((now - self.t0) / 0.30)          # (8-dic-2026, mejora 63) entra en 0,3 s (antes 0,45)
         if self.fin and len(self.fin) == 5:
             f = (now - self.fin[4]) / 0.45
             if f >= 1 and not self._closing:
@@ -157,6 +272,8 @@ class RunScreen(QWidget):
         now = time.monotonic()
         self._fade(now)
         self._poll_problems(now)
+        self._speed_tick(now)
+        self._thumb_tick(now)
         fading = now - self.t0 < 0.5 or (self.fin is not None)
         if FAST_MS != FRAME_MS:           # Windows: 60 fps mientras pintar sea barato; 30 si el equipo va muy cargado
             if self._fast and self._cost > SLOW:
@@ -188,11 +305,19 @@ class RunScreen(QWidget):
         t = now - self.t0
         # (7-dic-2026) mientras ruedan las cifras del número gigante, la capa NO se rehace en cada fotograma: el número
         # se pinta encima, solo en su recuadro (ver _big_number y paintEvent). Antes: ~24 capas enteras por cada foto.
-        animating = (self.fin is not None or t < 0.6 or any(c and now - c < 0.8 for c in self.changed))
+        animating = (self.fin is not None or t < 0.6 or any(c and now - c < 0.8 for c in self.changed)
+                     # (8-dic-2026) lo que se anima un momento DENTRO de la capa: el texto de la cabecera que cambia (37),
+                     # la barra que pasa a ámbar (38), el color del paso en el fondo (35) y la franja de avisos (56)
+                     or any(now - a[1] < 0.3 for a in self._hdr_anim.values())
+                     or any(c and now - c < 0.6 for c in self._late_t)
+                     or self._bg_old is not None or (self._banner_t and now - self._banner_t < BANNER_S))
+        th = self._thumb
         key = (self.width(), self.height(), tuple(self.state), tuple(self.times), self.left, self.elapsed, self.end,
                self.status, self.detail, self.ev_name, self.subtitle, self.esc, int(t),
                round(self.step_frac, 2), self.power, now - self.detail_t < 0.45, live.version(),
-               len(self.problems), self._prob_size, bool(self.problems_path), self._rolling(now))
+               len(self.problems), self._prob_size, bool(self.problems_path), self._rolling(now),
+               self._speed_txt, tuple(self._late), self._banner_txt, self._banner_tone, self._banner_on,
+               th[0] if th else None, self._thumb_fading(now), self._tint_for())
         return animating, key
 
     def _rolling(self, now: float) -> bool:
@@ -202,7 +327,8 @@ class RunScreen(QWidget):
     def _moving(self, now: float) -> QRegion:
         """Lo que se mueve en cada fotograma (fuera de la capa guardada): el punto del logo, el brillo que recorre la
         barra del paso en marcha y, mientras cambia, el renglón de detalle."""
-        W, H = self.width(), self.height()
+        W0, H = self.width(), self.height()
+        x0, W = self._content(W0, H)                       # (mejora 77: el bloque centrado; aquí, en sus coordenadas)
         u = self._u(H)
         reg = QRegion(QRect(int(28 * u), int(32 * u), int(36 * u) + 2, int(36 * u) + 2))
         for i, r in enumerate(self._seg_rects(W, H)):
@@ -217,6 +343,14 @@ class RunScreen(QWidget):
             reg += QRect(0, int(y) - 14, W, int(h) + 28)
         if self._num_job is not None and self._rolling(now):
             reg += self._num_job[-1]
+        if self._thumb_area is not None and self._thumb_fading(now):      # (33) la foto nueva entra fundida
+            reg += self._thumb_region()
+        if self.power and not self.fin:                    # (55) la pila del aviso de batería late
+            reg += self._power_icon_rect(W, H).toAlignedRect().adjusted(-3, -3, 3, 3)
+        if x0:
+            reg.translate(x0, 0)
+        if FPS_HUD:
+            reg += QRect(0, H - 30, 300, 30)
         return reg
 
     # ------------------------------------------------------------- control
@@ -237,9 +371,24 @@ class RunScreen(QWidget):
         self.t0 = time.monotonic()
         self.problems, self._prob_size, self._prob_t = [], -1, 0.0
         self._prob_since = time.strftime("%Y-%m-%d %H:%M:%S")     # solo los de este evento
+        n = len(self.steps)                                # (8-dic-2026) lo nuevo, a cero en cada evento
+        self._late, self._late_t, self._hdr_anim = [False] * n, [0.0] * n, {}
+        self._banner_txt, self._banner_on, self._banner_t = "", False, 0.0
+        self._speed, self._speed_key, self._speed_rate, self._speed_txt = [], None, 0.0, ""
+        self._bg_old, self._last_big, self._fin_total, self._fin_from = None, ("", ""), 0, 0
+        self._thumb = self._thumb_old = self._thumb_next = None
+        self._thumb_poll, self._thumb_area, self._thumb_cache = 0.0, None, {}
         scr = getattr(self, "target", None) or QGuiApplication.primaryScreen()     # la pantalla de la ventana de RawFlow
         self.setGeometry(scr.geometry())
         self.setWindowOpacity(0.0)
+        # (8-dic-2026, mejora 63) entra con un fundido de 0,3 s (OutCubic, ver _fade). La primera capa (fondo, letras)
+        # se prepara ANTES de enseñarla: así el fundido no empieza con un fotograma lento que se come medio fundido.
+        try:
+            self._base = self._render_base(self.width(), self.height(), 0.0, time.monotonic())
+        except Exception:  # noqa: BLE001  (se hará en el primer pintado)
+            self._base = None
+        self._base_key = None
+        self.t0 = time.monotonic()
         self.show()
         set_level(self, LEVEL_MAIN)
         self.timer.start()
@@ -285,13 +434,57 @@ class RunScreen(QWidget):
             self.old_detail, self.detail, self.detail_t = self.detail, detail, time.monotonic()
 
     def set_times(self, times: List[str], elapsed: str, left: str, end: str, overall: float):
+        # (8-dic-2026, mejora 37) «faltan 18 min» y «termina a las 14:05», al cambiar: el anterior sube y se va mientras
+        # el nuevo entra desde abajo (0,3 s). «llevas …» cambia cada segundo: ese no se anima.
+        now = time.monotonic()
+        for k, new in (("left", left), ("end", end)):
+            old = getattr(self, k)
+            if old and new and new != old and not self._rm:
+                self._hdr_anim[k] = (old, now)
         self.times, self.elapsed, self.left, self.end = times, elapsed, left, end
         self.overall = max(self.overall, min(1.0, overall)) if overall >= 0 else self.overall
 
-    def finish(self, ok: bool, title: str, text: str, done: Callable, hold: float = 2.6):
+    def set_late(self, i: int, late: bool):
+        """(8-dic-2026, mejora 38) El paso i va tarde (bastante más de lo estimado): su barra (y el anillo grande) pasa
+        de lima a ámbar (theme.WARN) en 0,6 s; con False vuelve a lima."""
+        late = bool(late)
+        if 0 <= i < len(self._late) and late != self._late[i]:
+            self._late[i], self._late_t[i] = late, time.monotonic()
+            self.update()
+
+    def set_banner(self, text: str = "", tone: str = "warn"):
+        """(8-dic-2026, mejora 56) Franja fina bajo la cabecera («Sin internet · Imagen AI lo reintenta en 0:25»): ámbar
+        con «warn», roja con «error», lima con «info». Entra deslizándose y fundida al llegar un texto y se va igual con
+        uno vacío; si solo cambia el texto (una cuenta atrás, cada segundo) se cambia sin animar."""
+        text = (text or "").strip()
+        now = time.monotonic()
+        if text:
+            if not self._banner_on:
+                self._banner_on, self._banner_t = True, now
+            self._banner_txt, self._banner_tone = text, tone if tone in BANNER_TONES else "warn"
+        elif self._banner_on:
+            self._banner_on, self._banner_t = False, now        # (el texto se queda mientras se va)
+        self.update()
+
+    def set_event_dir(self, path: Optional[Path]):
+        """(8-dic-2026, mejora 33) La carpeta del evento: mientras la pantalla está abierta, cada ~4 s se busca EN OTRO
+        HILO la última foto terminada («2 Fotos finales», luego «1 Original/Retouch4me», «…/Imagen AI», «…/JPEG sin
+        Imagen») y se enseña en pequeño a la derecha, entrando fundida. None (o ninguna foto aún): nada."""
+        self._ev_dir = Path(path) if path else None
+        self._thumb = self._thumb_old = self._thumb_next = None
+        self._thumb_poll, self._thumb_area, self._thumb_cache = 0.0, None, {}
+        self.update()
+
+    def finish(self, ok: bool, title: str, text: str, done: Callable, hold: float = 2.6, total: int = 0):
+        """`total` (8-dic-2026, mejora 64): las fotos finales; si es > 0 y terminó bien, el número gigante cuenta hasta
+        él (desde la cuenta que enseñaba, si era de fotos) con «fotos» al lado, y luego sale el mensaje final."""
         self.set_eco(False)
         self.fin = (ok, title, text, time.monotonic())
         self.on_done = done
+        self._fin_total = int(total) if ok and total and total > 0 else 0
+        n, of = self._last_big
+        v = self._int(n) if of.startswith("/ ") and re.fullmatch(r"\d[\d.,]*", n or "") else 0
+        self._fin_from = int(v) if 0 < v <= self._fin_total else 0
         if ok:
             self.overall = 1.0
         QTimer.singleShot(int(hold * 1000), self._fade_out)
@@ -306,6 +499,182 @@ class RunScreen(QWidget):
         if cb:
             cb()
 
+    # ---- (8-dic-2026, mejora 34) ritmo en vivo
+    def _speed_tick(self, now: float):
+        """Cada 0,5 s: de las cuentas de fotos «N / M» que va enseñando el paso, cuántas por segundo (o por minuto si va
+        a menos de 1/s) en los últimos ~60 s, suavizado. Sin cuenta de fotos, o parado un buen rato: no se enseña."""
+        if now - self._speed_t < 0.5:
+            return
+        self._speed_t = now
+        cur = self._cur()
+        txt = ""
+        if cur >= 0 and self.fin is None:
+            key = (cur, self.changed[cur])
+            if key != self._speed_key:
+                self._speed_key, self._speed, self._speed_rate = key, [], 0.0
+            c = self._count(cur)
+            n = self._int(c[0]) if c and c[1].startswith("/ ") else -1.0
+            s = self._speed
+            if n >= 0:
+                if s and n < s[-1][1]:                     # (volvió a empezar: otra tanda, un reintento)
+                    s.clear()
+                    self._speed_rate = 0.0
+                if not s or n != s[-1][1]:
+                    s.append((now, n))
+                while len(s) > 2 and now - s[1][0] > 60:
+                    s.pop(0)
+            if len(s) >= 2:
+                span, dn = s[-1][0] - s[0][0], s[-1][1] - s[0][1]
+                if span >= 3.0 and dn >= 2:
+                    each = span / dn                       # s por foto; si lleva más que eso sin contar, el ritmo baja
+                    idle = now - s[-1][0]
+                    raw = dn / (span + max(0.0, idle - each))
+                    self._speed_rate = raw if self._speed_rate <= 0 else self._speed_rate + (raw - self._speed_rate) * 0.35
+                    if idle > max(30.0, 3 * each):
+                        self._speed_rate = 0.0
+            r = self._speed_rate
+            if r >= 10:
+                txt = f"{r:.0f} fotos/s"
+            elif r >= 1:
+                txt = f"{_dec(r)} fotos/s"
+            elif r * 60 >= 1:
+                txt = f"{r * 60:.0f} foto{'s' if round(r * 60) != 1 else ''}/min"
+        self._speed_txt = txt
+
+    # ---- (8-dic-2026, mejora 33) la última foto terminada, en pequeño
+    def _thumb_fading(self, now: float) -> bool:
+        return self._thumb is not None and self._thumb_t0 > 0 and now - self._thumb_t0 < THUMB_FADE
+
+    def _thumb_tick(self, now: float):
+        """Recoge la miniatura que dejó el hilo y, cada THUMB_EVERY s, lanza otro que busca la foto más nueva (solo se
+        decodifica si cambió). Nada de esto toca el disco en el hilo de la pantalla."""
+        nxt = self._thumb_next
+        if nxt is not None:
+            self._thumb_next = None
+            if nxt[0] == self._ev_dir:                      # (de esta carpeta, no de la de antes)
+                self._thumb_old = self._thumb if not self._thumb_fading(now) else self._thumb_old
+                self._thumb = nxt[1:]
+                self._thumb_t0 = 0.0 if self._rm else now
+                if self._thumb_old is self._thumb:
+                    self._thumb_old = None
+        if not self._thumb_fading(now):
+            self._thumb_old = None
+        if (self._ev_dir is None or self.fin is not None or self._thumb_busy or not self.isVisible()
+                or now - self._thumb_poll < THUMB_EVERY):
+            return
+        self._thumb_poll, self._thumb_busy = now, True
+        ev, last = self._ev_dir, (self._thumb[0] if self._thumb else None)
+        side = int(THUMB_SIDE * max(1.0, min(2.0, self._u(self.height()) * self.devicePixelRatioF())))
+
+        def job():
+            try:
+                f = _newest_jpeg(str(ev))
+                if f is not None and f != last:
+                    img = _decode_thumb(f[0], side)
+                    if img is not None and not img.isNull():
+                        self._thumb_next = (ev, f, os.path.basename(f[0]), img)
+            except Exception:  # noqa: BLE001  (sin miniatura nueva: se queda la de antes)
+                pass
+            finally:
+                self._thumb_busy = False
+        threading.Thread(target=job, daemon=True, name="rawflow-miniatura").start()
+
+    def _thumb_layout(self, y: float, pw: float, bmax: float):
+        """Dónde va la miniatura en la columna de la derecha (en unidades de los paneles): abajo del todo, sobre las
+        barras, sin tapar «EN MARCHA» y dejando sitio a 2 filas de PROBLEMAS. (x, abajo de la foto, ancho y alto
+        máximos, alto del pie) o None si no cabe."""
+        cap = 26.0
+        reserve = (self._problems_h(min(2, len(self.problems))) + 16) if self.problems_path else 0.0
+        hmax = min(210.0, bmax - cap - reserve - y)
+        wmax = min(300.0, pw)
+        img = self._thumb[2]
+        ar = img.width() / max(1, img.height())
+        h = min(hmax, wmax / ar)
+        if h < 90:
+            return None
+        return 0.0, bmax - cap, wmax, hmax, cap, h
+
+    def _thumb_rect(self, img: QImage) -> QRectF:
+        x, ybot, wmax, hmax, cap, sc, colw = self._thumb_area
+        ar = img.width() / max(1, img.height())
+        h = min(hmax, wmax / ar)
+        return QRectF(x, ybot - h, h * ar, h)
+
+    def _thumb_region(self) -> QRect:
+        x, ybot, wmax, hmax, cap, sc, colw = self._thumb_area
+        return QRectF(x - 4, ybot - hmax - 4, colw + 8, hmax + cap + 8).toAlignedRect()
+
+    def _thumb_paint(self, p: QPainter, now: float):
+        """La miniatura (esquinas redondeadas de 14 px, borde fino) y su pie «ÚLTIMA FOTO · nombre»; mientras entra
+        una nueva, la anterior se funde con ella (0,4 s)."""
+        x, ybot, wmax, hmax, cap, sc, colw = self._thumb_area
+        k = _ease((now - self._thumb_t0) / THUMB_FADE) if self._thumb_fading(now) else 1.0
+        dpr = self.devicePixelRatioF()
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        fl, fn = self._f(10.5 * sc, QFont.Weight.Bold, spacing=1.6), self._f(12 * sc)
+        for th, a in ((self._thumb_old, 1 - k), (self._thumb, k)):
+            if th is None or a <= 0.01:
+                continue
+            sig, name, img = th
+            r = self._thumb_rect(img)
+            w, h = max(1, round(r.width() * dpr)), max(1, round(r.height() * dpr))
+            ck = (sig, w, h)
+            im = self._thumb_cache.get(ck)
+            if im is None:                                  # (escalada una vez a su tamaño: luego se copia tal cual)
+                if len(self._thumb_cache) > 4:
+                    self._thumb_cache.clear()
+                im = img.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation).convertToFormat(
+                    QImage.Format.Format_ARGB32_Premultiplied)
+                self._thumb_cache[ck] = im
+            br = QBrush(im)
+            tr = QTransform()
+            tr.translate(r.x(), r.y())
+            tr.scale(1 / dpr, 1 / dpr)
+            br.setTransform(tr)
+            p.setOpacity(a)
+            p.setPen(QPen(_col(T.BORDER_HI, 0.9), 1))
+            p.setBrush(br)
+            rad = 14 * self._u(self.height())
+            p.drawRoundedRect(r, rad, rad)
+            lab = "ÚLTIMA FOTO"
+            lw = QFontMetrics(fl).horizontalAdvance(lab)
+            cy = ybot + 6 * sc
+            p.setFont(fl)
+            p.setPen(QColor(T.FAINT))
+            p.drawText(QRectF(x, cy, lw + 4, 18 * sc), Qt.AlignmentFlag.AlignVCenter, lab)
+            p.setFont(fn)
+            p.setPen(QColor(T.MUTED))
+            nw = int(colw - lw - 12 * sc)
+            p.drawText(QRectF(x + lw + 10 * sc, cy, nw, 18 * sc), Qt.AlignmentFlag.AlignVCenter,
+                       QFontMetrics(fn).elidedText(name, Qt.TextElideMode.ElideMiddle, nw))
+        p.restore()
+
+    # ---- (8-dic-2026, mejora 77) bloque centrado en pantallas muy anchas
+    @staticmethod
+    def _content(W, H):
+        """(x0, ancho) del bloque de contenido: la pantalla entera, salvo en las muy anchas (3440×1440), donde va
+        centrado y como mucho tan ancho como una 16:9 de su alto (nunca menos de MIN_MAXW)."""
+        cw = min(float(W), max(MIN_MAXW, H * MAX_ASPECT))
+        x0 = int((W - cw) / 2)
+        return x0, W - 2 * x0
+
+    def _tint_for(self) -> Optional[str]:
+        """(mejora 35) El color del paso en marcha para el fondo (al terminar bien, verde); sin paso, el de siempre."""
+        if self.fin:
+            return T.OK if self.fin[0] else None
+        cur = self._cur()
+        return TINT.get(self.steps[cur][0]) if cur >= 0 else None
+
+    def _bar_col(self, i: int, now: float, alpha: float = 1.0) -> QColor:
+        """(mejora 38) El color de la barra del paso i: lima, o ámbar si va tarde (cambia suave, 0,6 s)."""
+        t = self._late_t[i] if i < len(self._late_t) else 0.0
+        k = 1.0 if not t or self._rm else _ease((now - t) / 0.6)
+        late = i < len(self._late) and self._late[i]
+        return _mix(T.ACCENT, T.WARN, k if late else 1 - k, alpha)
+
     # ------------------------------------------------------------- dibujo
     def paintEvent(self, e):  # noqa: N802
         t_paint = time.perf_counter()
@@ -319,22 +688,27 @@ class RunScreen(QWidget):
         else:
             self._frac += (self.step_frac - self._frac) * (1 - math.exp(-9.0 * dt))
 
-        W, H = self.width(), self.height()
+        W0, H = self.width(), self.height()
+        x0, W = self._content(W0, H)                       # (mejora 77) lo de encima va en el bloque centrado
         # capa base (todo lo que no se mueve a cada fotograma): se rehace solo si algo cambió. El renglón de detalle,
         # mientras cambia (0,45 s), se pinta aparte (abajo): antes cada cambio de texto rehacía la capa entera en cada
         # fotograma durante ese rato, y con un paso que cuenta fotos («266 de 838…») era casi todo el tiempo.
         animating, key = self._snapshot(now)
         if animating or self._base is None or key != self._base_key:
-            self._base, self._base_key = self._render_base(W, H, t, now), key
+            self._base, self._base_key = self._render_base(W0, H, t, now), key
             if PARTIAL and not (e.region().rectCount() == 1 and e.rect().contains(self.rect())):
                 self.update()             # la capa cambió justo en un pintado parcial: el siguiente, la pantalla entera
         p = QPainter(self)
         p.drawPixmap(0, 0, self._base)
+        if x0:
+            p.translate(x0, 0)
         if self._num_job is not None and self._rolling(now):
             p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             self._big_number(p, *self._num_job[:-1])
         if not self.fin and now - self.detail_t < 0.45:
             self._detail_lines(p, W, H, now)
+        if self._thumb_area is not None and self._thumb_fading(now) and not self.fin:
+            self._thumb_paint(p, now)                      # (33) la foto nueva entra fundida (fuera de la capa)
         # lo que se mueve: el punto del logo y el brillo de la barra del paso en marcha
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         still = self.eco and not (ECO_ANIM and not self._rm)    # en Windows el ahorro no para las animaciones
@@ -346,6 +720,8 @@ class RunScreen(QWidget):
         p.setBrush(QColor(T.ACCENT))
         p.drawEllipse(QPointF(46 * u, 50 * u), 7 * u, 7 * u)
         self._still = still
+        if self.power and not self.fin:                    # (55) la pila del aviso de batería, latiendo
+            self._power_icon(p, W, H, t, still)
         if not self.fin:                                   # el icono del paso en marcha, grande y pequeño (7-dic-2026)
             self._emblem(p, W, H, now, still)
             from . import stepicons
@@ -355,17 +731,39 @@ class RunScreen(QWidget):
                     stepicons.paint(p, i, ir.center().x(), ir.center().y(), ir.width() * 0.86, QColor(T.ACCENT), t,
                                     anim=not still)
         if not self.fin:
-            self._run_fill(p, W, H)
+            self._run_fill(p, W, H, now)
         if not self.fin and not still:
-            self._glint(p, W, H, t)                        # el brillo que recorre la barra del paso en marcha
+            self._glint(p, W, H, t, now)                   # el brillo que recorre la barra del paso en marcha
         elif self.fin and self.fin[0]:
             L = self._lay(W, H)
             self._confetti(p, W, H, L["gx"] + L["avail"] * 0.3, H * 0.47, now - self.fin[3])
+        if FPS_HUD:                                        # (93) fps de verdad y lo que cuesta pintar (media)
+            self._fps_hud(p, H, now)
         p.end()
         c = time.perf_counter() - t_paint                  # lo que costó pintar (media móvil): decide 60 o 30 fps
         self._cost = c if self._cost <= 0.0 else self._cost + (c - self._cost) * 0.08
         if not PARTIAL and not self.fin:
             self._budget.add(c * 1000)
+
+    def _fps_hud(self, p: QPainter, H, now: float):
+        """(8-dic-2026, mejora 93) Con RAWFLOW_FPS=1: «58 fps · 0,92 ms» abajo a la izquierda (debajo de «Parar»)."""
+        last, dt = self._hud
+        if last and now > last:
+            d = now - last
+            self._hud[1] = d if dt <= 0 else dt + (d - dt) * 0.1
+        self._hud[0] = now
+        p.resetTransform()
+        f = self._f(11.5, QFont.Weight.DemiBold, tnum=True)
+        txt = (f"{1 / self._hud[1]:.0f} fps  ·  {_dec(self._cost * 1000, 2)} ms" if self._hud[1] > 0 else "… fps") \
+            + ("  ·  ahorro" if self.eco else "")
+        w = QFontMetrics(f).horizontalAdvance(txt) + 14
+        r = QRectF(6, H - 26, min(288.0, w), 20)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_col("#000000", 0.6))
+        p.drawRoundedRect(r, 6, 6)
+        p.setFont(f)
+        p.setPen(QColor(T.ACCENT))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
 
     def _render_base(self, W, H, t, now) -> QPixmap:
         dpr = self.devicePixelRatioF()
@@ -378,34 +776,41 @@ class RunScreen(QWidget):
         # por el nuevo cuando ya está hecho (en Windows lo escala OpenCV, que suelta el intérprete mientras trabaja; el
         # escalado de Qt no lo suelta y frenaba igual al hilo de la pantalla). Sin OpenCV (Mac), como antes: aquí mismo.
         # La primera vez (o al cambiar de tamaño), aquí mismo.
+        # (8-dic-2026, mejora 35) el fondo lleva el color del paso en marcha (`tint`, en la imagen pequeña: gratis). Al
+        # cambiar de paso, el fondo con el color nuevo se prepara igual que el de cada segundo (en otro hilo con OpenCV;
+        # sin él, aquí mismo) y, al llegar, se funde sobre el de antes en TINT_S s.
+        tint = self._tint_for()
         size = (int(W * dpr), int(H * dpr), dpr)
-        if self._bg is None or (self._bg.width(), self._bg.height(), self._bg.devicePixelRatio()) != size:
-            self._bg, self._bg_t, self._bg_next = self._render_bg(W, H, t, dpr), t, None
-        elif t - self._bg_t > 1.0 and not self.eco:
+        bkey = (*size, tint)
+        if self._bg is None or self._bg_key is None or self._bg_key[:3] != size:
+            self._bg, self._bg_t, self._bg_next, self._bg_key, self._bg_old =                 self._render_bg(W, H, t, dpr, tint), t, None, bkey, None
+        elif self._bg_key != bkey or (t - self._bg_t > 1.0 and not self.eco):
             nxt = self._bg_next
-            if nxt is not None and nxt[0] == size:   # (entra en SU momento: dos pintados del mismo instante, iguales)
+            if nxt is not None and nxt[0] == bkey:   # (entra en SU momento: dos pintados del mismo instante, iguales)
                 if nxt[2] <= t:
-                    self._bg, self._bg_t, self._bg_next = nxt[1], nxt[2], None
+                    self._new_bg(nxt[1], nxt[2], bkey, now)
             elif _cv_resize() is None:
-                self._bg, self._bg_t = self._render_bg(W, H, t, dpr), t
+                self._new_bg(self._render_bg(W, H, t, dpr, tint), t, bkey, now)
             elif not self._bg_busy:
                 self._bg_busy = True
                 t_next = t + 0.25                        # (lo que tarda en llegar: así el brillo no va con retraso)
 
-                def job(W=W, H=H, t=t_next, dpr=dpr, size=size):
+                def job(W=W, H=H, t=t_next, dpr=dpr, bkey=bkey, tint=tint):
                     try:
-                        self._bg_next = (size, self._render_bg(W, H, t, dpr), t)
+                        self._bg_next = (bkey, self._render_bg(W, H, t, dpr, tint), t)
                     except Exception:  # noqa: BLE001  (sin fondo nuevo: se queda el de antes)
                         pass
                     finally:
                         self._bg_busy = False
-                import threading
                 threading.Thread(target=job, daemon=True, name="rawflow-fondo").start()
         p = QPainter(pm)
         self._in_base, self._num_job = True, None
-        p.drawImage(0, 0, self._bg)
+        p.drawImage(0, 0, self._bg_shown(now))
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        x0, W = self._content(W, H)                        # (mejora 77) desde aquí, el bloque centrado
+        if x0:
+            p.translate(x0, 0)
         # arriba (logo, evento, «faltan…», sin cargador) y «pulsa esc» van a escala de la pantalla: a 4K, ×2
         # (4-dic-2026: a 3840×2160 se veían diminutos al lado del número gigante)
         u = self._u(H)
@@ -416,7 +821,9 @@ class RunScreen(QWidget):
         p.drawText(QRectF(68, 32, 400, 36), Qt.AlignmentFlag.AlignVCenter, "RAWFLOW")
         if self.power and not self.fin:
             self._power_banner(p, W / u)
-        self._header(p, W / u, H / u)
+        self._header(p, W / u, H / u, now)
+        if not self.fin:
+            self._banner(p, W / u, now)
         p.restore()
 
         L = self._lay(W, H)
@@ -429,7 +836,11 @@ class RunScreen(QWidget):
         if self.esc and not self.fin:                      # cómo cancelar, siempre legible
             p.save()
             p.scale(u, u)
-            self._esc_hint(p, W / u, H / u)
+            # (las ventanitas de abajo van en px de pantalla: «Parar» + «Ver carpeta» a la izquierda, ≈380 px; «Apagar
+            # monitores» a la derecha, 210 px)
+            lo = (28 + StopButton.WIDTH + 12 + 150 + 16 - x0) / u
+            hi = (x0 + W - 28 - 210 - 16) / u
+            self._esc_hint(p, W / u, H / u, lo, hi)
             p.restore()
         # los paneles, en la capa guardada: solo cambian cuando llega una medición o un problema nuevo (la clave de la
         # capa lleva live.version() y cuántos problemas hay), no 30 veces por segundo
@@ -445,11 +856,55 @@ class RunScreen(QWidget):
             y = 0.0
             if not self.fin:
                 y = self._live_panel(p, 0.0, pw, 0.0) + 16
-            self._right_problems(p, 0.0, pw, y, (bottom - top) / sc)
+            bmax = (bottom - top) / sc
+            self._thumb_area = None
+            if self._thumb is not None and not self.fin:  # (33) la última foto, abajo de la columna; PROBLEMAS encima
+                g = self._thumb_layout(y, pw, bmax)
+                if g is not None:
+                    gx_, gb, gw, gh, gc, h_img = g
+                    self._thumb_area = (px + gx_ * sc, top + gb * sc, gw * sc, gh * sc, gc * sc, sc, pw * sc)
+                    bmax = gb - h_img - 16
+            self._right_problems(p, 0.0, pw, y, bmax)
             p.restore()
+            if self._thumb_area is not None and not self._thumb_fading(now):
+                self._thumb_paint(p, now)                  # (quieta: en la capa; entrando, encima en cada fotograma)
+        else:
+            self._thumb_area = None
         p.end()
         self._in_base = False
         return pm
+
+    def _new_bg(self, img: QImage, t: float, bkey: tuple, now: float):
+        """Pone el fondo nuevo; si trae otro color (otro paso), el de antes se funde con él (mejora 35)."""
+        if bkey != self._bg_key and self._bg is not None and not self._rm:
+            self._bg_old, self._bg_xt, self._bg_mix = self._bg, now, None
+        self._bg, self._bg_t, self._bg_next, self._bg_key = img, t, None, bkey
+
+    def _bg_shown(self, now: float) -> QImage:
+        """El fondo que se ve: el de ahora o, durante el cambio de color, la mezcla con el de antes. La mezcla va a
+        8 escalones (el color es tan tenue que no se notan) y cada uno se hace UNA vez: no dos fondos enteros en cada
+        fotograma (a 3440×1440 eran +3 ms por fotograma durante el cambio)."""
+        old = self._bg_old
+        if old is None:
+            return self._bg
+        k = _ease((now - self._bg_xt) / TINT_S)
+        q = round(k * 8) / 8
+        if q >= 1.0 or old.size() != self._bg.size() or old.format() != self._bg.format():
+            self._bg_old = self._bg_mix = None
+            return self._bg
+        mix = getattr(self, "_bg_mix", None)
+        if mix is None or mix[0] != q:
+            img = mix[1] if mix is not None and mix[1].size() == old.size() else QImage(old.size(), old.format())
+            img.setDevicePixelRatio(old.devicePixelRatio())
+            m = QPainter(img)
+            m.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            m.drawImage(0, 0, old)
+            m.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            m.setOpacity(q)
+            m.drawImage(0, 0, self._bg)
+            m.end()
+            self._bg_mix = mix = (q, img)
+        return mix[1]
 
     def _f(self, size, weight=QFont.Weight.Normal, mono=False, spacing=0.0, tnum=False) -> QFont:
         k = (round(size), weight, mono, spacing, tnum)
@@ -461,15 +916,15 @@ class RunScreen(QWidget):
             self._fonts[k] = f
         return f
 
-    def _render_bg(self, W, H, t, dpr: float = 1.0) -> QImage:
+    def _render_bg(self, W, H, t, dpr: float = 1.0, tint: Optional[str] = None) -> QImage:
         """Fondo con brillos que se mueven despacio: se pinta pequeño (1/8) y se escala suavizado. QImage (no QPixmap):
-        se puede hacer en otro hilo."""
+        se puede hacer en otro hilo. `tint`: el color del paso en marcha (mejora 35), muy tenue."""
         w, h = max(8, W // 8), max(8, H // 8)
         img = QImage(w, h, QImage.Format.Format_RGB32)
         img.fill(QColor(T.BG))
         q = QPainter(img)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._glow(q, w, h, t)
+        self._glow(q, w, h, t, tint)
         q.end()
         Wd, Hd = int(W * dpr), int(H * dpr)
         cv = _cv_resize()
@@ -485,27 +940,39 @@ class RunScreen(QWidget):
         big.setDevicePixelRatio(dpr)
         return big
 
-    def _glow(self, p: QPainter, W, H, t):
+    def _glow(self, p: QPainter, W, H, t, tint: Optional[str] = None):
+        if tint:                                           # (35) un velo amplio del color del paso, oscuro y tenue
+            g = QRadialGradient(QPointF(W * 0.30, H * 0.34), max(W, H) * 0.9)
+            g.setColorAt(0, _col(tint, 0.085))
+            g.setColorAt(0.5, _col(tint, 0.035))
+            g.setColorAt(1, _col(tint, 0.0))
+            p.fillRect(QRectF(0, 0, W, H), g)
         for k, (ax, ay, sp, a) in enumerate(((0.28, 0.32, 0.21, 0.16), (0.74, 0.62, 0.17, 0.11),
                                                 (0.52, 0.95, 0.13, 0.08))):
             x = W * (ax + 0.06 * math.sin(t * sp + k * 2.1))
             y = H * (ay + 0.05 * math.cos(t * sp * 1.3 + k))
             r = max(W, H) * 0.42
             g = QRadialGradient(QPointF(x, y), r)
-            g.setColorAt(0, _col(T.ACCENT if k != 1 else T.OK, a * 0.32))
+            g.setColorAt(0, _col((tint or T.ACCENT) if k != 1 else T.OK, a * 0.32))
             g.setColorAt(1, _col(T.BG, 0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(g)
             p.drawEllipse(QPointF(x, y), r, r)
 
-    def _esc_hint(self, p: QPainter, W, H):
-        """«Para cancelar, pulsa [esc] [esc] [esc]» con teclas dibujadas: se entiende de un vistazo."""
+    def _esc_hint(self, p: QPainter, W, H, lo: float = 0.0, hi: float = 0.0):
+        """«Para cancelar, pulsa [esc] [esc] [esc]» con teclas dibujadas: se entiende de un vistazo. (8-dic-2026) Entre
+        `lo` y `hi` (sin pisar «Parar» y «Ver carpeta» a la izquierda ni «Apagar monitores» a la derecha): centrado si
+        cabe; si no, se corre y, en pantallas estrechas, el final se acorta."""
         f, fk = self._f(14, QFont.Weight.DemiBold), self._f(12, QFont.Weight.Bold)
-        pre, post = "Para cancelar, pulsa", "o el botón «Parar» (abajo a la izquierda)"
+        pre = "Para cancelar, pulsa"
         fm, fmk = QFontMetrics(f), QFontMetrics(fk)
         kw, gap = fmk.horizontalAdvance("esc") + 18, 6
-        total = fm.horizontalAdvance(pre) + 14 + 3 * kw + 2 * gap + 14 + fm.horizontalAdvance(post)
-        x, y = (W - total) / 2, H - 50
+        hi = hi if hi > lo else W
+        for post in ("o el botón «Parar» (abajo a la izquierda)", "o mantén «Parar»", ""):
+            total = fm.horizontalAdvance(pre) + 14 + 3 * kw + 2 * gap + (14 + fm.horizontalAdvance(post) if post else 0)
+            if total <= hi - lo:
+                break
+        x, y = min(max((W - total) / 2, lo), max(lo, hi - total)), H - 50
         p.setFont(f)
         p.setPen(QColor(T.MUTED))
         p.drawText(QRectF(x, y, fm.horizontalAdvance(pre) + 2, 26), Qt.AlignmentFlag.AlignVCenter, pre)
@@ -524,26 +991,51 @@ class RunScreen(QWidget):
         p.setPen(QColor(T.MUTED))
         p.drawText(QRectF(x, y, fm.horizontalAdvance(post) + 2, 26), Qt.AlignmentFlag.AlignVCenter, post)
 
-    def _power_banner(self, p: QPainter, W):
-        """Sin cargador: aviso rojo arriba, en el centro (macOS dormirá el Mac al quedarse sin batería)."""
+    def _power_rect(self, W) -> QRectF:
+        """El aviso de batería (en unidades de la cabecera: px a 1080 p)."""
         f = self._f(14, QFont.Weight.Bold)
-        w = min(W - 80, QFontMetrics(f).horizontalAdvance(self.power) + 64)
-        r = QRectF((W - w) / 2, 30, w, 40)
+        w = min(W - 80, QFontMetrics(f).horizontalAdvance(self.power) + 72)
+        return QRectF((W - w) / 2, 30, w, 40)
+
+    def _power_banner(self, p: QPainter, W):
+        """Sin cargador: aviso rojo arriba, en el centro (macOS dormirá el Mac al quedarse sin batería). La pila que va
+        delante late (mejora 55): se pinta encima en cada fotograma (_power_icon)."""
+        f = self._f(14, QFont.Weight.Bold)
+        r = self._power_rect(W)
         p.setPen(QPen(_col(T.DANGER, 0.9), 1.5))
         p.setBrush(_col(T.DANGER, 0.16))
         p.drawRoundedRect(r, 20, 20)
-        x, y = r.left() + 24, r.center().y()                    # rayo
-        bolt = QPainterPath()
-        for k, (dx, dy) in enumerate(((2, -9), (-4, 1), (0, 1), (-2, 9), (4, -1), (0, -1))):
-            (bolt.moveTo if k == 0 else bolt.lineTo)(x + dx, y + dy)
-        bolt.closeSubpath()
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(T.DANGER))
-        p.drawPath(bolt)
         p.setPen(QColor(T.TEXT))
         p.setFont(f)
-        p.drawText(QRectF(r.left() + 42, r.top(), r.width() - 54, r.height()), Qt.AlignmentFlag.AlignVCenter,
-                   QFontMetrics(f).elidedText(self.power, Qt.TextElideMode.ElideRight, int(r.width() - 54)))
+        p.drawText(QRectF(r.left() + 50, r.top(), r.width() - 62, r.height()), Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(f).elidedText(self.power, Qt.TextElideMode.ElideRight, int(r.width() - 62)))
+
+    def _power_icon_rect(self, W, H) -> QRectF:
+        """Dónde va la pila (en px de pantalla, dentro del bloque de contenido)."""
+        u = self._u(H)
+        r = self._power_rect(W / u)
+        return QRectF((r.left() + 14) * u, (r.center().y() - 11) * u, 30 * u, 22 * u)
+
+    def _power_icon(self, p: QPainter, W, H, t: float, still: bool):
+        """(8-dic-2026, mejora 55) Pila casi vacía delante del aviso de batería: late suave (opacidad y tamaño, ciclo de
+        1,2 s); quieta con «Reducir movimiento» o en ahorro en el Mac."""
+        u = self._u(H)
+        box = self._power_icon_rect(W, H)
+        k = 1.0 if still else 0.5 + 0.5 * math.cos(t * 2 * math.pi / 1.2)
+        sc = 0.92 + 0.08 * k
+        p.save()
+        p.translate(box.center())
+        p.scale(u * sc, u * sc)
+        p.setOpacity(0.55 + 0.45 * k)
+        body = QRectF(-11, -6.5, 20, 13)
+        p.setPen(QPen(QColor(T.DANGER), 1.6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(body, 3, 3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(T.DANGER))
+        p.drawRoundedRect(QRectF(9.6, -3, 2.6, 6), 1, 1)          # el borne
+        p.drawRoundedRect(QRectF(-8.6, -4, 5, 8), 1.2, 1.2)        # lo que queda de carga
+        p.restore()
 
     # ---- problemas de este evento (30-nov-2026)
     def _poll_problems(self, now: float) -> None:
@@ -780,6 +1272,8 @@ class RunScreen(QWidget):
              "Retouch4me": ("ret",), "Luminar": ("lum",), "CineSlide": ("pres",), "JPEGmini": ("mini",)}
     _COUNT = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)*)(\s?[KMGT]?B)? de (\d+(?:[.,]\d+)*)(\s?[KMGT]?B)?")
     _NOT_COUNT = ("intento", "paso", "evento")
+    _BATCH = ("tanda", "tandas", "lote", "lotes", "grupo", "bloque")      # (mejora 32) cuentas de tandas: lo último
+    _PHOTOS = re.compile(r"\s*(?:\w+\s+)?fotos?\b", re.IGNORECASE)          # «… de 1.240 fotos», «… de 838 JPEG fotos»
     NUM_ANIM = 0.35                       # s que tardan en rodar las cifras del número gigante
 
     @staticmethod
@@ -818,18 +1312,28 @@ class RunScreen(QWidget):
             if m:
                 a, b = int(m.group(1).replace(",", "")), int(m.group(2).replace(",", ""))
                 return f"{a:,}", f"/ {a + b:,}"
+        # (8-dic-2026, mejora 32) si hay varias cuentas, manda la de FOTOS («520 de 1.240 fotos») sobre la de tandas
+        # («Subiendo tanda 3 de 5»): antes ganaba la primera que apareciera (el detalle va antes que el estado)
+        cands = []                                       # (rango: 0 fotos, 1 otras, 2 tandas; orden; resultado)
         for s in srcs:
             for m in self._COUNT.finditer(s):
                 before = s[:m.start()].split()
-                if before and before[-1].lower().strip("(«") in self._NOT_COUNT:
+                word = before[-1].lower().strip("(«") if before else ""
+                if word in self._NOT_COUNT:
                     continue
                 n, u1, tot, u2 = m.groups()
                 if u1 and not u2:
                     continue
                 if u2:                                       # «12,3 GB de 45,1 GB», «120 de 980 MB» → 12,3  de 45,1 GB
-                    return n, f"de {tot}{u2}"
-                if 0 <= self._int(n) <= self._int(tot) and self._int(tot) > 1:
-                    return n, f"/ {tot}"
+                    res = (n, f"de {tot}{u2}")
+                elif 0 <= self._int(n) <= self._int(tot) and self._int(tot) > 1:
+                    res = (n, f"/ {tot}")
+                else:
+                    continue
+                rank = 0 if self._PHOTOS.match(s, m.end()) else 2 if word in self._BATCH else 1
+                cands.append((rank, len(cands), res))
+        if cands:
+            return min(cands)[2]
         if 0 < self.step_frac <= 1:
             # 4-dic-2026: un paso que solo da su % pero dice cuántas fotos son («Selección IA: separando 917 fotos…»)
             # enseña cuántas lleva: 412 / 917 (el % sale de contar fotos: es la misma cuenta)
@@ -972,16 +1476,27 @@ class RunScreen(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(_col(T.TEXT, 0.10), pw))
         p.drawEllipse(box)
-        pen = QPen(QColor(T.ACCENT), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        bc = self._bar_col(cur, now)                       # (lima; ámbar si el paso va tarde, mejora 38)
         if 0 < self._frac <= 1:                            # el anillo se llena con el avance del paso (suave)
-            p.setPen(pen)
+            p.setPen(QPen(bc, pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawArc(box, 90 * 16, -int(360 * 16 * self._frac))
-        elif not still:                                    # sin %: un cometa que da vueltas (se ve que trabaja)
-            head = (t * 0.55 % 1.0) * 360
-            for j in range(10):
-                pen.setColor(_col(T.ACCENT, (1 - j / 10) ** 1.6))
-                p.setPen(pen)
-                p.drawArc(box, int((90 - head + j * 9) * 16), -int(9 * 16))
+        else:
+            # (8-dic-2026, mejora 69) sin avance: un arco que gira (sentido del reloj) con una estela que se desvanece:
+            # un solo trazo con degradado cónico (antes 10 tramos). Quieto con «Reducir movimiento» o el ahorro del
+            # Mac: el mismo arco, parado (se ve que es «sin %», no un anillo vacío).
+            head = 90.0 if still else 90.0 - (t * 0.6 % 1.0) * 360.0
+            span = 230.0
+            g = QConicalGradient(QPointF(cx, cy), head)
+            g.setColorAt(0.0, _col(bc.name(), 1.0))
+            g.setColorAt(span / 360 * 0.35, _col(bc.name(), 0.55))
+            g.setColorAt(span / 360, _col(bc.name(), 0.0))
+            g.setColorAt(1.0, _col(bc.name(), 0.0))
+            p.setPen(QPen(QBrush(g), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            p.drawArc(box, int(head * 16), int(span * 16))
+            a = math.radians(head)                         # la cabeza, redonda y brillante
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bc)
+            p.drawEllipse(QPointF(cx + r * math.cos(a), cy - r * math.sin(a)), pw * 0.62, pw * 0.62)
         stepicons.paint(p, cur, cx, cy, r * 1.05, QColor(T.ACCENT), t, anim=not still)
         p.restore()
 
@@ -1011,30 +1526,67 @@ class RunScreen(QWidget):
             tm = self.times[cur] if cur < len(self.times) else ""
             left = re.search(r"faltan? [^·]+", tm or "")
             c, roll = (clock, left.group(0).strip() if left else ""), False
+        self._last_big = (c[0], c[1])                      # (mejora 64: al acabar, la cuenta sigue desde aquí)
         self._big_number(p, L, c[0], c[1], T.TEXT, k, roll)
 
-    def _header(self, p: QPainter, W, H):
+    def _banner(self, p: QPainter, W, now: float):
+        """(8-dic-2026, mejora 56) La franja de avisos bajo la cabecera (ver set_banner): una pastilla centrada con un
+        punto del color del tono; entra bajando y fundida (BANNER_S s) y se va igual."""
+        if not self._banner_txt:
+            return
+        k = 1.0 if self._rm else _ease((now - self._banner_t) / BANNER_S)
+        a = k if self._banner_on else 1 - k
+        if a <= 0.01:
+            return
+        col = BANNER_TONES.get(self._banner_tone, T.WARN)
+        f = self._f(14, QFont.Weight.DemiBold, tnum=True)          # (cifras de igual ancho: la cuenta atrás no baila)
+        fm = QFontMetrics(f)
+        txt = fm.elidedText(self._banner_txt, Qt.TextElideMode.ElideRight, int(max(120, W - 260)))
+        w = fm.horizontalAdvance(txt) + 60
+        r = QRectF((W - w) / 2, 76 - 10 * (1 - a), w, 32)
+        p.save()
+        p.setOpacity(a)
+        p.setPen(QPen(_col(col, 0.65), 1))
+        p.setBrush(_col(col, 0.13))
+        p.drawRoundedRect(r, 16, 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(col))
+        p.drawEllipse(QPointF(r.left() + 20, r.center().y()), 4.5, 4.5)
+        p.setFont(f)
+        p.setPen(QColor(T.TEXT))
+        p.drawText(QRectF(r.left() + 34, r.top(), r.width() - 44, r.height()), Qt.AlignmentFlag.AlignVCenter, txt)
+        p.restore()
+
+    def _header(self, p: QPainter, W, H, now: float = 0.0):
         """Arriba: el evento al lado del logo y, a la derecha, cuánto falta y a qué hora termina."""
         x = 68 + QFontMetrics(self._f(24, QFont.Weight.ExtraBold, spacing=4)).horizontalAdvance("RAWFLOW") + 28
         right = [] if self.power or self.fin else [
-            (f"llevas {self.elapsed}" if self.elapsed else "", T.MUTED, self._f(15)),
-            (self.left, T.ACCENT, self._f(15, QFont.Weight.Bold)),
-            (self.end, T.MUTED, self._f(15))]
+            (f"llevas {self.elapsed}" if self.elapsed else "", T.MUTED, self._f(15), ""),
+            (self.left, T.ACCENT, self._f(15, QFont.Weight.Bold), "left"),
+            (self.end, T.MUTED, self._f(15), "end")]
         right = [r for r in right if r[0]]
         sep = "   ·   "
         fsep = self._f(15)
-        wr = sum(QFontMetrics(fn).horizontalAdvance(t) for t, _, fn in right) \
+        wr = sum(QFontMetrics(fn).horizontalAdvance(t) for t, _, fn, _ in right) \
             + QFontMetrics(fsep).horizontalAdvance(sep) * max(0, len(right) - 1)
         xr = W - 40 - wr
-        for k, (t, col, fn) in enumerate(right):
+        for k, (t, col, fn, anim) in enumerate(right):
             if k:
                 p.setFont(fsep)
                 p.setPen(QColor(T.FAINT))
                 p.drawText(QRectF(xr, 32, 200, 36), Qt.AlignmentFlag.AlignVCenter, sep)
                 xr += QFontMetrics(fsep).horizontalAdvance(sep)
             p.setFont(fn)
-            p.setPen(QColor(col))
-            p.drawText(QRectF(xr, 32, wr + 10, 36), Qt.AlignmentFlag.AlignVCenter, t)
+            ch = self._hdr_anim.get(anim) if anim else None       # (37) el anterior sube y se va; el nuevo entra
+            ka = _ease((now - ch[1]) / 0.3) if ch else 1.0
+            if ch and ka < 1.0:
+                p.setPen(_col(col, 1 - ka))
+                p.drawText(QRectF(xr, 32 - 14 * ka, wr + 10, 36), Qt.AlignmentFlag.AlignVCenter, ch[0])
+                p.setPen(_col(col, ka))
+                p.drawText(QRectF(xr, 32 + 14 * (1 - ka), wr + 10, 36), Qt.AlignmentFlag.AlignVCenter, t)
+            else:
+                p.setPen(QColor(col))
+                p.drawText(QRectF(xr, 32, wr + 10, 36), Qt.AlignmentFlag.AlignVCenter, t)
             xr += QFontMetrics(fn).horizontalAdvance(t)
         limit = (W - QFontMetrics(self._f(14, QFont.Weight.Bold)).horizontalAdvance(self.power) - 64) / 2 - 24 \
             if self.power else W - 40 - wr - 40
@@ -1055,10 +1607,19 @@ class RunScreen(QWidget):
         desactivado y roja la que falló. Debajo, su nombre y su tiempo."""
         fn, ft = self._f(max(12.0, H * 0.0185), QFont.Weight.DemiBold), self._f(max(11.0, H * 0.016), QFont.Weight.Medium,
                                                                                   tnum=True)
+        fmn = QFontMetrics(fn)
         for i, r in enumerate(self._seg_rects(W, H)):
             st = self.state[i]
             rad = r.height() / 2
             age = now - self.changed[i] if self.changed[i] else 9.0
+            # (8-dic-2026, mejora 36) paso recién hecho: cuando su barra verde acaba de llenarse, un destello corto
+            # (≈0,35 s) con un halo, y su icono entra creciendo (0,6 → 1, con un pequeño rebote)
+            flash = 0.0
+            if st == "done" and not self._rm and 0.3 < age < 0.65:
+                flash = math.sin(math.pi * (age - 0.3) / 0.35)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(_col(T.OK, 0.30 * flash))
+                p.drawRoundedRect(r.adjusted(-5, -5, 5, 5), rad + 5, rad + 5)
             if st == "off":
                 p.setPen(QPen(QColor(T.BORDER_HI), 1.5, Qt.PenStyle.DashLine))
                 p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1075,46 +1636,62 @@ class RunScreen(QWidget):
                 if 0 < self.step_frac <= 1:
                     pass                                     # (su relleno se pinta encima, suave: ver _run_fill)
                 else:                                        # sin «% del paso»: la barra entera, tenue
-                    p.setBrush(_col(T.ACCENT, 0.28))
+                    p.setBrush(self._bar_col(i, now, 0.28))  # (lima; ámbar si va tarde, mejora 38)
                     p.drawRoundedRect(r, rad, rad)
             if fill > 0 and col:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(col))
                 p.drawRoundedRect(QRectF(r.left(), r.top(), max(r.height(), r.width() * fill), r.height()), rad, rad)
+            if flash > 0:
+                p.setBrush(_col("#FFFFFF", 0.7 * flash))
+                p.drawRoundedRect(r, rad, rad)
             ncol = {"run": T.TEXT, "done": T.MUTED, "skip": T.MUTED, "error": T.DANGER}.get(st, T.FAINT)
             ir = self._seg_icon_rect(W, H, i)                # 7-dic-2026: el icono del paso (el que trabaja se mueve:
             if st != "run":                                  # ese se pinta en cada fotograma, ver paintEvent)
                 from . import stepicons
-                stepicons.paint(p, i, ir.center().x(), ir.center().y(), ir.width() * 0.86,
+                s = ir.width() * 0.86
+                if st == "done" and age < 0.5 and not self._rm:
+                    s *= 0.6 + 0.4 * _back(age / 0.5)
+                stepicons.paint(p, i, ir.center().x(), ir.center().y(), s,
                                 QColor({"done": T.OK, "skip": T.OK}.get(st, ncol)))
             off = ir.width() + 8
             p.setFont(fn)
             p.setPen(QColor(ncol))
-            lh = QFontMetrics(fn).height()
+            lh = fmn.height()
             p.drawText(QRectF(r.left() + off, r.bottom() + 10, r.width() - off, lh), Qt.AlignmentFlag.AlignLeft,
-                       QFontMetrics(fn).elidedText(self.steps[i][0], Qt.TextElideMode.ElideRight, int(r.width() - off)))
+                       self._seg_name(i, fmn, int(r.width() - off)))
             tm = self.times[i] if i < len(self.times) and self.times[i] else ""
             if st == "off" and not tm:
                 tm = "Desactivado"
             if tm:
                 p.setFont(ft)
-                p.setPen(QColor({"run": T.ACCENT, "done": T.OK, "skip": T.OK, "error": T.DANGER}.get(st, T.FAINT)))
+                p.setPen(self._bar_col(i, now) if st == "run" else
+                         QColor({"done": T.OK, "skip": T.OK, "error": T.DANGER}.get(st, T.FAINT)))
                 p.drawText(QRectF(r.left() + off, r.bottom() + 12 + lh, r.width() - off, QFontMetrics(ft).height()),
                            Qt.AlignmentFlag.AlignLeft,
                            QFontMetrics(ft).elidedText(tm, Qt.TextElideMode.ElideRight, int(r.width() - off)))
 
-    def _run_fill(self, p: QPainter, W, H):
-        """El relleno lima del paso en marcha, con el avance suave (fuera de la capa guardada)."""
+    def _seg_name(self, i: int, fm: QFontMetrics, w: int) -> str:
+        """(8-dic-2026, mejora 31) El nombre bajo la barra: entero si cabe; si no, el corto («Selección IA» →
+        «Selección», «Retouch4me» → «Retouch», «Nivelar · RawFlow» → «Nivelar»); con «…» solo si ni ese cabe."""
+        name = self.steps[i][0]
+        if fm.horizontalAdvance(name) <= w:
+            return name
+        short = SHORT.get(name) or name.split(" · ")[0]
+        return fm.elidedText(short, Qt.TextElideMode.ElideRight, w)
+
+    def _run_fill(self, p: QPainter, W, H, now: float = 0.0):
+        """El relleno del paso en marcha (lima; ámbar si va tarde), con el avance suave (fuera de la capa guardada)."""
         if not 0 < self._frac <= 1:
             return
         for i, r in enumerate(self._seg_rects(W, H)):
             if self.state[i] == "run":
                 rad = r.height() / 2
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(T.ACCENT))
+                p.setBrush(self._bar_col(i, now))
                 p.drawRoundedRect(QRectF(r.left(), r.top(), max(r.height(), r.width() * self._frac), r.height()), rad, rad)
 
-    def _glint(self, p: QPainter, W, H, t):
+    def _glint(self, p: QPainter, W, H, t, now: float = 0.0):
         """Un brillo que recorre la barra del paso en marcha (dentro de lo avanzado; sin %, una franja lima que va y
         viene): se ve de reojo que sigue trabajando."""
         for i, r in enumerate(self._seg_rects(W, H)):
@@ -1126,10 +1703,10 @@ class RunScreen(QWidget):
             ph = (t * 0.6) % 1.0
             x = area.left() - bw + (area.width() + bw) * ph
             g = QLinearGradient(x, 0, x + bw, 0)
-            c = "#FFFFFF" if known else T.ACCENT
-            g.setColorAt(0, _col(c, 0))
-            g.setColorAt(0.5, _col(c, 0.55 if known else 0.95))
-            g.setColorAt(1, _col(c, 0))
+            c = QColor("#FFFFFF") if known else self._bar_col(i, now)
+            g.setColorAt(0, _col(c.name(), 0))
+            g.setColorAt(0.5, _col(c.name(), 0.55 if known else 0.95))
+            g.setColorAt(1, _col(c.name(), 0))
             path = QPainterPath()
             path.addRoundedRect(area, r.height() / 2, r.height() / 2)
             p.save()
@@ -1165,13 +1742,48 @@ class RunScreen(QWidget):
         p.setPen(QColor(T.TEXT))
         p.setFont(f)
         cur = self._cur()
+        sw = self._speed_pill(p, L, H) if self._speed_txt else 0.0     # (mejora 34) el ritmo, a la derecha del estado
+        p.setPen(QColor(T.TEXT))
+        p.setFont(f)
         if not (cur >= 0 and self.changed[cur] and self.status_t < self.changed[cur]):   # (no el del paso anterior)
-            p.drawText(QRectF(L["gx"], H * 0.665, L["avail"], QFontMetrics(f).height() + 4), Qt.AlignmentFlag.AlignLeft,
-                       QFontMetrics(f).elidedText(self.status, Qt.TextElideMode.ElideRight, int(L["avail"])))
+            w = int(L["avail"] - (sw + 20 if sw else 0))
+            p.drawText(QRectF(L["gx"], H * 0.665, w, QFontMetrics(f).height() + 4), Qt.AlignmentFlag.AlignLeft,
+                       QFontMetrics(f).elidedText(self.status, Qt.TextElideMode.ElideRight, w))
         if cur >= 0 and self.changed[cur] and self.detail_t < self.changed[cur]:
             return                                         # el detalle es del paso anterior: no se enseña
         if now - self.detail_t >= 0.45:                    # quieto: va en la capa guardada; cambiando, se pinta aparte
             self._detail_lines(p, W, H, now)
+
+    def _speed_pill(self, p: QPainter, L: dict, H) -> float:
+        """(8-dic-2026, mejora 34) «2,3 fotos/s» en una pastilla lima tenue, alineada a la derecha del renglón de
+        estado. Devuelve su ancho."""
+        f = self._f(max(12.0, H * 0.0175), QFont.Weight.DemiBold, tnum=True)
+        fm = QFontMetrics(f)
+        txt = self._speed_txt
+        hgt = fm.height() + 10
+        ic = hgt * 0.36                                       # «»» (avance rápido) delante de la cifra
+        pad = hgt * 0.45
+        w = pad + ic + hgt * 0.28 + fm.horizontalAdvance(txt) + pad
+        fh = QFontMetrics(self._f(max(15.0, H * 0.026), QFont.Weight.DemiBold)).height()
+        r = QRectF(L["gx"] + L["avail"] - w, H * 0.665 + (fh + 4 - hgt) / 2, w, hgt)
+        p.setPen(QPen(_col(T.ACCENT, 0.32), 1))
+        p.setBrush(_col(T.ACCENT, 0.08))
+        p.drawRoundedRect(r, hgt / 2, hgt / 2)
+        x, cy, s = r.left() + pad, r.center().y(), ic * 0.5
+        p.setPen(QPen(_col(T.ACCENT, 0.9), max(1.5, hgt * 0.06), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for dx in (0.0, ic * 0.5):
+            chev = QPainterPath()
+            chev.moveTo(x + dx, cy - s)
+            chev.lineTo(x + dx + s, cy)
+            chev.lineTo(x + dx, cy + s)
+            p.drawPath(chev)
+        p.setFont(f)
+        p.setPen(QColor(T.ACCENT))
+        tx = x + ic + hgt * 0.28
+        p.drawText(QRectF(tx, r.top(), r.right() - tx, r.height()), Qt.AlignmentFlag.AlignVCenter, txt)
+        return w
 
     def _detail_lines(self, p: QPainter, W, H, now):
         """El renglón de detalle: el texto anterior sube y se va mientras el nuevo entra (0,35 s)."""
@@ -1194,18 +1806,31 @@ class RunScreen(QWidget):
         col = T.OK if ok else T.DANGER
         H, gx, avail = L["H"], L["gx"], L["avail"]
         m = re.match(r"\s*(\d[\d.,]*) fotos finales", text) if ok else None
+        tot = self._fin_total if ok else 0
         label = title.strip("¡! ").upper() if ok else "SE DETUVO"
-        self._big_texts(p, L, label, col, "Fotos finales" if m else title, f)
+        self._big_texts(p, L, label, col, "Fotos finales" if (m or tot) else title, f)
         rest = text
-        if m:
+        fr = f
+        if tot:
+            # (8-dic-2026, mejora 64) el número gigante cuenta hasta las fotos finales (desde la cuenta que enseñaba, si
+            # era de fotos) con «fotos» al lado; el mensaje final entra cuando acaba de contar
+            kc = 1.0 if self._rm else _ease((now - t0) / 1.1)
+            v = round(self._fin_from + (tot - self._fin_from) * kc)
+            dot = "." in ((m.group(1) if m else "") or self._last_big[0])   # (miles como venían: «1.180» o «1,180»)
+            s = f"{v:,}".replace(",", ".") if dot else f"{v:,}"
+            self._big_number(p, L, s, "fotos", col, 1.0 if self._fin_from else f, roll=False)
+            fr = 1.0 if self._rm else _ease((now - t0 - 0.9) / 0.5)
+        elif m:
             self._big_number(p, L, m.group(1), "", col, f)
+        if m:
             rest = text[m.end():].lstrip(" ,·")
             rest = rest[:1].upper() + rest[1:]
-        fs = self._f(max(15.0, H * 0.026) if m else max(16.0, H * 0.034), QFont.Weight.Medium)
+        big = bool(m or tot)
+        fs = self._f(max(15.0, H * 0.026) if big else max(16.0, H * 0.034), QFont.Weight.Medium)
         p.setFont(fs)
-        p.setPen(_col(T.MUTED if m else T.TEXT, f))
-        y = H * 0.665 if m else H * 0.36
-        p.drawText(QRectF(gx, y, avail, H * 0.12 if m else H * 0.40),
+        p.setPen(_col(T.MUTED if big else T.TEXT, fr))
+        y = H * 0.665 if big else H * 0.36
+        p.drawText(QRectF(gx, y, avail, H * 0.12 if big else H * 0.40),
                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), rest)
 
 
@@ -1308,13 +1933,197 @@ class MonitorsButton(QWidget):
         self.hide()
 
 
+def _float_on_top(w: QWidget):
+    """Enseña una de las ventanitas (Parar, Ver carpeta) encima de la pantalla de proceso, sin coger el foco; en Windows,
+    los clics de RawFlow que caigan encima van a la app de debajo (winscreen.AVOID)."""
+    w.show()
+    w.raise_()
+    set_level(w, LEVEL_MAIN + 1)
+    if sys.platform == "win32":
+        try:
+            from . import winscreen
+            hwnd = int(w.winId())
+            if hwnd not in winscreen.AVOID:
+                winscreen.AVOID.append(hwnd)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _HoldButton(QPushButton):
+    """(8-dic-2026, mejora 58) El «Parar» que hay que MANTENER pulsado HOLD_S s: mientras se mantiene, un anillo
+    alrededor del ■ y un relleno rojo avanzan; si se suelta antes, vuelven atrás deprisa y no pasa nada; al completarse,
+    `held`. Al pasar el ratón, en vez de «Parar» dice «Mantén pulsado / para parar». También con Espacio o Intro
+    mantenidos (si alguna vez tiene el foco). Dibujado a mano (mismo aspecto que antes: fondo sólido, borde rojo)."""
+    held = Signal()
+    HOLD_S = 1.0
+    BACK_S = 0.22                         # lo que tarda en volver si se suelta antes
+
+    def __init__(self):
+        super().__init__("Parar")
+        self._k, self._dir, self._hov, self._hov_to, self._last, self._done = 0.0, 0, 0.0, 0.0, 0.0, False
+        from .anim import frame_timer
+        self._tm = frame_timer(self, 16, self._tick)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setToolTip("Mantén pulsado para parar (1 s)")
+        self.setAccessibleDescription("Mantén pulsado un segundo (o Espacio / Intro) para parar el evento")
+
+    # -- estado
+    def reset(self):
+        self._k, self._dir, self._done = 0.0, 0, False
+        self.setEnabled(True)
+        self.update()
+
+    def _kick(self):
+        if not self._tm.isActive():
+            self._last = 0.0
+            self._tm.start()
+
+    def _press(self):
+        if self.isEnabled() and not self._done:
+            self._dir = 1
+            self._kick()
+
+    def _release(self):
+        if not self._done and self._dir > 0:
+            self._dir = -1
+            self._kick()
+
+    def _tick(self):
+        now = time.monotonic()
+        dt = min(0.05, now - self._last) if self._last else 0.016     # (con el reloj; un tirón nunca lo ACORTA)
+        self._last = now
+        if self._dir > 0:
+            self._k = min(1.0, self._k + dt / self.HOLD_S)
+            if self._k >= 1.0 and not self._done:
+                self._done, self._dir = True, 0
+                self.update()
+                self.held.emit()
+        elif self._dir < 0:
+            self._k = max(0.0, self._k - dt / self.BACK_S)
+            if self._k <= 0.0:
+                self._dir = 0
+        target = 1.0 if (self._hov_to or self._dir > 0) and not self._done else 0.0
+        if T.reduce_motion():
+            self._hov = target
+        else:
+            self._hov += (target - self._hov) * (1 - math.exp(-14.0 * dt))
+        if self._dir == 0 and abs(self._hov - target) < 0.01:
+            self._hov = target
+            self._tm.stop()
+        self.update()
+
+    # -- ratón y teclado
+    def mousePressEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._press()
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):  # noqa: N802  (el segundo clic de un doble clic también cuenta como pulsar)
+        self.mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._release()
+            e.accept()
+        else:
+            super().mouseReleaseEvent(e)
+
+    _KEYS = (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select)
+
+    def keyPressEvent(self, e):  # noqa: N802
+        if e.key() in self._KEYS:
+            if not e.isAutoRepeat():
+                self._press()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):  # noqa: N802
+        if e.key() in self._KEYS:
+            if not e.isAutoRepeat():
+                self._release()
+            e.accept()
+            return
+        super().keyReleaseEvent(e)
+
+    def enterEvent(self, e):  # noqa: N802
+        self._hov_to = 1.0
+        self._kick()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self._hov_to = 0.0
+        self._kick()
+        super().leaveEvent(e)
+
+    def focusOutEvent(self, e):  # noqa: N802  (sin foco no llega el «soltar» de la tecla: se cancela)
+        self._release()
+        super().focusOutEvent(e)
+
+    # -- dibujo
+    def paintEvent(self, e):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        on = self.isEnabled() and not self._done
+        red = T.DANGER if on else T.MUTED
+        p.setPen(QPen(QColor(T.DANGER if on else T.BORDER_HI), 1))
+        p.setBrush(_mix(T.SURFACE, T.SURFACE_2, max(self._hov * 0.8, self._k)))
+        p.drawRoundedRect(r, 12, 12)
+        k = self._k
+        if k > 0 and on:                                   # el relleno que avanza mientras se mantiene
+            path = QPainterPath()
+            path.addRoundedRect(r, 12, 12)
+            p.save()
+            p.setClipPath(path)
+            p.fillRect(QRectF(r.left(), r.top(), r.width() * k, r.height()), _col(T.DANGER, 0.20))
+            p.restore()
+        cx, cy, R = r.left() + 30, r.center().y(), 11.5
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_col(red, 0.30), 2.2))
+        p.drawEllipse(QPointF(cx, cy), R, R)
+        if k > 0 and on:                                   # el anillo que se cierra
+            p.setPen(QPen(QColor(T.DANGER), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(QRectF(cx - R, cy - R, 2 * R, 2 * R), 90 * 16, -int(360 * 16 * k))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(red))
+        s = 7.5 + 1.5 * k
+        p.drawRoundedRect(QRectF(cx - s / 2, cy - s / 2, s, s), 1.6, 1.6)
+        tx = cx + R + 13
+        tw = r.right() - 12 - tx
+        if not on:
+            p.setFont(font(15, QFont.Weight.DemiBold))
+            p.setPen(QColor(T.MUTED))
+            p.drawText(QRectF(tx, r.top(), tw, r.height()), Qt.AlignmentFlag.AlignVCenter,
+                       "Parando…" if self._done else "Parar")
+            return
+        a = self._hov
+        if a < 0.99:
+            p.setFont(font(15, QFont.Weight.DemiBold))
+            p.setPen(_col(T.DANGER, 1 - a))
+            p.drawText(QRectF(tx, r.top() - 8 * a, tw, r.height()), Qt.AlignmentFlag.AlignVCenter, "Parar")
+        if a > 0.01:
+            dy = 8 * (1 - a)
+            p.setFont(font(13, QFont.Weight.DemiBold))
+            p.setPen(_col(T.TEXT, a))
+            p.drawText(QRectF(tx, r.top() + 6 + dy, tw, 19), Qt.AlignmentFlag.AlignVCenter, "Mantén pulsado")
+            p.setFont(font(12))
+            p.setPen(_col(T.MUTED, a))
+            p.drawText(QRectF(tx, r.top() + 24 + dy, tw, 17), Qt.AlignmentFlag.AlignVCenter, "para parar")
+
+
 class StopButton(QWidget):
     """Botón «Parar» SIEMPRE a mano durante el evento (25-nov-2026, pedido del usuario: Esc ×3 no le respondía y no
     había otra forma de parar). Es una ventanita aparte, encima de la pantalla de proceso (que no recibe clics), abajo
-    a la izquierda. Dos clics para que uno suelto no pare un evento de horas: el primero pregunta («¿Parar? Pulsa otra
-    vez») y a los 4 s vuelve a su sitio. No coge el foco (no estorba a las apps que RawFlow maneja) ni sale en las
-    capturas que RawFlow lee."""
+    a la izquierda. (8-dic-2026, mejora 58) Para que un clic suelto no pare un evento de horas, hay que MANTENERLO
+    pulsado 1 s (antes: dos clics, «¿Parar? Pulsa otra vez»): un anillo se cierra mientras tanto y, si se suelta antes,
+    vuelve atrás y no pasa nada. No coge el foco (no estorba a las apps que RawFlow maneja) ni sale en las capturas que
+    RawFlow lee."""
     stop = Signal()
+    WIDTH = 190
 
     def __init__(self):
         flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -1322,55 +2131,91 @@ class StopButton(QWidget):
         super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.btn = QPushButton("■  Parar", objectName="danger")
-        self.btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn = _HoldButton()
+        self.btn.setObjectName("danger")
+        self.btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)   # (un clic no le da el foco: no se lo quita a nadie)
         self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn.setMinimumSize(190, 48)
-        self.btn.setStyleSheet(                            # fondo SÓLIDO: lo transparente de una ventana así no recibe clics
-            f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.DANGER}; color: {T.DANGER}; "
-            f"border-radius: 12px; font-weight: 600; font-size: 15px; padding: 0 18px; }}"
-            f"QPushButton:hover {{ background: {T.SURFACE_2}; }}"
-            f"QPushButton:disabled {{ color: {T.MUTED}; border-color: {T.BORDER_HI}; }}")
-        self.btn.clicked.connect(self._clicked)
+        self.btn.setMinimumSize(self.WIDTH, 48)
+        self.btn.held.connect(self._held)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.btn)
-        self._armed = False
-        self._back = QTimer(self, interval=4000, singleShot=True)
-        self._back.timeout.connect(self._reset)
 
     def _reset(self):
-        self._armed = False
-        self.btn.setEnabled(True)
-        self.btn.setText("■  Parar")
+        self.btn.reset()
 
-    def _clicked(self):
-        if not self._armed:
-            self._armed = True
-            self.btn.setText("¿Parar? Pulsa otra vez")
-            self._back.start()
-            return
-        self._back.stop()
-        self.btn.setText("Parando…")
-        self.btn.setEnabled(False)
+    def _held(self):
+        self.btn.setEnabled(False)                         # «Parando…»
         self.stop.emit()
 
     def open(self, screen=None):
         """Abajo a la izquierda de `screen` (la pantalla de proceso)."""
-        self._back.stop()
         self._reset()
         self.adjustSize()
         g = (screen or QGuiApplication.primaryScreen()).geometry()
         self.move(g.left() + 28, g.bottom() - self.height() - 28)
-        self.show()
-        self.raise_()
-        set_level(self, LEVEL_MAIN + 1)
-        import sys
-        if sys.platform == "win32":                       # los clics de RawFlow que caigan aquí van a la app de debajo
-            try:
-                from . import winscreen
-                hwnd = int(self.winId())
-                if hwnd not in winscreen.AVOID:
-                    winscreen.AVOID.append(hwnd)
-            except Exception:  # noqa: BLE001
-                pass
+        _float_on_top(self)
+
+
+def _folder_icon(color: str = T.TEXT) -> QIcon:
+    """Carpeta dibujada a mano (mismo trazo que los iconos de los pasos)."""
+    pm = QPixmap(40, 40)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(color), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath()
+    path.moveTo(2.5, 6.5)
+    path.lineTo(2.5, 15.5)
+    path.quadTo(2.5, 17, 4, 17)
+    path.lineTo(16, 17)
+    path.quadTo(17.5, 17, 17.5, 15.5)
+    path.lineTo(17.5, 7.5)
+    path.quadTo(17.5, 6, 16, 6)
+    path.lineTo(9.5, 6)
+    path.lineTo(8, 4)
+    path.lineTo(4, 4)
+    path.quadTo(2.5, 4, 2.5, 5.5)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(2.5, 8.5), QPointF(17.5, 8.5))
+    p.end()
+    return QIcon(pm)
+
+
+class FolderButton(QWidget):
+    """(8-dic-2026, mejora 39) «Ver carpeta» durante el evento (la ventana principal lo conecta a abrir la carpeta del
+    evento). Como «Parar» y «Apagar monitores»: ventanita aparte, sin coger el foco y con el mismo aspecto; va abajo a
+    la izquierda, justo a la DERECHA de «Parar» (no tapa a ninguno de los dos ni a las barras de los pasos)."""
+    clicked = Signal()
+
+    def __init__(self):
+        flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                 | Qt.WindowType.WindowDoesNotAcceptFocus)
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.btn = QPushButton("Ver carpeta")
+        self.btn.setIcon(_folder_icon())
+        self.btn.setIconSize(QSize(20, 20))
+        self.btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn.setMinimumSize(0, 48)
+        self.btn.setToolTip("Abre la carpeta del evento (RawFlow sigue trabajando)")
+        self.btn.setStyleSheet(                            # (igual que «Apagar monitores»: fondo SÓLIDO, que reciba clics)
+            f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.TEXT}; "
+            f"border-radius: 12px; font-weight: 600; font-size: 15px; padding: 0 18px 0 14px; }}"
+            f"QPushButton:hover {{ background: {T.SURFACE_2}; border-color: {T.ACCENT}; }}")
+        self.btn.clicked.connect(lambda *_: self.clicked.emit())
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.btn)
+
+    def open(self, screen=None):
+        """Abajo a la izquierda de `screen`, a la derecha de «Parar» (mismo alto y misma línea)."""
+        self.adjustSize()
+        g = (screen or QGuiApplication.primaryScreen()).geometry()
+        self.move(g.left() + 28 + StopButton.WIDTH + 12, g.bottom() - self.height() - 28)
+        _float_on_top(self)

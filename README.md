@@ -145,6 +145,46 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.81 (8-dic-2026): interfaz y animaciones («Dame 100 mejoras» → «Aplica todo»)
+- **Pedido**: «DAME 100 MEJORAS MEJORAR INTERFAZ-MEJORAR ANIMACIONES» → «APLICA TODO». Todo se probó sin abrir
+  RawFlow (sin pantalla), con capturas.
+- **Base nueva**: `theme.py` (escala de tamaños `FS`, radios `R_CARD/R_BTN/R_CHIP/R_INPUT`, chips de 32 px,
+  `SURFACE_HOVER/PRESSED`, niveles de animación `motion_level()`: completas / suaves / ninguna, y respeta «efectos de
+  animación» de Windows); `anim.py` (una sola tabla: entrar 220 ms, salir 160 ms, mover 360 ms; `bounce_icon`,
+  `sheen`); `ux.py` (cursor de mano y foco con Tab en toda la app, aclarado de 120 ms al pasar el ratón, avisos que
+  entran deslizando, barra de tareas/Dock, icono de la bandeja con el avance, sonido al terminar, historial,
+  exportar/importar ajustes, «ya copiadas», miniaturas); `ux_dialogos.py` (tarjetas en vez de ventanas del sistema,
+  recorrido de la primera vez, registro con filtros, historial, antes y después, tira de fotos finales).
+- **Inicio**: el cursor ya está en el nombre; sugerencias con lo que se escribió otras veces tras la fecha;
+  calendario para la fecha (📅); el icono de Boda/XV/Otro rebota; al arrastrar se cuentan los RAW antes de soltar;
+  el muro se calma (35 % y más oscuro) mientras escribes; «Empezar» se enciende con un barrido de luz; el disco de
+  destino en verde/ámbar/rojo con lo que falta; atajos Enter, Ctrl+N, Ctrl+O, Ctrl+, F1, Ctrl+L, Ctrl+H.
+- **Tarjetas de memoria**: 4 miniaturas (en otro hilo), días («sáb 6»), cámaras, «N ya copiadas», tiempo estimado;
+  suben 2 px con sombra al pasar el ratón; la nueva entra arriba; brillo que recorre la tarjeta al leerla.
+- **Menú ⚙**: secciones plegables (se recuerdan), icono de cada paso, «+6 min» de cada paso, interruptores
+  atenuados (el lima queda para «Empezar») con rebote, ruta «Escritorio › 8 dic 2026», las 3 carpetas como chips;
+  Animaciones, Tamaño del texto (100/115/130 %), Sonido al terminar; Historial, Registro, Recorrido, Exportar e
+  Importar ajustes (sin claves, y sin rutas que no existan en el otro equipo).
+- **Pantalla de proceso** (`runscreen.py`): nombres cortos si no caben; el número gigante cuenta fotos (no tandas);
+  última foto terminada; «2,3 fotos/s»; tono de fondo de cada paso; destello y ✓ con escala al acabar un paso; la
+  hora de fin rueda; el paso que va tarde (+25 % y 2 min) se pone ámbar en vivo; «Ver carpeta»; «Parar» se mantiene
+  pulsado 1 s (anillo); entra con fundido; al final el número cuenta hasta las fotos finales; anillo con estela sin
+  porcentaje; ancho máximo en pantallas anchas; franja de avisos (los «⚠», 25 s); batería que late; FPS con
+  `RAWFLOW_FPS=1`; avance en la barra de tareas (Windows) / Dock (Mac) y en el icono de la bandeja.
+- **Antes de cerrar tus programas**: 6 s de aviso en la pantalla de proceso, contando, con «No cerrar» (ese evento
+  no cierra nada). El paso 1 ya va copiando mientras (`pipeline.apps_to_close_names`, `CLOSE_GRACE`).
+- **Final**: tira con 12 fotos finales (la grande pasa sola 10 s), «Fotos finales», Presentación, Antes y después
+  (deslizador; la pareja sale de los metadatos de la final numerada), Copiar ruta, Nuevo evento; «7 min antes de lo
+  previsto»; notificación con una foto; sonido suave (se apaga en ⚙); historial; errores y avisos en tarjetas.
+- **Muro** (`muro.py`): carga las fotos en otro hilo (antes paraba la ventana ~220 ms), sale quieto y se anima a
+  los 1,2 s, paralaje leve con el ratón, se para en segundo plano y minimizado.
+- **Accesibilidad**: FAINT sube a 4,6:1 sobre el menú (AA); nombres accesibles en ⚙ y ⚠; foco lima con Tab.
+- **Pruebas** (`tests/test_duplicados.py`): `contraste_de_los_textos`, `interfaz_481_piezas`, `ventana_481` (nada se
+  corta a 1280×720 ni a 1536×864 = Windows al 150 % y al 125 % en 1080p; guarda capturas en
+  `%LOCALAPPDATA%/RawFlow/capturas-pruebas` y dice cuánto cambiaron).
+- **No se hizo**: modo claro (78) y textos en un archivo para traducir (88): son un cambio de toda la app que no
+  mejora nada hoy (RawFlow se usa en español y a oscuras sobre el muro).
+
 ## 4.80 (8-dic-2026): editar SIN Imagen AI («Edita RawFlow»)
 - **Pedido**: «Puedes hacer lo que hace imagen ai. De nivelar las exposiciones de las tomas» → «Para sustituirlo».
 - **Se elige** en ⚙ › Ajustes › «Editar con RawFlow en vez de Imagen AI» (interruptor; pedido: «Deja en ajustes la

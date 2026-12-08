@@ -5,13 +5,24 @@ import math
 import sys
 import time
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
 
 from . import theme as T
 
 _keep = []          # mantener vivas las animaciones en curso
+
+# (4.81, mejora 61) UNA tabla de tiempos y curvas para toda la app: entrar 220 ms, salir 160 ms, moverse 360 ms
+ENTER_MS, EXIT_MS, MOVE_MS = 220, 160, 360
+EASE_ENTER = QEasingCurve.Type.OutCubic
+EASE_EXIT = QEasingCurve.Type.InCubic
+EASE_MOVE = QEasingCurve.Type.InOutCubic
+
+
+def dur(ms: int) -> int:
+    """Duración según ⚙ › Animaciones: con «suaves», un 70 % (más cortas)."""
+    return int(ms * 0.7) if T.motion_level() == "suaves" else int(ms)
 
 
 def frame_timer(parent, ms: int, slot) -> QTimer:
@@ -91,16 +102,18 @@ def _hold(a):
 
 
 def fade_in_window(w: QWidget, ms: int = 380):
+    if T.reduce_motion():
+        return
     w.setWindowOpacity(0.0)
     a = QPropertyAnimation(w, b"windowOpacity")
-    a.setDuration(ms)
+    a.setDuration(dur(ms))
     a.setStartValue(0.0)
     a.setEndValue(1.0)
     a.setEasingCurve(QEasingCurve.Type.OutCubic)
     _hold(a)
 
 
-def slide_in(w: QWidget, ms: int = 420):
+def slide_in(w: QWidget, ms: int = MOVE_MS):
     """La tarjeta crece desde 0 de alto y aparece (sin descolocar el resto de la columna)."""
     if T.reduce_motion():             # «Reducir movimiento»: aparece ya en su sitio
         return
@@ -112,8 +125,7 @@ def slide_in(w: QWidget, ms: int = 420):
     eff.setOpacity(0.0)
     w.setGraphicsEffect(eff)
     w.setFixedHeight(0) if fixed else w.setMaximumHeight(0)
-    a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=ms,
-                          easingCurve=QEasingCurve.Type.OutCubic)
+    a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=dur(ms), easingCurve=EASE_ENTER)
 
     def step(v):
         v = float(v)
@@ -141,7 +153,7 @@ def slide_in(w: QWidget, ms: int = 420):
     _hold(a)
 
 
-def slide_out(w: QWidget, then=None, ms: int = 240):
+def slide_out(w: QWidget, then=None, ms: int = EXIT_MS + 80):
     """La tarjeta se encoge hasta 0 de alto mientras se desvanece, y entonces se quita (`then`)."""
     old = getattr(w, "_rf_slide", None)
     if old is not None:               # aún entrando (memoria quitada al momento): se para y sale desde donde estaba
@@ -168,7 +180,7 @@ def slide_out(w: QWidget, then=None, ms: int = 240):
             except RuntimeError:          # (la tarjeta ya la borró Qt: no queda nada que quitar)
                 pass
         return
-    a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=ms, easingCurve=QEasingCurve.Type.InOutCubic)
+    a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=dur(ms), easingCurve=EASE_MOVE)
 
     def step(v):
         v = float(v)
@@ -190,7 +202,7 @@ def slide_out(w: QWidget, then=None, ms: int = 240):
     _hold(a)
 
 
-def fade_in(w: QWidget, ms: int = 220, start: float = 0.0, delay: int = 0):
+def fade_in(w: QWidget, ms: int = ENTER_MS, start: float = 0.0, delay: int = 0):
     """El widget aparece con un fundido (desde `start` de opacidad). Al terminar se quita el efecto: no cuesta nada."""
     if T.reduce_motion() or not w.isVisible():
         return
@@ -205,7 +217,7 @@ def fade_in(w: QWidget, ms: int = 220, start: float = 0.0, delay: int = 0):
     eff = QGraphicsOpacityEffect(w)
     eff.setOpacity(start)
     w.setGraphicsEffect(eff)
-    a = QVariantAnimation(w, startValue=float(start), endValue=1.0, duration=ms, easingCurve=QEasingCurve.Type.OutCubic)
+    a = QVariantAnimation(w, startValue=float(start), endValue=1.0, duration=dur(ms), easingCurve=EASE_ENTER)
 
     def step(v):
         try:
@@ -229,7 +241,7 @@ def fade_in(w: QWidget, ms: int = 220, start: float = 0.0, delay: int = 0):
         _hold(a)
 
 
-def reveal(w: QWidget, ms: int = 240) -> None:
+def reveal(w: QWidget, ms: int = ENTER_MS + 20) -> None:
     """Muestra `w`; si estaba oculto (y la ventana ya se ve), aparece con un fundido en vez de saltar (5-dic-2026:
     «Reintentar», «Abrir carpeta», «Varios eventos» salían de golpe). Un widget con otro efecto (el brillo de
     Empezar) solo se muestra: el fundido le quitaría el suyo."""
@@ -243,6 +255,66 @@ def reveal(w: QWidget, ms: int = 240) -> None:
             fade_in(w, ms)
     except RuntimeError:              # (el widget ya no existe)
         pass
+
+def bounce_icon(b, base: int = 16, peak: int = 21, ms: int = 320) -> None:
+    """(4.81, mejora 6) El icono de un botón da un saltito (crece y vuelve) al elegirlo."""
+    if not T.decorative():
+        return
+    a = QVariantAnimation(b, duration=dur(ms))
+    a.setStartValue(float(base))
+    a.setKeyValueAt(0.45, float(peak))
+    a.setEndValue(float(base))
+    a.setEasingCurve(QEasingCurve.Type.OutQuad)
+
+    def step(v):
+        try:
+            b.setIconSize(QSize(int(round(float(v))), int(round(float(v)))))
+        except RuntimeError:
+            a.stop()
+    a.valueChanged.connect(step)
+    _hold(a)
+
+
+class _Sheen(QWidget):
+    """Brillo diagonal que cruza un botón UNA vez (no recibe el ratón)."""
+
+    def __init__(self, host: QWidget, radius: float, ms: int):
+        super().__init__(host)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(host.rect())
+        self.r, self.k = radius, -0.3
+        self.a = QVariantAnimation(self, startValue=-0.3, endValue=1.3, duration=dur(ms), easingCurve=EASE_MOVE)
+        self.a.valueChanged.connect(self._step)
+        self.a.finished.connect(self.deleteLater)
+        self.show()
+        self.raise_()
+        _hold(self.a)
+
+    def _step(self, v):
+        self.k = float(v)
+        self.update()
+
+    def paintEvent(self, _):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        x = self.k * (w + h) - h
+        g = QLinearGradient(x, 0, x + h * 1.2, h)
+        c0, c1 = QColor(255, 255, 255, 0), QColor(255, 255, 255, 110)
+        g.setColorAt(0.0, c0)
+        g.setColorAt(0.5, c1)
+        g.setColorAt(1.0, c0)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), self.r, self.r)
+        p.fillPath(path, g)
+
+
+def sheen(w: QWidget, radius: float = 14.0, ms: int = 760) -> None:
+    """(4.81, mejora 3) Un barrido de luz cruza el botón (p. ej. Empezar al quedar listo)."""
+    if not T.decorative() or not w.isVisible() or w.width() < 8:
+        return
+    _Sheen(w, radius, ms)
+
 
 class Glow:
     """Brillo lima que «respira» alrededor de un botón mientras está activo (llama a pulsar Empezar)."""
