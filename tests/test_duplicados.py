@@ -1145,7 +1145,7 @@ def reintento_solo_bridge_con_parte_exportada():
     assert "failed_step" not in p.summary, p.summary
     assert f.ediciones == [] and f.subidas == [], (f.ediciones, f.subidas)
     assert [(x[0], x[1]) for x in f.bridges] == [("1 Original/DNGs/Tanda 1", 28)], f.bridges
-    assert len(core.jpg_stems(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER)) == 40 and not Pipeline._tanda_dirs(dngs)
+    assert not (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).exists() and not Pipeline._tanda_dirs(dngs)   # (7-dic-2026) borrados al acabar
     assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 41))
 
 
