@@ -145,6 +145,23 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.79 (7-dic-2026): interfaz más ligera y animaciones más suaves
+- **Pedido**: «Solo mejora el rendimiento de la interfaz y mejora las animaciones».
+- **Pantalla de proceso** (`runscreen.py`), medido fuera de pantalla con un Retouch4me simulado:
+  - fuera un suavizado muerto (`shown`, nunca se dibujaba) que obligaba a rehacer la pantalla entera;
+  - el número gigante, mientras ruedan las cifras, se pinta encima y solo en su recuadro (antes, ~24 capas enteras
+    por cada foto);
+  - el fondo de brillos se prepara en otro hilo (OpenCV escala soltando el intérprete; sin OpenCV, el Mac, como
+    antes) y entra en su momento;
+  - la barra del paso y su anillo avanzan suaves (≈0,3 s) en vez de a saltos de 1 %.
+  - Resultado: a 1920×1080, pintado medio 1,69 → 0,92 ms, capa rehecha 165 → 42 veces en 12 s, CPU 9,5 → 5,3 %; a
+    3440×1440, peor fotograma 29,8 → 10,1 ms.
+- **Muro del lobby** (`muro.py`): bajo el cristal el muro solo se ve desenfocado, así que allí se dibuja en una copia
+  a 1/8 de la que sale el cristal, y las fotos que el cristal tapa enteras no se dibujan grandes. Imagen igual
+  (diferencia media 0,3 de 255, solo dentro del cristal). Por fotograma: 7,7 → 3,5 ms a 1920×1080, 12,8 → 5,2 a
+  2560×1400 y 17,9 → 7,6 a 3440×1440 (2,2–2,4× más rápido).
+- `requirements.txt`: mínimos al día (PySide6 6.12.1, psutil 7.2.2, numpy 2.5.5, OpenCV 5.1, winrt 4…).
+
 ## 4.78 (7-dic-2026): en «1 Original» quedan solo los DNG comprimidos
 - **Pedido** (con captura de «1 Original»: Fotos malas, Imagen AI, Retouch4me, `.rawflow_jpegmini_…json`): «ESOS LOS
   ELIMINAS Y EN ORIGINAL DEJAS LOS DNGS COMPRIMIDOS».

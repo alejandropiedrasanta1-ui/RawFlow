@@ -19,8 +19,8 @@ import time
 from typing import Callable, List, Optional
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient, QRegion)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath,
+                           QPen, QPixmap, QRadialGradient, QRegion)
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from . import theme as T
@@ -51,6 +51,21 @@ PARTIAL = sys.platform == "win32" and os.environ.get("RAWFLOW_PINTAR_TODO") != "
 # dar saltitos). Si el equipo va muy cargado y pintar pasa de SLOW s, vuelve a 30 fps; al aliviarse (FAST s), a 60.
 FAST_MS = 16 if PARTIAL else FRAME_MS
 FAST, SLOW = 0.0030, 0.0055
+
+
+_CV: list = []
+
+
+def _cv_resize():
+    """(numpy, escalar) con OpenCV si está (Windows), o None. Se mira una sola vez."""
+    if not _CV:
+        try:
+            import cv2
+            import numpy as np
+            _CV.append((np, lambda a, size: cv2.resize(a, size, interpolation=cv2.INTER_LINEAR)))
+        except Exception:  # noqa: BLE001
+            _CV.append(None)
+    return _CV[0]
 
 
 def _ease(x: float) -> float:
@@ -85,6 +100,7 @@ class RunScreen(QWidget):
         self.elapsed, self.left, self.end = "", "", ""
         self.overall, self.shown = 0.0, 0.0
         self.step_frac = -1.0
+        self._frac = -1.0                 # (7-dic-2026) el avance que se ENSEÑA: va hacia step_frac suave (no a saltos)
         self.esc = False                  # True: se está escuchando «Esc ×3» (se enseña cómo cancelar)
         self.eco = self._rm = False       # _rm: «Reducir movimiento» del sistema (nada se anima)
         self.power = ""                   # aviso de batería («Conecta el cargador…»), vacío si va con cargador
@@ -93,7 +109,9 @@ class RunScreen(QWidget):
         self.fin: Optional[tuple] = None   # (ok, título, texto, momento)
         self.on_done: Optional[Callable] = None
         self._bg, self._bg_t, self._op, self._fonts = None, -1.0, -1.0, {}
+        self._bg_next, self._bg_busy = None, False    # el fondo siguiente, hecho en otro hilo (ver _render_base)
         self._base, self._base_key = None, None
+        self._in_base, self._num_job = False, None    # el número gigante que rueda: se pinta fuera de la capa
         self.timer = QTimer(self, interval=FRAME_MS)    # 30 fps (4.24; antes 15: el anillo y las ondas daban saltitos)
         if sys.platform == "win32":                     # (temporizador de precisión: ver ECO_MS)
             self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -168,13 +186,18 @@ class RunScreen(QWidget):
         se anime, la capa guardada sirve tal cual."""
         from . import live
         t = now - self.t0
-        animating = (self.fin is not None or t < 0.6 or (self._num[2] and now - self._num[2] < self.NUM_ANIM + 0.05)
-                     or any(c and now - c < 0.8 for c in self.changed) or abs(self.overall - self.shown) > 0.002)
+        # (7-dic-2026) mientras ruedan las cifras del número gigante, la capa NO se rehace en cada fotograma: el número
+        # se pinta encima, solo en su recuadro (ver _big_number y paintEvent). Antes: ~24 capas enteras por cada foto.
+        animating = (self.fin is not None or t < 0.6 or any(c and now - c < 0.8 for c in self.changed))
         key = (self.width(), self.height(), tuple(self.state), tuple(self.times), self.left, self.elapsed, self.end,
-               self.status, self.detail, self.ev_name, self.subtitle, self.esc, round(self.shown, 3), int(t),
+               self.status, self.detail, self.ev_name, self.subtitle, self.esc, int(t),
                round(self.step_frac, 2), self.power, now - self.detail_t < 0.45, live.version(),
-               len(self.problems), self._prob_size, bool(self.problems_path))
+               len(self.problems), self._prob_size, bool(self.problems_path), self._rolling(now))
         return animating, key
+
+    def _rolling(self, now: float) -> bool:
+        """¿Están rodando las cifras del número gigante?"""
+        return bool(self._num[2]) and now - self._num[2] < self.NUM_ANIM + 0.05
 
     def _moving(self, now: float) -> QRegion:
         """Lo que se mueve en cada fotograma (fuera de la capa guardada): el punto del logo, el brillo que recorre la
@@ -192,6 +215,8 @@ class RunScreen(QWidget):
         if now - self.detail_t < 0.5:
             y, h = self._detail_y(H)
             reg += QRect(0, int(y) - 14, W, int(h) + 28)
+        if self._num_job is not None and self._rolling(now):
+            reg += self._num_job[-1]
         return reg
 
     # ------------------------------------------------------------- control
@@ -204,7 +229,7 @@ class RunScreen(QWidget):
         self.overall = self.shown = 0.0
         self._num = ("", "", 0.0)
         self.fin, self.on_done = None, None
-        self.step_frac, self._base = -1.0, None
+        self.step_frac, self._base, self._frac = -1.0, None, -1.0
         self.eco = self._rm = T.reduce_motion()          # «Reducir movimiento» de macOS: sin animaciones
         self._closing, self._op = False, -1.0
         self._cost, self._fast = 0.0, False
@@ -227,7 +252,7 @@ class RunScreen(QWidget):
                 self._boost = self.changed[i] + 1.0
                 self.timer.setInterval(FRAME_MS)
             if state == "run":
-                self.step_frac = -1.0
+                self.step_frac = self._frac = -1.0
             elif state in ("done", "skip", "error", "off"):
                 # 4-dic-2026 (evento real del 30-nov): «Retouch4me · 838 de 838» seguía en «EN MARCHA» hasta 3 min
                 # metido en Luminar. Al acabar un paso, sus carriles se quitan.
@@ -286,9 +311,13 @@ class RunScreen(QWidget):
         t_paint = time.perf_counter()
         now = time.monotonic()
         t = now - self.t0
-        dt = min(1.0, now - self._last_paint) if self._last_paint else 0.066
+        dt = min(0.5, now - self._last_paint) if self._last_paint else 0.0
         self._last_paint = now
-        self.shown += (self.overall - self.shown) * (1 - math.exp(-2.5 * dt))   # igual de suave a 30 fps que a 1 fps
+        # (7-dic-2026) la barra del paso y su anillo avanzan suaves hacia el avance real (≈0,3 s), no a saltos de 1 %
+        if not 0 < self.step_frac <= 1 or self._frac <= 0 or self.step_frac < self._frac or self._rm:
+            self._frac = self.step_frac
+        else:
+            self._frac += (self.step_frac - self._frac) * (1 - math.exp(-9.0 * dt))
 
         W, H = self.width(), self.height()
         # capa base (todo lo que no se mueve a cada fotograma): se rehace solo si algo cambió. El renglón de detalle,
@@ -301,6 +330,9 @@ class RunScreen(QWidget):
                 self.update()             # la capa cambió justo en un pintado parcial: el siguiente, la pantalla entera
         p = QPainter(self)
         p.drawPixmap(0, 0, self._base)
+        if self._num_job is not None and self._rolling(now):
+            p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            self._big_number(p, *self._num_job[:-1])
         if not self.fin and now - self.detail_t < 0.45:
             self._detail_lines(p, W, H, now)
         # lo que se mueve: el punto del logo y el brillo de la barra del paso en marcha
@@ -322,6 +354,8 @@ class RunScreen(QWidget):
                     ir = self._seg_icon_rect(W, H, i)
                     stepicons.paint(p, i, ir.center().x(), ir.center().y(), ir.width() * 0.86, QColor(T.ACCENT), t,
                                     anim=not still)
+        if not self.fin:
+            self._run_fill(p, W, H)
         if not self.fin and not still:
             self._glint(p, W, H, t)                        # el brillo que recorre la barra del paso en marcha
         elif self.fin and self.fin[0]:
@@ -339,10 +373,37 @@ class RunScreen(QWidget):
         if pm is None or pm.width() != int(W * dpr) or pm.height() != int(H * dpr) or pm.devicePixelRatio() != dpr:
             pm = QPixmap(int(W * dpr), int(H * dpr))      # de nuevo en cada fotograma gastaba memoria y CPU
             pm.setDevicePixelRatio(dpr)
-        if self._bg is None or (t - self._bg_t > 1.0 and not self.eco) or self._bg.deviceIndependentSize().width() < W - 1:
-            self._bg, self._bg_t = self._render_bg(W, H, t), t
+        # (7-dic-2026) el fondo (brillos que se mueven despacio) se rehacía cada segundo DENTRO de un fotograma: 5 ms a
+        # 1080 p y 12,5 a 3440×1440 → un salto cada segundo a 60 fps. Ahora se prepara en otro hilo y aquí solo se cambia
+        # por el nuevo cuando ya está hecho (en Windows lo escala OpenCV, que suelta el intérprete mientras trabaja; el
+        # escalado de Qt no lo suelta y frenaba igual al hilo de la pantalla). Sin OpenCV (Mac), como antes: aquí mismo.
+        # La primera vez (o al cambiar de tamaño), aquí mismo.
+        size = (int(W * dpr), int(H * dpr), dpr)
+        if self._bg is None or (self._bg.width(), self._bg.height(), self._bg.devicePixelRatio()) != size:
+            self._bg, self._bg_t, self._bg_next = self._render_bg(W, H, t, dpr), t, None
+        elif t - self._bg_t > 1.0 and not self.eco:
+            nxt = self._bg_next
+            if nxt is not None and nxt[0] == size:   # (entra en SU momento: dos pintados del mismo instante, iguales)
+                if nxt[2] <= t:
+                    self._bg, self._bg_t, self._bg_next = nxt[1], nxt[2], None
+            elif _cv_resize() is None:
+                self._bg, self._bg_t = self._render_bg(W, H, t, dpr), t
+            elif not self._bg_busy:
+                self._bg_busy = True
+                t_next = t + 0.25                        # (lo que tarda en llegar: así el brillo no va con retraso)
+
+                def job(W=W, H=H, t=t_next, dpr=dpr, size=size):
+                    try:
+                        self._bg_next = (size, self._render_bg(W, H, t, dpr), t)
+                    except Exception:  # noqa: BLE001  (sin fondo nuevo: se queda el de antes)
+                        pass
+                    finally:
+                        self._bg_busy = False
+                import threading
+                threading.Thread(target=job, daemon=True, name="rawflow-fondo").start()
         p = QPainter(pm)
-        p.drawPixmap(0, 0, self._bg)
+        self._in_base, self._num_job = True, None
+        p.drawImage(0, 0, self._bg)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         # arriba (logo, evento, «faltan…», sin cargador) y «pulsa esc» van a escala de la pantalla: a 4K, ×2
@@ -387,6 +448,7 @@ class RunScreen(QWidget):
             self._right_problems(p, 0.0, pw, y, (bottom - top) / sc)
             p.restore()
         p.end()
+        self._in_base = False
         return pm
 
     def _f(self, size, weight=QFont.Weight.Normal, mono=False, spacing=0.0, tnum=False) -> QFont:
@@ -399,18 +461,27 @@ class RunScreen(QWidget):
             self._fonts[k] = f
         return f
 
-    def _render_bg(self, W, H, t) -> QPixmap:
-        """Fondo con brillos que se mueven despacio: se pinta pequeño (1/8) y se escala suavizado."""
+    def _render_bg(self, W, H, t, dpr: float = 1.0) -> QImage:
+        """Fondo con brillos que se mueven despacio: se pinta pequeño (1/8) y se escala suavizado. QImage (no QPixmap):
+        se puede hacer en otro hilo."""
         w, h = max(8, W // 8), max(8, H // 8)
-        pm = QPixmap(w, h)
-        pm.fill(QColor(T.BG))
-        q = QPainter(pm)
+        img = QImage(w, h, QImage.Format.Format_RGB32)
+        img.fill(QColor(T.BG))
+        q = QPainter(img)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._glow(q, w, h, t)
         q.end()
-        dpr = self.devicePixelRatioF()
-        big = pm.scaled(int(W * dpr), int(H * dpr), Qt.AspectRatioMode.IgnoreAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation)     # una vez; luego se copia tal cual
+        Wd, Hd = int(W * dpr), int(H * dpr)
+        cv = _cv_resize()
+        if cv is not None:                              # OpenCV: suelta el intérprete (no frena la pantalla)
+            np, resize = cv
+            small = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine() // 4, 4)[:, :w]
+            arr = np.ascontiguousarray(resize(small, (Wd, Hd)))
+            big = QImage(arr.data, Wd, Hd, Wd * 4, QImage.Format.Format_RGB32)
+            big._keep = arr                             # (la imagen usa la memoria de arr: que no se libere)
+        else:
+            big = img.scaled(Wd, Hd, Qt.AspectRatioMode.IgnoreAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)     # una vez; luego se copia tal cual
         big.setDevicePixelRatio(dpr)
         return big
 
@@ -811,6 +882,12 @@ class RunScreen(QWidget):
             self._num = (self._num[1], n, now if roll and both and a >= 1.0 and not self._rm else 0.0)
         old, _, t_num = self._num
         k = _ease((now - t_num) / self.NUM_ANIM) if t_num else 1.0
+        if self._in_base and t_num and k < 1.0:             # rueda: fuera de la capa guardada (se pinta en cada fotograma)
+            fm = QFontMetrics(fb)
+            top = base - fm.ascent() * 0.86 - size * 0.32
+            box = QRectF(x0 - size * 0.12, top, avail + size * 0.24, base + fm.descent() + size * 0.30 - top)
+            self._num_job = (L, n, of, col, a, roll, box.toAlignedRect().adjusted(-2, -2, 2, 2))
+            return
         if k >= 1.0 or len(old) != len(n):
             if k < 1.0:                                      # (de 99 a 100: cambia el ancho, fundido simple)
                 p.setPen(_col(col, a * (1 - k)))
@@ -896,9 +973,9 @@ class RunScreen(QWidget):
         p.setPen(QPen(_col(T.TEXT, 0.10), pw))
         p.drawEllipse(box)
         pen = QPen(QColor(T.ACCENT), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        if 0 < self.step_frac <= 1:                        # el anillo se llena con el avance del paso
+        if 0 < self._frac <= 1:                            # el anillo se llena con el avance del paso (suave)
             p.setPen(pen)
-            p.drawArc(box, 90 * 16, -int(360 * 16 * self.step_frac))
+            p.drawArc(box, 90 * 16, -int(360 * 16 * self._frac))
         elif not still:                                    # sin %: un cometa que da vueltas (se ve que trabaja)
             head = (t * 0.55 % 1.0) * 360
             for j in range(10):
@@ -996,7 +1073,7 @@ class RunScreen(QWidget):
                 fill, col = 1.0, T.DANGER
             elif st == "run":
                 if 0 < self.step_frac <= 1:
-                    fill, col = self.step_frac, T.ACCENT
+                    pass                                     # (su relleno se pinta encima, suave: ver _run_fill)
                 else:                                        # sin «% del paso»: la barra entera, tenue
                     p.setBrush(_col(T.ACCENT, 0.28))
                     p.drawRoundedRect(r, rad, rad)
@@ -1026,14 +1103,25 @@ class RunScreen(QWidget):
                            Qt.AlignmentFlag.AlignLeft,
                            QFontMetrics(ft).elidedText(tm, Qt.TextElideMode.ElideRight, int(r.width() - off)))
 
+    def _run_fill(self, p: QPainter, W, H):
+        """El relleno lima del paso en marcha, con el avance suave (fuera de la capa guardada)."""
+        if not 0 < self._frac <= 1:
+            return
+        for i, r in enumerate(self._seg_rects(W, H)):
+            if self.state[i] == "run":
+                rad = r.height() / 2
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(T.ACCENT))
+                p.drawRoundedRect(QRectF(r.left(), r.top(), max(r.height(), r.width() * self._frac), r.height()), rad, rad)
+
     def _glint(self, p: QPainter, W, H, t):
         """Un brillo que recorre la barra del paso en marcha (dentro de lo avanzado; sin %, una franja lima que va y
         viene): se ve de reojo que sigue trabajando."""
         for i, r in enumerate(self._seg_rects(W, H)):
             if self.state[i] != "run":
                 continue
-            known = 0 < self.step_frac <= 1
-            area = QRectF(r.left(), r.top(), max(r.height(), r.width() * self.step_frac), r.height()) if known else r
+            known = 0 < self._frac <= 1
+            area = QRectF(r.left(), r.top(), max(r.height(), r.width() * self._frac), r.height()) if known else r
             bw = max(40.0, r.width() * 0.35)
             ph = (t * 0.6) % 1.0
             x = area.left() - bw + (area.width() + bw) * ph

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTransform
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QRegion, QTransform
 from PySide6.QtWidgets import QWidget
 
 from . import anim
@@ -31,6 +31,11 @@ SPEED = 18.0                      # px por segundo (×escala), a lo largo de las
 DIM = 0.50                        # cuánto se oscurecen las fotos
 PATTERN = (150, 230, 180, 260, 200)   # altos de las fotos de cada columna (a 720 px de alto)
 COL_W, GAP, RADIUS = 214, 14, 12
+# (7-dic-2026) Debajo del cristal el muro solo se ve DESENFOCADO (a 1/16): allí no se dibuja a tamaño real, sino en una
+# copia pequeña del muro (1/SMALL) de la que sale el cristal. Las fotos que el cristal tapa enteras no se dibujan
+# grandes. Medido a 1920×1080: el cristal pasa de 4,2 a ≈1,9 ms y el muro entero cuesta bastante menos por fotograma.
+SMALL = 8
+GLASS_R = 28                      # radio de las esquinas del cristal
 
 
 def photo_dir() -> Optional[Path]:
@@ -88,6 +93,8 @@ class Muro(QWidget):
         self.cols: List[Column] = []
         self.vig: Optional[QImage] = None
         self.buf: Optional[QImage] = None
+        self.sbuf: Optional[QImage] = None    # el muro en pequeño (1/SMALL), para el cristal
+        self.svig: Optional[QImage] = None
         self.moved = 0.0                  # segundos que lleva moviéndose (quieto no cuenta)
         self._last = 0.0
         self.scale = 1.0
@@ -159,8 +166,11 @@ class Muro(QWidget):
                 p.end()
                 img = one.transformed(rot, Qt.TransformationMode.SmoothTransformation)
                 origin = QImage.trueMatrix(rot, one.width(), one.height()).map(QPointF(0, 0)) / r
+                small = img.scaled(max(1, round(img.width() / SMALL)), max(1, round(img.height() / SMALL)),
+                                   Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 img.setDevicePixelRatio(r)
-                tiles.append((img, origin, y, hh))
+                small.setDevicePixelRatio(r * small.width() / img.width())    # mismo tamaño lógico que la grande
+                tiles.append((img, origin, y, hh, small))
                 y += hh + gap
             x = -wb / 2 - cw / 2 + c * (cw + gap)
             self.cols.append(Column(tiles, y, 1 if c % 2 else -1, x))
@@ -177,6 +187,11 @@ class Muro(QWidget):
         p.end()
         self.buf = QImage(int(w * r), int(h * r), QImage.Format.Format_RGB32)
         self.buf.setDevicePixelRatio(r)
+        sw, sh = max(1, round(w * r / SMALL)), max(1, round(h * r / SMALL))
+        self.sbuf = QImage(sw, sh, QImage.Format.Format_RGB32)
+        self.sbuf.setDevicePixelRatio(sw / w)
+        self.svig = self.vig.scaled(sw, sh, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        self.svig.setDevicePixelRatio(sw / w)
         self._dirty = True
         self.update()
 
@@ -204,10 +219,19 @@ class Muro(QWidget):
     def _render(self) -> None:
         t0 = time.perf_counter()
         w, h = self.width(), self.height()
+        g = self.content()
+        glass = QRectF(g) if g is not None and g.isValid() and g.width() > 40 and self.sbuf is not None else None
+        # lo que el cristal tapa ENTERO (sin sus esquinas redondas): ahí el muro grande no hace falta
+        hidden = glass.adjusted(GLASS_R, GLASS_R, -GLASS_R, -GLASS_R) if glass is not None else None
         p = QPainter(self.buf)
         p.fillRect(QRectF(0, 0, w, h), QColor(T.BG))
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)    # posiciones con decimales, interpoladas
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        q = None
+        if glass is not None:
+            q = QPainter(self.sbuf)
+            q.fillRect(QRectF(0, 0, w, h), QColor(T.BG))
+            q.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         cx, cy = w / 2, h / 2
         a = math.radians(TILT)
         ca, sa = math.cos(a), math.sin(a)
@@ -216,7 +240,7 @@ class Muro(QWidget):
             off = (self.moved * SPEED * self.scale * col.dir) % col.period
             base = -lim - col.period + off            # baja (o sube) a lo largo de su eje y vuelve a empezar
             while base < lim:
-                for img, o, y, hh in col.tiles:
+                for img, o, y, hh, small in col.tiles:
                     ty = base + y
                     if ty + hh < -lim or ty > lim:
                         continue
@@ -224,15 +248,26 @@ class Muro(QWidget):
                     sy = cy + col.x * sa + ty * ca
                     # (una escala de 1,00001: así Qt interpola la posición con decimales; con una traslación sola
                     # la redondea al píxel y la foto baja a saltos)
-                    p.setTransform(QTransform(1.00001, 0, 0, 1.00001, sx - o.x(), sy - o.y()))
-                    p.drawImage(QPointF(0, 0), img)
+                    tr = QTransform(1.00001, 0, 0, 1.00001, sx - o.x(), sy - o.y())
+                    box = QRectF(sx - o.x(), sy - o.y(), img.width() / self.ratio, img.height() / self.ratio)
+                    if q is not None and box.intersects(glass):
+                        q.setTransform(tr)
+                        q.drawImage(QPointF(0, 0), small)
+                    if hidden is None or not hidden.contains(box):
+                        p.setTransform(tr)
+                        p.drawImage(QPointF(0, 0), img)
                 base += col.period
         p.resetTransform()
         if self.vig is not None:
+            if hidden is not None:                    # (bajo el cristal no se ve: no se oscurece lo que no se ve)
+                p.setClipRegion(QRegion(0, 0, w, h) - QRegion(hidden.toAlignedRect().adjusted(1, 1, -1, -1)))
             p.drawImage(QPointF(0, 0), self.vig)
-        g = self.content()
-        if g is not None and g.isValid() and g.width() > 40:
-            self._glass(p, QRectF(g))
+            p.setClipping(False)
+        if q is not None:
+            q.resetTransform()
+            q.drawImage(QPointF(0, 0), self.svig)
+            q.end()
+            self._glass(p, glass)
         p.end()
         self._dirty = False
         self.last_ms = (time.perf_counter() - t0) * 1000
@@ -240,20 +275,21 @@ class Muro(QWidget):
             self.budget.add(self.last_ms)
 
     def _glass(self, p: QPainter, rect: QRectF) -> None:
-        """Cristal detrás del contenido: lo de detrás, desenfocado (en muy pequeño y otra vez grande) y oscurecido."""
-        r = self.ratio
-        src = self.buf.copy(QRect(int(rect.x() * r), int(rect.y() * r), int(rect.width() * r), int(rect.height() * r)))
-        small = src.scaled(max(1, src.width() // 16), max(1, src.height() // 16),
+        """Cristal detrás del contenido: lo de detrás, desenfocado (en muy pequeño y otra vez grande) y oscurecido.
+        (7-dic-2026) Sale del muro en pequeño (1/SMALL, ver _render), a la mitad otra vez (≈1/16, como antes), y el
+        pintor lo agranda al dibujarlo: sin copiar ni crear una imagen del tamaño del cristal en cada fotograma."""
+        k = self.sbuf.width() / max(1, self.width())
+        src = self.sbuf.copy(QRect(int(rect.x() * k), int(rect.y() * k), max(1, int(rect.width() * k)),
+                                   max(1, int(rect.height() * k))))
+        small = src.scaled(max(1, src.width() // 2), max(1, src.height() // 2),
                            Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        blur = small.scaled(src.width(), src.height(), Qt.AspectRatioMode.IgnoreAspectRatio,
-                            Qt.TransformationMode.SmoothTransformation)
-        blur.setDevicePixelRatio(r)
         path = QPainterPath()
-        path.addRoundedRect(rect, 28, 28)
+        path.addRoundedRect(rect, GLASS_R, GLASS_R)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.setClipPath(path)
-        p.drawImage(rect.topLeft(), blur)
+        p.drawImage(rect, small)
         p.fillRect(rect, QColor(13, 14, 17, 165))
         p.restore()
         p.save()
