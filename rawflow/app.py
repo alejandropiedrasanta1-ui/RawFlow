@@ -22,7 +22,7 @@ from . import core
 from . import theme as T
 from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
 from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, effective_off, event_root,
-                       folders, luminar_on, resume_step)
+                       editor, folders, luminar_on, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
 from . import anim
 from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, PathLabel, RippleButton, SegmentSlider,
@@ -1439,6 +1439,25 @@ class MainWindow(QMainWindow):
             bl.addSpacing(8)
         sep()
         bl.addWidget(label("AJUSTES", "sectionTitle"))
+        # (8-dic-2026, «Deja en ajustes la opción de reemplazar Imagen AI por la mía así no se rompe el flujo de los
+        # pasos») quién edita en el paso 4: Imagen AI o RawFlow. El paso sigue en su sitio, con su carpeta.
+        er = QHBoxLayout()
+        er.setContentsMargins(0, 2, 0, 0)
+        er.setSpacing(10)
+        t1 = QLabel("Editar con RawFlow en vez de Imagen AI")
+        t1.setFont(font(14, QFont.Weight.DemiBold))
+        er.addWidget(t1, 1)
+        self.editor_note = label("", "faint")        # (debajo, a todo el ancho: al lado del interruptor se cortaba)
+        self.editor_note.setWordWrap(True)
+        self.editor_switch = SwitchButton("")
+        self.editor_switch.setFixedSize(52, 28)
+        self.editor_switch.setToolTip("Encendido: el paso «Imagen AI» lo hace RawFlow (sin internet, gratis). "
+                                      "Apagado: lo hace Imagen AI, como siempre.")
+        self.editor_switch.toggled.connect(self._menu_editor)
+        er.addWidget(self.editor_switch)
+        bl.addLayout(er)
+        bl.addWidget(self.editor_note)
+        bl.addSpacing(4)
         for group in ((self.btn_auto, self.btn_mine), (self.btn_sel, self.btn_gemma), (self.btn_imagen, self.btn_perms, self.btn_vm),
                       (self.btn_report,)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila
@@ -1495,6 +1514,25 @@ class MainWindow(QMainWindow):
         self.menu.move(x, y)
         self.menu.show()
 
+    def _menu_editor(self, on: bool):
+        """⚙ › «Editar con RawFlow en vez de Imagen AI»: el mismo ajuste que «Editar con» en Configurar Imagen. Solo
+        cambia quién hace el paso 4; los pasos, su orden y sus carpetas siguen igual."""
+        if self.pipe is not None and self.pipe.isRunning():
+            self._sync_menu()                      # mientras trabaja no se cambia (el interruptor vuelve a su sitio)
+            return
+        if (editor() == "rawflow") != on:
+            self.settings.setValue("editor", "rawflow" if on else "imagen")
+            self.settings.sync()
+            self._log("Paso 4 (Imagen AI): " + ("lo hace RawFlow, sin Imagen AI." if on else "lo hace Imagen AI."))
+            self.status.setText("Edita RawFlow: el paso de Imagen AI lo hace RawFlow, sin internet. Los demás pasos "
+                                "siguen igual." if on else "Edita Imagen AI, como siempre.")
+        self._refresh_ready()
+        try:
+            self._update_summary()
+        except Exception:  # noqa: BLE001
+            pass
+        self._sync_menu()
+
     def _menu_step(self, i: int, on: bool):
         if (i in self.steps_off) == on:            # el interruptor y lo guardado no coinciden: se cambia el paso
             self._toggle_step(i)
@@ -1527,8 +1565,20 @@ class MainWindow(QMainWindow):
                 sw._step(0.0)
                 sw.blockSignals(False)
             sw.setEnabled(not running and not gone)
-            n.setText(STEPS[i][0] + ("  · no disponible aquí" if gone else ""))
+            n.setText(STEPS[i][0] + ("  · no disponible aquí" if gone else
+                                     "  · lo hace RawFlow" if i == STEP_IMG and editor() == "rawflow" else ""))
             n.setStyleSheet(f"color:{T.FAINT if i in self.steps_off or gone else T.TEXT};")
+        if hasattr(self, "editor_switch"):
+            rf = editor() == "rawflow"
+            self.editor_switch.blockSignals(True)
+            self.editor_switch.setChecked(rf)
+            self.editor_switch._step(1.0 if rf else 0.0)
+            self.editor_switch.blockSignals(False)
+            self.editor_switch.setEnabled(not running)
+            self.editor_note.setText(
+                "El paso «Imagen AI» lo hace RawFlow, sin internet y sin pagar por foto. Los demás pasos siguen "
+                "igual." if rf else
+                "Ahora edita Imagen AI (en la nube, cobra por foto). Enciéndelo y ese paso lo hace RawFlow.")
         off = self._off_names()
         n_on = len(STEPS) - len(off)
         note = f"{n_on} pasos · sin {', '.join(off)}" if off else ""
@@ -1564,6 +1614,10 @@ class MainWindow(QMainWindow):
         """Programas que faltan, en Mac y en Windows (un equipo con todo instalado se detecta solo)."""
         from . import programas
         miss = programas.missing(api_key=self._imagen_key())
+        if editor() == "rawflow":                     # (8-dic-2026) sin Imagen: edita RawFlow, solo hace falta Bridge
+            miss = [m for m in miss if m not in ("Imagen AI", "Adobe Bridge")]
+            if not programas.found().get("Adobe Bridge"):
+                miss.append("Adobe Bridge")
         if not (self.dxo_path and core.is_pureraw(self.dxo_path)):
             miss = ["DxO PureRAW"] + [m for m in miss if m != "DxO PureRAW"]
         return miss
@@ -1823,6 +1877,26 @@ class MainWindow(QMainWindow):
         """El botón dice si hay clave: sin ella, el paso de Imagen (y con él Retouch4me y CineSlide) se omite.
         (4-dic-2026) También en el Mac: allí no salía y no se podía poner la clave, el perfil ni el tipo de foto."""
         key = self._imagen_key()
+        pills = getattr(self, "pills", None)
+        if pills and len(pills) > STEP_IMG:           # (8-dic-2026) la pastilla del paso 4 dice quién edita
+            want = "RawFlow" if editor() == "rawflow" else STEPS[STEP_IMG][0]   # (corto: «Edita RawFlow» salía «Edit…»)
+            if getattr(pills[STEP_IMG].title, "_full", None) != want:   # (text() es lo que se ve, quizá con «…»)
+                pills[STEP_IMG].title.setText(want)
+        if editor() == "rawflow":                     # (8-dic-2026) sin Imagen: edita RawFlow, solo hace falta Bridge
+            if core.SYSTEM == "Darwin":
+                from . import programas
+                ok = bool(programas.bridge())
+            else:
+                from . import imagen_win
+                ok = imagen_win.bridge_path() is not None
+            self.btn_imagen.setText("Edita RawFlow" if ok else "Edita RawFlow · falta Bridge")
+            set_button_icon(self.btn_imagen, "ph.check-circle" if ok else "ph.warning-circle", T.OK if ok else T.DANGER, 15)
+            self.btn_imagen.setProperty("tone", "" if ok else "bad")
+            self.btn_imagen.style().unpolish(self.btn_imagen)
+            self.btn_imagen.style().polish(self.btn_imagen)
+            self.btn_imagen.setToolTip("Edita RawFlow, sin Imagen: nivela la exposición de cada foto como Imagen, sin "
+                                       "internet. Bridge exporta los JPEG.\nPulsa para volver a Imagen AI.")
+            return
         if core.SYSTEM == "Darwin":
             from . import programas
             app = bool(programas.imagen()) and bool(programas.bridge())
@@ -3164,6 +3238,9 @@ class MainWindow(QMainWindow):
         # pantalla completa de proceso (el ratón y el teclado ya NO se bloquean: solo se escucha Esc ×3 para cancelar)
         self.runscreen.target = self._work_screen()            # la pantalla de proceso (Windows con 2+: la izquierda)
         self.runscreen.problems_path = self.LOG.with_name("problemas.log")   # sus problemas, en vivo (30-nov-2026)
+        # (8-dic-2026) editando RawFlow (sin Imagen), su paso se ve como lo que es
+        self.runscreen.steps = [("Nivelar · RawFlow" if i == STEP_IMG and editor() == "rawflow" else n, s)
+                                for i, (n, s) in enumerate(STEPS)]
         self.runscreen.open(event.name, f"{self.run_n:,} fotos  ·  {event}", start)
         self.stopbtn.open(self.runscreen.target)
         self.monbtn.open(self.runscreen.target)

@@ -1453,6 +1453,8 @@ def jpg_stems(folder: Path) -> set:
 IMAGEN_MARK = b"crs:Temperature"     # Imagen SIEMPRE fija el balance de blancos y Camera Raw lo guarda así: dentro
                                       # del DNG (XMP) y en los metadatos del JPEG que exporta Bridge. Un DNG de DxO
                                       # sin Imagen, o un JPEG exportado sin Imagen, no lo llevan (medido: 1.077 fotos)
+NIVEL_MARK = b"rawflow:Nivelado"      # (8-dic-2026) o editada por RawFlow en vez de Imagen (ver nivelar.py): vale igual
+EDIT_MARKS = (IMAGEN_MARK, NIVEL_MARK)
 
 
 def _xmp_blocks(p: Path) -> Optional[List[bytes]]:
@@ -1503,13 +1505,13 @@ def has_imagen_edits(p) -> bool:
     p = Path(p)
     side = p.with_suffix(".xmp")                                     # Imagen por clave API: .xmp al lado del DNG
     try:
-        if side.exists() and IMAGEN_MARK in side.read_bytes():
+        if side.exists() and any(m in side.read_bytes() for m in EDIT_MARKS):
             return True
     except OSError:
         pass
     blocks = _xmp_blocks(p)
     if blocks is not None:
-        return any(IMAGEN_MARK in b for b in blocks)
+        return any(m in b for b in blocks for m in EDIT_MARKS)
     try:
         with open(p, "rb") as f:
             tail = b""
@@ -1517,7 +1519,7 @@ def has_imagen_edits(p) -> bool:
                 chunk = f.read(1_000_000)
                 if not chunk:
                     return False
-                if IMAGEN_MARK in tail + chunk:
+                if any(m in tail + chunk for m in EDIT_MARKS):
                     return True
                 tail = chunk[-32:]
     except OSError:

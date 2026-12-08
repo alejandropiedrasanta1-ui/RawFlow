@@ -52,6 +52,18 @@ REVIEW_PAUSE = 120.0                              # «Fotos malas» se abre tras
 _REAL_HIST = HIST
 
 
+RAWFLOW_SPP = 0.1            # «Editar con RawFlow»: medir y escribir los ajustes, segundos por foto (8-dic-2026)
+
+
+def _rawflow_edits() -> bool:
+    """¿El paso 4 lo hace RawFlow en vez de Imagen? (el ajuste «editor», ver pipeline.editor)"""
+    try:
+        from .pipeline import editor
+        return editor() == "rawflow"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def record(phase: str, n: int, nbytes: int, seconds: float):
     """Guarda una medición real."""
     if seconds <= 0.5 or n <= 0:
@@ -222,7 +234,11 @@ class Estimator:
         move = max(2.0, to_copy / _move_bps(h)) if to_copy > 0 else min(30.0, 2.0 + 0.01 * n)   # mismo disco: al momento
         est = [move, p("dxo"), sel, p("imagen") + upload + p("bridge"), p("ret"), p("lum"), p("pres"), p("mini")]
         k = _tanda1(n)
-        if k:       # por tandas: la subida a Imagen va mientras DxO trabaja; después solo la última tanda + Bridge
+        if _rawflow_edits():
+            # (8-dic-2026, prueba real: «estimado 3:44», fue 1:01) edita RawFlow: sin nube ni subida; nivelar va a
+            # ~0,1 s por foto (medido) y luego Bridge exporta, como siempre
+            est[3] = 2.0 + RAWFLOW_SPP * n + p("bridge")
+        elif k:     # por tandas: la subida a Imagen va mientras DxO trabaja; después solo la última tanda + Bridge
             f_img, spp_img, _ = model("imagen", h)
             est[3] = f_img + spp_img * k + upload * (k / n) + p("bridge")
         return est

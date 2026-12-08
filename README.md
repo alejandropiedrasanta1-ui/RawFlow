@@ -145,6 +145,85 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.80 (8-dic-2026): editar SIN Imagen AI («Edita RawFlow»)
+- **Pedido**: «Puedes hacer lo que hace imagen ai. De nivelar las exposiciones de las tomas» → «Para sustituirlo».
+- **Se elige** en ⚙ › Ajustes › «Editar con RawFlow en vez de Imagen AI» (interruptor; pedido: «Deja en ajustes la
+  opción de reemplazar Imagen AI por la mía así no se rompe el flujo de los pasos»), o en el botón «Imagen AI» ›
+  «Editar con» (el mismo ajuste). Solo cambia quién hace el paso 4: los 8 pasos, su orden, sus interruptores y sus
+  carpetas siguen igual. Con RawFlow la pastilla del paso dice «RawFlow» (sigue «→ Imagen AI», su carpeta), en el menú «Imagen AI · lo hace
+  RawFlow», el botón «Edita RawFlow» y en la pantalla de proceso «Nivelar · RawFlow». Con un evento en marcha no se
+  cambia. Prueba `editar_con_rawflow_en_ajustes`.
+- **Pulido y pruebas** («Pule más y haz más pruebas para prevenir errores», 8-dic-2026):
+  - Prueba real: la ventana de RawFlow (sin pantalla) con los ajustes de verdad, clic en el interruptor y un evento
+    de 24 RAW (12 Canon + 12 Sony): DxO 24/24, Selección 21 buenas + 3 malas, paso 4 en 1:01 (21 DNG con los
+    ajustes, 21 JPEG con la marca de RawFlow, Imagen sin abrir, perfil v2 en la Canon). Luego se paró en Retouch4me
+    (la tarjeta gráfica estaba al 100 % con Resolve) y los ajustes volvieron a como estaban.
+  - Textos: con RawFlow, las comprobaciones y los avisos dicen «con RawFlow» (antes «21 de 21 con Imagen»).
+  - Estimación del paso 4 con RawFlow: ~0,1 s por foto + Bridge (antes contaba la nube de Imagen: 3:44 → fue 1:01).
+  - Pastilla del paso 4: «RawFlow» (corto; «Edita RawFlow» no cabía).
+  - Más resistente: una vista previa que no se puede medir o un color que no se puede leer ya no paran el paso
+    (esa foto va con exposición 0 / balance de la cámara); un DNG ocupado se reintenta; uno dañado o de solo
+    lectura da un error claro con la foto y qué hacer.
+  - Pruebas 129 (evento entero con «Editar con RawFlow», programas simulados) y 130 (casos raros: DNG dañado, de
+    solo lectura, vista previa rota, big-endian, parar a mitad, cámara desconocida).
+- **Qué hace Imagen** (medido en 4.178 fotos de 8 eventos: Canon EOS Rebel T7 y T7i, Sony A7 III, Nikon Z 6II y D7500): su perfil es fijo (contraste −8, sombras
+  +39, negros −6, claridad +15, mezclador, curva…). Foto a foto solo cambia la exposición (−1 a +2 pasos), las altas
+  luces, los blancos y el balance de blancos; el recorte siempre es la foto entera.
+- **Qué hace RawFlow** (`rawflow/nivelar.py`): mide la vista previa de cada DNG (histograma, centro, luces quemadas;
+  color; Python puro, igual en Windows y Mac, ≈70 ms por foto) y calcula exposición, altas luces, blancos y balance
+  de blancos con un modelo aprendido de esas ediciones de Imagen (`nivelar_modelo.py`). Escribe en el DNG el perfil
+  de Imagen + esos ajustes, y Bridge exporta los JPEG a «1 Original/Imagen AI» como siempre.
+  Un DNG que ya trae ediciones (de Imagen o de RawFlow) no se toca.
+- **Más preciso** («Sigue mejorando», 8-dic-2026): reentrenado con 4 eventos (antes 2). Las máscaras locales que
+  Imagen puso en 874 fotos de noviembre quedan fuera del perfil (solo lo que llevan todas las fotos). El modelo viejo
+  en los 2 eventos nuevos: Nikon ≈0,34 pasos de error (siempre ~0,3 más oscura que Imagen), Canon T7i 0,21; el nuevo,
+  dejando fuera cada vez el evento que se mide: 0,22–0,25 en los 4. Probados árboles de decisión: solo ~5 % mejor,
+  no compensan (el modelo lineal es Python puro, igual en el Mac).
+  - Cámara que no conoce: antes «Como se tomó»; ahora un balance general aprendido de las 4 cámaras (dejando fuera
+    cada cámara al aprender, mejora el «Como se tomó» en las 4). Prueba con Bridge, la Nikon tratada como nueva, 8
+    fotos, diferencia con Imagen: brillo 3,4 → 3,1, verde/magenta 2,0 → 0,9, amarillo/azul 1,9 → 0,9 (ya aprendida:
+    2,7 / 0,8 / 0,7).
+- **Pulido con 8 eventos y 20 casos** («Sigue puliendo… haz 20 pruebas diferentes… la exposición y el balance de
+  blancos», 8-dic-2026):
+  - 4 eventos más editados por Imagen, en Lightroom (`Pictures\MAQUINA VIRTUAL`: los ajustes de Imagen vienen en el
+    XMP de los JPEG exportados, o dentro del DNG): dos Sony A7 III y dos de una cámara nueva, Nikon D7500. En total
+    4.178 fotos, 8 eventos, 5 cámaras. Por fin se puede medir «cámara conocida, evento nuevo» (Sony ×3, D7500 ×2).
+  - Medidas de la piel (`nivelar.features`, 38 → 45): Imagen expone para las personas. Exposición en eventos que no
+    vio 0,21 → 0,17 pasos (fotos a menos de 0,3 pasos de Imagen 75 → 86 %); altas luces 3,25 → 2,86; blancos 2,08 →
+    1,81. Máscara elegida entre 30 (Cr 145-165, Cb 90-125). Probado y descartado: desvío por cámara, la etiqueta
+    BaselineExposure, estirar las predicciones, zonas blancas y árboles de decisión (≤4 %).
+  - Balance (`balance.predict`): el general para cámaras nuevas fallaba con la D7500 (≈1.100 K, peor que «Como se
+    tomó»): cada cámara mide distinto la temperatura. Ahora se mezclan tres modelos (el de su cámara, el general y
+    uno relativo al «Como se tomó» de todas las cámaras). En los 4 eventos nuevos (ninguna versión los vio): 517 →
+    210 K; matiz 3,3 → 1,3. Cámara nueva: 10,4 mired de error medio (solo general 19,7; «Como se tomó» 17,2).
+  - Perfil con cámara nueva: Imagen usa «Adobe Standard v2» si Camera Raw lo tiene para esa cámara (la T7 = EOS 1500D
+    sí; T7i, Z 6II, D7500, A7 III no); RawFlow lo mira en los perfiles de Adobe (Windows y Mac). Sin eso, la T7
+    tratada como nueva salía verde (−8 a −13).
+  - 20 casos con Bridge (`E:\RECURSOS PREMIUN\RAWFLOW\Prueba 20 casos RawFlow`): 5 cámaras × foto oscura, clara, luz
+    cálida y luz fría (el 3 % más extremo de cada cámara), cada una editada con un modelo que NO vio su evento,
+    frente a los números de Imagen con el mismo perfil. Diferencia media: brillo 3,8 → 3,5, verde/magenta 2,8 →
+    0,7, azul/amarillo 2,3 → 1,5; 9 iguales, 8 cerca, 3 distintas (antes 6/6/8). Las 3: exposición en extremos
+    (vestido blanco o primer plano con flash: Imagen baja 0,5-0,8 pasos más; una Nikon muy oscura: Imagen sube 0,5 más).
+  - Un fallo de la prueba, no del programa: con DNG llamados «01.dng» Bridge los mostraba pero el OCR de RawFlow no
+    leía esos nombres tan cortos; con sus nombres de siempre, bien.
+- **Cuánto se parece a Imagen**: en un evento que no vio al aprender, la exposición difiere ≈0,2 pasos de media.
+  Exportadas con Bridge 20 fotos de los dos eventos: brillo a 2,8 puntos de Imagen (escala 0–100) sin tendencia a más
+  claro u oscuro; color algo más cálido (+1,8 en amarillo). El balance automático de Camera Raw dejaba las fotos
+  verdes (con DNG de DxO): por eso no se usa.
+- **Candados**: los JPEG llevan la marca `rawflow:Nivelado`; los candados de «solo con ediciones» (Retouch4me, revisión
+  final) la aceptan igual que la de Imagen.
+- **Balance de blancos** (`rawflow/balance.py`, 8-dic-2026): Imagen parte del de la cámara y lo corrige según la
+  escena (enfría la luz cálida). RawFlow aprende esa corrección por modelo de cámara (Canon EOS Rebel T7 y T7i, Sony A7 III, Nikon Z 6II)
+  a partir del color de la vista previa, y la convierte a temperatura/matiz con la misma cuenta que Camera Raw (matrices
+  del DNG; comprobado con Bridge: el «Como se tomó» calculado da la misma foto). Error frente a Imagen: Sony 458→191 K,
+  Canon 1013→253 K (y matiz 114→1). En 5 fotos exportadas con Bridge, el color quedó a 1,3 de Imagen en
+  amarillo/azul (antes 3,5) y 0,7 en verde/magenta (antes 1,4). Con una cámara que no aprendió: el general (arriba).
+  Va con el perfil de cámara que usó Imagen para esa cámara (Canon: «Adobe Standard v2»; Sony: «Adobe Standard»): la
+  temperatura y el matiz se leen según el perfil, y con otro la Canon T7 salía verde (prueba de 20 fotos). La T7i, la
+  Sony y la Nikon: «Adobe Standard».
+- **No hace** (Imagen sí): recortar, enderezar ni máscara de sujeto.
+- Prueba 128 y prueba real: 5 DNG sin ediciones → nivelados en <1 s → Bridge → 5 JPEG con la marca (38 s).
+
 ## 4.79 (7-dic-2026): interfaz más ligera y animaciones más suaves
 - **Pedido**: «Solo mejora el rendimiento de la interfaz y mejora las animaciones».
 - **Pantalla de proceso** (`runscreen.py`), medido fuera de pantalla con un Retouch4me simulado:

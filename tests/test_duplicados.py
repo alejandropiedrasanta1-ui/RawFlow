@@ -2196,6 +2196,55 @@ def imagen_ai_tambien_en_el_mac():
 
 
 @caso
+def editar_con_rawflow_en_ajustes():
+    """8-dic-2026 («Deja en ajustes la opción de reemplazar Imagen AI por la mía así no se rompe el flujo de los
+    pasos»): en ⚙ › Ajustes, un interruptor «Editar con RawFlow en vez de Imagen AI». Cambia solo quién hace el paso 4
+    (el mismo ajuste «editor» que «Editar con» en Configurar Imagen): los pasos, su orden y los apagados siguen igual;
+    la pastilla y el menú dicen quién edita. Con un evento en marcha no se puede cambiar."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, pipeline as pl
+    from rawflow.core import STEP_IMG
+    s = ra.user_settings()
+    assert "RawFlow-pruebas" in s.fileName(), s.fileName()
+    s.setValue("autorun", False)
+    s.setValue("editor", "imagen")
+    w = ra.MainWindow()
+    try:
+        w._sync_menu()
+        assert not w.editor_switch.isChecked() and w.pills[STEP_IMG].title.text() == "Imagen AI"
+        pasos = [p.title.text() for i, p in enumerate(w.pills) if i != STEP_IMG]
+        off = set(w.steps_off)
+        w.editor_switch.setChecked(True)                                 # encender: edita RawFlow
+        assert pl.editor() == "rawflow" and s.value("editor") == "rawflow"
+        assert w.pills[STEP_IMG].title.text() == "RawFlow", w.pills[STEP_IMG].title.text()   # cabe: «Edita RawFlow» salía «Edit…»
+        assert w.btn_imagen.text().startswith("Edita RawFlow"), w.btn_imagen.text()
+        assert "RawFlow" in w.editor_note.text()
+        if STEP_IMG in w.menu_switches:
+            assert w.menu_switches[STEP_IMG][1].text().endswith("lo hace RawFlow")
+        assert len(w.pills) == len(pl.STEPS) and set(w.steps_off) == off and STEP_IMG not in w.steps_off
+        from rawflow import timing                                       # el paso 4 se estima sin nube ni subida
+        e_rf = timing.Estimator().estimate(200, 200 * 40 * 2 ** 20)[STEP_IMG]
+        assert [p.title.text() for i, p in enumerate(w.pills) if i != STEP_IMG] == pasos   # los demás, igual
+        with mock.patch.object(w, "pipe", mock.Mock(isRunning=lambda: True)):   # evento en marcha: no se cambia
+            w.editor_switch.setChecked(False)
+            assert pl.editor() == "rawflow" and w.editor_switch.isChecked()
+        w.editor_switch.setChecked(False)                                # apagar: Imagen AI, como siempre
+        assert pl.editor() == "imagen" and w.pills[STEP_IMG].title.text() == "Imagen AI"
+        assert not w.btn_imagen.text().startswith("Edita RawFlow")
+        e_im = timing.Estimator().estimate(200, 200 * 40 * 2 ** 20)[STEP_IMG]
+        assert e_rf < e_im * 0.7, (e_rf, e_im)
+    finally:
+        s.remove("editor")
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@caso
 def estimacion_con_luminar_apagado():
     """Con Luminar apagado y fotos sin retocar, Retouch4me rehace y CineSlide/JPEGmini cuentan; sin nada nuevo
     que hacer, CineSlide (ya hecho) no suma."""

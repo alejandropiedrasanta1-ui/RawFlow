@@ -130,6 +130,13 @@ def imagen_type() -> str:
     return str(core.user_settings().value("imagen_type", imagen.DEFAULT_TYPE))
 
 
+def editor() -> str:
+    """Quién edita en el paso de Imagen: «imagen» (Imagen AI, como siempre) o «rawflow» (8-dic-2026: sin Imagen,
+    RawFlow pone en cada DNG los ajustes que pondría Imagen y Bridge exporta; ver nivelar.py). Se elige en
+    ⚙ › Ajustes («Editar con RawFlow en vez de Imagen AI») o en «Configurar Imagen» › «Editar con»: el mismo ajuste."""
+    return "rawflow" if str(core.user_settings().value("editor", "imagen")) == "rawflow" else "imagen"
+
+
 def retouch_dir(ev: Path, off=()) -> Path:
     """Donde deja Retouch4me sus fotos: «1 Original/Retouch4me» si luego va Luminar; si no, directamente «2 Fotos
     finales» (pedido 27-nov-2026). Si Luminar se desactivó con el retoque ya hecho en «1 Original/Retouch4me» (y
@@ -1020,7 +1027,7 @@ class Pipeline(QThread):
     def _maybe_prep_imagen(self, done: int, total: int) -> None:
         """DxO con ≤ 15 fotos por hacer: la app de Imagen se abre y se deja en su lista de proyectos (sin crear ni
         subir nada: el proyecto se crea en el paso 4, con TODOS los DNG ya hechos)."""
-        if "imagen-hecho" in self.__dict__ or total - done > 15 or STEP_IMG in self.off:
+        if "imagen-hecho" in self.__dict__ or total - done > 15 or STEP_IMG in self.off or editor() == "rawflow":
             return
         self.__dict__["imagen-hecho"] = True
         if core.SYSTEM != "Windows" or not _real_apps():
@@ -1762,6 +1769,8 @@ class Pipeline(QThread):
         """¿Imagen va por su app (sin clave API)? Entonces las ediciones viajan DENTRO de los DNG y valen los candados
         foto a foto. Mac: app + OCR (imagen_ui). Windows: lo mismo con imagen_win."""
         from . import imagen
+        if editor() == "rawflow":                     # (8-dic-2026) edita RawFlow: sus ajustes van DENTRO de los DNG
+            return True                               # y llevan su marca (core.NIVEL_MARK): los mismos candados
         if core.SYSTEM == "Windows":
             from . import imagen_win
             return imagen_win.available() and not imagen.get_api_key()
@@ -1808,7 +1817,7 @@ class Pipeline(QThread):
         malas_set = {moved.get(p, p) for p in malas}
         for p in malas_set:
             p.unlink(missing_ok=True)
-        self._warn(f"{len(malas_set)} foto(s) finales estaban sin las ediciones de Imagen (o de un JPEG que se rehízo): "
+        self._warn(f"{len(malas_set)} foto(s) finales estaban sin las ediciones de {self._quien()} (o de un JPEG que se rehízo): "
                    "se rehacen y conservan su número.")
         return len(malas_set)
 
@@ -1837,38 +1846,44 @@ class Pipeline(QThread):
             moved[p] = dst
         return moved
 
-    def _bridge_only(self):
+    def _bridge_only(self, rf: bool = False):
         """Imagen AI DESACTIVADO (doble clic en su paso): Bridge exporta los DNG tal cual, sin pedir nada a Imagen,
-        a «1 Original/JPEG sin Imagen» (nunca a «Imagen AI»: así nadie confunde unas fotos con otras)."""
+        a «1 Original/JPEG sin Imagen» (nunca a «Imagen AI»: así nadie confunde unas fotos con otras).
+        `rf` (8-dic-2026): edita RawFlow (ver _rawflow_edit): los DNG ya llevan sus ajustes y van a «Imagen AI»."""
         _, dngs, img, _ = self._f()
+        what, key, ret = (("RawFlow · Bridge exportando {n} JPEG…", "imagen", "done") if rf else
+                          ("Imagen AI desactivado · Bridge exportando {n} JPEG sin Imagen…", "sin_imagen", "off"))
         if core.SYSTEM != "Darwin":                       # Windows: Bridge con imagen_win (mismo recorrido, por menú)
             from . import imagen_win
             if core.SYSTEM != "Windows" or not imagen_win.bridge_path():
-                self.detail.emit("Imagen AI desactivado y falta Adobe Bridge para exportar los JPEG: paso omitido.")
+                if rf and _real_apps() and core.SYSTEM == "Windows":
+                    raise SetupMissing("Editar con RawFlow: falta Adobe Bridge para exportar los JPEG. Instálalo y "
+                                       "pulsa Reintentar.")
+                self.detail.emit("Falta Adobe Bridge para exportar los JPEG: paso omitido.")
                 return "off"
             pend = self._pending_dngs(dngs, img)
             if not pend:
-                self.detail.emit("Imagen AI desactivado: los JPEG sin Imagen ya estaban exportados.")
-                return "off"
+                self.detail.emit("Los JPEG ya estaban exportados.")
+                return ret
             self.progress.emit(-1)
-            self.status.emit(f"Imagen AI desactivado · Bridge exportando {len(pend):,} JPEG sin Imagen…")
+            self.status.emit(what.format(n=f"{len(pend):,}"))
             imagen_win.bridge_only(self.ev_dir, DNG_DIR, self.detail.emit, self.stopped, img, self.progress.emit)
             left = self._pending_dngs(dngs, img)
             if left:
                 raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")
-            self.summary["sin_imagen"] = len(core.jpg_stems(img))
-            return "off"
+            self.summary[key] = len(core.jpg_stems(img))
+            return ret
         for t in self._tanda_dirs(dngs):                  # tandas de un intento con Imagen: sus DNG vuelven
             self._merge_tanda(t)
         pend = self._pending_dngs(dngs, img)
         if not pend:
-            self.detail.emit("Imagen AI desactivado: los JPEG sin Imagen ya estaban exportados.")
+            self.detail.emit("Los JPEG ya estaban exportados.")
             quit_apps(["ImagenAI"] + _bridge_names())
-            return "off"
+            return ret
         from . import imagen_ui
         self.progress.emit(-1)
         quit_apps(["ImagenAI"])
-        self.status.emit(f"Imagen AI desactivado · Bridge exportando {len(pend):,} JPEG sin Imagen…")
+        self.status.emit(what.format(n=f"{len(pend):,}"))
         if len(pend) == len(list(dngs.glob("*.dng"))):
             imagen_ui.bridge_only(self.ev_dir, DNG_DIR, self.detail.emit, self.stopped, img, self.progress.emit)
         else:                                             # solo las que faltan
@@ -1880,8 +1895,42 @@ class Pipeline(QThread):
         left = self._pending_dngs(dngs, img)
         if left:
             raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")
-        self.summary["sin_imagen"] = len(core.jpg_stems(img))
-        return "off"
+        self.summary[key] = len(core.jpg_stems(img))
+        return ret
+
+    def _rawflow_edit(self):
+        """(8-dic-2026) «Editar con RawFlow» en vez de Imagen: RawFlow pone en cada DNG los ajustes de Camera Raw que
+        pondría Imagen (su perfil fijo, y la exposición, las altas luces y los blancos de cada foto: NIVELA las tomas;
+        ver nivelar.py) y Bridge exporta los JPEG a «1 Original/Imagen AI», como siempre. Sin internet ni Imagen.
+        Un DNG que ya trae ediciones (de Imagen o de RawFlow) se queda como está."""
+        from . import nivelar
+        _, dngs, img, _ = self._f()
+        for t in self._tanda_dirs(dngs):                  # tandas de un intento con Imagen: sus DNG vuelven
+            self._merge_tanda(t)
+        if self.dxo_path:
+            falta = core.pending_raws(self.ev_dir, exts=core.dxo_extensions(self.dxo_path))
+            if falta:                                     # DxO quedó a medias: no se edita sin esas fotos
+                raise LaneFailed(f"Faltan {len(falta)} fotos por pasar por DxO.", STEP_DXO)
+        todo = core.without_imagen(q for q in sorted(dngs.glob("*")) if q.suffix.lower() == ".dng")
+        if todo:
+            self.status.emit(f"RawFlow nivelando la exposición de {len(todo):,} fotos…")
+            self.progress.emit(0.0)
+            t0 = time.monotonic()
+            n = nivelar.edit_files(todo, self.detail.emit, self.progress.emit, self.stopped)
+            if self.stopped():
+                raise RuntimeError("Cancelado.")
+            self.detail.emit(f"RawFlow: {n:,} fotos niveladas en {time.monotonic() - t0:.0f} s.")
+        malos = self._drop_jpgs_without_imagen(img)       # JPEG exportados ANTES de los ajustes: se rehacen
+        if malos:
+            self.detail.emit(f"   {len(malos)} JPEG eran de antes de los ajustes: se exportan otra vez.")
+        r = self._bridge_only(rf=True)
+        if r != "done":
+            return r
+        malos = self._drop_jpgs_without_imagen(img)       # CANDADO: lo exportado lleva los ajustes, foto a foto
+        if malos:
+            raise RuntimeError(f"Bridge dejó {len(malos)} JPEG sin los ajustes de RawFlow ({', '.join(malos[:3])}): "
+                               "se rehacen.")
+        return "done"
 
     def _finals_without_retouch(self):
         """Retouch4me DESACTIVADO (doble clic en su paso): las fotos finales son los JPEG del paso 3 tal cual, copiados
@@ -1892,8 +1941,8 @@ class Pipeline(QThread):
         if con_imagen:                                    # Imagen activado: el candado es el mismo
             malos = self._drop_jpgs_without_imagen(img)
             if malos:
-                raise LaneFailed(f"{len(malos)} foto(s) no llevan las ediciones de Imagen ({', '.join(malos[:3])}): "
-                                 "no se entregan sin Imagen.", STEP_IMG)
+                raise LaneFailed(f"{len(malos)} foto(s) no llevan las ediciones de {self._quien()} "
+                                 f"({', '.join(malos[:3])}): no se entregan sin editar.", STEP_IMG)
         falta = self._pending_dngs(dngs, img)
         if falta:
             raise LaneFailed(f"Faltan {len(falta)} fotos por pasar por el paso de Imagen.", STEP_IMG)
@@ -1969,8 +2018,9 @@ class Pipeline(QThread):
                 elif self._imagen_app():
                     sin = len(core.without_imagen(jpgs))
                     ok = not sin and len(jpgs) >= n_dng
-                    res = ("ok" if ok else "warn", f"{len(jpgs) - sin:,} de {n_dng:,} con Imagen · comprobadas una a una",
-                           f"{len(jpgs) - sin:,} con Imagen" if ok else f"{len(jpgs) - sin:,} de {n_dng:,} con Imagen")
+                    q = self._quien()
+                    res = ("ok" if ok else "warn", f"{len(jpgs) - sin:,} de {n_dng:,} con {q} · comprobadas una a una",
+                           f"{len(jpgs) - sin:,} con {q}" if ok else f"{len(jpgs) - sin:,} de {n_dng:,} con {q}")
                 else:
                     res = ("ok" if len(jpgs) >= n_dng else "warn", f"{len(jpgs):,} de {n_dng:,} JPEG de Imagen",
                            f"{len(jpgs):,} JPEG")
@@ -2041,12 +2091,19 @@ class Pipeline(QThread):
         except Exception:  # noqa: BLE001
             pass
 
+    @staticmethod
+    def _quien() -> str:
+        """Quién edita en el paso 4, para los textos: «RawFlow» o «Imagen» (8-dic-2026: con «Editar con RawFlow» la
+        comprobación decía «21 de 21 con Imagen»)."""
+        return "RawFlow" if editor() == "rawflow" else "Imagen"
+
     def _final_check(self):
         """Revisión final (después del candado): cuántas fotos finales y todas con Imagen."""
         _, _, _, final = self._f()
         n = len([q for q in final.glob("*.jp*g") if not q.name.startswith(".")]) if final.is_dir() else 0
         if self._imagen_app() and STEP_IMG not in self.off:
-            self._emit_check(STEP_FINAL, "ok", f"{n:,} de {n:,} fotos finales vienen de Imagen", f"{n:,} con Imagen")
+            quien = self._quien()
+            self._emit_check(STEP_FINAL, "ok", f"{n:,} de {n:,} fotos finales vienen de {quien}", f"{n:,} con {quien}")
         else:
             self._emit_check(STEP_FINAL, "ok", f"{n:,} fotos finales", f"{n:,} finales")
 
@@ -2063,9 +2120,9 @@ class Pipeline(QThread):
         malas = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
                  and not p.name.startswith(".") and not self._final_ok(p, srcs, all_src_ok)]
         if malas:
-            raise LaneFailed(f"{len(malas)} foto(s) finales sin las ediciones de Imagen "
+            raise LaneFailed(f"{len(malas)} foto(s) finales sin las ediciones de {self._quien()} "
                              f"({', '.join(p.name for p in malas[:5])}): el evento no se entrega así. "
-                             "«Reintentar» las rehace con Imagen.", STEP_IMG)
+                             f"«Reintentar» las rehace con {self._quien()}.", STEP_IMG)
 
     # ---- al terminar
     def _delete_originals(self):
@@ -2425,7 +2482,7 @@ class Pipeline(QThread):
         batch = core.start_pureraw_batch(self.dxo_path, raws)
         if not tsize:                     # (por tandas, Imagen se abre al crear el primer proyecto)
             extra = [] if (_engine_ok() or STEP_RET in self.off) else _bridge_and_arams()[1:]
-            prelaunch(*([] if STEP_IMG in self.off else ["ImagenAI"]), *extra)
+            prelaunch(*([] if STEP_IMG in self.off or editor() == "rawflow" else ["ImagenAI"]), *extra)
         self._dxo_clock = {}
         try:
             if tsize:
@@ -2539,7 +2596,7 @@ class Pipeline(QThread):
         evento nuevo (sin DNG, sin JPEG de Imagen, sin tandas a medias), en Mac con Imagen por su app."""
         from . import imagen
         img = self.ev_dir / IMAGEN_DIR
-        if STEP_IMG in self.off:                       # Imagen desactivado: nada que subir
+        if STEP_IMG in self.off or editor() == "rawflow":    # Imagen desactivado (o edita RawFlow): nada que subir
             return 0
         if STEP_SEL not in self.off:                   # (7-dic-2026) la Selección IA va DESPUÉS de DxO: mientras DxO
             return 0                                   # trabaja aún no se sabe cuáles son las buenas (no se suben malas)
@@ -2684,6 +2741,8 @@ class Pipeline(QThread):
     def _imagen(self):
         if STEP_IMG in self.off:
             return self._bridge_only()
+        if editor() == "rawflow":                         # (8-dic-2026) sin Imagen: edita RawFlow
+            return self._rawflow_edit()
         _, dngs, img, _ = self._f()
         if STEP_RET not in self.off and _real_apps():   # (4.65) Retouch4me prepara su motor mientras Imagen va por la
             try:                                        # nube (la tarjeta gráfica está libre); solo si Imagen trabaja
@@ -2836,8 +2895,8 @@ class Pipeline(QThread):
         if self._imagen_app() and STEP_IMG not in self.off:   # CANDADO: Retouch4me JAMÁS con una foto sin Imagen
             malos = self._drop_jpgs_without_imagen(img)
             if malos:
-                raise LaneFailed(f"{len(malos)} foto(s) no llevan las ediciones de Imagen ({', '.join(malos[:3])}"
-                                 f"{'…' if len(malos) > 3 else ''}): no se retocan sin Imagen.", STEP_IMG)
+                raise LaneFailed(f"{len(malos)} foto(s) no llevan las ediciones de {self._quien()} ({', '.join(malos[:3])}"
+                                 f"{'…' if len(malos) > 3 else ''}): no se retocan sin editar.", STEP_IMG)
         falta = self._pending_dngs(dngs, img)
         if falta:                                 # DNG sin su JPEG de Imagen/Bridge: eso no lo arregla Retouch4me
             raise LaneFailed(f"Faltan {len(falta)} fotos por pasar por Imagen/Bridge.", STEP_IMG)

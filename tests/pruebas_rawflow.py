@@ -4190,5 +4190,264 @@ def p126():
         iw.HIST = hist
 
 
+@prueba("(8-dic-2026, «Para sustituirlo») Editar sin Imagen: RawFlow mide la vista previa del DNG, le sube más la "
+        "exposición a la toma oscura que a la clara (nivela), escribe los ajustes DENTRO del DNG (tenga o no XMP), la "
+        "foto no se toca, y el candado de ediciones la acepta igual que una de Imagen; el balance de blancos, el aprendido "
+        "para su cámara (temperatura/matiz con la cuenta de Camera Raw) o, si no la conoce, uno general aprendido de 5 cámaras; y las medidas de la piel")
+def p127():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import struct
+    import tempfile
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+    QGuiApplication.instance() or QGuiApplication([])
+    from rawflow import nivelar, balance
+
+    def jpeg(level: int) -> bytes:
+        img = QImage(600, 400, QImage.Format.Format_RGB32)
+        p = QPainter(img)
+        for y in range(400):                          # un degradado (no una foto plana) con esa luz de fondo
+            p.fillRect(0, y, 600, 1, QColor(min(255, level + y // 8), min(255, level + y // 10), level))
+        p.end()
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "JPG", 90)
+        return bytes(ba.data())
+
+    def dng(path: Path, level: int, with_xmp: bool) -> bytes:
+        j = jpeg(level)
+        ents = [(256, 3, 1, 600), (257, 3, 1, 400)]
+        old = b'<x:xmpmeta><rdf:Description xmp:Rating="0"/></x:xmpmeta>'
+        n = len(ents) + (1 if with_xmp else 0)
+        data_at = 8 + 2 + 12 * n + 4
+        out = b"II*\x00" + struct.pack("<I", 8) + struct.pack("<H", n)
+        for tag, typ, cnt, val in ents:
+            out += struct.pack("<HHIHH", tag, typ, cnt, val, 0)
+        if with_xmp:
+            out += struct.pack("<HHII", 700, 7, len(old), data_at)
+        out += struct.pack("<I", 0) + (old if with_xmp else b"") + j
+        path.write_bytes(out)
+        return j
+
+    d = Path(tempfile.mkdtemp(prefix="rf_nivelar_"))
+    oscura, clara = d / "oscura.dng", d / "clara.dng"
+    j_osc = dng(oscura, 25, with_xmp=False)
+    dng(clara, 150, with_xmp=True)
+    fo, fc = nivelar.features(oscura), nivelar.features(clara)
+    assert fo and fc and len(fo) == 45 and len(nivelar._model()["mean"]) == 45, (fo, fc)   # 29 de luz + 9 de color + 7 de piel
+    # la piel (8-dic-2026, «Sigue puliendo»): una foto color piel se mide entera; sin piel (gris), el brillo de toda
+    # la foto y color neutro
+    for name, col in (("piel.jpg", QColor(224, 172, 140)), ("gris.jpg", QColor(128, 128, 128))):
+        img = QImage(600, 400, QImage.Format.Format_RGB32)
+        img.fill(col)
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "JPG", 95)
+        (d / name).write_bytes(bytes(ba.data()))
+    fp, fg = nivelar.features(d / "piel.jpg"), nivelar.features(d / "gris.jpg")
+    assert fp[38] > 0.95 and abs(fp[39] - 184 / 255) < 0.03 and abs(fp[42] - fp[39]) < 0.01, fp[38:]
+    assert fg[38] == 0 and abs(fg[39] - 128 / 255) < 0.02 and fg[39] == fg[42] and fg[43:] == [0.0, 0.0], fg[38:]
+    (d / "piel.jpg").unlink()
+    (d / "gris.jpg").unlink()
+    # balance de blancos: neutro ⇄ temperatura/matiz como Camera Raw (Sony A7 III de un DNG de DxO: 5630 K / +13)
+    sony = {"model": "ILCE-7M3", "make": "SONY", "neutral": [0.4013, 1.0, 0.6755], "ab": [1.0, 1.0, 1.0],
+            "cm1": [0.8664, -0.4056, 0.0403, -0.4565, 1.2378, 0.2453, -0.0301, 0.0889, 0.7157],
+            "cm2": [0.7374, -0.2389, -0.0551, -0.5435, 1.3162, 0.2519, -0.1006, 0.1795, 0.6552], "ill1": 17, "ill2": 21}
+    tt = balance.neutral_to_temp(sony["neutral"], sony)
+    assert abs(tt[0] - 5630) < 30 and abs(tt[1] - 13) < 2, tt
+    nn = balance.temp_to_neutral(4500, 10, sony)
+    t2 = balance.neutral_to_temp(nn, sony)
+    assert abs(t2[0] - 4500) < 5 and abs(t2[1] - 10) < 0.5, t2
+    wb = balance.predict(fo, sony, nivelar._model().get("wb"))                 # cámara aprendida → su balance
+    assert 2000 <= wb["Temperature"] <= 50000 and -150 <= wb["Tint"] <= 150, wb
+    g = balance.predict(fo, dict(sony, model="OTRA"), nivelar._model().get("wb"))   # otra cámara: general + relativo
+    assert set(g) == {"Temperature", "Tint", "CameraProfile"} and 2000 <= g["Temperature"] <= 50000, g
+    assert -150 <= g["Tint"] <= 150 and g["CameraProfile"] == "Adobe Standard", g
+    assert balance.predict(fo, None, nivelar._model().get("wb")) == {}    # sin el color de la cámara: «Como se tomó»
+    assert balance.predict(fo, sony, None) == {}                       # sin modelo: «Como se tomó»
+    # cámara conocida: la temperatura es una mezcla de sus tres modelos (½ el suyo, ¼ general, ¼ relativo)
+    wbm = nivelar._model()["wb"]
+    solo = balance.predict(fo, sony, {"cameras": wbm["cameras"]})
+    assert wb["Tint"] == solo["Tint"] and wb["CameraProfile"] == solo["CameraProfile"], (wb, solo)
+    assert wb["Temperature"] != solo["Temperature"] and 2000 <= wb["Temperature"] <= 50000, (wb, solo)
+    x = nivelar.build_xmp(dict(nivelar.predict(fo), **wb)).decode("utf-8")
+    assert 'crs:WhiteBalance="Custom"' in x and f'crs:Temperature="{wb["Temperature"]:.0f}"' in x, x[:400]
+    assert f'crs:CameraProfile="{wb["CameraProfile"]}"' in x and x.count("crs:CameraProfile=") == 1   # el perfil de Imagen
+    vo, vc = nivelar.predict(fo), nivelar.predict(fc)
+    assert set(vo) == set(nivelar.VARIABLE), vo
+    assert vo["Exposure2012"] > vc["Exposure2012"] + 0.3, (vo, vc)     # la oscura sube más: se igualan
+    m = nivelar._model()
+    for k, v in vo.items():                                            # nunca fuera de lo que hizo Imagen
+        assert m["targets"][k]["lo"] <= v <= m["targets"][k]["hi"], (k, v)
+    assert not core.has_imagen_edits(oscura) and not core.has_imagen_edits(clara)
+    assert nivelar.edit_dir(d, log=lambda s: None) == 2
+    for q, v in ((oscura, vo), (clara, vc)):
+        x = b"".join(core._xmp_blocks(q)).decode("utf-8")
+        assert f'crs:Exposure2012="{v["Exposure2012"]:.2f}"' in x and 'crs:WhiteBalance="As Shot"' in x, x[:300]
+        assert 'crs:Contrast2012="-8"' in x and "<crs:ToneCurvePV2012>" in x       # el perfil fijo de Imagen
+        assert nivelar.is_leveled(q) and core.has_imagen_edits(q)                  # el candado la acepta
+    assert j_osc in oscura.read_bytes()                                # la foto (aquí su JPEG), intacta
+    assert nivelar.features(oscura) == fo                              # y se sigue midiendo igual
+    assert nivelar.edit_dir(d, log=lambda s: None) == 0                # ya editadas: no se repiten
+    nivelar.write_xmp(oscura, nivelar.build_xmp({"Exposure2012": 1.23}))   # otra vez, con la etiqueta ya puesta
+    assert 'crs:Exposure2012="1.23"' in b"".join(core._xmp_blocks(oscura)).decode("utf-8")
+    shutil.rmtree(d, ignore_errors=True)
+
+
+
+@prueba("(8-dic-2026, «Pule más y haz más pruebas para prevenir errores») Evento entero con «Editar con RawFlow» "
+        "(programas simulados): Imagen AI no se usa (ni sube ni edita), RawFlow pone sus ajustes en cada DNG, Bridge "
+        "exporta a «Imagen AI», Retouch4me y la revisión final las aceptan, y las comprobaciones dicen «con RawFlow»; "
+        "un DNG que ya traía las ediciones de Imagen (de un intento anterior) se queda con las suyas")
+def p128():
+    from rawflow import imagen_ui as iu, nivelar
+    from rawflow.pipeline import Pipeline
+    s = core.user_settings()
+    assert "RawFlow-pruebas" in s.fileName(), s.fileName()          # nunca los ajustes de verdad
+    ev = td._evento_tandas(12)
+    exportadas, checks = [], {}
+    s.setValue("editor", "rawflow")
+    try:
+        with td._Falsos() as f:
+            def batch(app, raws):                                    # «DxO» con DNG que son TIFF de verdad
+                for r in raws:
+                    st = Path(r).stem
+                    td.write(ev / core.OUTPUT_SUBFOLDER / (st + "-DxO_DeepPRIME XD3.dng"), dng_xmp(st == "DSC1003"))
+                return Path("/nonexistent/batch.txt")
+            f._set(core, "start_pureraw_batch", batch)
+
+            def bridge_only(ev_, sub, log, should_stop=lambda: False, out_dir=None, progress=lambda x: None):
+                for q in (Path(ev_) / sub).glob("*.dng"):            # Camera Raw copia los ajustes al JPEG
+                    x = b"".join(core._xmp_blocks(q) or [])
+                    tag = next((b" " + m for m in (core.NIVEL_MARK, core.IMAGEN_MARK) if m in x), b"")
+                    td.write(Path(out_dir) / (core.dng_base(q).upper() + ".jpg"), b"J" * 1000 + tag)
+                exportadas.append(sub)
+                return Path(out_dir)
+            f._set(iu, "bridge_only", bridge_only)
+            if sys.platform == "win32":
+                from rawflow import imagen_win as iw
+                f._set(iw, "bridge_only", bridge_only)
+            p = Pipeline(ev, [], DXO, "CINEMA", [], core.STEP_DXO, off={core.STEP_SEL})
+            p.check.connect(lambda i, st, txt, short: checks.__setitem__(i, (st, txt)))
+            p._run_steps()
+        assert "failed_step" not in p.summary, p.summary
+        assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
+        assert exportadas == [core.OUTPUT_SUBFOLDER], exportadas            # una sola exportación, a «Imagen AI»
+        dngs = sorted((ev / core.OUTPUT_SUBFOLDER).glob("*.dng"))
+        assert len(dngs) == 12, len(dngs)
+        lev = [q.name[:7] for q in dngs if nivelar.is_leveled(q)]
+        assert len(lev) == 11 and "DSC1003" not in lev, lev                # la de Imagen, con lo suyo
+        x = b"".join(core._xmp_blocks(next(q for q in dngs if q.name.startswith("DSC1003"))))
+        assert core.IMAGEN_MARK in x and core.NIVEL_MARK not in x, x[:200]
+        assert finales(ev) == list(range(1, 13)), finales(ev)
+        st4, txt4 = checks.get(core.STEP_IMG, ("", ""))
+        assert st4 == "ok" and "con RawFlow" in txt4 and "Imagen" not in txt4, checks.get(core.STEP_IMG)
+        stf, txtf = checks.get(core.STEP_FINAL, ("", ""))
+        assert stf == "ok" and "vienen de RawFlow" in txtf, checks.get(core.STEP_FINAL)
+    finally:
+        s.remove("editor")
+    assert core.user_settings().value("editor") is None
+
+
+@prueba("(8-dic-2026, «haz más pruebas para prevenir errores») Editar con RawFlow, casos raros: un DNG dañado da un "
+        "error claro (qué foto y qué hacer) sin tocarlo; uno de solo lectura, otro claro tras reintentar; una vista "
+        "previa que no se puede medir no para nada (va con exposición 0); un DNG «MM» (big-endian) también; parar a "
+        "mitad deja las hechas; y una cámara que no conoce: el balance general y un solo perfil (el v2 de Adobe si lo tiene, como Imagen)")
+def p129():
+    import stat
+    import struct
+    from rawflow import balance, nivelar
+    d = td.fresh("p129_raros")
+    logs = []
+    # 1) dañado: cabecera TIFF que apunta fuera del archivo
+    mal = d / "mal.dng"
+    mal.write_bytes(b"II*\x00" + struct.pack("<I", 10 ** 6) + b"\x00" * 50)
+    antes = mal.read_bytes()
+    try:
+        nivelar.edit_files([mal], logs.append)
+        raise AssertionError("un DNG dañado tenía que dar error")
+    except RuntimeError as e:
+        assert "mal.dng" in str(e) and "dañado" in str(e) and "Reintentar" in str(e), e
+    assert mal.read_bytes() == antes                                    # sin tocar
+    # 2) solo lectura: error claro, después de reintentar
+    ro = d / "ro.dng"
+    ro.write_bytes(dng_xmp(False))
+    os.chmod(ro, stat.S_IREAD)
+    try:
+        if os.access(ro, os.W_OK):                                      # (como administrador se puede igual)
+            pass
+        else:
+            try:
+                nivelar._write_retry(ro, nivelar.build_xmp({"Exposure2012": 0.5}), tries=2, wait=0.01)
+                raise AssertionError("un DNG de solo lectura tenía que dar error")
+            except RuntimeError as e:
+                assert "ro.dng" in str(e) and "solo lectura" in str(e), e
+    finally:
+        os.chmod(ro, stat.S_IREAD | stat.S_IWRITE)
+    # 3) la vista previa revienta al medirla: la foto va igual, con exposición 0
+    ok = d / "ok.dng"
+    ok.write_bytes(dng_xmp(False))
+    orig = nivelar.features
+    nivelar.features = lambda q: (_ for _ in ()).throw(ValueError("vista previa rara"))
+    try:
+        assert nivelar.edit_files([ok], logs.append) == 1
+    finally:
+        nivelar.features = orig
+    x = b"".join(core._xmp_blocks(ok)).decode("utf-8")
+    assert nivelar.is_leveled(ok) and 'crs:Exposure2012="0.00"' in x and 'WhiteBalance="As Shot"' in x, x[:300]
+    assert any("no pude medir" in s for s in logs), logs
+    # 4) big-endian («MM»), sin XMP: se le añade la etiqueta y se lee bien
+    be = d / "be.dng"
+    ifd = struct.pack(">H", 1) + struct.pack(">HHII", 256, 4, 1, 64) + struct.pack(">I", 0)
+    be.write_bytes(b"MM\x00*" + struct.pack(">I", 8) + ifd + b"\x00" * 64)
+    nivelar.write_xmp(be, nivelar.build_xmp({"Exposure2012": 0.25}))
+    assert nivelar.is_leveled(be) and core.has_imagen_edits(be)
+    assert 'crs:Exposure2012="0.25"' in b"".join(core._xmp_blocks(be)).decode("utf-8")
+    # 5) parar a mitad: las hechas, hechas; las demás, sin tocar
+    tres = []
+    for k in range(3):
+        q = d / f"s{k}.dng"
+        q.write_bytes(dng_xmp(False))
+        tres.append(q)
+    calls = []
+    n = nivelar.edit_files(tres, logs.append, should_stop=lambda: len(calls) > 0,
+                           progress=lambda fr: calls.append(fr))
+    assert n == 1 and nivelar.is_leveled(tres[0]) and not nivelar.is_leveled(tres[1]), (n, calls)
+    # 6) cámara que no conoce: general + relativo, el perfil «Adobe Standard» (uno solo)
+    otra = {"model": "X-T5", "make": "FUJIFILM", "neutral": [0.5, 1.0, 0.6], "ab": [1.0, 1.0, 1.0],
+            "cm1": [1, 0, 0, 0, 1, 0, 0, 0, 1], "cm2": [1, 0, 0, 0, 1, 0, 0, 0, 1], "ill1": 17, "ill2": 21}
+    m = nivelar._model()
+    wb = balance.predict([0.0] * 45, otra, m.get("wb"))
+    assert set(wb) == {"Temperature", "Tint", "CameraProfile"} and wb["CameraProfile"] == "Adobe Standard", wb
+    x = nivelar.build_xmp(dict({"Exposure2012": 0.1}, **wb)).decode("utf-8")
+    assert 'WhiteBalance="Custom"' in x and f'crs:Temperature="{wb["Temperature"]:.0f}"' in x, x[:400]
+    assert x.count("crs:CameraProfile=") == 1 and 'crs:CameraProfile="Adobe Standard"' in x, x[:400]
+    # 7) cámara nueva con «Adobe Standard v2» en Camera Raw (como la Canon T7 = EOS 1500D): ese, como Imagen
+    orig_std = balance._ADOBE_STD
+    try:
+        pd = d / "perfiles"
+        pd.mkdir()
+        (pd / "Canon EOS 1500D Adobe Standard v2.dcp").write_bytes(b"dcp")
+        (pd / "Canon EOS 800D Adobe Standard.dcp").write_bytes(b"dcp")
+        balance._ADOBE_STD = (d / "no existe", pd)
+        assert balance.adobe_profile({"unique": "Canon EOS 1500D"}) == "Adobe Standard v2"
+        assert balance.adobe_profile({"unique": "Canon EOS 800D"}) == "Adobe Standard"
+        assert balance.adobe_profile({"unique": 'raro/:"?'}) == "Adobe Standard"
+        assert balance.adobe_profile(None) == "Adobe Standard" and balance.adobe_profile({}) == "Adobe Standard"
+        wb2 = balance.predict([0.0] * 45, dict(otra, unique="Canon EOS 1500D"), m.get("wb"))
+        assert wb2["CameraProfile"] == "Adobe Standard v2" and wb2["Temperature"] == wb["Temperature"], wb2
+    finally:
+        balance._ADOBE_STD = orig_std
+    # y las cinco cámaras aprendidas llevan el perfil que usó Imagen con ellas
+    cams = m["wb"]["cameras"]
+    assert len(cams) == 5 and len(m["wb"]["general"]["cams"]) == 5, cams.keys()
+    assert cams["canon canon eos rebel t7"]["profile"] == "Adobe Standard v2", cams.keys()
+    for k in ("sony ilce-7m3", "canon canon eos rebel t7i", "nikon corporation nikon z 6_2", "nikon corporation nikon d7500"):
+        assert cams[k]["profile"] == "Adobe Standard", k
+    shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     sys.exit(main())

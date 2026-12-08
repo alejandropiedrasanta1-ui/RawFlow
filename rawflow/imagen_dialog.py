@@ -33,6 +33,9 @@ class ProfilesWorker(QThread):
 
 
 class ImagenDialog(QDialog):
+    ED_IMAGEN = "Imagen AI  (en la nube · cobra por foto)"
+    ED_RAWFLOW = "RawFlow  (sin internet · gratis)"
+
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.settings = settings
@@ -44,6 +47,22 @@ class ImagenDialog(QDialog):
         lay.setContentsMargins(26, 24, 26, 22)
         lay.setSpacing(12)
         lay.addWidget(QLabel("IMAGEN AI  ·  PASO 4", objectName="sectionTitle"))
+        # (8-dic-2026) quién edita: Imagen AI o RawFlow (sin Imagen: nivela las exposiciones como Imagen, ver nivelar.py)
+        erow = QFormLayout()
+        erow.setHorizontalSpacing(16)
+        self.editor = QComboBox()
+        self.editor.addItems([self.ED_IMAGEN, self.ED_RAWFLOW])
+        self.editor.setCurrentIndex(1 if str(settings.value("editor", "imagen")) == "rawflow" else 0)
+        erow.addRow("Editar con", self.editor)
+        lay.addLayout(erow)
+        self.rf_note = QLabel("RawFlow pone en cada DNG los ajustes que pondría Imagen con tu perfil (aprendidos de "
+                              "4.178 fotos de 8 eventos que editó Imagen): nivela la exposición, las altas luces y los "
+                              "blancos de cada toma y pone el balance de blancos que pondría Imagen (también con cámaras "
+                              "que no conoce). Después Bridge exporta los JPEG y "
+                              "siguen a Retouch4me como siempre. Sin internet, sin subir fotos y sin pagar por foto. "
+                              "No recorta ni endereza.", objectName="muted")
+        self.rf_note.setWordWrap(True)
+        lay.addWidget(self.rf_note)
         intro = QLabel("Con tu clave API, RawFlow sube los DNG de «1 Original/DNGs» a Imagen, los edita con tu perfil y guarda "
                        "los JPEG en «1 Original/Imagen AI» (de ahí siguen a Retouch4me). También deja los .xmp junto a los DNG. "
                        "Imagen trabaja en la nube: necesita internet y cobra por foto, como en su app. "
@@ -51,6 +70,7 @@ class ImagenDialog(QDialog):
                        objectName="muted")
         intro.setWordWrap(True)
         lay.addWidget(intro)
+        self.intro = intro
 
         form = QFormLayout()
         form.setHorizontalSpacing(16)
@@ -90,6 +110,15 @@ class ImagenDialog(QDialog):
         save.clicked.connect(self._save)
         row.addWidget(save)
         lay.addLayout(row)
+        self.editor.currentIndexChanged.connect(self._editor_changed)
+        self._editor_changed()
+
+    def _editor_changed(self, *_):
+        rf = self.editor.currentIndex() == 1
+        self.rf_note.setVisible(rf)
+        for w in (self.intro, self.key, self.test, self.profile, self.ptype, self.msg):
+            w.setEnabled(not rf)
+        self.adjustSize()
 
     def _load_profiles(self):
         k = self.key.text().strip()
@@ -123,6 +152,7 @@ class ImagenDialog(QDialog):
             return
         self.settings.setValue("imagen_profile", self.profile.currentText().strip() or imagen.DEFAULT_PROFILE)
         self.settings.setValue("imagen_type", self.ptype.currentText())
+        self.settings.setValue("editor", "rawflow" if self.editor.currentIndex() == 1 else "imagen")
         self.accept()
 
     def reject(self):
