@@ -43,7 +43,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .core import BAD_SUBFOLDER as DIR_NAME, GOOD_SUBFOLDER as GOOD_NAME   # «Fotos malas» / «Fotos buenas»
 REASONS_FILE = "motivos.txt"
@@ -328,6 +328,9 @@ GEMMA_BEST_W = 0.3        # que Gemma ve borrosa (≥ GEMMA_BLUR) cuando otra ve
 #                           de los ojos; y su «buena para entregar» (0-1) suma a la nota con peso 0,3 (como la nitidez)
 GEMMA_BEST_CLEAR = 0.25   # si entre las tomas difiere 0,25 o más (si no, es ruido: en «14 NOV ZONA 11» cambiaba la
 #                           elegida por 0,97 contra 0,94). En el Mac (sin Gemma) no cambia nada.
+GEMMA_EYES = 0.65         # 7-dic-2026 («Por todo»): entre tomas casi iguales, la que Gemma ve con ojos cerrados (letra C
+#                           ≥ 0,65) cuando otra la ve claramente sin (< GEMMA_BURST) va detrás: SOLO desempata, después de
+#                           los ojos medidos en las caras y de la movida. Sola no aparta nada (se equivoca con el maquillaje)
 
 
 def _zone_blur(r: dict) -> str:
@@ -354,7 +357,8 @@ def _zone_blur(r: dict) -> str:
         if not any(f.get("nitn", -1) >= CLIP_EYES_OTHER and f.get("px", 0) >= lado / 2 for f in r.get("caras", [])):
             return "desenfocada o movida: los ojos se ven borrosos a tamaño real"
     gb = r.get("gemma_borrosa")
-    if gb is not None and float(gb) >= GEMMA_BLUR and 1 <= len(r.get("caras") or []) <= GEMMA_MAX_FACES             and not (faces and max(faces) >= GEMMA_SHARP_FACE):
+    if gb is not None and float(gb) >= GEMMA_BLUR and 1 <= len(r.get("caras") or []) <= GEMMA_MAX_FACES \
+            and not (faces and max(faces) >= GEMMA_SHARP_FACE):
         return "desenfocada o movida: la IA que revisa cada foto entera (Gemma) la ve borrosa"
     if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
         return ""                                          # con cara: manda la nitidez de la cara (_defect)
@@ -706,14 +710,19 @@ def _gemma_good(r: dict) -> float:
     return float(p[0]) if isinstance(p, list) and p else 0.0
 
 
-def _gemma_blurred(rows: List[dict], g: List[int]) -> Dict[int, int]:
+def _gemma_blurred(rows: List[dict], g: List[int], letter: int = 1, limit: float = GEMMA_BLUR) -> Dict[int, int]:
     """(7-dic-2026) En un grupo de tomas casi iguales: 1 a las que Gemma ve borrosas (≥ GEMMA_BLUR) cuando otra del
-    grupo la ve claramente nítida (< GEMMA_BURST). Si las ve todas igual, no cuenta (0 a todas)."""
-    gb = {i: rows[i].get("gemma_borrosa") for i in g}
+    grupo la ve claramente nítida (< GEMMA_BURST). Si las ve todas igual, no cuenta (0 a todas). Con letter=2 y
+    limit=GEMMA_EYES, lo mismo con los ojos cerrados."""
+    gb = {}
+    for i in g:
+        p = rows[i].get("gemma")
+        gb[i] = float(p[letter]) if isinstance(p, list) and len(p) > letter else \
+            (rows[i].get("gemma_borrosa") if letter == 1 else None)
     seen = [float(v) for v in gb.values() if v is not None]
     if not seen or min(seen) >= GEMMA_BURST:
         return {i: 0 for i in g}
-    return {i: int(v is not None and float(v) >= GEMMA_BLUR) for i, v in gb.items()}
+    return {i: int(v is not None and float(v) >= limit) for i, v in gb.items()}
 
 
 def best_of(rows: List[dict], g: List[int]):
@@ -736,6 +745,7 @@ def best_of(rows: List[dict], g: List[int]):
             half[i] += any(_more_open(seen[j][k], seen[i][k]) for j in g if j != i) and states[i] != "c"
     sharp_max = max(_sharp(rows[i]) for i in g) or 1.0
     gemma_blur = _gemma_blurred(rows, g)
+    gemma_eyes = _gemma_blurred(rows, g, 2, GEMMA_EYES)
     ga = {i: _gemma_good(rows[i]) for i in g}
     if max(ga.values()) - min(ga.values()) < GEMMA_BEST_CLEAR:      # 0,97 contra 0,94 es ruido: no cuenta
         ga = {i: 0.0 for i in g}
@@ -750,7 +760,7 @@ def best_of(rows: List[dict], g: List[int]):
         e = sum(w * v for w, v in ew) / sum(w for w, _ in ew) if ew else 0.0
         est = rows[i].get("estetica")
         est = float(est) if est is not None else float(rows[i].get("nota", 0) or 0)
-        return (-closed[i], -half[i], -gemma_blur[i],
+        return (-closed[i], -half[i], -gemma_blur[i], -gemma_eyes[i],
                 q + 0.4 * e + 0.3 * _sharp(rows[i]) / sharp_max + 0.2 * est + GEMMA_BEST_W * ga[i], -i)
 
     return sorted(g, key=score, reverse=True), closed
@@ -1257,6 +1267,48 @@ def remember(raw_dir: Path, rows: List[dict], decisions: Dict[str, str]) -> None
     t = time.strftime("%Y-%m-%d %H:%M")
     _append(APARTADAS_FILE, [{"t": t, "carpeta": str(raw_dir), "foto": n, "motivo": why, "fila": by.get(n, {})}
                              for n, why in decisions.items()])
+
+
+# 7-dic-2026 («Por todo», mejora 2): al revisar, lo que dice la IA que mira la foto entera, y primero las dudosas
+GEMMA_LABELS = ("buena", "movida", "con ojos cerrados", "sin intención (piso, pared)", "oscura o quemada",
+                "mal encuadrada", "mal momento")
+GEMMA_DOUBT = 0.5   # apartada por un defecto, pero Gemma la ve «buena para entregar» con 0,5 o más: mírala primero. En
+#                     873 fotos ENTREGADAS, 15 de las 25 apartadas por defecto salen así (en 596 de una boda, 10 de 45)
+
+
+def _same_dir(a, b) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def ai_rows(raw_dir: Path) -> Dict[str, dict]:
+    """{foto: medidas} de las apartadas de esa carpeta (lo último que se apuntó de cada una, ver remember())."""
+    out: Dict[str, dict] = {}
+    for r in _read(APARTADAS_FILE):
+        if r.get("foto") and _same_dir(r.get("carpeta", ""), raw_dir):
+            out[r["foto"]] = r.get("fila") or {}
+    return out
+
+
+def ai_view(row: Optional[dict], why: str) -> Tuple[str, float]:
+    """(texto, duda) de una apartada: lo que Gemma ve en ella (en el Mac o sin Gemma: «», 0). Para ordenar, la duda:
+    su «buena para entregar» si se apartó por un defecto y es ≥ GEMMA_DOUBT; 0,1 si Gemma no ve ese defecto; 0 si lo
+    confirma. En las repetidas, nada: ahí ya se sabe que es buena (sobra porque otra igual se queda)."""
+    p = (row or {}).get("gemma")
+    if not isinstance(p, list) or len(p) < len(GEMMA_LABELS):
+        return "", 0.0
+    k = kind(why)
+    if k == "repetida":
+        return "", 0.0
+    pct = lambda j: f"{float(p[j]) * 100:.0f} %"  # noqa: E731
+    if float(p[0]) >= GEMMA_DOUBT:
+        return f"¿Dudosa? Gemma: {pct(0)} buena", float(p[0])
+    letter = {"movida": 1, "ojos cerrados": 2, "piso": 3, "oscur": 4, "quemad": 4, "negra": 4, "blanca": 4}.get(k)
+    if letter is None:                                   # fallida u otra: lo que más ve
+        j = max(range(len(GEMMA_LABELS)), key=lambda j: float(p[j]))
+        return f"Gemma: {pct(j)} {GEMMA_LABELS[j]}", 0.0
+    if float(p[letter]) >= 0.5:
+        return f"Gemma: {pct(letter)} {GEMMA_LABELS[letter]}", 0.0
+    return "Gemma no lo confirma", 0.1
 
 
 def note_corrections(raw_dir: Path, names, bad_name: str = DIR_NAME) -> int:

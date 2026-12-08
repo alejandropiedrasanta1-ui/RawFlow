@@ -145,6 +145,23 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.76 (7-dic-2026): revisar con lo que vio Gemma, primero las dudosas
+- **Pedido**: «MEJORA» → «Por todo» (las 4 mejoras propuestas tras la 4.75).
+- **Revisar descartadas / Fotos malas** (`seleccion.ai_view`, `malas_dialog.py`): bajo cada apartada por un defecto,
+  lo que vio Gemma («Gemma: 97 % movida»; «Gemma no lo confirma»). Van **primero, en ámbar, las dudosas**: apartadas
+  por un defecto que Gemma ve «buenas para entregar» (≥ 0,5, `GEMMA_DOUBT`). En 873 fotos ENTREGADAS salen 15 de las
+  25 apartadas por defecto; en las 596 de «28 NOV BODA/FOTOS FINALES», 10 de 45. Las medidas salen de
+  `%APPDATA%\RawFlow\seleccion_apartadas.jsonl` (lo apartado antes de esta versión no las tiene: sin texto, en su
+  orden). En las repetidas no se dice nada (ya se sabe que son buenas). Comprobado con captura real (fuentes de
+  Windows, pantalla de 1920×1080, sin abrir RawFlow); además se arregló que el color de cada miniatura no se podía
+  cambiar y que salía «oscur» en vez de «oscura».
+- **Ojos cerrados de Gemma en las ráfagas** (`seleccion.GEMMA_EYES = 0,65`): entre tomas casi iguales, la que Gemma ve
+  con ojos cerrados (letra C) cuando otra la ve sin ellos va detrás, después de los ojos medidos y de la movida. Solo
+  desempata: en las 1.863 fotos guardadas actúa en 1 grupo y elige la misma que antes (sola no sirve: 29 de 873 fotos
+  entregadas tienen la C ≥ 0,65). Las decisiones de las 1.863 fotos quedan idénticas a la 4.75.
+- **Afinar con tus correcciones**: aún no hay ninguna anotada (0 apartadas, 0 recuperadas: la 4.75 no se ha usado en un
+  evento). Cuando uses «Recuperar» en un par de eventos, `python tools/correcciones.py` dice qué reglas fallan.
+
 ## 4.75 (7-dic-2026): la mejor de cada ráfaga, recordar lo analizado, revisar y aprender de tus correcciones
 - **Pedido**: «aplica todo» (las 6 mejoras propuestas tras la 4.74).
 - **Probado con RAW**: «14 NOV ZONA 11 BODA» (394 CR2): Gemma no aparta ninguna más (las 2 que ve borrosas no tienen

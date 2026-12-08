@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import QBuffer, QByteArray, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap, QTransform
+from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPixmap, QTransform
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QVBoxLayout)
 
@@ -22,8 +22,9 @@ THUMB = 220
 
 QSS = f"""
 QDialog {{ background: {T.BG}; }}
-QListWidget {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 12px; padding: 8px; }}
-QListWidget::item {{ color: {T.TEXT}; border-radius: 8px; padding: 6px; }}
+QListWidget {{ background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.BORDER}; border-radius: 12px;
+               padding: 8px; }}
+QListWidget::item {{ border-radius: 8px; padding: 6px; }}
 QListWidget::item:selected {{ background: {T.SURFACE_2}; border: 2px solid {T.ACCENT}; color: {T.TEXT}; }}
 #primary {{ padding: 9px 22px; font-size: 14px; border-radius: 10px; }}
 """
@@ -129,7 +130,7 @@ class MalasDialog(QDialog):
         self.grid = QListWidget()
         self.grid.setViewMode(QListWidget.ViewMode.IconMode)
         self.grid.setIconSize(QSize(THUMB, THUMB))
-        self.grid.setGridSize(QSize(THUMB + 24, THUMB + 64))
+        self.grid.setGridSize(QSize(THUMB + 24, THUMB + 84))
         self.grid.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.grid.setMovement(QListWidget.Movement.Static)
         self.grid.setWordWrap(True)
@@ -152,6 +153,10 @@ class MalasDialog(QDialog):
         row.addWidget(self.back)
         lay.addLayout(row)
         self.worker: Optional[ThumbWorker] = None
+        try:                                            # lo que vio la IA de cada apartada (7-dic-2026)
+            self.ai = seleccion.ai_rows(self.raw)
+        except Exception:  # noqa: BLE001
+            self.ai = {}
         self._fill()
         if auto:
             from PySide6.QtCore import QTimer
@@ -189,12 +194,20 @@ class MalasDialog(QDialog):
             self.worker.wait(3000)
         self.grid.clear()
         fotos = seleccion.bad_photos(self.raw, self.bad_name, self.exts)
+        view = {p.name: seleccion.ai_view(self.ai.get(p.name), why) for p, why in fotos}
+        fotos.sort(key=lambda t: -view[t[0].name][1])   # primero las dudosas (Gemma las ve buenas); luego, por nombre
+        dudosas = sum(1 for v in view.values() if v[1] >= seleccion.GEMMA_DOUBT)
         self.paths = [p for p, _ in fotos]
         blank = QPixmap(THUMB, int(THUMB * 2 / 3))
         blank.fill(Qt.GlobalColor.transparent)
         for p, why in fotos:
-            it = QListWidgetItem(QIcon(blank), f"{p.stem}\n{seleccion.kind(why) or why[:28]}")
-            it.setToolTip(f"{p.name}\n{why}" if why else p.name)
+            ia = view[p.name][0]
+            k = seleccion.kind(why)
+            k = next((one for kk, one, _m in seleccion.KINDS if kk == k), "") or why[:28]
+            it = QListWidgetItem(QIcon(blank), f"{p.stem}\n{k}" + (f"\n{ia}" if ia else ""))
+            it.setToolTip("\n".join(x for x in (p.name, why, ia) if x))
+            if view[p.name][1] >= seleccion.GEMMA_DOUBT:
+                it.setForeground(QColor(T.WARN))
             it.setData(Qt.ItemDataRole.UserRole, p.name)
             it.setData(Qt.ItemDataRole.UserRole + 1, why)
             it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -205,18 +218,29 @@ class MalasDialog(QDialog):
             self.intro.setText(
                 (f"{n} foto{'s' if n != 1 else ''} en «{self.raw.name}/{self.bad_name}» (ninguna se borró). Elige las "
                  "que sí valen y pulsa «Recuperar»: vuelven a su carpeta y no se vuelven a apartar. Doble clic: la "
-                 "ves grande junto a la buena de su momento.") if n else f"No queda ninguna foto en «{self.bad_name}».")
+                 "ves grande junto a la buena de su momento." + self._doubt_text(dudosas)) if n else
+                f"No queda ninguna foto en «{self.bad_name}».")
         else:
             self.intro.setText(
                 (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «1 Original/Fotos malas» (ninguna se "
                  "borró). Elige las que sí valen y pulsa «Recuperar»: pasan a «Fotos buenas», RawFlow las procesa y no "
-                 "las vuelve a apartar. Doble clic: la ves grande junto a la buena de su momento.") if n else
+                 "las vuelve a apartar. Doble clic: la ves grande junto a la buena de su momento."
+                 + self._doubt_text(dudosas)) if n else
                 "No queda ninguna foto en «Fotos malas».")
         self._sel_changed()
         if self.paths:
             self.worker = ThumbWorker(list(self.paths), self)
             self.worker.thumb.connect(self._set_thumb)
             self.worker.start()
+
+    @staticmethod
+    def _doubt_text(k: int) -> str:
+        """(7-dic-2026, «Por todo») Aviso de las dudosas, que van primero y en ámbar."""
+        if not k:
+            return ""
+        s = "s" if k != 1 else ""
+        return (f" Primero, en ámbar, {k} dudosa{s}: apartada{s} por un defecto, pero la IA que mira la foto entera "
+                f"(Gemma) la{s} ve buena{s}. Míralas antes.")
 
     def _fill_kinds(self, fotos):
         while self.kinds.count():
@@ -299,7 +323,8 @@ class MalasDialog(QDialog):
             fila.addLayout(col)
         v.addLayout(fila, 1)
         pie = QHBoxLayout()
-        txt = QLabel(why or "", objectName="muted")
+        ia = seleccion.ai_view(self.ai.get(name), why)[0]
+        txt = QLabel(" · ".join(x for x in (why, ia) if x), objectName="muted")
         txt.setWordWrap(True)
         pie.addWidget(txt, 1)
         cerrar = QPushButton("Cerrar")

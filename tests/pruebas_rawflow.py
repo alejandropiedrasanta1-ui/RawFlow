@@ -4070,5 +4070,30 @@ def p123():
     assert S.corrections_summary().get("repetida", 0) >= 1
 
 
+@prueba("(7-dic-2026, «Por todo») Entre tomas casi iguales, la que Gemma ve con ojos cerrados va detrás (solo desempata: "
+        "mandan los ojos medidos); y al revisar, lo que vio Gemma de cada apartada, con las dudosas (las ve buenas) "
+        "primero")
+def p124():
+    import tempfile
+    from rawflow import seleccion as S
+    cara = {"x": 0.4, "y": 0.3, "w": 0.1, "h": 0.13, "px": 400, "nitn": 0.5, "conf": 0.9, "lum": 120.0,
+            "ojoD": 0.3, "ojoI": 0.3, "calidad": 0.6}
+    base = {"lum": 150.0, "negro": 1.0, "quemado": 0.0, "desv": 55.0, "nit": 200.0, "nitz": 2.0, "personas": 1}
+    g = lambda a, c: [a, 0.01, c, 0, 0, 0, 0]  # noqa: E731
+    rs = [{**base, "foto": "A.jpg", "caras": [{**cara, "calidad": 0.7}], "gemma_borrosa": 0.01, "gemma": g(0.5, 0.9)},
+          {**base, "foto": "B.jpg", "caras": [dict(cara)], "gemma_borrosa": 0.01, "gemma": g(0.9, 0.02)}]
+    assert S.best_of(rs, [0, 1])[0][0] == 1                       # A mejor cara, pero Gemma la ve con ojos cerrados
+    rs[1]["caras"][0].update(ojoD=0.02, ojoI=0.02)                # B con los ojos cerrados MEDIDOS: manda la medida
+    assert S.best_of(rs, [0, 1])[0][0] == 0
+    assert S.ai_view({"gemma": g(0.9, 0.0)}, "con ojos cerrados")[1] >= S.GEMMA_DOUBT          # dudosa
+    assert S.ai_view({"gemma": [0.1, 0.95, 0, 0, 0, 0, 0]}, "desenfocada o movida") == ("Gemma: 95 % movida", 0.0)
+    assert S.ai_view({"gemma": [0.1, 0.05, 0, 0.8, 0, 0, 0]}, "desenfocada o movida")[1] == 0.1   # no lo confirma
+    assert S.ai_view({"gemma": g(0.99, 0)}, "repetida: se queda X") == ("", 0.0)
+    assert S.ai_view({}, "desenfocada o movida") == ("", 0.0)                                   # Mac, sin Gemma
+    d = Path(tempfile.mkdtemp(prefix="rf_ia_"))
+    S.remember(d, [{"foto": "X.jpg", "gemma": g(0.9, 0)}], {"X.jpg": "ojos cerrados"})
+    assert S.ai_rows(Path(str(d) + os.sep))["X.jpg"]["gemma"][0] == 0.9
+
+
 if __name__ == "__main__":
     sys.exit(main())
