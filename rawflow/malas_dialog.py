@@ -164,6 +164,16 @@ class MalasDialog(QDialog):
             self.timer.start()
             self._tick(first=True)
 
+    def _ai(self, name: str):
+        """Lo que vio la IA de esa foto. (7-dic-2026) Ya sin el RAW, la mala es su DNG de DxO: se busca por el nombre
+        de la toma («IMG_1-DxO_….dng» → «IMG_1.CR2»)."""
+        row = self.ai.get(name)
+        if row is None and "-DxO" in name:
+            from . import core
+            base = core.dng_base(Path(name))
+            row = next((v for k, v in self.ai.items() if Path(k).stem.lower() == base), None)
+        return row
+
     def _touch(self):
         """La tocaste: la cuenta para seguir sola vuelve a empezar."""
         if self.auto:
@@ -194,7 +204,7 @@ class MalasDialog(QDialog):
             self.worker.wait(3000)
         self.grid.clear()
         fotos = seleccion.bad_photos(self.raw, self.bad_name, self.exts)
-        view = {p.name: seleccion.ai_view(self.ai.get(p.name), why) for p, why in fotos}
+        view = {p.name: seleccion.ai_view(self._ai(p.name), why) for p, why in fotos}
         fotos.sort(key=lambda t: -view[t[0].name][1])   # primero las dudosas (Gemma las ve buenas); luego, por nombre
         dudosas = sum(1 for v in view.values() if v[1] >= seleccion.GEMMA_DOUBT)
         self.paths = [p for p, _ in fotos]
@@ -323,7 +333,7 @@ class MalasDialog(QDialog):
             fila.addLayout(col)
         v.addLayout(fila, 1)
         pie = QHBoxLayout()
-        ia = seleccion.ai_view(self.ai.get(name), why)[0]
+        ia = seleccion.ai_view(self._ai(name), why)[0]
         txt = QLabel(" · ".join(x for x in (why, ia) if x), objectName="muted")
         txt.setWordWrap(True)
         pie.addWidget(txt, 1)

@@ -61,7 +61,7 @@ DNG_DIR = core.OUTPUT_SUBFOLDER       # «1 Original/DNGs» (4.38-4.58: «2 DNGs
 IMAGEN_DIR = core.IMAGEN_SUBFOLDER    # «1 Original/Imagen AI» (4.15-4.37: «3 Imagen AI»)
 JPEG_SIN_DIR = core.JPEG_SIN_SUBFOLDER  # «1 Original/JPEG sin Imagen», si Imagen está DESACTIVADO (doble clic en su paso)
 from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_MOVE, STEP_PRES, STEP_RET, STEP_SEL  # noqa: E402
-TOGGLEABLE = (STEP_SEL, STEP_DXO, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # con doble clic (Mover, siempre)
+TOGGLEABLE = (STEP_DXO, STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # con doble clic (Mover, siempre)
 AFTER_DXO = (STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI)   # (7-dic-2026) sin DNG no hay nada que hacer en estos
 
 
@@ -81,8 +81,8 @@ ALBUM_FOTOS = 20                      # cuántas (pedido del usuario)
 
 STEPS = [                              # (paso, la carpeta donde deja lo suyo), en el orden de STEP_*
     ("Mover", "→ Original"),
+    ("DxO", "→ DNGs"),                       # (7-dic-2026) antes de la Selección IA: revela todas
     ("Selección IA", "→ Fotos buenas"),
-    ("DxO", "→ DNGs"),
     ("Imagen AI", "→ Imagen AI"),
     ("Retouch4me", "→ Retouch4me"),        # (4.38: dentro de «1 Original»)
     ("Luminar", "→ Fotos finales"),
@@ -186,21 +186,23 @@ def resume_step(ev: Path, off=()):
     None = la carpeta no tiene fotos en «1 Original»."""
     off = set(off)
     core.migrate_event_layout(ev)                      # evento de antes de 4.15: carpetas 1-5
+    core.park_bad_dngs(ev)                             # (7-dic-2026) cada DNG de DxO en su sitio (malas / recuperadas)
     raw, dngs, img, final = folders(ev, STEP_IMG not in off, off)
     goods = core.good_raws(ev)
-    if not goods:
-        return None
     done = core.processed_stems(dngs)
-    sueltas = [q for q in goods if q.parent == raw and q.stem.lower() not in done]
+    if not goods and not done:                         # (7-dic-2026) sin RAW pero con DNG: ya se borraron los originales
+        return None
+    sueltas = [q for q in goods if q.parent == raw]    # aún sin separar en buenas y malas
     from . import seleccion
-    if sueltas and STEP_SEL not in off and seleccion.engine():
-        return STEP_SEL, "separar las fotos buenas y malas"
+    separar = bool(sueltas) and STEP_SEL not in off and bool(seleccion.engine())
     if STEP_DXO in off:                                # (7-dic-2026) DxO apagado: el evento acaba en la Selección
-        return STEP_DXO, ""
+        return STEP_DXO, ("separar las fotos buenas y malas" if separar else "")
     aparte = set(core.apartadas(ev))
     want = {q.stem.lower() for q in goods} - aparte
-    if not want <= done:
+    if not want <= done:                               # (7-dic-2026) DxO va primero: revela todas, buenas y malas
         return STEP_DXO, "DNG"
+    if separar:
+        return STEP_SEL, "separar las fotos buenas y malas"
     n_dng = len([q for q in dngs.glob("*.dng") if core.dng_base(q) not in aparte])
     if len(core.jpg_stems(img)) < n_dng:
         return STEP_IMG, "JPEG"
@@ -631,6 +633,26 @@ def stop_vms(log=lambda s: None, wait: float = 0.0) -> bool:
 _HELPER_APPS = ("com.dxo-labs.PureRAWv6.standalone", "ImagenAI", "com.adobe.bridge", "com.retouch4me.arams")
 
 
+def _pureraw_started(since: float) -> bool:
+    """(7-dic-2026) ¿PureRAW (Windows) escribió «Start processing» en su registro después de `since` (time.time())?
+    Sus líneas empiezan con la hora en segundos («1796693421.994 [2360] INFO … Start processing:»). Si no se puede
+    leer, se da por empezado (no se mira la pantalla a ciegas)."""
+    import re as _re
+    f = Path(os.environ.get("LOCALAPPDATA", "")) / "DxO_Labs" / "DxO PureRAW 6" / "Logs" / "PureRAWv6.txt"
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 400_000))
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return True
+    for m in _re.finditer(r"^(\d{9,11}\.\d+) \[\d+\] \w+ \S+ <> - CAuxiliaryOptimizationOperator::\S+: Start processing",
+                          text, _re.M):
+        if float(m.group(1)) >= since:
+            return True
+    return False
+
+
 DXO_IDLE_AFTER = 90.0        # s sin el primer DNG antes de mirar si DxO está parado
 DXO_IDLE_WINDOW = 45.0       # s seguidos sin procesador ni disco = parado
 
@@ -1047,7 +1069,7 @@ class Pipeline(QThread):
                 self.detail.emit("Carpetas en el orden de los pasos: " + ", ".join(movidas))
             import os
             stop_after = int(os.environ.get("RAWFLOW_PARAR_TRAS", "0") or 0)   # solo para pruebas
-            steps = (self._move, self._select, self._dxo, self._imagen, self._retouch, self._luminar, self._present,
+            steps = (self._move, self._dxo, self._select, self._imagen, self._retouch, self._luminar, self._present,
                      self._jpegmini)
             for k in range(self.start_at):
                 self.step.emit(k, "done")
@@ -1063,7 +1085,7 @@ class Pipeline(QThread):
                     self._quitter.join(20)
                     self._quitter = None
                 live.clear("mover", "dxo", "imagen", "bridge", "ret", "lum", "pres", "mini")   # la subida sigue entre pasos
-                if i >= STEP_DXO and STEP_DXO in getattr(self, "off", ()):     # (7-dic-2026) DxO apagado: sin DNG, ni él ni los demás
+                if i >= STEP_DXO and i != STEP_SEL and STEP_DXO in getattr(self, "off", ()):   # (7-dic-2026) DxO apagado: sin DNG, ni él ni los de después (la Selección sí)
                     self.step.emit(i, "off")
                     self._emit_check(i, "off", "desactivado (sin DxO no hay DNG)", "desactivado")
                     i += 1
@@ -1090,6 +1112,7 @@ class Pipeline(QThread):
             if STEP_DXO not in getattr(self, "off", ()):   # (7-dic-2026) sin DxO el evento acaba en la Selección: nada que revisar
                 self._audit_imagen()            # nada se entrega sin Imagen: si falta, vuelve al paso 3
                 self._final_check()
+                self._delete_originals()        # (7-dic-2026) todo salió bien: quedan solo los DNG de DxO
             self._close_apps()
             self._clean_traces()
             restore_stage_manager()
@@ -1140,7 +1163,8 @@ class Pipeline(QThread):
                 if self._stop or str(e) == "Cancelado." or isinstance(e, (LaneFailed, SetupMissing)):
                     raise
                 msg = str(e)
-                fatal = msg.startswith(("No encuentro", "RawFlow necesita permiso", "PureRAW no admite"))
+                fatal = msg.startswith(("No encuentro", "RawFlow necesita permiso", "PureRAW no admite", "Adobe no deja usar",
+                                          "Luminar pide"))
                 if fatal and core.SYSTEM == "Windows" and msg.startswith("No encuentro") and not msg.startswith((
                         "No encuentro la app", "No encuentro Adobe Bridge", "No encuentro DxO", "No encuentro Retouch4me",
                         "No encuentro el perfil", "No encuentro el proyecto")):
@@ -1883,6 +1907,8 @@ class Pipeline(QThread):
             raw, dngs, img, final = self._f()
             aparte = set(core.apartadas(self.ev_dir))
             goods = core.good_raws(self.ev_dir)
+            if not goods:                               # (7-dic-2026) originales ya borrados: cuentan sus DNG
+                goods = sorted(core.processed_stems(dngs))
             bad_dir = raw / core.BAD_SUBFOLDER
             n_bad = len([q for q in bad_dir.iterdir() if q.suffix.lower() in core.RAW_EXTENSIONS]) if bad_dir.is_dir() else 0
             n_dng = len([q for q in dngs.glob("*.dng") if core.dng_base(q) not in aparte]) if dngs.is_dir() else 0
@@ -1904,7 +1930,7 @@ class Pipeline(QThread):
             elif i == STEP_DXO:
                 n, want = len(core.processed_stems(dngs)), max(0, len(goods) - len(aparte))
                 res = ("ok" if n >= want else "warn",
-                       f"{n:,} de {want:,} DNG completos (solo las buenas)" + (f" · {len(aparte)} apartada(s)" if aparte else ""),
+                       f"{n:,} de {want:,} DNG completos" + (f" · {len(aparte)} apartada(s)" if aparte else ""),
                        f"{n:,} DNG" if n >= want else f"{n:,} de {want:,} DNG")
             elif i == STEP_IMG:
                 if STEP_IMG in self.off:
@@ -2013,6 +2039,26 @@ class Pipeline(QThread):
                              "«Reintentar» las rehace con Imagen.", STEP_IMG)
 
     # ---- al terminar
+    def _delete_originals(self):
+        """(7-dic-2026, pedido: «elimina las originales y deja solo la de DxO») Con el evento entregado y revisado, cada
+        RAW cuyo DNG de DxO está completo se borra para siempre (los de la memoria ya los quitó Mover). Las fotos malas
+        siguen en «Fotos malas», ya como DNG. Lo que DxO no reveló se queda. Si algo falla, avisa y no para el evento."""
+        if not self.dxo_path or STEP_DXO in getattr(self, "off", ()):
+            return
+        try:
+            n, freed, kept = core.delete_originals(self.ev_dir)
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"No pude borrar los RAW originales ({str(e).splitlines()[0][:80]}): siguen en «{RAW_DIR}».")
+            return
+        if n:
+            self.summary["originales_borrados"] = n
+            self.detail.emit(f"RAW originales borrados: {n:,} ({core.human_size(freed)} liberados) · quedan solo los "
+                             "DNG de DxO, comprimidos")
+        if kept:
+            self.summary["originales_quedan"] = kept
+            self.detail.emit(f"{len(kept)} RAW sin DNG de DxO se quedan en «{RAW_DIR}» ({', '.join(kept[:3])}"
+                             f"{'…' if len(kept) > 3 else ''})")
+
     def _clean_traces(self):
         """Evento terminado bien: no deja rastro de trabajo (marcas internas, carpetas temporales, copias
         de Retouch4me), para que el siguiente evento empiece limpio."""
@@ -2222,9 +2268,9 @@ class Pipeline(QThread):
             self._select_prefetch_stop()            # (4.65) lo medido al copiar ya se usó (o ya no sirve)
 
     def _select_inner(self):
-        """2 · Selección IA (Mac: IA de Apple; Windows: OpenCV, ver seleccion.engine): dentro de «1 Original», las tomas
-        malas (y las repetidas) a «Fotos malas», con su motivo (nunca se borran), y las buenas a «Fotos buenas». DxO,
-        Imagen, Bridge y Retouch4me SOLO trabajan con las buenas. Si la IA falla, NO para el evento: pasan todas."""
+        """3 · Selección IA (Mac: IA de Apple; Windows: OpenCV, ver seleccion.engine): dentro de «1 Original», las tomas
+        malas (y las repetidas) a «Fotos malas», con su motivo, y las buenas a «Fotos buenas». (7-dic-2026) Va después
+        de DxO: el DNG de cada mala pasa a «Fotos malas/DxO»; Imagen, Bridge y Retouch4me SOLO trabajan con las buenas. Si la IA falla, NO para el evento: pasan todas."""
         from . import seleccion
         raw, dngs, *_ = self._f()
         good = raw / core.GOOD_SUBFOLDER
@@ -2233,15 +2279,17 @@ class Pipeline(QThread):
         motor = seleccion.engine()                     # «mac», «win» o «» (este equipo no puede analizar)
         off = STEP_SEL in self.off or not motor
         if not top:
+            core.park_bad_dngs(self.ev_dir)            # (las recuperadas a mano: su DNG vuelve con las buenas)
             if good.is_dir():
                 self.detail.emit("Las fotos ya estaban separadas en buenas y malas.")
-            return "off" if off else ("done" if good.is_dir() else "skip")
+            return "off" if off else ("done" if good.is_dir() or core.processed_stems(dngs) else "skip")
         if off:                                        # desactivada: no se analiza; si ya había separación, a buenas
             if good.is_dir():
                 seleccion.move_rest_to_good(raw)
+                core.park_bad_dngs(self.ev_dir)
             self.detail.emit("Selección IA desactivada: pasan todas las fotos.")
             return "off"
-        done = core.processed_stems(dngs)
+        done: set = set()                              # (7-dic-2026) DxO ya va antes: las sueltas tienen DNG y se miran igual
         dec = {}
         try:
             rf = None                                  # Windows: sin ayudante (seleccion_win, dentro de RawFlow)
@@ -2267,11 +2315,12 @@ class Pipeline(QThread):
             live.set("ia", "")
         n_good = seleccion.move_rest_to_good(raw)          # las que quedan (las buenas) → «Fotos buenas»
         dec = self._review_bad(raw, dec)
+        core.park_bad_dngs(self.ev_dir)                    # (7-dic-2026) el DNG de cada mala, aparte: Imagen no lo ve
         self.summary["descartadas"] = self.summary.get("descartadas", 0) + len(dec)
         self.summary.setdefault("malas", {}).update(dec)            # {foto: motivo}, para el resumen final
         self.detail.emit(f"Selección IA: {n_good:,} buenas · {len(dec):,} malas"
                          + (f" ({seleccion.summary(dec)}) en «{RAW_DIR}/{core.BAD_SUBFOLDER}», con su motivo; "
-                            "ninguna se borra" if dec else ""))
+                            "se pueden recuperar" if dec else ""))
         return "done"
 
     REVIEW_MAX = 3600                  # s: tope de la pausa de revisión (la ventana ya sigue sola a los 2 min sin tocarla)
@@ -2298,7 +2347,7 @@ class Pipeline(QThread):
         quedan = {p.name for p, _ in seleccion.bad_photos(raw)}
         back = [k for k in dec if k not in quedan]
         if back:
-            self.detail.emit(f"Fotos malas: {len(back)} recuperada(s) por ti → «Fotos buenas» (entran en DxO)")
+            self.detail.emit(f"Fotos malas: {len(back)} recuperada(s) por ti → «Fotos buenas» (siguen con Imagen)")
         return {k: v for k, v in dec.items() if k in quedan}
 
     # ---- 3
@@ -2367,6 +2416,7 @@ class Pipeline(QThread):
         normal → RuntimeError (se reintenta solo con los que faltan)."""
         clk = self.__dict__.setdefault("_dxo_clock", {})     # el ritmo se mide en todo el lote (no por espera)
         t0 = clk.setdefault("t0", time.monotonic())
+        clk.setdefault("wall", time.time() - 5)              # (para leer el registro de PureRAW desde el lote)
         changed = time.monotonic()
         last, total = -1, len(stems)
         dlg_t = hide_t = 0.0
@@ -2428,7 +2478,15 @@ class Pipeline(QThread):
             time.sleep(0.5)
 
     def _dxo_dialog(self, stop):
-        """Acepta el aviso «Módulos ópticos DxO» si está en pantalla (ver imagen_ui.dxo_modules_dialog)."""
+        """Acepta el aviso «Módulos ópticos DxO» si está en pantalla (ver imagen_ui/imagen_win.dxo_modules_dialog)."""
+        if core.SYSTEM == "Windows":                       # (7-dic-2026) antes solo en el Mac: en Windows el evento
+            try:                                           # se paraba con 0 DNG y el aviso escondido (minimizado)
+                from .imagen_win import dxo_modules_dialog as dlg_win, no_apps
+                if no_apps() or _pureraw_started(self.__dict__.get("_dxo_clock", {}).get("wall", 0.0)):
+                    return None                            # ya procesa: no se trae su ventana delante
+                return dlg_win(stop)
+            except Exception:  # noqa: BLE001
+                return None
         if core.SYSTEM != "Darwin":
             return None
         try:
@@ -2445,6 +2503,8 @@ class Pipeline(QThread):
         img = self.ev_dir / IMAGEN_DIR
         if STEP_IMG in self.off:                       # Imagen desactivado: nada que subir
             return 0
+        if STEP_SEL not in self.off:                   # (7-dic-2026) la Selección IA va DESPUÉS de DxO: mientras DxO
+            return 0                                   # trabaja aún no se sabe cuáles son las buenas (no se suben malas)
         if core.SYSTEM != "Darwin" or not Path("/Applications/ImagenAI.app").exists() or imagen.get_api_key():
             return 0
         if core.processed_stems(dngs) or core.jpg_stems(img) or self._tanda_dirs(dngs):

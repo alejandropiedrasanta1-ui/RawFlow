@@ -44,6 +44,43 @@ RETAP_AFTER = 20      # segundos con el botón «Descargar ediciones» aún en p
 RETAP_MAX = 3         # …como mucho estas veces
 
 
+def dxo_modules_dialog(should_stop=lambda: False) -> Optional[str]:
+    """(7-dic-2026, prueba general con 5 fotos: «DxO no empezó (0 de 5)», 3 intentos y el evento parado) En Windows
+    PureRAW por lotes va MINIMIZADO; con un equipo nuevo (cámara + objetivo: Canon EOS 600D + EF-S 18-55) abre dentro
+    el aviso «Módulos ópticos DxO» y no procesa nada hasta que alguien elige. Como en el Mac (imagen_ui), se acepta lo
+    que propone PureRAW (el equipo que ya trae marcado): Enter = «Guardar», descarga el módulo y empieza (medido: el
+    DNG sale bien). Solo si el OCR ve ese aviso; si no, la ventana se vuelve a minimizar. Devuelve el equipo o None."""
+    wins = [w for w in ws.windows() if w["exe"].lower().startswith(("pureraw", "dxo pureraw"))]
+    if not wins:
+        return None
+    w = max(wins, key=lambda w: w["rect"][2] * w["rect"][3])
+    hwnd = w["hwnd"]
+    ws.begin_action(should_stop)
+    try:
+        ws.user32.ShowWindow(hwnd, 9)                          # SW_RESTORE (va minimizada)
+        ws._force_foreground(hwnd)                             # delante: Imagen (abierta por adelantado) no la tapa
+        time.sleep(0.8)
+        r = ws.windows_rect(hwnd)
+        boxes = ws.ocr(r) if r and r[2] > 50 and r[3] > 50 else []
+        title = [b for b in boxes if "modulos opticos" in norm(b["t"]) or "optics modules" in norm(b["t"])]
+        if not title:
+            ws.user32.ShowWindow(hwnd, 7)                      # SW_SHOWMINNOACTIVE: como estaba
+            return None
+        btn = [b for b in boxes if norm(b["t"]).strip() in ("guardar", "save") and b["y"] > title[0]["y"]]
+        gear = [b["t"].strip(" •·") for b in boxes if "+" in b["t"] and b["y"] > title[0]["y"]
+                and (not btn or b["y"] < btn[0]["y"])]
+        if ws.foreground().get("hwnd") == hwnd:
+            ws.keys("enter")                                   # el botón azul, «Guardar», es el de por defecto
+        elif btn:
+            b = max(btn, key=lambda x: x["y"])
+            ws.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2)
+        else:
+            return None
+        return gear[0] if gear else "un equipo nuevo"
+    finally:
+        ws.end_action()
+
+
 def _prog(f: float) -> None:
     try:
         PROG[0](max(0.0, min(1.0, f)))
@@ -73,6 +110,14 @@ def available() -> bool:
 
 
 # ------------------------------------------------------------------ pantalla
+# (7-dic-2026, prueba completa) Con el aviso de licencia de Adobe abierto («No podemos verificar el estado de tu
+# suscripción», código 12015) Bridge no abre ningún menú. RawFlow lo minimizaba como «ventana que tapa» y el paso
+# fallaba 4 veces con «No se abrió Exportación personalizada». Ahora se dice qué pasa y el evento espera a «Reintentar».
+ADOBE_LICENSE_EXES = ("adobe_licensing_wf.exe", "adobe_licensing_helper.exe")
+ADOBE_LICENSE_MSG = ("Adobe no deja usar Bridge: su aviso de licencia dice que no puede verificar la suscripción "
+                     "(no llega a los servidores de Adobe). Resuélvelo en esa ventana y pulsa Reintentar")
+
+
 class Screen:
     """Lo mismo que imagen_ui.Screen (leer rótulos, tocar, escribir), sobre una ventana de Windows."""
 
@@ -136,6 +181,9 @@ class Screen:
         de esa ventana, sus clics caían en ella y el paso 4 se paró varias veces. Solo se minimiza (nada se cierra).
         26-nov-2026: se COMPRUEBA que quedó al descubierto (antes no se miraba) y, si no, queda dicho en el registro.
         True = nada la tapa."""
+        lic = [o for o in ws.windows() if self.exe.lower() == BRIDGE_EXE.lower() and (o.get("exe") or "").lower() in ADOBE_LICENSE_EXES]
+        if lic:                                              # (7-dic-2026) no se minimiza: hay que contestarla
+            raise UIError(f"{ADOBE_LICENSE_MSG} (ventana «{lic[0]['title'] or 'Adobe'}»).")
         try:
             tapan = self._covering()
             for o in tapan:
@@ -765,15 +813,25 @@ def _columns(s: Screen, boxes) -> dict:
             "estado": col("Estado") or x + 0.40 * w, "fotos": col("Fotos") or x + 0.57 * w}
 
 
+_OCR_SAME = str.maketrans({"l": "1", "i": "1", "|": "1", "o": "0"})
+
+
+def _ocr_key(t: str) -> str:
+    """_key, con las letras que el OCR de Windows confunde iguales (l/i/1, o/0). (7-dic-2026, prueba real) Leía
+    «PRUEBA RawF10w 5 fotos nil» por «PRUEBA RawFlow 5 fotos n11» y el evento se paraba con «No encuentro el
+    proyecto» aunque Imagen ya lo tenía «Lista para revisión». Sigue sin aceptar parecidos: «n1» no vale por «n11»."""
+    return _key(t).translate(_OCR_SAME)
+
+
 def _row(s: Screen, project: str, boxes) -> Optional[dict]:
     """Caja del nombre EXACTO del proyecto en la lista (sin parecidos: «20 nov 2026» nunca vale por
     «20 nov 2026 #2»). Solo si Imagen recorta un nombre largo con «…», vale el principio."""
     c = _columns(s, boxes)
-    want = _key(project)
+    want = _ocr_key(project)
     cand = [b for b in boxes if c["nombre"] - 30 <= b["x"] < c["perfil"] - 10 and s.inside(b, (0, 0.14, 1, 1))]
 
     def match(t: str) -> bool:
-        t, k = t.strip(), _key(t)
+        t, k = t.strip(), _ocr_key(t)
         return k == want or (t.endswith(("…", "...")) and len(k) >= 8 and want.startswith(k))
     hits = [b for b in cand if match(b["t"])]
     rows: List[List[dict]] = []                       # un nombre largo puede salir partido en dos cajas de la fila
@@ -824,13 +882,13 @@ def free_name(base: str, visible: List[str]) -> str:
     25-nov-2026: antes «base #2», pero el OCR de Windows NO lee «#2» en Imagen («25 nov 2026 #2» → «25 nov 2026», a
     cualquier tamaño y con el cursor donde sea): el nombre quedaba bien escrito y RawFlow creía que no (paso 4 parado
     4 intentos, dos veces). «n2» lo lee siempre y no se confunde con un evento llamado «… 2»."""
-    seen = {_key(t) for t in visible}
+    seen = {_ocr_key(t) for t in visible}             # (7-dic-2026) como lo lee el OCR
     try:
-        seen |= {_key(line) for line in HIST.read_text(encoding="utf-8").splitlines()}
+        seen |= {_ocr_key(line) for line in HIST.read_text(encoding="utf-8").splitlines()}
     except OSError:
         pass
     name, n = base, 1
-    while _key(name) in seen:
+    while _ocr_key(name) in seen:
         n += 1
         name = f"{base} n{n}"
     return name
@@ -1630,15 +1688,21 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progre
 
 
 def _bridge_selected(boxes) -> Optional[int]:
-    """«120 elementos, 120 seleccionados - 2,81 GB» (barra de estado de Bridge) → 120. None si no se lee."""
+    """«120 elementos, 120 seleccionados - 2,81 GB» (barra de estado de Bridge) → 120. None si no se lee.
+    (7-dic-2026, prueba completa) «7 elementos» a secas = NINGUNA seleccionada (antes None: se exportaba sin nada
+    elegido, Bridge no abría la exportación y el paso fallaba 4 veces con «No se abrió Exportación personalizada»)."""
+    solo = False
     for b in boxes:
-        m = re.search(r"(\d[\d.]*)\s*(?:seleccionad|selected)", norm(b["t"]))
+        t = norm(b["t"])
+        m = re.search(r"(\d[\d.]*)\s*(?:seleccionad|selected)", t)
         if m:
             try:
                 return int(m.group(1).replace(".", ""))
             except ValueError:
                 pass
-    return None
+        if re.fullmatch(r"\s*\d[\d.]*\s*(?:elementos?|items?)\s*", t):
+            solo = True
+    return 0 if solo else None
 
 
 def _bridge_unfold_format(s: Screen) -> None:

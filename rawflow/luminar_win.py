@@ -273,12 +273,53 @@ def _open(s, log: Log) -> None:
         time.sleep(1.5)
     ws.activate(w["hwnd"], maximize=True, primary=True)
     s.wait("Exportar", "Añadir fotos", timeout=90)    # la interfaz ya responde
+    _check_signed_in(s)
     # (y termina de cargar el catálogo anterior) 4.65: hasta que la ventana deja de cambiar (2-6 s; antes 6 fijos)
     ws.wait_stable(s.rect or w["rect"], min_s=2.0, max_s=6.0, settle=1.2, should_stop=s.should_stop)
     if _updating(s) and not getattr(s, "_lum_updated", False):
         _wait_update(s, log)
         s._lum_updated = True
         _open(s, log)
+
+
+SIGN_IN_MSG = ("Luminar pide iniciar sesión (su panel «Introduce el correo electrónico» tapa el menú): ábrelo, entra "
+               "con tu cuenta y pulsa «Seguir».")
+TRIAL_MSG = ("Luminar pide revisar su licencia: dice que está «en modo de prueba» porque tu licencia ya está activada "
+             "en el máximo de equipos. En Luminar pulsa «Administrar mi licencia» y libera un equipo que ya no uses "
+             "(o «Continuar Prueba» para seguir hoy) y pulsa «Seguir».")
+
+
+def _blocked(boxes) -> str:
+    """Aviso de Luminar que tapa el menú y solo la persona puede resolver ('' si no hay ninguno)."""
+    from .imagen_win import norm
+    t = norm(" ".join(b["t"] for b in boxes))
+    if _signed_out(boxes):
+        return SIGN_IN_MSG
+    # 7-dic-2026 (prueba completa, tras iniciar sesión): «Luminar está en modo de prueba · ya has activado tu licencia
+    # en el número máximo de dispositivos · Administrar mi licencia / Continuar Prueba · 7 días restantes».
+    if "modo de prueba" in t or "continuar prueba" in t or "maximo de dispositivos" in t:
+        return TRIAL_MSG
+    return ""
+
+
+def _signed_out(boxes) -> bool:
+    """7-dic-2026 (prueba completa): Luminar abrió con la sesión cerrada; su panel «Usa el correo que introdujiste al
+    comprar Luminar · Introduce el correo electrónico · Continuar con Email» tapaba el menú y salía «No encuentro
+    "Archivo"» tres veces. Iniciar sesión lo hace la persona: se avisa claro y no se gastan los reintentos."""
+    from .imagen_win import norm
+    t = norm(" ".join(b["t"] for b in boxes))
+    return "continuar con email" in t or "introduce el correo" in t or "introdujiste al comprar" in t
+
+
+def _check_signed_in(s) -> None:
+    from . import imagen_win as iw
+    try:
+        msg = _blocked(s.ocr())
+    except Exception:  # noqa: BLE001
+        return
+    if msg:
+        iw.diag(s, "luminar-licencia")
+        raise iw.UIError(msg)
 
 
 UPDATER = "Luminar_Installer.exe"
@@ -333,8 +374,8 @@ def _menu(s, *path: str, then: str = "") -> None:
         try:
             _menu_walk(s, path, then)
             return
-        except iw.UIError:
-            if attempt == MENU_USER_TRIES - 1 or not _user_closed_menu():
+        except iw.UIError as e:
+            if attempt == MENU_USER_TRIES - 1 or str(e).startswith("Luminar pide") or not _user_closed_menu():
                 raise
         finally:
             ws.end_action()
@@ -408,6 +449,7 @@ def _menu_walk(s, path, then: str) -> None:
         else:
             hits = []
         if not hits:
+            _check_signed_in(s)
             iw.diag(s, f"luminar-menu-{item}")
             raise iw.UIError(f"No encuentro «{item}» en el menú de Luminar.")
 

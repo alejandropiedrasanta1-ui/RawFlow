@@ -85,7 +85,7 @@ Detalles:
   con la fecha de las fotos. Por defecto va al **Escritorio**; cámbialo con
   **Cambiar** (se recuerda).
 
-## Imagen AI: paso 3 (opcional, necesita internet)
+## Imagen AI: paso 4 (opcional, necesita internet)
 Con **«Editar con Imagen»** marcada, al terminar DxO RawFlow sube los DNG a **Imagen AI**
 con tu perfil (por defecto *CLEAN & CRISP*, tipo *Bodas*, recortar · enderezar · máscara de
 sujeto), espera la edición y descarga los JPEG finales:
@@ -98,8 +98,8 @@ Usa la **API oficial de Imagen** (sin clics ni ventanas). Pide tu clave API al s
 Imagen y pégala en **Configurar Imagen**; se guarda en el Llavero de macOS. Imagen cobra las
 fotos como en su app. Si lo repites, solo procesa las que aún no estén en «Fotos finales».
 
-## Selección IA, paso 2: fotos buenas y fotos malas (y fuera las repetidas), antes de DxO
-Justo después de **Mover**, la IA del Mac (Vision de Apple, sin internet) mira la vista previa de cada RAW
+## Selección IA, paso 3: fotos buenas y fotos malas (y fuera las repetidas), después de DxO
+Desde la 4.77, justo después de **DxO** (antes, tras **Mover**), la IA del Mac (Vision de Apple, sin internet) mira la vista previa de cada RAW
 (≈0,13 s por foto: 597 en 75 s) y separa, **dentro de `1 Original`**:
 
     1 Original/Fotos buenas/   ← las que siguen: DxO, Imagen, Bridge, Retouch4me y CineSlide SOLO usan estas
@@ -144,6 +144,45 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## 4.77 (7-dic-2026): DxO antes de la Selección, DNG comprimido, se borran los RAW; cada paso con su animación
+- **Pedido**: «primero moves… después… que sea primero el DXO. Después que venga el paso de selección. Y elimina las
+  originales y deja solo la de DXO. Siempre comprimida». Respuestas: borrar para siempre (solo con el DNG comprobado) y
+  también de la memoria.
+- **Orden nuevo**: Mover → **DxO → Selección IA** → Imagen → Retouch4me → Luminar → CineSlide → JPEGmini
+  (`core.STEP_*`; los pasos apagados se guardan por nombre, así que siguen igual). DxO revela todas; la Selección mira
+  los mismos RAW que antes (mismas decisiones) y el DNG de cada mala pasa a «1 Original/Fotos malas/DxO» (`core.park_bad_dngs`; dentro de «DNGs» la app de Imagen lo
+  veía y no creaba el proyecto):
+  Imagen y los demás nunca la ven. Si la recuperas, su DNG vuelve con los demás. En el Mac ya no sube a Imagen por
+  tandas mientras DxO trabaja (aún no se sabe cuáles son las buenas).
+- **DNG siempre comprimido** (`core.DNG_COMPRESSION = 1`, JPEG XL, en el preajuste de PureRAW): medido, un CR2 de
+  31 MB da un DNG de 10,2 MB (sin comprimir, 86 MB). El espacio que se pide antes de empezar baja de 3,3× a 2,6× los RAW.
+- **Se borran los RAW** (`core.delete_originals`), al final, cuando el evento salió bien y pasó la revisión final: cada
+  RAW cuyo DNG de DxO está completo (comprobado entero). El de una mala queda como DNG en «Fotos malas», con su motivo,
+  y se puede seguir recuperando. Lo que DxO no revela se queda. De la memoria ya los quitaba Mover (mueve, no copia).
+- **Prueba completa real (7-dic)**: Mover 1 s · DxO 47 s (6 DNG comprimidos) · Selección 1:30 (5 buenas, 1 mala) ·
+  Imagen 6:15 · Retouch4me 22:55 (DaVinci Resolve tenía la tarjeta gráfica al 99 %). Arreglado por el camino:
+  - Bridge: la barra de estado «7 elementos» sin «seleccionados» = ninguna seleccionada (antes no se sabía y
+    «Exportación personalizada» no se abría); ahora se pulsa Seleccionar todo.
+  - Adobe: su aviso de licencia («No podemos verificar el estado de tu suscripción») bloquea los menús de Bridge:
+    se dice claro y se para, sin gastar intentos.
+  - Luminar: si pide iniciar sesión o dice «en modo de prueba» (licencia en el máximo de equipos), se dice claro y
+    se para (`luminar_win._blocked`); antes salía «No encuentro "Archivo"» varias veces.
+- **DxO en Windows con un objetivo nuevo**: PureRAW se paraba en la ventana «Módulos ópticos DxO», escondida por ir
+  minimizado, y el paso fallaba («DxO no empezó»). Ahora RawFlow la ve (`imagen_win.dxo_modules_dialog`), la acepta y
+  sigue; solo la busca si PureRAW aún no empezó a revelar (su registro).
+- **Imagen (Windows) con nombres que el OCR confunde**: leía «PRUEBA RawF10w 5 fotos nil» por «… RawFlow … n11» y el
+  evento se paraba («No encuentro el proyecto») con el proyecto ya «Lista para revisión». Ahora l/i/1 y o/0 cuentan
+  igual al buscarlo y al elegir un nombre libre (`imagen_win._ocr_key`); «n1» sigue sin valer por «n11».
+- **Animación de cada paso**: «pule la interfaz y las animaciones… cada proceso una animación a la hora de cada paso».
+- **Pantalla de proceso** (`runscreen._emblem`): al lado del nombre del paso, en grande, su icono moviéndose (los de
+  `stepicons`: la flecha que baja, los destellos, el diafragma que gira, la varita, el visor, el sol, la película, la
+  foto que se aprieta) dentro de un anillo que se llena con el avance del paso (si el paso no da %, un cometa gira). Al
+  cambiar de paso entra con un pequeño rebote. Debajo de cada barra, el icono de su paso (verde lo hecho; el que trabaja
+  se mueve). Antes la mitad derecha quedaba vacía y los iconos solo salían en la ventana pequeña.
+- **Rendimiento**: va fuera de la capa guardada (solo se repinta su recuadro): 0,5 ms por fotograma contra 0,25 sin él
+  (a 60 fps, ~3 % de un núcleo). En el Mac en ahorro y con «Reducir movimiento», quieto. La prueba 101 (pintado
+  parcial, píxel a píxel) sigue pasando.
 
 ## 4.76 (7-dic-2026): revisar con lo que vio Gemma, primero las dudosas
 - **Pedido**: «MEJORA» → «Por todo» (las 4 mejoras propuestas tras la 4.75).

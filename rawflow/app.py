@@ -36,7 +36,10 @@ user_settings = core.user_settings
 
 # Espacio que ocupa un evento entero frente a sus RAW. Medido (26-nov-2026, «25 nov 2026»): 31,4 GB de RAW → 99,3 GB
 # de evento (3,17×: originales 1,1× · DNG 1,3× · Imagen 0,2× · finales 0,2× · Luminar 0,3× · videos), + margen.
-SPACE_FACTOR = 3.3
+# (7-dic-2026) DNG comprimido (JPEG XL: 10 MB de un CR2 de 31 MB; se cuenta 0,6× por si otra cámara da más) para TODAS
+# las fotos (DxO va antes de la Selección): durante el evento ≈ 1,1 + 0,6 + 0,2 + 0,2 + 0,3 + videos. Al terminar se
+# borran los RAW originales, pero mientras tanto conviven.
+SPACE_FACTOR = 2.6
 SPACE_MARGIN = 10 * 1024 ** 3
 
 
@@ -339,7 +342,7 @@ def _mix(a: QColor, b: QColor, k: float) -> QColor:
                            a.blueF() + (b.blueF() - a.blueF()) * k, a.alphaF() + (b.alphaF() - a.alphaF()) * k)
 
 
-STEP_ICONS = ("ph.download-simple", "ph.sparkle", "ph.aperture", "ph.magic-wand", "ph.user-focus", "ph.sun-horizon",
+STEP_ICONS = ("ph.download-simple", "ph.aperture", "ph.sparkle", "ph.magic-wand", "ph.user-focus", "ph.sun-horizon",
               "ph.play-circle", "ph.arrows-in")      # uno por paso (4.24: faltaba el de Luminar y CineSlide se quedaba sin icono)
 
 
@@ -2774,7 +2777,7 @@ class MainWindow(QMainWindow):
                 pass
         return {names_by_step[n] for n in str(raw).split(",") if n in names_by_step and names_by_step[n] in TOGGLEABLE}
 
-    STEP_OFF_TXT = {STEP_SEL: "Selección IA desactivada: todas las fotos pasan por DxO, Imagen y Retouch4me.",
+    STEP_OFF_TXT = {STEP_SEL: "Selección IA desactivada: todas las fotos pasan por Imagen y Retouch4me.",
                     # (7-dic-2026) pedido: «que DxO se pueda desactivar»
                     STEP_DXO: "DxO desactivado: sin DNG no se hacen Imagen, Retouch4me, Luminar, CineSlide ni JPEGmini. "
                               "Con la Selección IA encendida, una carpeta arrastrada se analiza en su sitio (las malas, a «Descartadas»).",
@@ -2832,8 +2835,9 @@ class MainWindow(QMainWindow):
         if STEP_MINI in self.steps_off and len(est) > STEP_MINI:
             est[STEP_MINI] = 0.0
         if STEP_DXO in self.steps_off:                   # (7-dic-2026) sin DxO no se hace nada de ahí en adelante
-            for k in range(STEP_DXO, len(est)):
-                est[k] = 0.0
+            for k in range(STEP_DXO, len(est)):        # (la Selección IA, ahora después de DxO, sí se hace)
+                if k != STEP_SEL:
+                    est[k] = 0.0
         from .timing import overlap_mini
         return overlap_mini(est, n)
 
@@ -3061,6 +3065,14 @@ class MainWindow(QMainWindow):
             return
         if not str(ev) or str(ev) == "." or not ev.is_dir() or not (0 <= step < len(STEPS)):
             return
+        try:                                              # (7-dic-2026) guardado con Selección 2 · DxO 3: desde DxO
+            if int(self.settings.value("pasos_version", 2) or 2) < 3:
+                if step == STEP_SEL:
+                    step = STEP_DXO
+                    self.settings.setValue("pendiente_paso", step)
+                self.settings.setValue("pasos_version", 3)
+        except (TypeError, ValueError):
+            pass
         self.last_event, self.failed_step = ev, step
         self.retry.setText(f"Reintentar «{ev.name}» desde el paso {step + 1}")
         anim.reveal(self.retry)
@@ -3682,6 +3694,10 @@ class MainWindow(QMainWindow):
             if k:
                 self._log(f"    Selección IA: {k} apartada(s) en «{core.RAW_SUBFOLDER}/{core.BAD_SUBFOLDER}»"
                           + (f": {por}" if por else ""))
+            if summary.get("originales_borrados"):        # (7-dic-2026) quedan solo los DNG de DxO
+                self._log(f"    RAW originales borrados: {summary['originales_borrados']:,} (quedan sus DNG de DxO)")
+            if summary.get("originales_quedan"):
+                self._log(f"    {len(summary['originales_quedan'])} RAW sin DNG siguen en «{core.RAW_SUBFOLDER}»")
             self.status.setText(f"✓  Listo: «{ev.name}» · {n:,} fotos finales"
                                 + (f" · {len(avisos)} aviso(s)" if avisos else
                                    (" retocadas" if STEP_RET not in self.steps_off else ""))

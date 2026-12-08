@@ -21,7 +21,7 @@ _eta: Dict[int, Tuple[float, float]] = {}
 _metrics: Dict = {}
 _checks: Dict[int, Tuple[str, str, float]] = {}
 
-ORDER = ("mover", "ia", "dxo", "subida", "imagen", "bridge", "ret", "lum", "pres", "mini")
+ORDER = ("mover", "dxo", "ia", "subida", "imagen", "bridge", "ret", "lum", "pres", "mini")
 NAMES = {"mover": "Memoria", "ia": "Selección IA", "dxo": "DxO PureRAW", "subida": "Subida a Imagen", "imagen": "Imagen AI",
          "bridge": "Adobe Bridge", "ret": "Retouch4me", "lum": "Luminar Neo", "pres": "CineSlide", "mini": "JPEGmini"}
 _ver = [0]          # sube cada vez que cambia algo de lo que se VE en «EN MARCHA» (carriles o mediciones)

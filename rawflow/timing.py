@@ -45,7 +45,7 @@ MOVE_BPS = 90e6                                  # lectura típica de tarjeta po
 MOVE_MAX_BPS = 600e6                             # más rápido que esto no es una copia: es un cambio de carpeta en el
 #                                                  mismo disco (instantáneo) y no dice nada de la tarjeta
 UPLOAD_BPS = 15e6                                 # subida a Imagen (se aprende de cada subida real)
-DNG_PER_RAW = 1.75                                # un DNG de DxO pesa ~1,75× el RAW
+DNG_PER_RAW = 0.6                                 # (7-dic-2026) DNG comprimido (JPEG XL): ~0,33-0,6× el RAW (antes 1,75×)
 REVIEW_PAUSE = 120.0                              # «Fotos malas» se abre tras la Selección IA y sigue sola a los 2 min
 
 
@@ -194,7 +194,7 @@ class Estimator:
     def estimate(self, n: int, nbytes: int, move_bytes: int = None, review: bool = False) -> List[float]:
         """`move_bytes`: lo que de verdad hay que COPIAR desde otro disco o memoria (None = todo). Lo que ya está en el
         disco del evento (una carpeta arrastrada del mismo disco) solo cambia de carpeta: instantáneo.
-        `review`: la Selección IA abrirá la ventana «Fotos malas» (su pausa cuenta en el paso 2)."""
+        `review`: la Selección IA abrirá la ventana «Fotos malas» (su pausa cuenta en el paso 3)."""
         if n <= 0:
             return [0, 0, 0, 0, 0, 0, 0]
         h = _history()
@@ -220,7 +220,7 @@ class Estimator:
         sel = _sel_time(n, h, review)                    # Selección IA: lo medido (+ la pausa de «Fotos malas»)
         to_copy = nbytes if move_bytes is None else max(0, min(int(move_bytes), int(nbytes)))
         move = max(2.0, to_copy / _move_bps(h)) if to_copy > 0 else min(30.0, 2.0 + 0.01 * n)   # mismo disco: al momento
-        est = [move, sel, p("dxo"), p("imagen") + upload + p("bridge"), p("ret"), p("lum"), p("pres"), p("mini")]
+        est = [move, p("dxo"), sel, p("imagen") + upload + p("bridge"), p("ret"), p("lum"), p("pres"), p("mini")]
         k = _tanda1(n)
         if k:       # por tandas: la subida a Imagen va mientras DxO trabaja; después solo la última tanda + Bridge
             f_img, spp_img, _ = model("imagen", h)
@@ -258,8 +258,7 @@ class Estimator:
             lum = ev / core.LUMINAR_SUBFOLDER
             n_lum = len([q for q in lum.glob("*.jp*g")]) if lum.is_dir() else 0
             if done_dng:                                       # sin DNG aún: lo de estimate() (tandas incluidas)
-                est[2] = p("dxo", pend_dng)
-                est[1] = _sel_time(pend_dng, h, review)       # la Selección IA solo mira las que aún no tienen DNG
+                est[1] = p("dxo", pend_dng)                   # (7-dic-2026) DxO es el paso 2; la Selección, el 3
             if n_img >= n:
                 est[3] = 0.0
             elif (dngs / ".rawflow_imagen_ok").exists():
@@ -294,7 +293,7 @@ class Estimator:
 
     def learn(self, step: int, seconds: float, n: int, nbytes: int):
         """Paso terminado con trabajo real. El paso 3 lo guarda imagen_ui por partes (nube / Bridge)."""
-        phase = {0: "move", 2: "dxo", 4: "ret", 5: "lum", 6: "pres", 7: "mini"}.get(step)   # STEP_MOVE … _PRES, _MINI
+        phase = {0: "move", 1: "dxo", 4: "ret", 5: "lum", 6: "pres", 7: "mini"}.get(step)   # STEP_MOVE … _PRES, _MINI
         if phase and (phase == "move" or seconds > 3):      # «ya estaba hecho» no cuenta
             record(phase, n, nbytes, seconds)
 
@@ -304,7 +303,7 @@ class Estimator:
         k = sum(model(ph, h)[2] for ph in SEED)
         return f"según {k} mediciones reales" if k else "según las pruebas de RawFlow"
 
-    STEP_PHASES = (("move",), ("sel",), ("dxo",), ("imagen", "bridge"), ("ret",), ("lum",), ("pres",), ("mini",))
+    STEP_PHASES = (("move",), ("dxo",), ("sel",), ("imagen", "bridge"), ("ret",), ("lum",), ("pres",), ("mini",))
     PHASE_NAMES = {"move": "Copia de la memoria", "sel": "Selección IA", "dxo": "DxO", "imagen": "Imagen AI",
                    "bridge": "Bridge", "ret": "Retouch4me", "lum": "Luminar", "pres": "CineSlide", "mini": "JPEGmini"}
 

@@ -185,6 +185,10 @@ class RunScreen(QWidget):
         for i, r in enumerate(self._seg_rects(W, H)):
             if self.state[i] == "run":
                 reg += r.adjusted(-3, -3, 3, 3).toAlignedRect()
+                reg += self._seg_icon_rect(W, H, i).adjusted(-3, -3, 3, 3).toAlignedRect()
+        er = self._emblem_rect(W, H)
+        if er is not None:
+            reg += er
         if now - self.detail_t < 0.5:
             y, h = self._detail_y(H)
             reg += QRect(0, int(y) - 14, W, int(h) + 28)
@@ -310,6 +314,14 @@ class RunScreen(QWidget):
         p.setBrush(QColor(T.ACCENT))
         p.drawEllipse(QPointF(46 * u, 50 * u), 7 * u, 7 * u)
         self._still = still
+        if not self.fin:                                   # el icono del paso en marcha, grande y pequeño (7-dic-2026)
+            self._emblem(p, W, H, now, still)
+            from . import stepicons
+            for i, s in enumerate(self.state):
+                if s == "run":
+                    ir = self._seg_icon_rect(W, H, i)
+                    stepicons.paint(p, i, ir.center().x(), ir.center().y(), ir.width() * 0.86, QColor(T.ACCENT), t,
+                                    anim=not still)
         if not self.fin and not still:
             self._glint(p, W, H, t)                        # el brillo que recorre la barra del paso en marcha
         elif self.fin and self.fin[0]:
@@ -758,16 +770,21 @@ class RunScreen(QWidget):
             return f"{int(self.step_frac * 100)}", "%"
         return None
 
+    def _name_font(self, L: dict, name: str) -> QFont:
+        """Letra del nombre grande: un nombre largo («Se detuvo en Luminar») se achica hasta caber."""
+        H, avail = L["H"], L["avail"]
+        size = H * 0.095
+        while size > H * 0.05 and QFontMetrics(self._f(size, QFont.Weight.Bold)).horizontalAdvance(name) > avail:
+            size *= 0.94
+        return self._f(size, QFont.Weight.Bold)
+
     def _big_texts(self, p: QPainter, L: dict, label: str, lcol: str, name: str, k: float, ncol: str = None):
         gx, H, avail = L["gx"], L["H"], L["avail"]
         p.setPen(_col(lcol, k))
         p.setFont(self._f(max(13.0, H * 0.024), QFont.Weight.ExtraBold, spacing=2))
         p.drawText(QRectF(gx, H * 0.14, avail, H * 0.045), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    label)
-        size = H * 0.095                                  # un nombre largo («Se detuvo en Luminar») se achica
-        while size > H * 0.05 and QFontMetrics(self._f(size, QFont.Weight.Bold)).horizontalAdvance(name) > avail:
-            size *= 0.94
-        f = self._f(size, QFont.Weight.Bold)
+        f = self._name_font(L, name)
         p.setFont(f)
         p.setPen(_col(ncol or T.TEXT, k))
         p.drawText(QRectF(gx, H * 0.185 + 18 * (1 - k), avail, H * 0.13),
@@ -822,6 +839,80 @@ class RunScreen(QWidget):
             p.setPen(_col(T.FAINT, a))
             p.setFont(fs)
             p.drawText(QPointF(gx - size * 0.035 + wn + size * 0.07, base), of)
+
+    # ---- 7-dic-2026 (el usuario: «cada proceso una animación a la hora de cada paso»): al lado del nombre del paso, su
+    # icono (stepicons) moviéndose dentro de un anillo que se llena con el avance del paso (sin %: un cometa que gira).
+    # Va FUERA de la capa guardada (se pinta en cada fotograma) y su recuadro entra en _moving().
+    EMBLEM_IN = 0.55                      # s que tarda en entrar el icono al cambiar de paso (con un pequeño rebote)
+
+    def _emblem_geom(self, W, H):
+        """(cx, cy, radio) del anillo del paso en marcha, o None (sin paso, al acabar o si no cabe)."""
+        cur = self._cur()
+        if cur < 0 or self.fin:
+            return None
+        L = self._lay(W, H)
+        f = self._name_font(L, self.steps[cur][0])
+        wn = QFontMetrics(f).horizontalAdvance(self.steps[cur][0])
+        R = H * 0.058
+        cx = L["gx"] + wn + H * 0.035 + R
+        if cx + R > L["gx"] + L["avail"]:
+            return None
+        return cx, H * 0.25, R
+
+    def _emblem_rect(self, W, H) -> Optional[QRect]:
+        g = self._emblem_geom(W, H)
+        if g is None:
+            return None
+        cx, cy, R = g
+        m = R * 1.25                                       # (el rebote lo agranda un poco)
+        return QRectF(cx - m, cy - m, 2 * m, 2 * m).toAlignedRect().adjusted(-3, -3, 3, 3)
+
+    def _emblem(self, p: QPainter, W, H, now: float, still: bool):
+        g = self._emblem_geom(W, H)
+        if g is None:
+            return
+        from . import stepicons
+        cx, cy, R = g
+        cur = self._cur()
+        t = now - self.t0
+        age = now - self.changed[cur] if self.changed[cur] else 9.0
+        k = min(1.0, max(0.0, age / self.EMBLEM_IN)) if not self._rm else 1.0
+        c1, c3 = 1.70158, 2.70158                          # «ease out back»: crece, se pasa un poco y se asienta
+        sc = 0.55 + 0.45 * (1 + c3 * (k - 1) ** 3 + c1 * (k - 1) ** 2)
+        a = _ease(k * 1.6)
+        r = R * sc
+        p.save()
+        p.setOpacity(a)
+        breathe = 0.0 if still else 0.5 + 0.5 * math.sin(t * 2.2)
+        p.setPen(Qt.PenStyle.NoPen)
+        glow = QRadialGradient(QPointF(cx, cy), r * 1.2)
+        glow.setColorAt(0.0, _col(T.ACCENT, 0.13 + 0.06 * breathe))
+        glow.setColorAt(1.0, _col(T.ACCENT, 0.0))
+        p.setBrush(glow)
+        p.drawEllipse(QPointF(cx, cy), r * 1.2, r * 1.2)
+        pw = max(2.0, r * 0.075)
+        box = QRectF(cx - r, cy - r, 2 * r, 2 * r)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_col(T.TEXT, 0.10), pw))
+        p.drawEllipse(box)
+        pen = QPen(QColor(T.ACCENT), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        if 0 < self.step_frac <= 1:                        # el anillo se llena con el avance del paso
+            p.setPen(pen)
+            p.drawArc(box, 90 * 16, -int(360 * 16 * self.step_frac))
+        elif not still:                                    # sin %: un cometa que da vueltas (se ve que trabaja)
+            head = (t * 0.55 % 1.0) * 360
+            for j in range(10):
+                pen.setColor(_col(T.ACCENT, (1 - j / 10) ** 1.6))
+                p.setPen(pen)
+                p.drawArc(box, int((90 - head + j * 9) * 16), -int(9 * 16))
+        stepicons.paint(p, cur, cx, cy, r * 1.05, QColor(T.ACCENT), t, anim=not still)
+        p.restore()
+
+    def _seg_icon_rect(self, W, H, i: int) -> QRectF:
+        """Icono pequeño del paso i, debajo de su barra y a la izquierda del nombre."""
+        r = self._seg_rects(W, H)[i]
+        s = QFontMetrics(self._f(max(12.0, H * 0.0185), QFont.Weight.DemiBold)).height() * 0.95
+        return QRectF(r.left(), r.bottom() + 10, s, s)
 
     def _big(self, p: QPainter, L: dict, now: float):
         cur = self._cur()
@@ -914,20 +1005,26 @@ class RunScreen(QWidget):
                 p.setBrush(QColor(col))
                 p.drawRoundedRect(QRectF(r.left(), r.top(), max(r.height(), r.width() * fill), r.height()), rad, rad)
             ncol = {"run": T.TEXT, "done": T.MUTED, "skip": T.MUTED, "error": T.DANGER}.get(st, T.FAINT)
+            ir = self._seg_icon_rect(W, H, i)                # 7-dic-2026: el icono del paso (el que trabaja se mueve:
+            if st != "run":                                  # ese se pinta en cada fotograma, ver paintEvent)
+                from . import stepicons
+                stepicons.paint(p, i, ir.center().x(), ir.center().y(), ir.width() * 0.86,
+                                QColor({"done": T.OK, "skip": T.OK}.get(st, ncol)))
+            off = ir.width() + 8
             p.setFont(fn)
             p.setPen(QColor(ncol))
             lh = QFontMetrics(fn).height()
-            p.drawText(QRectF(r.left(), r.bottom() + 10, r.width(), lh), Qt.AlignmentFlag.AlignLeft,
-                       QFontMetrics(fn).elidedText(self.steps[i][0], Qt.TextElideMode.ElideRight, int(r.width())))
+            p.drawText(QRectF(r.left() + off, r.bottom() + 10, r.width() - off, lh), Qt.AlignmentFlag.AlignLeft,
+                       QFontMetrics(fn).elidedText(self.steps[i][0], Qt.TextElideMode.ElideRight, int(r.width() - off)))
             tm = self.times[i] if i < len(self.times) and self.times[i] else ""
             if st == "off" and not tm:
                 tm = "Desactivado"
             if tm:
                 p.setFont(ft)
                 p.setPen(QColor({"run": T.ACCENT, "done": T.OK, "skip": T.OK, "error": T.DANGER}.get(st, T.FAINT)))
-                p.drawText(QRectF(r.left(), r.bottom() + 12 + lh, r.width(), QFontMetrics(ft).height()),
+                p.drawText(QRectF(r.left() + off, r.bottom() + 12 + lh, r.width() - off, QFontMetrics(ft).height()),
                            Qt.AlignmentFlag.AlignLeft,
-                           QFontMetrics(ft).elidedText(tm, Qt.TextElideMode.ElideRight, int(r.width())))
+                           QFontMetrics(ft).elidedText(tm, Qt.TextElideMode.ElideRight, int(r.width() - off)))
 
     def _glint(self, p: QPainter, W, H, t):
         """Un brillo que recorre la barra del paso en marcha (dentro de lo avanzado; sin %, una franja lima que va y

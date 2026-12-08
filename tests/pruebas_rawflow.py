@@ -128,7 +128,9 @@ def p01():
         p._run_steps()
     assert "failed_step" not in p.summary and not p.summary.get("avisos"), p.summary
     assert not list((card / "DCIM").glob("*.ARW")), "las fotos tenían que salir de la memoria"
-    assert len(core.good_raws(ev)) == 12 and (ev / core.RAW_SUBFOLDER / core.GOOD_SUBFOLDER).is_dir()
+    # (7-dic-2026) al terminar, los RAW se borran y quedan solo sus 12 DNG de DxO
+    assert not core.good_raws(ev) and len(list((ev / core.OUTPUT_SUBFOLDER).glob("*.dng"))) == 12
+    assert p.summary.get("originales_borrados") == 12, p.summary
     assert finales(ev) == list(range(1, 13)), finales(ev)
 
 
@@ -160,7 +162,7 @@ def p05():
         dxo_que_falla(f, {"dsc1003"}, llamadas)
         (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
         (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
-        p = td._correr(ev, 2)
+        p = td._correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     assert len(llamadas) == 3, llamadas                     # 3 intentos de DxO y luego se aparta
     assert any("DSC1003" in a for a in p.summary.get("avisos", [])), p.summary
@@ -440,11 +442,11 @@ def p22():
     ev = td._evento_tandas(4)
     con_dng_y_jpg(ev, 4)
     with td._Falsos() as f:
-        td._correr(ev, 2)
+        td._correr(ev, core.STEP_DXO)
         antes = sorted((q.name, td.h(q)) for q in td.fin_dir(ev).glob("*.jpg"))
         f.ret_calls.clear()
         f.bridges.clear()
-        p = td._correr(ev, 2)
+        p = td._correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary and f.bridges == [] and f.ret_calls == [], (f.bridges, f.ret_calls)
     assert sorted((q.name, td.h(q)) for q in td.fin_dir(ev).glob("*.jpg")) == antes
 
@@ -479,7 +481,7 @@ def p24():
     from rawflow.app import TimePanel
     QApplication.instance() or QApplication([])
     tp = TimePanel()
-    tp.begin_run([10, 40, 900, 900, 900, 60, 60], 0)             # el modelo decía 15 min para DxO
+    tp.begin_run([10, 900, 40, 900, 900, 60, 60], 0)             # el modelo decía 15 min para DxO (paso 2)
     tp.step(core.STEP_DXO, "run")
     live.reset()
     live.set_eta(core.STEP_DXO, 120)                          # pero DxO va rápido: le faltan 2 min
@@ -822,7 +824,7 @@ def p38():
         f._set(iu, "edit_only", edit_only)
         f._set(iu, "run", run)
         f._set(re_, "retouch", retouch)
-        p = td._correr(ev, 2)
+        p = td._correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     assert primera and vistos_bridge and set(vistos_bridge) == {0}, vistos_bridge          # Bridge: nunca sin Imagen
     assert vistos_retouch and set(vistos_retouch) == {0}, vistos_retouch                  # Retouch4me: nunca sin Imagen
@@ -1099,7 +1101,7 @@ def p45():
         if sys.platform == "win32":                                    # Windows: Bridge por imagen_win
             from rawflow import imagen_win as iw
             f._set(iw, "bridge_only", bridge_only)
-        p, estados = _correr_off(ev, 2, {3})
+        p, estados = _correr_off(ev, core.STEP_DXO, {3})
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
     assert exportadas == [(core.OUTPUT_SUBFOLDER, Path(core.JPEG_SIN_SUBFOLDER).name)], exportadas
@@ -1189,12 +1191,14 @@ def p48():
     ra.MainWindow._toggle_step(w, 0)                                    # Mover: siempre se hace
     assert w.steps_off == {4} and "siempre se hace" in w.status.t, w.status.t
     # (7-dic-2026) DxO sí se apaga: sin DNG, los pasos de después se ven apagados (y vuelven al encenderlo)
-    ra.MainWindow._toggle_step(w, 2)
-    assert w.steps_off == {2, 4} and "DxO desactivado" in w.status.t and all(w.pills[k].off for k in (2, 3, 4, 5))
-    ra.MainWindow._toggle_step(w, 2)
+    D, S = core.STEP_DXO, core.STEP_SEL                                 # (7-dic-2026: DxO antes de la Selección)
+    ra.MainWindow._toggle_step(w, D)
+    assert w.steps_off == {D, 4} and "DxO desactivado" in w.status.t and all(w.pills[k].off for k in (D, 3, 4, 5))
+    assert not w.pills[S].off                                           # la Selección IA sí se puede hacer sin DxO
+    ra.MainWindow._toggle_step(w, D)
     assert w.steps_off == {4} and not w.pills[3].off and w.pills[4].off
-    ra.MainWindow._toggle_step(w, 1)                                    # Selección IA: se desactiva con doble clic
-    assert w.steps_off == {1, 4} and w.settings["pasos_apagados"] == "Selección IA,Retouch4me"
+    ra.MainWindow._toggle_step(w, S)                                    # Selección IA: se desactiva con doble clic
+    assert w.steps_off == {S, 4} and w.settings["pasos_apagados"] == "Selección IA,Retouch4me"
 
 
 # ======================================================================= arrastrar carpetas y fotos
@@ -1242,11 +1246,16 @@ def p51():
     ev = td._evento_tandas(3)
     assert pl.event_root(ev) == ev and pl.event_root(ev / core.RAW_SUBFOLDER) == ev
     assert pl.event_root(ev.parent / "otra cosa") is None
-    assert pl.resume_step(ev) == (1, "separar las fotos buenas y malas")
-    assert pl.resume_step(ev, off={1}) == (2, "DNG")
+    # (7-dic-2026) DxO va antes de la Selección IA: primero los DNG de todas, luego separar
+    assert pl.resume_step(ev) == (core.STEP_DXO, "DNG")
+    assert pl.resume_step(ev, off={core.STEP_SEL}) == (core.STEP_DXO, "DNG")
     dngs = ev / core.OUTPUT_SUBFOLDER
     for i in range(3):
         td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", td._mini_dng())      # DNG completo de verdad
+    assert pl.resume_step(ev) == (core.STEP_SEL, "separar las fotos buenas y malas")
+    assert pl.resume_step(ev, off={core.STEP_SEL}) == (3, "JPEG")
+    from rawflow import seleccion
+    seleccion.move_rest_to_good(ev / core.RAW_SUBFOLDER)                 # ya separadas: todas buenas
     assert pl.resume_step(ev) == (3, "JPEG")
     for i in range(3):
         td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg", JPG_IMAGEN)
@@ -1260,6 +1269,8 @@ def p51():
     for k in ("horizontal", "vertical"):
         td.write(ev / pl.PRES_DIR / f"Presentación {k}.mp4", b"MP4")
     assert pl.resume_step(ev) == (3, "")                             # terminado: revisar desde Imagen
+    assert core.delete_originals(ev)[0] == 3                         # (7-dic-2026) sin los RAW, igual de terminado
+    assert pl.resume_step(ev) == (3, "")
     assert pl.resume_step(td.fresh("p51_vacio")) is None
 
 
@@ -1400,7 +1411,7 @@ def p55():
         p._run_steps()
     assert "failed_step" not in p.summary, p.summary
     por = {i: (st, c) for i, st, c in vistos}
-    assert por[0] == ("ok", "6 fotos") and por[1] == ("ok", "6 buenas · 0 malas") and por[2] == ("ok", "6 DNG"), por
+    assert por[0] == ("ok", "6 fotos") and por[core.STEP_SEL] == ("ok", "6 buenas · 0 malas") and por[core.STEP_DXO] == ("ok", "6 DNG"), por
     assert por[3] == ("ok", "6 con Imagen") and por[4] == ("ok", "6 retocadas"), por
     assert por[core.STEP_FINAL] == ("ok", "6 con Imagen"), por        # revisión final
     assert set(live.checks()) >= {0, 1, 2, 3, 4, core.STEP_FINAL}
@@ -1678,8 +1689,9 @@ def p57():
     assert S.summary({"a": "repetida: x", "b": "repetida, con ojos cerrados: x", "c": "toma negra"}) == "2 repetidas · 1 negra"
 
 
-@prueba("Selección IA (paso 2): en «1 Original», la toma mala va a «Fotos malas» (con su motivo, nunca se borra) y "
-        "las buenas a «Fotos buenas»; DxO, Imagen y Retouch4me SOLO trabajan con las buenas; si la IA falla, pasan todas")
+@prueba("Selección IA (paso 3, después de DxO): la toma mala va a «Fotos malas» (con su motivo) y las buenas a «Fotos "
+        "buenas»; Imagen y Retouch4me SOLO trabajan con las buenas; al final los RAW se borran y la mala queda como DNG "
+        "(se puede recuperar); si la IA falla, pasan todas")
 def p58():
     from rawflow import seleccion as S
     from rawflow.pipeline import Pipeline
@@ -1702,18 +1714,21 @@ def p58():
             p._run_steps()
         assert "failed_step" not in p.summary, p.summary
         raw = ev / core.RAW_SUBFOLDER
-        mala = raw / core.BAD_SUBFOLDER / "DSC1002.ARW"
-        buenas = sorted(q.name for q in (raw / core.GOOD_SUBFOLDER).glob("*.ARW"))
+        mala = raw / core.BAD_SUBFOLDER / "DSC1002-DxO_DeepPRIME XD3.dng"
         dngs = {core.dng_base(q) for q in (ev / core.OUTPUT_SUBFOLDER).glob("*.dng")}
-        assert not list(raw.glob("*.ARW")), "en «1 Original» no quedan fotos sueltas: buenas o malas"
+        assert not list(raw.rglob("*.ARW")), "(7-dic-2026) los RAW originales se borran: quedan solo sus DNG"
+        assert p.summary.get("originales_borrados") == 5, p.summary
         if falla:
-            assert not mala.exists() and len(buenas) == 5 and len(dngs) == 5 and finales(ev) == [1, 2, 3, 4, 5]
+            assert not mala.exists() and len(dngs) == 5 and finales(ev) == [1, 2, 3, 4, 5]
         else:
-            assert mala.exists() and "negra" in (mala.parent / S.REASONS_FILE).read_text(encoding="utf-8")
-            assert buenas == ["DSC1000.ARW", "DSC1001.ARW", "DSC1003.ARW", "DSC1004.ARW"], buenas
-            assert "dsc1002" not in dngs and len(dngs) == 4, dngs                      # DxO ni la tocó
+            motivos = (mala.parent / S.REASONS_FILE).read_text(encoding="utf-8")
+            assert mala.exists() and "negra" in motivos and mala.name + "\t" in motivos, motivos
+            assert "dsc1002" not in dngs and len(dngs) == 4, dngs                      # Imagen ni la vio
+            assert not core.parked_dir(ev).exists()
             assert finales(ev) == [1, 2, 3, 4] and p.summary.get("descartadas") == 1, p.summary
             assert p.summary["checks"][core.STEP_SEL][1].startswith("4 buenas · 1 malas"), p.summary["checks"]
+            assert S.restore(raw, [mala.name]) == 1                                     # recuperarla: vuelve con los DNG
+            assert (ev / core.OUTPUT_SUBFOLDER / mala.name).exists() and not mala.exists()
 
 
 @prueba("Selección IA: una foto apartada que tú devuelves a «1 Original» nunca se vuelve a apartar")
@@ -1755,10 +1770,10 @@ def p60():
             self[k] = v
     w = type("W", (), {})()
     w.settings = Ajustes({"pasos_desactivados": "2,3,4", "seleccion_ia": False, "pendiente_paso": 3})
-    assert ra.MainWindow._load_steps_off(w) == {1, 3, 4, core.STEP_PRES}
+    assert ra.MainWindow._load_steps_off(w) == {core.STEP_SEL, 3, 4, core.STEP_PRES}
     assert w.settings["pasos_apagados"].split(",") == ["Imagen AI", "Retouch4me", "CineSlide", "Selección IA"]
     assert w.settings["pendiente_paso"] == 4 and w.settings["pasos_version"] == 2     # Retouch4me sigue siendo Retouch4me
-    assert ra.MainWindow._load_steps_off(w) == {1, 3, 4, core.STEP_PRES} and w.settings["pendiente_paso"] == 4   # solo una vez
+    assert ra.MainWindow._load_steps_off(w) == {core.STEP_SEL, 3, 4, core.STEP_PRES} and w.settings["pendiente_paso"] == 4   # solo una vez
     nuevo = type("W", (), {})()
     nuevo.settings = Ajustes()
     assert ra.MainWindow._load_steps_off(nuevo) == set() and nuevo.settings["pasos_apagados"] == ""
@@ -2458,7 +2473,8 @@ def p84():
     assert iw._bridge_selected([caja("Contenido", 0, 0), caja("120 elementos, 120 seleccionados - 2,81 GB", 0, 900)]) == 120
     assert iw._bridge_selected([caja("1.234 elementos, 1 seleccionado - 25 MB", 0, 900)]) == 1
     assert iw._bridge_selected([caja("2 items, 2 selected - 50 MB", 0, 900)]) == 2
-    assert iw._bridge_selected([caja("Invertir selección", 0, 0), caja("120 elementos", 0, 900)]) is None
+    assert iw._bridge_selected([caja("Invertir selección", 0, 0), caja("120 elementos", 0, 900)]) == 0   # 7-dic: sin «seleccionados» = ninguna (prueba real)
+    assert iw._bridge_selected([caja("Invertir selección", 0, 0), caja("Exportar", 0, 900)]) is None
 
     s = SimpleNamespace(rect=(0, 0, 900, 700), log=lambda m: None)
     s.find = lambda text, exact=False, boxes=None, region=None: iw.Screen.find(s, text, exact, boxes, region)
@@ -3769,7 +3785,7 @@ def p114():
         _luminar=marca("lum"), _present=marca("pres"), _jpegmini=marca("mini"))
     pl.Pipeline._run_steps(falso)
     assert llamados == ["mover", "sel"], llamados
-    assert [s for k, s in dicho if k >= STEP_DXO and s != "run"] == ["off"] * (len(pl.STEPS) - STEP_DXO), dicho
+    assert [s for k, s in dicho if k >= STEP_DXO and k != STEP_SEL and s != "run"] == ["off"] * (len(pl.STEPS) - STEP_DXO - 1), dicho
 
 
 @prueba("(7-dic-2026) Ajuste «Modo selección»: el centro dice «Arrastra tu carpeta» (sin nombre ni Empezar); al soltar "
@@ -4093,6 +4109,53 @@ def p124():
     d = Path(tempfile.mkdtemp(prefix="rf_ia_"))
     S.remember(d, [{"foto": "X.jpg", "gemma": g(0.9, 0)}], {"X.jpg": "ojos cerrados"})
     assert S.ai_rows(Path(str(d) + os.sep))["X.jpg"]["gemma"][0] == 0.9
+
+
+@prueba("(7-dic-2026) Borrar los originales: solo el RAW con su DNG de DxO COMPLETO; el de la mala se cambia por su DNG "
+        "en «Fotos malas» (con su motivo); sin DNG o con el DNG cortado, el RAW se queda")
+def p125():
+    from rawflow import seleccion as S
+    ev = td.fresh("p125")
+    raw, dngs = ev / core.RAW_SUBFOLDER, ev / core.OUTPUT_SUBFOLDER
+    for n in ("A.CR2", "B.CR2", "C.CR2", "D.CR2", "E.DNG"):
+        td.write(raw / n, b"R" * 50)
+    td.write(raw / "A.xmp", b"x")
+    S.apply(raw, {"B.CR2": "con ojos cerrados"})
+    S.move_rest_to_good(raw)
+    assert (raw / core.BAD_SUBFOLDER / "B.CR2").exists() and (raw / core.GOOD_SUBFOLDER / "A.xmp").exists()
+    for b in ("A", "B", "E"):                                            # E: DNG de la cámara, y su DNG de DxO
+        td.write(dngs / f"{b}-DxO_DeepPRIME XD3.dng", td._mini_dng())
+    td.write(dngs / "C-DxO_DeepPRIME XD3.dng", b"DNG" * 100)            # cortado: no cuenta
+    assert core.park_bad_dngs(ev) == 1 and (core.parked_dir(ev) / "B-DxO_DeepPRIME XD3.dng").exists()
+    n, freed, kept = core.delete_originals(ev)
+    assert n == 3 and freed == 150 and sorted(kept) == ["C.CR2", "D.CR2"], (n, freed, kept)
+    assert sorted(q.name for q in (raw / core.GOOD_SUBFOLDER).iterdir()) == ["C.CR2", "D.CR2"]                 # y el .xmp de A, con ella
+    mala = raw / core.BAD_SUBFOLDER / "B-DxO_DeepPRIME XD3.dng"
+    assert mala.exists() and not (raw / core.BAD_SUBFOLDER / "B.CR2").exists()
+    assert S.bad_photos(raw) == [(mala, "con ojos cerrados")], S.bad_photos(raw)
+    assert not core.parked_dir(ev).exists()
+    assert core.delete_originals(ev)[0] == 0                             # otra vez: nada más que borrar
+    mala.rename(raw / core.GOOD_SUBFOLDER / mala.name)                   # la pasas tú a mano a «Fotos buenas»:
+    assert core.park_bad_dngs(ev) == 1 and (dngs / mala.name).exists()   # es un DNG hecho: va con los DNG, no a DxO
+    assert sorted(p.name for p in core.good_raws(ev)) == ["C.CR2", "D.CR2"]
+
+
+@prueba("(7-dic-2026, prueba real) Imagen en Windows: el OCR lee «RawF10w … nil» por «RawFlow … n11»; el proyecto se "
+        "encuentra igual, pero «n1» sigue sin valer por «n11» y el nombre libre tampoco repite uno que ya se ve")
+def p126():
+    from rawflow import imagen_win as iw
+    import tempfile
+    k = iw._ocr_key
+    assert k("PRUEBA RawF10w 5 fotos nil") == k("PRUEBA RawFlow 5 fotos n11")
+    assert k("PRUEBA RawF10w 5 fotos nio") == k("PRUEBA RawFlow 5 fotos n10")
+    assert k("PRUEBA RawFlow 5 fotos n1") != k("PRUEBA RawFlow 5 fotos n11")
+    assert k("20 nov 2026") != k("20 nov 2026 n2")
+    hist = iw.HIST
+    try:
+        iw.HIST = Path(tempfile.mkdtemp(prefix="rf_hist_")) / "nombres.txt"
+        assert iw.free_name("PRUEBA RawFlow", ["PRUEBA RawF10w", "PRUEBA RawF10w n2"]) == "PRUEBA RawFlow n3"
+    finally:
+        iw.HIST = hist
 
 
 if __name__ == "__main__":

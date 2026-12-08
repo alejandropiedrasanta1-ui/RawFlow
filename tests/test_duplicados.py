@@ -1027,7 +1027,7 @@ def tandas_flujo_completo():
     from rawflow.pipeline import Pipeline
     ev = _evento_tandas(100)
     with _Falsos() as f:
-        p = _correr(ev, 2)
+        p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     k = len(f.subidas)                                         # tandas de 30 exactas; la última, lo que quede
     assert k >= 2 and [x[0] for x in f.subidas] == [f"1 Original/DNGs/Tanda {i}" for i in range(1, k + 1)], f.subidas
@@ -1056,7 +1056,7 @@ def tandas_falla_imagen_y_se_retoma_sin_recobrar():
     from rawflow.pipeline import Pipeline
     ev = _evento_tandas(100)
     with _Falsos(falla_edicion="Tanda 2") as f:
-        p = _correr(ev, 2)
+        p = _correr(ev, core.STEP_DXO)
     assert p.summary.get("failed_step") == 3, p.summary
     assert [x[0] for x in f.ediciones] == ["1 Original/DNGs/Tanda 1"], f.ediciones
     dngs = ev / core.OUTPUT_SUBFOLDER
@@ -1114,7 +1114,7 @@ def tandas_reintento_con_dxo_a_medias():
     t1 = Pipeline._new_tanda(dngs, sorted(dngs.glob("*.dng"))[:14])     # la tanda 1 ya subía a Imagen
     (t1 / ".rawflow_imagen_proyecto").write_text(f"Tanda 1 {ev.name}", encoding="utf-8")
     with _Falsos() as f:
-        p = _correr(ev, 2)
+        p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [], f.subidas
     assert [(x[0], x[1]) for x in f.ediciones] == [("1 Original/DNGs/Tanda 1", 14), ("1 Original/DNGs/Tanda 2", 36)], f.ediciones
@@ -1155,7 +1155,7 @@ def sin_tandas_evento_pequeno_igual_que_siempre():
     with _Falsos() as f:
         (ev / core.OUTPUT_SUBFOLDER).mkdir(exist_ok=True)
         (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")   # Imagen ya editó
-        p = _correr(ev, 2)
+        p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [] and [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 8)], (f.subidas, f.bridges)
     assert f.quit_time("DxO PureRAW") < f.bridges[0][2] and f.quit_time("ImagenAI") < f.ret_calls[0][1]
@@ -1177,7 +1177,7 @@ def tiempos_se_aprenden_con_lo_que_falta():
     for i in range(5):                                        # y Retouch4me, 5 (con Imagen, como las de verdad)
         write(ev / core.FINAL_SUBFOLDER / f"DSC{1000 + i}.jpg", b"F" * 1000 + b" " + core.IMAGEN_MARK)
     with _Falsos() as f:
-        p = _correr(ev, 2)
+        p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     assert p.work[2] == (30, 30 * 64), p.work                 # 30 RAW de 64 bytes
     assert p.work[4][0] == 45, p.work
@@ -1357,10 +1357,11 @@ def pruebas_no_tocan_tus_ajustes_ni_tu_registro():
 @caso
 def espacio_para_el_evento_entero():
     """26-nov-2026: un evento ocupa ~3,2 veces sus RAW (medido en «25 nov 2026»: 31,4 → 99,3 GB). RawFlow pide eso y
-    un margen antes de copiar nada."""
+    un margen antes de copiar nada. (7-dic-2026) Con el DNG comprimido (0,33× el RAW en vez de 1,3×, para todas las
+    fotos) ese evento serían ~77 GB: 99,3 − 40,8 de DNG sin comprimir + 18,8 contándolos a 0,6×."""
     from rawflow import app as ra
     raw = 31.4 * 1024 ** 3
-    assert raw * ra.SPACE_FACTOR + ra.SPACE_MARGIN > 99.3 * 1024 ** 3
+    assert raw * ra.SPACE_FACTOR + ra.SPACE_MARGIN > 77.3 * 1024 ** 3
 
 
 @caso

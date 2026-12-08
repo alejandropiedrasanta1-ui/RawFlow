@@ -16,7 +16,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 import psutil
 
@@ -1150,7 +1150,8 @@ def slow_reader_hint(slow_bytes: int, total_bytes: int, secs: float) -> str:
 DEFAULT_PRESET = "CINEMA"
 # Carpeta del evento: una carpeta numerada por paso, en el orden en que trabajan (el Finder las muestra así)
 # los pasos, por nombre (su número es la posición): así añadir un paso no descoloca nada
-STEP_MOVE, STEP_SEL, STEP_DXO, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI = range(8)   # (4-dic-2026: JPEGmini)
+# (7-dic-2026, pedido) DxO va ANTES de la Selección IA: Mover → DxO → Selección IA → Imagen… (hasta 4.76: Selección, DxO)
+STEP_MOVE, STEP_DXO, STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI = range(8)   # (4-dic-2026: JPEGmini)
 STEP_FINAL = 8                               # la revisión final (panel COMPROBADO), después del último paso
 
 RAW_SUBFOLDER = "1 Original"                 # 1 Mover: los RAW
@@ -1274,6 +1275,11 @@ def list_pureraw_presets(app_path: str = "") -> List[str]:
         return []
 
 
+# (7-dic-2026) DNG siempre comprimido: 1 = JPEG XL (10 MB por foto de 24 MP); 0 = JPEG sin pérdida (86 MB).
+# Medido con un CR2 de 6000×4000: la vista previa interna sigue igual y los programas de después lo leen bien.
+DNG_COMPRESSION = 1
+
+
 def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
                         subfolder: str = OUTPUT_SUBFOLDER, destination: Optional[Path] = None) -> str:
     """Pone el preajuste primero. Con `destination`, los DNG van a esa carpeta exacta
@@ -1295,6 +1301,7 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
             "CustomDestinationFolderActivatedValue": True,
             "CustomDestinationFolderValue": str(destination),
             "DngOutputFormat": True,
+            "DngCompressionTypeSavedValue": DNG_COMPRESSION,
         }
     else:
         wanted = {
@@ -1302,6 +1309,7 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
             "SubfolderValue": subfolder,
             "CustomDestinationFolderActivatedValue": False,
             "DngOutputFormat": True,
+            "DngCompressionTypeSavedValue": DNG_COMPRESSION,
         }
     changed = data[0] is not match or any(match.get(k) != v for k, v in wanted.items())
     if changed:
@@ -1680,6 +1688,108 @@ def good_raws(event_dir: Path, exts: Optional[set] = None) -> List[Path]:
             out += [p for p in todos if p.suffix.lower() in exts
                     and not (p.suffix.lower() == ".dng" and "-DxO" in p.stem and dng_base(p) in fuentes)]
     return sorted(out, key=lambda p: p.name)
+
+
+BAD_DNG_SUBFOLDER = "DxO"   # (7-dic-2026) «1 Original/Fotos malas/DxO»: los DNG de las malas, hasta el final.
+# FUERA de «DNGs»: la app de Imagen (Windows) mira también sus subcarpetas y no creaba el proyecto («Imagen ve 6
+# fotos en la carpeta y hay 5 DNG», prueba real del 7-dic). La ventana «Fotos malas» y sus cuentas no miran subcarpetas.
+
+
+def parked_dir(event_dir: Path) -> Path:
+    return raw_dir(event_dir) / BAD_SUBFOLDER / BAD_DNG_SUBFOLDER
+
+
+def _dng_index(*dirs: Path) -> Dict[str, Path]:
+    """{nombre base del RAW: su DNG de DxO completo} de esas carpetas (sin subcarpetas)."""
+    out: Dict[str, Path] = {}
+    for d in dirs:
+        if d.is_dir():
+            ok = processed_stems(d)                      # los completos (comprobados enteros: dng_complete)
+            for p in d.iterdir():
+                if p.is_file() and p.suffix.lower() == ".dng" and "-DxO" in p.stem and dng_base(p) in ok:
+                    out.setdefault(dng_base(p), p)
+    return out
+
+
+def _raw_files(d: Path) -> List[Path]:
+    """Los RAW de la cámara en esa carpeta (no los DNG que hizo DxO)."""
+    return [p for p in d.iterdir() if p.is_file() and p.suffix.lower() in RAW_EXTENSIONS and "-DxO" not in p.stem
+            and not p.name.startswith(".")] if d.is_dir() else []
+
+
+def park_bad_dngs(event_dir: Path) -> int:
+    """(7-dic-2026) Con DxO antes de la Selección IA, cada foto mala ya tiene su DNG: ese DNG va a «Fotos malas/DxO»
+    (así Imagen y los demás no lo ven) y vuelve a «DNGs» si recuperas la foto. Devuelve cuántos movió."""
+    raw = raw_dir(event_dir)
+    dngs = Path(event_dir) / OUTPUT_SUBFOLDER
+    parked = parked_dir(event_dir)
+    bad = {p.stem.lower() for p in _raw_files(raw / BAD_SUBFOLDER)}
+    good = {p.stem.lower() for p in _raw_files(raw) + _raw_files(raw / GOOD_SUBFOLDER)}
+    n = 0
+    for d in (raw, raw / GOOD_SUBFOLDER):                # una mala ya sin RAW que tú pasaste a mano a «Fotos buenas»:
+        for base, p in _dng_index(d).items():            # es un DNG hecho, no una foto que revelar → con los DNG
+            if base not in good and not (dngs / p.name).exists():
+                dngs.mkdir(parents=True, exist_ok=True)
+                os.replace(p, dngs / p.name)
+                n += 1
+    for src, dst, want in ((dngs, parked, bad), (parked, dngs, good)):
+        for base, p in _dng_index(src).items():
+            if base in want:
+                dst.mkdir(parents=True, exist_ok=True)
+                if not (dst / p.name).exists():
+                    os.replace(p, dst / p.name)
+                    n += 1
+    return n
+
+
+def delete_originals(event_dir: Path) -> Tuple[int, int, List[str]]:
+    """(7-dic-2026, pedido: «elimina las originales y deja solo la de DxO») Borra PARA SIEMPRE cada RAW cuyo DNG de DxO
+    está completo (comprobado entero, ver dng_complete). El de una foto mala ocupa su sitio en «Fotos malas» (con su
+    motivo), así se puede seguir recuperando. Los RAW sin DNG (DxO no los revela) se quedan.
+    Devuelve (borrados, bytes liberados, nombres que se quedaron)."""
+    raw = raw_dir(event_dir)
+    dngs = Path(event_dir) / OUTPUT_SUBFOLDER
+    parked = parked_dir(event_dir)
+    park_bad_dngs(event_dir)
+    idx = _dng_index(dngs, parked)
+    n, freed, kept, renamed = 0, 0, [], {}
+    for d in (raw, raw / GOOD_SUBFOLDER, raw / BAD_SUBFOLDER):
+        for p in _raw_files(d):
+            dng = idx.get(p.stem.lower())
+            if dng is None or not dng.is_file():
+                kept.append(p.name)
+                continue
+            if d.name == BAD_SUBFOLDER and d != raw:     # la mala: su DNG se queda en su lugar, con su motivo
+                target = d / dng.name
+                if not target.exists():
+                    os.replace(dng, target)
+                renamed[p.name] = target.name
+            try:
+                size = p.stat().st_size
+                p.unlink()
+            except OSError:
+                kept.append(p.name)
+                continue
+            n, freed = n + 1, freed + size
+            for side in (p.with_suffix(".xmp"), p.with_suffix(".XMP")):
+                side.unlink(missing_ok=True)
+    if renamed:                                          # «motivos.txt»: el motivo pasa al nombre del DNG
+        f = raw / BAD_SUBFOLDER / "motivos.txt"
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+            out = []
+            for line in lines:
+                name, tab, why = line.partition("\t")
+                out.append(renamed.get(name, name) + tab + why if tab else line)
+            f.write_text("\n".join(out) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    for d in (parked, raw / GOOD_SUBFOLDER):             # carpetas que quedaron vacías
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    return n, freed, kept
 
 
 def pending_raws(event_dir: Path, subfolder: str = OUTPUT_SUBFOLDER, exts: Optional[set] = None) -> List[str]:

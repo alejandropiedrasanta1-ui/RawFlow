@@ -1122,7 +1122,7 @@ def apply(raw_dir: Path, decisions: Dict[str, str], bad_name: str = DIR_NAME) ->
         with open(dest / REASONS_FILE, "a", encoding="utf-8") as f:
             if f.tell() == 0:
                 f.write("Fotos que la Selección IA de RawFlow apartó (no se borró ninguna).\n"
-                        + ("Para recuperar una: muévela a «Fotos buenas» y pulsa «Seguir» en RawFlow.\n\n"
+                        + ("Para recuperar una: botón «Fotos malas» en RawFlow (o muévela a «Fotos buenas» y pulsa «Seguir»).\n\n"
                            if bad_name == DIR_NAME else
                            "Para recuperar una: devuélvela a la carpeta de arriba (no se vuelve a apartar).\n\n"))
             for n, why in moved:
@@ -1136,7 +1136,8 @@ def kept_restored(raw_dir: Path, bad_name: str = DIR_NAME) -> set:
     if not f.exists():
         return set()
     names = {line.split("\t", 1)[0] for line in f.read_text(encoding="utf-8").splitlines() if "\t" in line}
-    return {n for n in names if (Path(raw_dir) / n).exists() or (Path(raw_dir) / GOOD_NAME / n).exists()}
+    return {n for n in names if (Path(raw_dir) / n).exists() or (Path(raw_dir) / GOOD_NAME / n).exists()
+            or (Path(raw_dir) / DNG_NAME / n).exists()}
 
 
 def bad_photos(raw_dir: Path, bad_name: str = DIR_NAME, exts=None) -> List[tuple]:
@@ -1165,7 +1166,7 @@ def kept_partner(raw_dir: Path, bad: Path, why: str, bad_name: str = DIR_NAME, e
     from . import core
     exts = core.RAW_EXTENSIONS if exts is None else exts
     raw_dir = Path(raw_dir)
-    places = [raw_dir / GOOD_NAME, raw_dir] if bad_name == DIR_NAME else [raw_dir]
+    places = [raw_dir / GOOD_NAME, raw_dir, raw_dir / DNG_NAME] if bad_name == DIR_NAME else [raw_dir]
     good = [q for d in places if d.is_dir() for q in d.iterdir()
             if q.is_file() and q.suffix.lower() in exts and not q.name.startswith(".")]
     if not good:
@@ -1184,6 +1185,14 @@ def kept_partner(raw_dir: Path, bad: Path, why: str, bad_name: str = DIR_NAME, e
         return None
 
 
+DNG_NAME = "DNGs"                                    # «1 Original/DNGs» (core.OUTPUT_SUBFOLDER)
+
+
+def _is_dxo(p: Path) -> bool:
+    """¿Es un DNG hecho por DxO? (7-dic-2026: tras borrar los originales, las malas quedan así en «Fotos malas»)"""
+    return p.suffix.lower() == ".dng" and "-DxO" in p.stem
+
+
 def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
     """Devuelve a «Fotos buenas» las fotos elegidas de «Fotos malas» (con su .xmp). Su línea en «motivos.txt» se queda:
     así kept_restored() sabe que tú la recuperaste y nunca se vuelve a apartar. Devuelve cuántas movió.
@@ -1199,6 +1208,9 @@ def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
         if not src.is_file():
             continue
         target = good / name
+        if _is_dxo(src) and bad_name == DIR_NAME:        # (7-dic-2026) ya sin RAW: su DNG vuelve con los demás DNG
+            (raw_dir / DNG_NAME).mkdir(exist_ok=True)
+            target = raw_dir / DNG_NAME / name
         if target.exists():                              # (no debería: la misma foto en buenas y en malas)
             continue
         os.replace(src, target)

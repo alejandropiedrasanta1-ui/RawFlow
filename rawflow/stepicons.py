@@ -74,7 +74,7 @@ def paint(p: QPainter, step: int, cx: float, cy: float, size: float, color, t: f
         head.lineTo(X(0), Y(0.38 + dy))
         head.lineTo(X(0.38), Y(-0.02 + dy))
         p.drawPath(head)
-    elif step == 1:                      # SELECCIÓN IA: destellos
+    elif step == 2:                      # SELECCIÓN IA: destellos (7-dic-2026: paso 3, tras DxO)
         k1 = 0.9 + 0.12 * _wave(t, 0.9)
         k2 = 0.55 + 0.45 * _wave(t, 1.3, 0.35)
         p.setPen(Qt.PenStyle.NoPen)
@@ -85,7 +85,7 @@ def paint(p: QPainter, step: int, cx: float, cy: float, size: float, color, t: f
         p.setBrush(cc)
         p.drawPath(_star(X(0.6), Y(-0.6), 0.34 * s * (k2 if anim else 1.0)))
         p.drawEllipse(QPointF(X(0.62), Y(0.62)), 0.09 * s, 0.09 * s)
-    elif step == 2:                      # DxO: diafragma
+    elif step == 1:                      # DxO: diafragma (7-dic-2026: paso 2)
         R = 0.86 * s
         p.drawEllipse(QPointF(cx, cy), R, R)
         clip = QPainterPath()
