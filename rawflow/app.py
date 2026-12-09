@@ -26,7 +26,7 @@ from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOG
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
 from . import anim
 from . import ux
-from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, PathLabel, RippleButton, SegmentSlider,
+from .widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, RippleButton,
                       SlimProgress, StatusLabel, SwitchButton, app_icon, font, hide_from_capture, icon_pixmap_named,
                       set_button_icon, tint_titlebar)
 
@@ -844,60 +844,6 @@ class TimePanel(QFrame):
             self.foot.setText(f"Terminado ✓ · {fmt_est(abs(d))} {'más' if d > 0 else 'menos'} de lo estimado")
 
 
-# ==========================================================================
-class FolderChips(QWidget):
-    """(4.81, mejora 28) Las carpetas que se crean dentro del evento, como pequeñas carpetas en fila (si no caben en
-    una, en dos), en vez de una línea de texto que se partía por cualquier sitio."""
-
-    def __init__(self, parent=None, width: int = 436):
-        super().__init__(parent)
-        self._w = width
-        self._names: list = []
-        self._lay = QVBoxLayout(self)
-        self._lay.setContentsMargins(0, 2, 0, 2)
-        self._lay.setSpacing(6)
-
-    def text(self) -> str:
-        return "Dentro: " + " · ".join(self._names)
-
-    def set_folders(self, names) -> None:
-        names = list(names)
-        if names == self._names:
-            return
-        self._names = names
-        while self._lay.count():
-            it = self._lay.takeAt(0)
-            if it.layout() is not None:
-                while it.layout().count():
-                    w = it.layout().takeAt(0).widget()
-                    if w is not None:
-                        w.deleteLater()
-            elif it.widget() is not None:
-                it.widget().deleteLater()
-        row, used = None, 0
-        for n in names:
-            b = QPushButton(n, objectName="chipButton")
-            b.setFixedHeight(26)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setProperty("noveil", True)
-            b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            b.setStyleSheet(f"padding: 0 10px; font-size: {T.FS['sm']}px;")
-            set_button_icon(b, "ph.folder-simple", T.MUTED, 13)
-            w = b.sizeHint().width()
-            if row is None or used + w > self._w:
-                row = QHBoxLayout()
-                row.setSpacing(6)
-                row.setContentsMargins(0, 0, 0, 0)
-                self._lay.addLayout(row)
-                used = 0
-            row.addWidget(b)
-            used += w + 6
-        for i in range(self._lay.count()):
-            lay = self._lay.itemAt(i).layout()
-            if lay is not None:
-                lay.addStretch(1)
-
-
 class MainWindow(QMainWindow):
     kind_found = Signal(tuple, dict)      # (tarjetas, resultado de tipo_evento.detect): Boda / XV años, en su hilo
     sel_checked = Signal(str)             # el motor de la Selección IA, comprobado de verdad (OpenCV cargado), en su hilo
@@ -1034,9 +980,16 @@ class MainWindow(QMainWindow):
         outer.setSpacing(18)
 
         head = QHBoxLayout()
+        # (9-dic-2026, «el icono aún sigue sin aparecer») el icono de RawFlow delante de la marca (antes un punto lima):
+        # sin la barra de título de Windows, era el único sitio donde se veía dentro del programa
+        from .widgets import icon_pixmap
         dot = QLabel()
-        dot.setFixedSize(12, 12)
-        dot.setStyleSheet(f"background:{T.ACCENT}; border-radius:6px;")
+        dot.setFixedSize(30, 30)
+        dpr = 3.0
+        pm = icon_pixmap(int(30 * dpr))
+        pm.setDevicePixelRatio(dpr)
+        dot.setPixmap(pm)
+        dot.setAccessibleName("RawFlow")
         word = label("RAWFLOW", "wordmark")
         word.setFont(font(21, QFont.Weight.ExtraBold))
         from PySide6.QtWidgets import QGraphicsDropShadowEffect
@@ -1047,7 +1000,7 @@ class MainWindow(QMainWindow):
         word.setGraphicsEffect(sh)
         head.setSpacing(8)                         # (sin esto heredaba los 18 px de la ventana: todo muy separado)
         head.addWidget(dot)
-        head.addSpacing(4)                         # el punto va pegado a la marca: es parte del logotipo
+        head.addSpacing(6)                         # el icono va pegado a la marca: es parte del logotipo
         head.addWidget(word)
         from . import __version__
         ver = label(f"v{__version__}", "faint")
@@ -1080,7 +1033,10 @@ class MainWindow(QMainWindow):
                                  "de trabajo se llevan al otro. Apagado: RawFlow no toca ninguna ventana tuya.")
         self.btn_mine.setChecked(self.settings.value("mover_mis_ventanas", False, type=bool))
         self.btn_mine.toggled.connect(self._mine_toggled)
-        self.btn_mine.setVisible(core.SYSTEM == "Windows")
+        # (9-dic-2026) solo hide(), NUNCA setVisible(True): aún no están en el menú, y un widget sin padre que se
+        # «enseña» sale un instante como ventana suelta al abrir RawFlow (el «cuadro» que aparecía antes de la ventana)
+        if core.SYSTEM != "Windows":
+            self.btn_mine.hide()
         self._mine_toggled(self.btn_mine.isChecked())
         # 7-dic-2026 (pedido): «Modo selección»: sin nombre ni Empezar; arrastras una carpeta y se analiza en su sitio
         # (las malas a «Descartadas», dentro de esa misma carpeta)
@@ -1097,16 +1053,19 @@ class MainWindow(QMainWindow):
                                   "Tarda unos 0,3 s más por foto (mientras se copia la memoria, casi nada).")
         self.btn_gemma.setChecked(self.settings.value("seleccion_gemma", True, type=bool))
         self.btn_gemma.toggled.connect(self._gemma_toggled)
-        self.btn_gemma.setVisible(core.SYSTEM == "Windows" and self._gemma_here())
+        if not (core.SYSTEM == "Windows" and self._gemma_here()):
+            self.btn_gemma.hide()
         self._gemma_toggled(self.btn_gemma.isChecked(), quiet=True)
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
-        self.btn_perms.setVisible(core.SYSTEM == "Darwin")
+        if core.SYSTEM != "Darwin":
+            self.btn_perms.hide()
         self.btn_vm = QPushButton("Instalar máquina virtual", objectName="chipButton")   # secundario: el lima es de «Empezar»
         self.btn_vm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_vm.clicked.connect(self._install_vm)
-        self.btn_vm.setVisible(core.SYSTEM == "Darwin")
+        if core.SYSTEM != "Darwin":
+            self.btn_vm.hide()
         for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_gemma, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
         # Imagen AI: su app con Bridge, o una clave API; aquí se escribe la clave y se eligen el perfil y el tipo de
@@ -1244,7 +1203,6 @@ class MainWindow(QMainWindow):
         self.name_edit.setToolTip("Ya lleva la fecha de hoy. Puedes añadir algo (ej. «Ana y Luis») o empezar así.")
         if os.environ.get("RAWFLOW_EVENTO", "").strip():          # prueba: nombre del evento (no se guarda)
             self.name_edit.setText(os.environ["RAWFLOW_EVENTO"].strip())
-        self.name_edit.textChanged.connect(self._update_dest)
         self.name_edit.textChanged.connect(self._sync_kind)
         self.name_edit.returnPressed.connect(lambda: self.go.isEnabled() and self._start())
         self.name_edit.installEventFilter(self)    # la barra se ilumina mientras se escribe (ver eventFilter)
@@ -1433,7 +1391,6 @@ class MainWindow(QMainWindow):
         self.activity = ActivityView()             # lo que RawFlow va haciendo (también en registro.log)
         leg.addWidget(self.activity)
         self._build_menu()
-        self._update_dest()
         self._sync_kind(self.name_edit.text())
         self._sync_menu()
 
@@ -1608,10 +1565,10 @@ class MainWindow(QMainWindow):
             lay = QVBoxLayout(body)
             lay.setContentsMargins(0, 2, 0, 0)
             lay.setSpacing(6)
-            body.setVisible(head.isChecked())
             head.toggled.connect(lambda on, k=key: self._toggle_section(k, on))
             bl.addWidget(head)
             bl.addWidget(body)
+            body.setVisible(head.isChecked())       # (ya dentro del menú: suelto salía como ventana un instante)
             self.menu_sections[key] = (head, body)
             return lay
 
@@ -1692,35 +1649,8 @@ class MainWindow(QMainWindow):
         # (9-dic-2026, el usuario: «elimina eso, deja todo por default») sin «Animaciones», «Tamaño del texto» ni
         # «Sonido al terminar» en ⚙: siempre animaciones completas, texto al 100 % y sonido al terminar.
 
-        # --- carpeta
-        lay = section("carpeta", "CARPETA DEL EVENTO")
-        drow = QHBoxLayout()
-        drow.setSpacing(8)
-        self.dest_label = PathLabel()               # …\Escritorio\ atenuado + «23 nov 2026 Boda» resaltado
-        drow.addWidget(self.dest_label, 1)
-        b = QPushButton("Cambiar", objectName="ghost")
-        set_button_icon(b, "ph.folder-open", T.MUTED)
-        b.setToolTip("Elegir dónde se crea la carpeta del evento (se recuerda para los próximos)")
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
-        b.clicked.connect(self._choose_base)
-        drow.addWidget(b)
-        lay.addLayout(drow)
-        self.tree = FolderChips()                   # (4.81, mejora 28) las carpetas que se crean dentro, en fila
-        lay.addWidget(self.tree)
-        brow = QHBoxLayout()                        # copia de seguridad de lo que se entrega (26-nov-2026)
-        brow.setSpacing(8)
-        self.backup_label = label("", "faint")
-        self.backup_label.setWordWrap(True)
-        brow.addWidget(self.backup_label, 1)
-        self.backup_btn = QPushButton("Copia", objectName="ghost")
-        set_button_icon(self.backup_btn, "ph.copy", T.MUTED)
-        self.backup_btn.setToolTip("Al terminar cada evento, copiar las fotos finales y los videos a otra carpeta "
-                                   "(un disco externo, OneDrive, Google Drive…)")
-        self.backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.backup_btn.clicked.connect(self._choose_backup)
-        brow.addWidget(self.backup_btn)
-        lay.addLayout(brow)
-        self._update_backup_label()
+        # (9-dic-2026, el usuario: «elimina esto») sin la sección «CARPETA DEL EVENTO» (dónde se crea, sus carpetas y la
+        # copia de seguridad): la carpeta y la copia siguen como estaban guardadas (por defecto, el Escritorio y sin copia).
 
         # (9-dic-2026, el usuario: «elimina eso») sin la sección «MÁS» (Historial, Registro, Recorrido, Exportar e
         # Importar ajustes). Historial, Registro y Recorrido siguen con sus atajos: Ctrl+H, Ctrl+L y F1.
@@ -3008,7 +2938,6 @@ class MainWindow(QMainWindow):
                     self.status.setText(f"{src}  ·  {len(files):,} fotos  ·  {core.human_size(res.total_bytes)}  ·  "
                                         f"{approx(tot)}")
                     self.status.setToolTip("Escribe el nombre del evento, elige el tipo y pulsa Empezar.")
-                self._update_dest()
         if hasattr(self, "btn_events"):
             if not self.cards and self.btn_events.isChecked():   # sin memorias: la próxima empieza como UN evento
                 self.btn_events.blockSignals(True)
@@ -3331,17 +3260,6 @@ class MainWindow(QMainWindow):
             out.append(p)
         return out
 
-    def _update_dest(self, *_):
-        d = self._dest()
-        n = len(getattr(self, "_groups", None) or []) if self.cards else 0
-        if n > 1:
-            d = Path(self.base_dir) / f"{core.clean_name(self.name_edit.text()) or core.date_name()} - Evento 1…{n}"
-        self.dest_label.setText(ux.friendly_path(d))   # (4.81, mejora 27) «Escritorio › 8 dic 2026»
-        self.dest_label.setToolTip(str(d))
-        self.tree.set_folders(
-            (core.RAW_SUBFOLDER, core.LUMINAR_SUBFOLDER)      # (4.59: solo 3 carpetas; lo intermedio, en «1 Original»)
-            + ((PRES_DIR,) if STEP_PRES not in self.steps_off else ()))
-
     KINDS = ("Boda", "XV años")
 
     def _split_kind(self, text: str):
@@ -3388,45 +3306,10 @@ class MainWindow(QMainWindow):
         if k:
             set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else KIND_KEY_INK, 16)
 
-    def _choose_base(self):
-        d = QFileDialog.getExistingDirectory(self, "¿Dónde crear la carpeta del evento?", self.base_dir)
-        if d:
-            self.base_dir = d
-            self.settings.setValue("dest_base_v2", d)
-            self._update_dest()
-
     # ------------------------------------------------------------ copia de seguridad de lo que se entrega
     def _backup_dir(self) -> str:
+        """La copia de seguridad guardada (ya no se elige en ⚙: 9-dic-2026). Vacío = sin copia."""
         return str(self.settings.value("copia_destino", "") or "")
-
-    def _update_backup_label(self):
-        d = self._backup_dir()
-        self.backup_label.setText(f"Copia de seguridad:  {d}" if d else
-                                  "Copia de seguridad: desactivada (pulsa «Copia» para elegir dónde)")
-
-    def _choose_backup(self):
-        d = self._backup_dir()
-        if d:
-            from .ux_dialogos import choose        # (4.81, mejora 51) la tarjeta de RawFlow, no la del sistema
-            r = choose(self, "Copia de seguridad", "Al terminar cada evento, sus fotos finales y sus videos se copian "
-                       f"a «{ux.friendly_path(d)}».", yes="Cambiar carpeta", extra="Quitar la copia", detail=d)
-            if r == "extra":
-                self.settings.setValue("copia_destino", "")
-                self._update_backup_label()
-                ux.toast(self.centralWidget(), "Copia de seguridad desactivada.", "ok")
-                return
-            if r != "yes":
-                return
-        n = QFileDialog.getExistingDirectory(self, "¿Dónde guardar la copia de seguridad de cada evento?",
-                                             d or str(Path.home()))
-        if n:
-            if _inside(Path(n), self.base_dir) or _inside(Path(self.base_dir), n):
-                from .ux_dialogos import tell
-                tell(self, "Elige otra carpeta para la copia", "La copia tiene que ir a otra carpeta que no sea la de "
-                     "los eventos (mejor otro disco).", "warn")
-                return
-            self.settings.setValue("copia_destino", n)
-            self._update_backup_label()
 
     def _start_backup(self, ev: Path):
         """Evento terminado bien: copia en segundo plano lo que se entrega (fotos finales —las de Luminar si las hay—
@@ -3751,8 +3634,6 @@ class MainWindow(QMainWindow):
         eff = effective_off(self.steps_off)              # (7-dic-2026) DxO arrastra a los de después
         for k, pill in enumerate(self.pills):
             pill.set_off(k in eff)
-        if hasattr(self, "tree"):
-            self._update_dest()                          # carpetas del evento en la vista previa
         self._log(f"Paso {i + 1} ({STEPS[i][0]}): {'desactivado' if i in self.steps_off else 'activado'}")
         self._update_summary()
         if i == STEP_SEL and not getattr(self, "sel_engine", "x"):   # aquí no hay motor: se recuerda igual, pero se dice

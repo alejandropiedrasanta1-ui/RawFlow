@@ -1,8 +1,8 @@
 """Genera los gráficos de Windows a partir del icono vectorial de RawFlow (rawflow/widgets.py):
 
-    rawflow/RawFlow.ico          icono con todos los tamaños (16…256), nítido en Escritorio, barra y Explorador
-    build/windows/wizard.bmp     imagen lateral del instalador
-    build/windows/wizard_s.bmp   imagen pequeña (esquina) del instalador
+    rawflow/RawFlow.ico              icono con todos los tamaños (16…256), nítido en Escritorio, barra y Explorador
+    build/windows/lateral_<ancho>.png  imagen lateral del instalador, una por escala de Windows (100 %…250 %)
+    build/windows/esquina_<lado>.png   icono de la esquina del instalador (fondo transparente), una por escala
 
 Uso:  python tools/hacer_icono.py
 """
@@ -50,13 +50,22 @@ def hacer_ico(destino: Path, icon_pixmap) -> None:
     destino.write_bytes(out + b"".join(datos))
 
 
-def hacer_bmp(destino: Path, ancho: int, alto: int, lado: int, fondo: str, icon_pixmap) -> None:
-    img = QImage(ancho, alto, QImage.Format.Format_RGB32)
-    img.fill(QColor(fondo))
+def hacer_esquina(destino: Path, lado: int, icon_pixmap) -> None:
+    """Icono de la esquina del instalador: transparente, sobre el fondo del asistente (el de RawFlow)."""
+    img = QImage(lado, lado, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
-    p.drawPixmap((ancho - lado) // 2, (alto - lado) // 2, icon_pixmap(lado))
+    n = round(lado * 0.84)
+    p.drawPixmap((lado - n) // 2, (lado - n) // 2, icon_pixmap(n))
     p.end()
-    img.save(str(destino), "BMP")
+    img.save(str(destino), "PNG")
+
+
+# (9-dic-2026) Una imagen por escala de Windows, del tamaño exacto que pide Inno (su ayuda da 202, 269, 336, 403, 430,
+# 498 y 534 px de ancho con su tamaño por defecto, 120 %; RawFlow.iss usa WizardSizePercent=110): antes había una sola
+# a 328×628 y Windows la encogía a 100 % o la estiraba desde 150 %: el texto salía borroso.
+ANCHOS_LATERAL = (185, 247, 308, 369, 394, 457, 490)       # 100, 125, 150, 175, 200, 225 y 250 %
+LADOS_ESQUINA = (58, 77, 97, 116, 124, 143, 159)
 
 
 PASOS = ("Mover", "Selección IA", "DxO PureRAW", "Imagen AI", "Retouch4me", "Luminar", "CineSlide", "JPEGmini")
@@ -71,7 +80,7 @@ def _fuentes():
 
 def hacer_lateral(destino: Path, ancho: int, alto: int, version: str, icon_pixmap) -> None:
     """(4-dic-2026) Imagen lateral del asistente, con el aspecto de RawFlow: fondo oscuro con un brillo lima suave,
-    el icono, «RAWFLOW», la versión y los 8 pasos. Se dibuja a 2× (pantallas HiDPI); Inno la reduce si hace falta."""
+    el icono, «RAWFLOW», la versión y los 8 pasos. Se dibuja al tamaño pedido (proporción 164:314 de Inno)."""
     from PySide6.QtCore import QPointF, QRectF
     from PySide6.QtGui import QFont, QPen, QRadialGradient
     from rawflow import theme as T
@@ -119,7 +128,7 @@ def hacer_lateral(destino: Path, ancho: int, alto: int, version: str, icon_pixma
         y += 15
     texto(alto / s - 24, "De la memoria a la entrega", 8, QFont.Weight.Medium, T.FAINT)
     p.end()
-    img.save(str(destino), "BMP")
+    img.save(str(destino), "PNG")
 
 
 def main() -> int:
@@ -131,9 +140,14 @@ def main() -> int:
     hacer_ico(RAIZ / "rawflow" / "RawFlow.ico", icon_pixmap)
     out = RAIZ / "build" / "windows"
     out.mkdir(parents=True, exist_ok=True)
-    hacer_lateral(out / "wizard.bmp", 328, 628, __version__, icon_pixmap)   # 2× (pantallas HiDPI)
-    hacer_bmp(out / "wizard_s.bmp", 110, 110, 92, "#2B2B2B", icon_pixmap)   # esquina: el gris del modo oscuro de Inno
-    print("Icono:", RAIZ / "rawflow" / "RawFlow.ico", "·", len(TAMANOS), "tamaños")
+    for viejo in [*out.glob("lateral_*.png"), *out.glob("esquina_*.png"), out / "wizard.bmp", out / "wizard_s.bmp"]:
+        viejo.unlink(missing_ok=True)
+    for w in ANCHOS_LATERAL:
+        hacer_lateral(out / f"lateral_{w}.png", w, round(w * 314 / 164), __version__, icon_pixmap)
+    for n in LADOS_ESQUINA:
+        hacer_esquina(out / f"esquina_{n}.png", n, icon_pixmap)
+    print("Icono:", RAIZ / "rawflow" / "RawFlow.ico", "·", len(TAMANOS), "tamaños ·",
+          len(ANCHOS_LATERAL), "imágenes laterales y", len(LADOS_ESQUINA), "de esquina para el instalador")
     return 0
 
 

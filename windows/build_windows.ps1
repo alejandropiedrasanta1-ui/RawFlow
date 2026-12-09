@@ -1,9 +1,11 @@
 # Compila RawFlow para Windows y crea su instalador:
 #   dist\windows\RawFlow\RawFlow.exe                             (el programa; no necesita Python)
 #   ..\INSTALADORES\WINDOWS\RawFlow <versión> para Windows (Instalador).exe  (lo único que hay que llevar a la PC)
-# Necesita: Python 3.15 (py) e Inno Setup 6.6 o más nuevo (modo oscuro del asistente; https://jrsoftware.org/isdl.php).
+# Necesita: Python 3.15 (py) e Inno Setup 6.7 o más nuevo (fondo propio del asistente; https://jrsoftware.org/isdl.php).
 # Las librerías se bajan solas, las últimas.
 # No toca dist\RawFlow ni build\RawFlow (son los del Mac).
+# -Prueba: sin pasar las pruebas y dejando el instalador en dist\windows (no toca INSTALADORES): para probarlo.
+param([switch]$Prueba)
 
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
@@ -46,7 +48,7 @@ $qpa = $env:QT_QPA_PLATFORM
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:PYTHONIOENCODING = 'utf-8'      # la consola de GitHub (cp1252) no sabe escribir «✓» ni «✗»
 $fallo = $false
-foreach ($t in 'tests\test_duplicados.py', 'tests\pruebas_rawflow.py') {
+foreach ($t in @('tests\test_duplicados.py', 'tests\pruebas_rawflow.py') | Where-Object { -not $Prueba }) {
     & $vpy $t
     if ($LASTEXITCODE -ne 0) { $fallo = $true }
 }
@@ -79,15 +81,32 @@ $qm = Join-Path $raiz '.venv-win\Lib\site-packages\PySide6\translations\qtbase_e
 & $vpy -m PyInstaller --noconfirm --clean --windowed --name RawFlow --log-level WARN `
     --icon "$raiz\rawflow\RawFlow.ico" --version-file $vi `
     --distpath 'dist\windows' --workpath 'build\windows\work' --specpath 'build\windows' `
-    --add-data "$raiz\rawflow\cineslide_run.py;rawflow" --add-data "$raiz\rawflow\clip_run.py;rawflow" --add-data "$raiz\rawflow\gemma_run.py;rawflow"--add-data "$raiz\rawflow\r4m_worker.js;rawflow" `
+    --add-data "$raiz\rawflow\cineslide_run.py;rawflow" --add-data "$raiz\rawflow\clip_run.py;rawflow" --add-data "$raiz\rawflow\gemma_run.py;rawflow" --add-data "$raiz\rawflow\r4m_worker.js;rawflow" `
     --add-data "$qm;PySide6/translations" `
     --add-data "$raiz\rawflow\fonts;rawflow/fonts" --collect-data qtawesome --hidden-import qtawesome `
     --add-data "$raiz\rawflow\fondo;rawflow/fondo" `
     --add-data "$raiz\rawflow\modelos;rawflow/modelos" --hidden-import cv2 --hidden-import numpy `
     --collect-submodules winrt --collect-binaries winrt `
     --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
+    --exclude-module PySide6.QtOpenGL --exclude-module PySide6.QtOpenGLWidgets --exclude-module PySide6.QtDataVisualization `
+    --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml --exclude-module PySide6.QtPdf `
     RawFlow.py
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path 'dist\windows\RawFlow\RawFlow.exe')) { throw 'No salió RawFlow.exe' }
+
+# (9-dic-2026) Más ligero: fuera lo que RawFlow nunca usa (medido: 317 → 242 MB sin comprimir y arranca sin cargar
+# QtDataVisualization ni QtOpenGL, que qtpy —lo usa QtAwesome— importaba solo «por si acaso»):
+#  · Qt 3D/OpenGL/QML/PDF y el teclado virtual (los traían el complemento del teclado táctil y el de imágenes PDF)
+#  · las traducciones de Qt a otros idiomas (RawFlow va en español: queda qtbase_es.qm)
+#  · el FFmpeg de OpenCV (39 MB): solo sirve para leer vídeo y la Selección IA lee fotos
+# Comprobado con RawFlow.exe --seleccion (OpenCV y los 3 modelos), --ocr y la ventana arrancando sin pantalla.
+$int = 'dist\windows\RawFlow\_internal'
+$sobra = @('Qt6VirtualKeyboard', 'Qt6Quick', 'Qt6Qml', 'Qt6QmlMeta', 'Qt6QmlModels', 'Qt6QmlWorkerScript', 'Qt6OpenGL', 'Qt6Pdf') |
+    ForEach-Object { "$int\PySide6\$_.dll" }
+$sobra += "$int\PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll", "$int\PySide6\plugins\imageformats\qpdf.dll"
+$sobra += Get-ChildItem "$int\cv2" -Filter 'opencv_videoio_ffmpeg*.dll' | ForEach-Object FullName
+$sobra += Get-ChildItem "$int\PySide6\translations" -File | Where-Object { $_.Name -notlike '*_es.qm' } | ForEach-Object FullName
+$sobra | Where-Object { Test-Path $_ } | Remove-Item -Force
+Write-Host ("    {0:N0} MB sin comprimir" -f ((Get-ChildItem 'dist\windows\RawFlow' -Recurse -File | Measure-Object Length -Sum).Sum / 1MB))
 
 Paso 'Creando el instalador...'
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
@@ -102,7 +121,7 @@ $exe = Get-Item "dist\windows\RawFlow $ver para Windows (Instalador).exe"
 # (los de dist\windows, a la Papelera)
 $inst = Join-Path (Split-Path -Parent $raiz) 'INSTALADORES'
 if (Test-Path (Join-Path $inst 'WINDOWS')) { $inst = Join-Path $inst 'WINDOWS' }
-if (Test-Path $inst) {
+if ((Test-Path $inst) -and -not $Prueba) {
     Add-Type -AssemblyName Microsoft.VisualBasic
     $viejas = Join-Path $inst 'Versiones anteriores'
     New-Item -ItemType Directory -Force $viejas | Out-Null

@@ -145,6 +145,21 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.87 (9-dic-2026): icono dentro de RawFlow, sin cuadro al arrancar e instalador pulido
+- **Pedidos** («el icono aún sigue sin aparecer en Windows y en Mac sale el icono viejo», «elimina esto», «pule y
+  mejora el instalador»):
+  - Al arrancar ya no salen dos cuadritos sueltos 0,17 s antes de la ventana (eran «Mover mis ventanas» y «Análisis
+    profundo» de ⚙, que se enseñaban sin padre). Prueba nueva: `arranque_sin_cuadros_sueltos`.
+  - El icono de RawFlow delante de «RAWFLOW», en lugar del punto lima.
+  - Sin la sección «Carpeta del evento» en ⚙: la carpeta y la copia de seguridad siguen como estaban guardadas.
+  - Los instaladores renuevan la caché de iconos: Windows (`ie4uinit -show`, `ChangesAssociations`) y Mac (`touch`,
+    `lsregister` y el Dock recargado), para que no quede el icono viejo.
+- **Instalador de Windows:** 105,7 → 79,3 MB (fuera Qt OpenGL/QML/PDF, el teclado virtual, las traducciones de Qt a
+  otros idiomas y el FFmpeg de OpenCV). Todo el asistente con el negro de RawFlow, imágenes nítidas en cada escala
+  (100–250 %), «Actualizar de la X a la Y» sin volver a preguntar los accesos directos, aviso antes de cerrar una
+  RawFlow abierta (la actualización automática sigue cerrándola sola), textos de tú y `RedirectionGuard=no`.
+  `windows\build_windows.ps1 -Prueba` compila sin pruebas y sin tocar INSTALADORES.
+
 ## 4.86 (9-dic-2026): Windows sin barra de título («mételo adentro del programa»)
 - — ▢ ✕ dentro de RawFlow, a la altura del ⚙ y pegados al borde derecho (rawflow/titlebar.py). La fila de arriba
   arrastra la ventana; siguen los bordes para estirarla, el doble clic para maximizar, Snap y, en Windows 11, el

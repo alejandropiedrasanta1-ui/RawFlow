@@ -1799,6 +1799,36 @@ def luminar_actualizandose_se_espera():
 
 
 @caso
+def arranque_sin_cuadros_sueltos():
+    """9-dic-2026 («cuando arranca sale un cuadro y luego arranca»): al crear la ventana no se enseña ninguna otra
+    ventana suelta (los interruptores de ⚙ salían 0,17 s como ventanitas de 200×65 antes de la ventana)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra
+    shown = []
+
+    class Spy(QObject):
+        def eventFilter(self, o, e):  # noqa: N802
+            if e.type() == QEvent.Type.Show and isinstance(o, QWidget) and o.isWindow():
+                shown.append(f"{type(o).__name__} {o.width()}x{o.height()}")
+            return False
+    spy = Spy()
+    app.installEventFilter(spy)
+    try:
+        w = ra.MainWindow()
+        app.processEvents()
+    finally:
+        app.removeEventFilter(spy)
+    try:
+        assert not shown, shown
+    finally:
+        w.shutdown()
+        w.deleteLater()
+
+
+@caso
 def lobby_nombre_tipo_y_engranaje():
     """4-dic-2026 (propuesta 2): al abrir, nombre + tipo en una barra; los pasos en el menú ⚙ (apagar uno se nota
     junto al ⚙ y se guarda igual que el doble clic); un evento de RawFlow arrastrado pone «Revisar/Seguir» en el sitio
@@ -2628,11 +2658,11 @@ def ventana_481():
         print(f"      captura 1280×720: {_captura('inicio_1280x720', w.grab().toImage())}")
         w._open_menu()
         pump(0.5)
-        assert set(w.menu_sections) >= {"pasos", "ajustes", "carpeta"} and "mas" not in w.menu_sections
-        w.menu_sections["carpeta"][0].setChecked(False)
-        assert "carpeta" in str(s.value("menu_plegado", ""))
-        w.menu_sections["carpeta"][0].setChecked(True)
-        assert "carpeta" not in str(s.value("menu_plegado", ""))
+        assert set(w.menu_sections) >= {"pasos", "ajustes"} and not {"mas", "carpeta"} & set(w.menu_sections)
+        w.menu_sections["ajustes"][0].setChecked(False)
+        assert "ajustes" in str(s.value("menu_plegado", ""))
+        w.menu_sections["ajustes"][0].setChecked(True)
+        assert "ajustes" not in str(s.value("menu_plegado", ""))
         w.menu.hide()
         # nombre: fecha, sugerencias
         w.name_edit.setText("Boda - " + core.date_name() + " Ana y Luis")

@@ -53,13 +53,19 @@ if ! mv "$NUEVO" "$DESTINO"; then
 fi
 /usr/bin/xattr -dr com.apple.quarantine "$DESTINO" >/dev/null 2>&1     # que no vuelva a avisar al abrirlo
 
-# En el Dock (una sola vez: si ya estaba, no se toca).
+# (9-dic-2026, «en Mac sale el icono viejo») macOS guarda el icono de cada app: al cambiarlo, se le dice que la
+# app es nueva (touch + LaunchServices) y el Dock se recarga, así enseña el icono nuevo y no el guardado.
+/usr/bin/touch "$DESTINO" "$DESTINO/Contents/Info.plist" >/dev/null 2>&1
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+[ -x "$LSREG" ] && "$LSREG" -f "$DESTINO" >/dev/null 2>&1
+
+# En el Dock (una sola vez: si ya estaba, no se añade otra vez).
 if ! /usr/bin/defaults read com.apple.dock persistent-apps 2>/dev/null | /usr/bin/grep -q "/$NOMBRE.app"; then
   /usr/bin/defaults write com.apple.dock persistent-apps -array-add \
     "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>$DESTINO</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>"
-  /usr/bin/killall Dock >/dev/null 2>&1          # el Dock se recarga un instante y aparece RawFlow
-  sleep 1.5
 fi
+/usr/bin/killall Dock >/dev/null 2>&1            # el Dock se recarga un instante: RawFlow, con su icono de ahora
+sleep 1.5
 
 # Se abre RawFlow y el instalador termina (se cierra solo).
 /usr/bin/open "$DESTINO"
