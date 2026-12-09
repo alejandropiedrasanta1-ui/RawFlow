@@ -1113,19 +1113,31 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
     total = sum(p.stat().st_size for p in dngs) or 1
     up0 = edit_t0 = None
     t0, last, lost = time.time(), "", 0
+    scale = 1
     while True:
         if s.should_stop():
             raise UIError("Cancelado.")
         if time.time() - t0 > wait_minutes * 60:
             raise UIError("Imagen tardó demasiado en editar. Revisa el proyecto en la app.")
         _close_uploads(s)
-        boxes = s.ocr()
+        boxes = s.ocr(scale=scale)
         row = _row(s, project, boxes)
+        if row is None:
+            # 9-dic-2026 (evento real, 2 veces): a tamaño normal el OCR lee «XV años» como «W años»; ampliada ×2, bien.
+            # _find_row ya alternaba tamaños (por eso «retomo el proyecto» salía), pero aquí solo se leía a ×1 y el
+            # proyecto «se perdía» 40 veces aunque Imagen lo tenía «Lista para revisión». Se prueba el otro tamaño y
+            # se sigue con el que lo encuentra.
+            other = 2 if scale == 1 else 1
+            b2 = s.ocr(scale=other)
+            r2 = _row(s, project, b2)
+            if r2 is not None:
+                scale, boxes, row = other, b2, r2
         if row is None:
             lost += 1
             if lost == 8:                                  # ¿se salió de la lista? volver a ella
                 _open_projects(s)
             if lost > 40:
+                diag(s, "sin-proyecto-en-lista", boxes)
                 raise UIError(f"No encuentro el proyecto «{project}» en la lista de Imagen.")
             time.sleep(1.5)
             continue

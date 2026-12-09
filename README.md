@@ -145,6 +145,13 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.90 (9-dic-2026): Imagen ya no pierde «XV años» en la lista
+- Evento real («XV años - 28 nov 2026», 233 fotos), paso 4 parado dos veces con «No encuentro el proyecto… en la
+  lista de Imagen» aunque Imagen lo tenía «Lista para revisión». A tamaño normal el OCR de Windows lee «XV años»
+  como «W años»; ampliada ×2, bien. La espera de la edición (`imagen_win._wait_ready`) solo leía a ×1: ahora, si no
+  ve el proyecto, lo lee en el otro tamaño y sigue con el que lo encuentra. Si aun así se rinde, deja captura en
+  «diagnostico». Relanzar desde el paso 4 retoma el mismo proyecto (no se crea ni se cobra otro).
+
 ## 4.89 (9-dic-2026): Windows se publica aunque GitHub no tenga un Mac
 - La app es la misma que la 4.87/4.88. La 4.88 tampoco se publicó: GitHub tuvo el Mac 15 min en cola y lo canceló
   («capacity constraints», como en la 4.85).
