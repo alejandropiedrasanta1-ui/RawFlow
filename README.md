@@ -145,6 +145,12 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.86 (9-dic-2026): Windows sin barra de título («mételo adentro del programa»)
+- — ▢ ✕ dentro de RawFlow, a la altura del ⚙ y pegados al borde derecho (rawflow/titlebar.py). La fila de arriba
+  arrastra la ventana; siguen los bordes para estirarla, el doble clic para maximizar, Snap y, en Windows 11, el
+  menú de Snap al pasar por ▢. Maximizada ocupa el monitor justo. En el Mac no cambia nada.
+- Solo para Windows (el Mac de GitHub no tenía máquinas libres): sin publicar en «Releases».
+
 ## 4.85 (9-dic-2026): icono nuevo, teclas Boda / XV años, calendario rápido y ⚙ más simple
 - **Pedidos** («elimina eso», «deja todo por default», y elegir entre 10 propuestas de icono, botones y calendario):
   - Icono «Pasos sobre lima» (ventana, barra de tareas, instaladores).

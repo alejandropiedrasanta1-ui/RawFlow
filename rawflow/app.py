@@ -1139,6 +1139,13 @@ class MainWindow(QMainWindow):
         set_button_icon(self.btn_gear, "ph.gear-six", T.TEXT, 20)
         self.btn_gear.clicked.connect(self._open_menu)
         head.addWidget(self.btn_gear)
+        # (9-dic-2026, «mételo adentro del programa») Windows: — ▢ ✕ dentro de RawFlow, a la altura del ⚙, pegados al
+        # borde derecho; si el contenido llega hasta ahí (ventana estrecha), la fila de arriba les deja sitio
+        from . import titlebar
+        self.winbtns = titlebar.WindowButtons(self, root) if titlebar.ON else None
+        self._head_pad = QWidget()
+        self._head_pad.setFixedWidth(0)
+        head.addWidget(self._head_pad)
         outer.addLayout(head)
 
         body = QHBoxLayout()
@@ -4785,9 +4792,39 @@ class MainWindow(QMainWindow):
             m = lay.contentsMargins()
             if m.left() != side:
                 lay.setContentsMargins(side, m.top(), side, m.bottom())
+            self._place_winbtns()
+
+    WINBTN_INSET = 6                                # — ▢ ✕: px hasta el borde derecho
+
+    def _place_winbtns(self):
+        wb = getattr(self, "winbtns", None)
+        lay = getattr(self, "_outer", None)
+        if wb is None or lay is None or self.centralWidget() is None:
+            return
+        cw = self.centralWidget()
+        top = lay.contentsMargins().top()
+        wb.move(cw.width() - wb.width() - self.WINBTN_INSET, top + (self.btn_gear.height() - wb.height()) // 2)
+        wb.raise_()
+        need = wb.width() + self.WINBTN_INSET + 12 - lay.contentsMargins().right()
+        if self._head_pad.width() != max(0, need):
+            self._head_pad.setFixedWidth(max(0, need))
+
+    def _drag_h(self) -> int:
+        """Alto de la franja de arriba que arrastra la ventana (la fila de la marca y el ⚙)."""
+        lay = getattr(self, "_outer", None)
+        return (lay.contentsMargins().top() if lay is not None else 22) + self.btn_gear.height() + 8
 
     def nativeEvent(self, kind, message):  # noqa: N802
-        """Windows: WM_DEVICECHANGE (memoria puesta o quitada) despierta al vigilante al instante."""
+        """Windows: WM_DEVICECHANGE (memoria puesta o quitada) despierta al vigilante al instante. (9-dic-2026) Y la
+        ventana sin la barra de título de Windows (rawflow/titlebar.py): bordes, arrastrar, ▢ con el menú de Snap."""
+        if sys.platform == "win32" and kind == b"windows_generic_MSG" and getattr(self, "_frameless", False):
+            try:
+                from . import titlebar
+                r = titlebar.handle(self, getattr(self, "winbtns", None), self._drag_h, message)
+                if r is not None:
+                    return True, r
+            except Exception:  # noqa: BLE001
+                pass
         if sys.platform == "win32" and kind == b"windows_generic_MSG":
             try:
                 import ctypes.wintypes
@@ -5027,7 +5064,10 @@ def main():
     if scr is not None:
         g = scr.availableGeometry()
         win.setGeometry(g.x() + 40, g.y() + 40, min(1280, g.width() - 80), min(820, g.height() - 80))
-    tint_titlebar(win)                      # Windows 11: la barra de título, del color de la ventana
+    from . import titlebar
+    titlebar.setup(win)                     # (9-dic-2026) Windows: sin su barra de título; — ▢ ✕ dentro de RawFlow
+    win._frameless = titlebar.ON
+    tint_titlebar(win)                      # Windows 11: el borde fino, del color de la ventana
     if restore_window(win):                 # (4.65) como la dejaste: tamaño, sitio y monitor
         win.show()
     else:

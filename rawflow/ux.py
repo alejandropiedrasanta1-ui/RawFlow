@@ -521,6 +521,7 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {
+    "4.86": ["Windows: sin la barra de título de Windows; minimizar, maximizar y cerrar van dentro de RawFlow."],
     "4.85": ["Icono nuevo y botones Boda / XV años como teclas (otro clic en la elegida la quita).",
              "Calendario con Ayer, Sábado y Domingo arriba.",
              "⚙ más simple: sin «Más», ni animaciones, tamaño de texto o sonido."],
