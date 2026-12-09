@@ -1,0 +1,22 @@
+MÁQUINA VIRTUAL (solo en el Mac) — NO se copia a la PC
+=====================================================
+
+Lo usa el botón «Instalar máquina virtual» de RawFlow en este Mac:
+  Windows11_Client_arm64_…iso ...... Windows 11 ARM para UTM (copia clonada de Documentos/MAQUINA VIRTUAL).
+  RawFlow-X-Windows-codigo.zip ...... RawFlow para dentro de la máquina (C:\RawFlow). No es para la PC.
+  Python para Windows/ .............. Python 3.14 (ARM64 y x64) y sus librerías, sin internet. También va dentro
+                                      del instalador de la PC (RawFlow lo mete solo al compilar).
+Los programas (DxO, Imagen AI, Bridge, Retouch4me, CineSlide) los toma de «WINDOWS/Programas para Windows».
+
+Cómo funciona «Instalar máquina virtual» (todo en este Mac y cada máquina sale igual):
+  1. Crea la máquina en UTM e instala Windows solo (unos 8 minutos).
+  2. Quita de Windows lo que no sirve (Xbox, Outlook, Teams, noticias, el tiempo, juegos, Copilot, OneDrive…).
+  3. Instala sin clics los programas y RawFlow.
+  4. Deja en el escritorio y en la barra de tareas solo RawFlow, Imagen AI, DxO, Retouch4me y CineSlide.
+  5. Inicio de sesión guiado, UNA cosa cada vez: un aviso abajo en la ventana de Windows dice qué hacer.
+     Si falta el instalador de DxO, abre UNA página (la tienda de DxO): inicias sesión, «Download», y RawFlow
+     lo instala y lo guarda en «WINDOWS/Programas para Windows/1 DxO PureRAW».
+  6. Reinicia Windows y guarda la máquina como «RawFlow Windows (base)»: la siguiente vez la copia en segundos,
+     con las sesiones ya iniciadas.
+La máquina de este Mac es Windows ARM: Adobe Bridge no está soportado ahí (según Adobe) y no hay tarjeta gráfica
+para DxO ni Retouch4me; sirve para probar la instalación, la detección y la interfaz.
