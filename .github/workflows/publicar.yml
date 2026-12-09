@@ -1,5 +1,8 @@
 # Compila RawFlow para Windows y Mac y publica la versión en «Releases» con los dos instaladores (Mac de nuevo, 4.60).
 # RawFlow instalada mira ahí la última versión y ofrece actualizarse sola (rawflow/update.py).
+# (9-dic-2026, 4.89, el usuario: «sí, cámbialo») Si el Mac no sale (GitHub sin un Mac libre, como en la 4.85 y la 4.88,
+# o un fallo suyo), se publica igual con el instalador de Windows. El Mac no ve esa versión (update.py busca su .zip
+# y, si no está, no ofrece nada) y se pone al día con la siguiente que sí lo traiga. Windows sí tiene que salir.
 #
 # Para publicar una versión nueva:
 #   1. Sube el número en rawflow/__init__.py   (p. ej. 4.20)
@@ -82,7 +85,8 @@ jobs:
   publicar:
     name: Publicar la versión
     needs: [windows, mac]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # always(): espera al Mac, pero sale aunque falle o se cancele; sin Windows no se publica nada
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -98,12 +102,19 @@ jobs:
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
       - name: Nombre sin espacios para el instalador del Mac (GitHub cambia espacios y paréntesis)
+        if: needs.mac.result == 'success'
         run: mv salida/*Mac*.zip "salida/RawFlow-$VER-Mac.zip"
       - name: Crear la versión con sus instaladores
         env:
           GH_TOKEN: ${{ github.token }}
+          MAC: ${{ needs.mac.result }}
         run: |
           ls -la salida
-          gh release create "$GITHUB_REF_NAME" salida/* \
-            --title "RawFlow $VER" \
-            --notes "RawFlow $VER para Windows y Mac. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+          ls salida/*Windows*.exe >/dev/null
+          if [ "$MAC" = "success" ]; then
+            NOTAS="RawFlow $VER para Windows y Mac. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+          else
+            echo "::warning::El Mac no salió ($MAC): se publica solo Windows."
+            NOTAS="RawFlow $VER para Windows (esta vez sin Mac: GitHub no lo compiló; el Mac se actualiza con la próxima versión). Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+          fi
+          gh release create "$GITHUB_REF_NAME" salida/* --title "RawFlow $VER" --notes "$NOTAS"

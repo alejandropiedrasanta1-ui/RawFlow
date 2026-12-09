@@ -145,6 +145,13 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.89 (9-dic-2026): Windows se publica aunque GitHub no tenga un Mac
+- La app es la misma que la 4.87/4.88. La 4.88 tampoco se publicó: GitHub tuvo el Mac 15 min en cola y lo canceló
+  («capacity constraints», como en la 4.85).
+- `publicar.yml` (pedido: «sí, cámbialo»): si el Mac no sale, la versión se publica igual con el instalador de
+  Windows (y lo dice en sus notas). El Mac no la ve (`update.py` busca su .zip) y se actualiza con la siguiente que
+  lo traiga. Sin Windows no se publica nada.
+
 ## 4.88 (9-dic-2026): la 4.87, publicada
 - Lo mismo que la 4.87. Su Mac falló en GitHub: pip no encontró PySide6 en PyPI («from versions: none»), un fallo
   pasajero (la rueda macOS 14 universal2 de 6.12.1 seguía allí, y la 4.86 la bajó 2 horas antes en la misma imagen).
