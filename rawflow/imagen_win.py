@@ -42,6 +42,9 @@ PROMPT_WAIT = 15      # tras «SUCCESS», segundos esperando la pregunta «¿Dó
 SETTLE_WAIT = 60      # tras «SUCCESS», segundos para que los DNG terminen de llevar las ediciones
 RETAP_AFTER = 20      # segundos con el botón «Descargar ediciones» aún en pantalla antes de pulsarlo otra vez
 RETAP_MAX = 3         # …como mucho estas veces
+START_CHECK = 8       # (con registro de Imagen) segundos tras el clic para saber si la descarga empezó
+NOSTART_GIVEUP = 25   # sin diálogo y sin descarga a estos segundos: el clic se perdió, se reabre (no ~8 min)
+NOSTART_EXTRA = 3     # reaperturas por «no arrancó» que no gastan intentos (no se ha descargado ni cobrado nada)
 
 
 def dxo_modules_dialog(should_stop=lambda: False) -> Optional[str]:
@@ -1163,11 +1166,17 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
                 record("subida", n_dng, int((1 - up0[1]) * total), time.time() - up0[0])
             edit_t0 = edit_t0 or time.time()
             el = time.time() - edit_t0
-            _prog(0.32 + 0.43 * min(0.97, el / max(60.0, 6.0 * n_dng)))
+            # (9-dic-2026) lo que tarda la nube, MEDIDO (timing «nube»: ~1,5 min + 0,18 s/foto); antes se suponían
+            # 6 s/foto (233 fotos → 23 min, y fueron ~2): la barra casi no se movía y «faltan» salía de más
+            from .timing import model
+            f_n, spp_n, _k = model("nube")
+            expect = max(30.0, f_n + spp_n * n_dng)
+            _prog(0.32 + 0.43 * min(0.97, el / expect))
             if int(el) % 15 < 3:
                 log(f"Imagen editando en la nube · {_mmss(el)}")
             live.set("subida", "")
-            live.set("imagen", f"editando en la nube  ·  {_mmss(el)}")
+            live.set("imagen", f"editando en la nube  ·  {_mmss(el)}"
+                     + (f"  ·  suele tardar {_mmss(expect)}" if el < expect else "  ·  tarda más de lo normal"))
         elif st != last:
             log(f"   Imagen: {st.strip(' •') or '…'}")
         last = st
@@ -1179,6 +1188,9 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
                 (dng_dir / ".rawflow_imagen_proyecto").unlink(missing_ok=True)
                 raise UIError(f"Imagen solo recibió {got} de {n_dng} fotos en «{project}»: "
                               "se crea un proyecto nuevo con todas.")
+            if edit_t0:                                     # nube vista de principio a fin: lo que tardó de verdad
+                from .timing import record
+                record("nube", n_dng, 0, time.time() - edit_t0)
             return
         time.sleep(1.5 if up0 and not edit_t0 else 3)
 
@@ -1205,9 +1217,8 @@ def _same_dir(a: str, b: str) -> bool:
     return k(a) == k(b)
 
 
-def download_result(mark, dng_dir: Path):
-    """Cómo terminó (según el registro de Imagen) la descarga de ediciones a `dng_dir` pedida después de `mark`:
-    (estado, correctas, total, código de error), p. ej. ("FAILURE", 0, 120, "DOWNLOAD_XMP_ERROR"). None = aún nada."""
+def _log_since(mark) -> str:
+    """Lo que el registro de Imagen escribió después de `mark` (también si cambió de archivo a medianoche)."""
     p0, size0 = mark
     p = _log_file()
     chunks = []
@@ -1220,8 +1231,24 @@ def download_result(mark, dng_dir: Path):
                 chunks.append(h.read().decode("utf-8", "replace"))
         except OSError:
             pass
+    return "\n".join(chunks)
+
+
+DL_STARTED = ("bypass_download_requested", "download_clicked", "edit_download_directory_xmp_started")
+
+
+def download_started(mark) -> bool:
+    """¿Imagen EMPEZÓ la descarga después de `mark`? En las descargas buenas (7 y 8-dic-2026) su registro lo apunta
+    en menos de 1 s tras el clic en «Descargar ediciones»."""
+    text = _log_since(mark)
+    return any(k in text for k in DL_STARTED)
+
+
+def download_result(mark, dng_dir: Path):
+    """Cómo terminó (según el registro de Imagen) la descarga de ediciones a `dng_dir` pedida después de `mark`:
+    (estado, correctas, total, código de error), p. ej. ("FAILURE", 0, 120, "DOWNLOAD_XMP_ERROR"). None = aún nada."""
     res = None
-    for line in "\n".join(chunks).splitlines():
+    for line in _log_since(mark).splitlines():
         if "edit_download_directory_xmp_finished" not in line:
             continue
         m = re.search(r'"path":"((?:[^"\\]|\\.)*)"', line)
@@ -1311,6 +1338,21 @@ def _download_button(s: Screen, boxes) -> Optional[dict]:
     return {"t": "Descargar ediciones", "x": cx - 2 * e["h"], "y": cy - e["h"] / 2, "w": 4 * e["h"], "h": e["h"]}
 
 
+def _report_real(dngs: List[Path], since: float = 0.0, base: int = 0) -> int:
+    """(9-dic-2026, evento real «XV años»: la pantalla decía «145 / 233» con 0 DNG editados) Cuántos DNG llevan YA la
+    edición de Imagen, contados uno a uno (233 DNG: 0,01 s). La pantalla de proceso enseña esta cuenta, no una sacada
+    del % del paso; y lo que queda, del RITMO real (`base` editados al pulsar, a la hora `since`)."""
+    n = len(dngs)
+    done = n - len(core.without_imagen(dngs))
+    left = ""
+    el = time.time() - since if since else 0.0
+    if since and done > base and done < n and el > 2:
+        left = f"  ·  quedan {_mmss((n - done) * el / (done - base))}"
+    live.set("imagen", f"descargando las ediciones: {done} de {n} fotos{left}")
+    _prog(0.78 + 0.2 * done / max(1, n))
+    return done
+
+
 def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
     """Espera a que Imagen termine de bajar las ediciones (su registro dice al momento si fue bien o mal). Si
     pregunta dónde revisar, se elige «Bridge (Adobe Camera Raw)»."""
@@ -1322,19 +1364,33 @@ def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
     # algunos DNG ya las traían) eso nunca era cierto y el botón no se volvía a pulsar jamás. Ahora se compara con
     # cuántos faltaban AL EMPEZAR (n0): si siguen faltando los mismos, la descarga no ha empezado.
     n0 = len(core.without_imagen(dngs))
+    # 9-dic-2026 (evento real «XV años»): el clic en «Descargar ediciones» no entró y el diálogo se CERRÓ sin descargar
+    # (Imagen no apuntó «download_clicked»). Como el botón ya no estaba, no se volvía a pulsar y RawFlow esperó el
+    # límite entero (~8 min) para nada. Ahora el registro de Imagen dice en segundos si la descarga empezó: si no,
+    # a los START_CHECK s se vuelve a pulsar (botón aún ahí) o, sin diálogo, se reabre (NO_ARRANCA → otro intento).
+    knows = mark[0] is not None and Path(mark[0]).is_file()   # sin registro de Imagen: como antes (solo por el botón)
+    started, gone = False, 0
     while time.time() - t0 < limit:
         if s.should_stop():
             raise UIError("Cancelado.")
+        done = _report_real(dngs, t0, len(dngs) - n0)
         res = download_result(mark, dng_dir) if mark[0] else None
+        started = started or res is not None or len(dngs) - done < n0 or (knows and download_started(mark))
         # 25-nov-2026: el clic en «Descargar ediciones» no entró (otra ventana se puso delante), el diálogo siguió
         # abierto y RawFlow esperó 20 min una descarga que no había empezado. Si a los RETAP_AFTER s el botón sigue
         # ahí y ningún DNG lleva ediciones, se vuelve a pulsar (el diálogo se cierra en cuanto la descarga empieza).
-        if res is None and time.time() - t_tap > RETAP_AFTER:
+        if res is None and not started and time.time() - t_tap > (START_CHECK if knows else RETAP_AFTER):
             t_tap = time.time()
             # (una lectura a tamaño real y la siguiente ×2: contaba las PULSACIONES, y si el botón no se leía la
             # escala no cambiaba nunca — 26-nov-2026)
             btn = _download_button(s, s.ocr(scale=2 if looks % 2 else 1))
             looks += 1
+            if not btn and knows and time.time() - t0 > NOSTART_GIVEUP:
+                gone += 1
+                if gone >= 2:                          # dos lecturas (×1 y ×2) sin diálogo ni descarga
+                    diag(s, "descarga-no-arranca")
+                    return ("NO_ARRANCA", "el clic en «Descargar ediciones» no entró: Imagen cerró el diálogo sin "
+                                          "empezar a descargar")
             if btn and len(core.without_imagen(dngs)) >= n0:
                 if taps >= RETAP_MAX:
                     # 26-nov-2026: ya pulsado RETAP_MAX veces más y el diálogo sigue ahí sin bajar nada: se para
@@ -1370,21 +1426,48 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
     log = s.log
     dngs = sorted(dng_dir.glob("*.dng"))
     falta: List[Path] = list(dngs)
-    for intento in range(1, DL_TRIES + 1):
-        _open_download_dialog(s, dng_dir, project)
-        _prog(0.78)
-        mark = _log_mark()
-        btn, t_b, k = None, time.time(), 0
-        while btn is None and time.time() - t_b < 20:                               # el botón, no el título
-            btn = _download_button(s, s.ocr(scale=2 if k % 2 else 1))
-            k += 1
-        if btn is None:
-            diag(s, "sin-boton-descargar")
-            raise UIError("No encuentro el botón «Descargar ediciones» en Imagen.")
-        s.click_box(btn, after=1)
-        log("Imagen: descargando ediciones a los DNG…" + (f" (intento {intento} de {DL_TRIES})" if intento > 1 else ""))
-        live.set("imagen", "descargando las ediciones a los DNG…")
-        res = _await_download(s, dng_dir, mark, dngs)
+    # 9-dic-2026: lo que falla ANTES de que Imagen empiece a bajar (el diálogo no sale, el botón no se lee, el clic no
+    # entra) no ha descargado ni cobrado nada: se reabre al momento, hasta NOSTART_EXTRA veces, sin gastar intentos
+    # ni esperar. Antes, «No encuentro el botón» paraba el paso entero y un clic perdido costaba ~8 min.
+    intento, extra = 1, 0
+    while True:
+        nostart = ""
+        t_click, base = time.time(), len(dngs) - len(core.without_imagen(dngs))
+        try:
+            _open_download_dialog(s, dng_dir, project)
+        except UIError as e:
+            if "Cancelado" in str(e) or "otra carpeta" in str(e):
+                raise
+            nostart = f"no se abrió el diálogo de descarga ({e})"
+        if not nostart:
+            _prog(0.78)
+            mark = _log_mark()
+            btn, t_b, k = None, time.time(), 0
+            while btn is None and time.time() - t_b < 20:                           # el botón, no el título
+                btn = _download_button(s, s.ocr(scale=2 if k % 2 else 1))
+                k += 1
+            if btn is None:
+                diag(s, "sin-boton-descargar")
+                nostart = "no encuentro el botón «Descargar ediciones»"
+        if not nostart:
+            base = len(dngs) - len(core.without_imagen(dngs))
+            t_click = time.time()
+            s.click_box(btn, after=1)
+            log("Imagen: descargando ediciones a los DNG…" + (f" (intento {intento} de {DL_TRIES})" if intento > 1 else ""))
+            live.set("imagen", "descargando las ediciones a los DNG…")
+            res = _await_download(s, dng_dir, mark, dngs)
+            if res and res[0] == "NO_ARRANCA" and len(core.without_imagen(dngs)) == len(dngs):
+                nostart = res[1]
+        if nostart:
+            if extra < NOSTART_EXTRA:
+                extra += 1
+                log(f"⚠ Imagen: {nostart}. No se ha descargado nada: lo reabro ya ({extra} de {NOSTART_EXTRA}).")
+                _open_projects(s)
+                continue
+            if intento >= DL_TRIES:
+                raise UIError(f"Imagen no empezó a descargar las ediciones de «{project}» ({nostart}; probé "
+                              f"{DL_TRIES + NOSTART_EXTRA} veces). Mira la app de Imagen.")
+            res = ("NO_ARRANCA", nostart)
         falta = core.without_imagen(dngs)
         t_w = time.time()
         while falta and (res is None or res[0].upper() == "SUCCESS") and time.time() - t_w < SETTLE_WAIT:
@@ -1392,21 +1475,27 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
                 raise UIError("Cancelado.")
             time.sleep(2)
             falta = core.without_imagen(falta)
+            _report_real(dngs, t_click, base)
         if not falta:
-            log(f"Imagen: ediciones en {len(dngs)} de {len(dngs)} DNG (comprobadas una a una).")
+            took = time.time() - t_click
+            log(f"Imagen: ediciones en {len(dngs)} de {len(dngs)} DNG (comprobadas una a una) · bajadas en {_mmss(took)}.")
+            if base == 0:                                   # descarga entera de principio a fin: lo que tardó de verdad
+                from .timing import record
+                record("descarga", len(dngs), 0, took)
             return
         why = " ".join(x for x in (res or ("sin respuesta de Imagen",)) if isinstance(x, str) and x).strip()
         log(f"⚠ Imagen: la descarga de ediciones falló ({why}): {len(dngs) - len(falta)} de {len(dngs)} DNG "
             "con ediciones. No se sigue sin Imagen.")
-        if intento < DL_TRIES:
-            _open_projects(s)
-            t_w = time.time()
-            while time.time() - t_w < DL_WAIT * intento:
-                if s.should_stop():
-                    raise UIError("Cancelado.")
-                time.sleep(1)
-    raise UIError(f"Imagen no puso sus ediciones en {len(falta)} de {len(dngs)} fotos de «{project}» "
-                  f"(probé {DL_TRIES} veces): sin Imagen no se sigue.")
+        if intento >= DL_TRIES:
+            raise UIError(f"Imagen no puso sus ediciones en {len(falta)} de {len(dngs)} fotos de «{project}» "
+                          f"(probé {DL_TRIES} veces): sin Imagen no se sigue.")
+        _open_projects(s)
+        t_w = time.time()
+        while time.time() - t_w < DL_WAIT * intento:
+            if s.should_stop():
+                raise UIError("Cancelado.")
+            time.sleep(1)
+        intento += 1
 
 
 # ------------------------------------------------------------------ todo el paso

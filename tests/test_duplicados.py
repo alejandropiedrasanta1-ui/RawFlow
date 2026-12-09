@@ -1583,6 +1583,20 @@ def numero_gigante_de_la_pantalla_de_proceso():
         live.set("mover", "182 MB/s  ·  12,3 GB de 45,1 GB")
         rs.set_texts(status="Paso 1 de 7 · Mover…")
         assert rs._count(0) == ("12,3", "de 45,1 GB"), rs._count(0)
+        # 9-dic-2026 (evento real «XV años»): en Imagen salía «145 / 233» (el % del paso en fotos) con 0 editadas
+        live.reset()
+        imagen = [i for i, s in enumerate(STEPS) if s[0] == "Imagen AI"][0]
+        rs.set_step(imagen, "run")
+        rs.set_texts(status="Imagen AI editando 233 fotos…", detail="Imagen: descargando ediciones a los DNG…")
+        rs.set_step_frac(0.622)
+        assert rs._count_now(imagen) is None, rs._count_now(imagen)        # sin cuenta real: reloj y lo que falta
+        live.set("subida", "18.0 MB/s  ·  45 %  ·  quedan 2:10")
+        assert rs._count_now(imagen) == ("45", "%"), rs._count_now(imagen)   # la subida: su % real
+        live.set("subida", "")
+        live.set("imagen", "descargando las ediciones: 0 de 233 fotos")
+        assert rs._count(imagen) == ("0", "/ 233"), rs._count(imagen)        # la de verdad, contada DNG a DNG
+        live.set("imagen", "descargando las ediciones: 141 de 233 fotos")
+        assert rs._count(imagen) == ("141", "/ 233"), rs._count(imagen)
         live.reset()
         rs.step_frac = -1.0
         rs.changed[0] = _t.monotonic() + 5                       # un texto de ANTES de empezar el paso no vale
@@ -1591,6 +1605,115 @@ def numero_gigante_de_la_pantalla_de_proceso():
     finally:
         live.reset()
         rs.deleteLater()
+
+
+@caso
+def estimacion_de_imagen_con_lo_medido():
+    """9-dic-2026: «XV años» retomado desde el paso 4 (proyecto ya subido y editado) decía «estimado 15:34»: contaba
+    subir y editar otra vez. Ahora: lo que quede de nube + bajar + Bridge, con lo MEDIDO en el registro de Imagen."""
+    import tempfile
+    import time
+    from rawflow import timing
+    tmp = Path(tempfile.mkdtemp())
+    orig = timing.HIST
+    timing.HIST = tmp / "tiempos.csv"                         # sin historial: los puntos de partida medidos
+    try:
+        ev = tmp / "XV años - 28 nov 2026"
+        dngs = ev / core.OUTPUT_SUBFOLDER
+        dngs.mkdir(parents=True)
+        e = timing.Estimator()
+        p = lambda ph, n: timing.SEED[ph][0] + timing.SEED[ph][1] * n          # noqa: E731
+        entero = e.estimate_event(ev, 233, 0, start=3)[3]
+        assert abs(entero - (p("imagen", 233) + p("bridge", 233))) < 1, entero
+        (dngs / ".rawflow_imagen_proyecto").write_text("XV años - 28 nov 2026", encoding="utf-8")
+        retomado = e.estimate_event(ev, 233, 0, start=3)[3]
+        assert abs(retomado - (p("nube", 233) + p("descarga", 233) + p("bridge", 233))) < 3, retomado
+        old = time.time() - 3600                                # subido hace 1 h: la nube ya acabó
+        os.utime(dngs / ".rawflow_imagen_proyecto", (old, old))
+        tarde = e.estimate_event(ev, 233, 0, start=3)[3]
+        assert abs(tarde - (p("descarga", 233) + p("bridge", 233))) < 1, tarde
+        assert tarde < entero - 300, (tarde, entero)
+        (dngs / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
+        assert abs(e.estimate_event(ev, 233, 0, start=3)[3] - p("bridge", 233)) < 1
+    finally:
+        timing.HIST = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@caso
+def imagen_descarga_que_no_arranca():
+    """9-dic-2026 (evento real «XV años», 233 fotos): el clic en «Descargar ediciones» no entró y el diálogo se cerró;
+    RawFlow esperó ~8 min para nada. Ahora el registro de Imagen dice en segundos que no empezó y se reabre YA, sin
+    gastar intentos; si empezó (aunque falle después), no se toma por «no arrancó»."""
+    import tempfile
+    import time
+    import types
+    from rawflow import imagen_win as iw
+    from rawflow import live
+    tmp = Path(tempfile.mkdtemp())
+    logs_dir, dng_dir = tmp / "logs", tmp / "XV" / "1 Original" / "DNGs"
+    logs_dir.mkdir(parents=True)
+    dng_dir.mkdir(parents=True)
+    dngs = []
+    for i in range(3):
+        q = dng_dir / f"F{i}.dng"
+        q.write_bytes(b"II*\x00" + b"0" * 64)
+        dngs.append(q)
+    rlog = logs_dir / "renderer.2026-12-09.log"
+    rlog.write_text("[..] info: export_price_estimate\n", encoding="utf-8")
+    said: list = []
+    fake = types.SimpleNamespace(log=said.append, should_stop=lambda: False, ocr=lambda **k: [],
+                                 find=lambda *a, **k: [], click_box=lambda *a, **k: None, rect=(0, 0, 1280, 750))
+    orig = (iw.LOGS, iw.START_CHECK, iw.NOSTART_GIVEUP, iw.time.sleep, iw.diag, iw._download_button,
+            iw._open_download_dialog, iw._open_projects, iw._await_download)
+    iw.LOGS, iw.START_CHECK, iw.NOSTART_GIVEUP = logs_dir, 0, 0
+    iw.time.sleep, iw.diag = (lambda *_: None), (lambda *a, **k: None)
+    iw._download_button = lambda s, boxes: None              # el diálogo ya no está
+    try:
+        # 1) sin «download_clicked» en el registro de Imagen y sin diálogo: NO_ARRANCA al momento (no ~8 min)
+        t0 = time.time()
+        res = iw._await_download(fake, dng_dir, iw._log_mark(), dngs)
+        assert res and res[0] == "NO_ARRANCA", res
+        assert time.time() - t0 < 10, time.time() - t0
+        # 2) si Imagen apuntó que empezó (y luego falla), es su resultado, no «no arrancó»
+        mark = iw._log_mark()
+        with open(rlog, "a", encoding="utf-8") as h:
+            h.write("[..] info: bypass_download_requested {}\n")
+            path = json.dumps(str(dng_dir))[1:-1]
+            h.write('[..] info: edit_download_directory_xmp_finished {"path":"' + path
+                    + '","status":"FAILURE","totalSuccess":0,"total":3,"errorCode":"DOWNLOAD_XMP_ERROR"}\n')
+        res = iw._await_download(fake, dng_dir, mark, dngs)
+        assert res and res[0] == "FAILURE", res
+        # 3) _download_edits: el 1.º no arranca → se reabre sin esperar ni gastar intento; el 2.º baja todo
+        calls = []
+        iw._open_download_dialog = lambda *a: calls.append("dialogo")
+        iw._open_projects = lambda *a: calls.append("proyectos")
+        iw._download_button = lambda s, boxes: {"t": "Descargar ediciones", "x": 1, "y": 1, "w": 9, "h": 9}
+
+        def await_dl(s, d, mk, ds):
+            if calls.count("dialogo") == 1:
+                return ("NO_ARRANCA", "el clic no entró")
+            for q in ds:
+                with open(q, "ab") as fh:
+                    fh.write(b"+imagen " + core.IMAGEN_MARK)
+            return ("SUCCESS", len(ds), len(ds), "")
+        iw._await_download = await_dl
+        iw._download_edits(fake, dng_dir, "XV años - 28 nov 2026")
+        assert calls == ["dialogo", "proyectos", "dialogo"], calls
+        assert any("lo reabro ya (1 de 3)" in t for t in said), said
+        assert not any("intento 2" in t for t in said), said            # no gastó un intento de verdad
+        assert not core.without_imagen(dngs)
+        # 4) «quedan» sale del ritmo REAL: 1 de 3 bajadas en 10 s → quedan 0:20
+        for q in dngs[1:]:
+            q.write_bytes(b"II*\x00" + b"0" * 64)
+        iw._report_real(dngs, time.time() - 10, 0)
+        lane = dict(live.lanes()).get("imagen", "")
+        assert "1 de 3 fotos" in lane and "quedan 0:20" in lane, lane
+    finally:
+        (iw.LOGS, iw.START_CHECK, iw.NOSTART_GIVEUP, iw.time.sleep, iw.diag, iw._download_button,
+         iw._open_download_dialog, iw._open_projects, iw._await_download) = orig
+        live.reset()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @caso

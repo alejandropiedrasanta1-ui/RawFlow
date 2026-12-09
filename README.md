@@ -145,6 +145,24 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.91 (9-dic-2026): Imagen no pierde tiempo si la descarga no arranca, y cuenta fotos de verdad
+- Evento real «XV años» (233 fotos): el clic en «Descargar ediciones» no entró y el diálogo se cerró sin descargar.
+  Como el botón ya no estaba, RawFlow no lo volvía a pulsar y esperaba el límite (~8 min) para nada. Ahora mira el
+  registro de Imagen (`bypass_download_requested` / `download_clicked`, que sale en <1 s en las descargas buenas):
+  a los 8 s sin él vuelve a pulsar si el botón sigue ahí, y a los 25 s sin diálogo reabre la descarga.
+- Lo que falla ANTES de bajar nada (el diálogo no sale, el botón no se lee, el clic no entra) se reabre al momento
+  hasta 3 veces sin gastar intentos ni esperar; antes «No encuentro el botón» paraba el paso.
+- Pantalla de proceso: en Imagen salía «145 / 233» con 0 fotos editadas (era el % del paso pasado a fotos). Ahora:
+  subiendo, su % real; descargando, las fotos que YA llevan la edición, contadas DNG a DNG; si no, el reloj del paso.
+  El «145» salía de 0,78 (avance de Imagen) × 0,8 (su parte del paso) × 233.
+- Tiempos medidos, no supuestos (registro de Imagen, 11 proyectos del 26-nov al 9-dic): la nube tarda ~1,5 min +
+  0,18 s/foto (211 → 2:07 · 838 → 4:12) y bajar las ediciones ~2 s + 0,1 s/foto (838 → 1:52). La nube se suponía a
+  6 s/foto (233 fotos → 23 min; fueron ~2): la barra casi no se movía. Nuevas fases «nube» y «descarga» en
+  `tiempos.csv`, que se aprenden de cada evento.
+- Descargando: «quedan» sale del ritmo real al que los DNG reciben la edición.
+- Evento retomado con el proyecto ya subido: el paso 4 se estima como lo que quede de nube + bajar + Bridge (XV años:
+  9:07 en vez de 15:34).
+
 ## 4.90 (9-dic-2026): Imagen ya no pierde «XV años» en la lista
 - Evento real («XV años - 28 nov 2026», 233 fotos), paso 4 parado dos veces con «No encuentro el proyecto… en la
   lista de Imagen» aunque Imagen lo tenía «Lista para revisión». A tamaño normal el OCR de Windows lee «XV años»

@@ -1282,6 +1282,7 @@ class RunScreen(QWidget):
              "Retouch4me": ("ret",), "Luminar": ("lum",), "CineSlide": ("pres",), "JPEGmini": ("mini",)}
     _COUNT = re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)*)(\s?[KMGT]?B)? de (\d+(?:[.,]\d+)*)(\s?[KMGT]?B)?")
     _NOT_COUNT = ("intento", "paso", "evento")
+    _FRAC_NOT_PHOTOS = ("Imagen AI",)    # pasos cuyo % no es «fotos hechas / total» (ver _count_now)
     _BATCH = ("tanda", "tandas", "lote", "lotes", "grupo", "bloque")      # (mejora 32) cuentas de tandas: lo último
     _PHOTOS = re.compile(r"\s*(?:\w+\s+)?fotos?\b", re.IGNORECASE)          # «… de 1.240 fotos», «… de 838 JPEG fotos»
     NUM_ANIM = 0.35                       # s que tardan en rodar las cifras del número gigante
@@ -1344,6 +1345,13 @@ class RunScreen(QWidget):
                 cands.append((rank, len(cands), res))
         if cands:
             return min(cands)[2]
+        if self.steps[cur][0] in self._FRAC_NOT_PHOTOS:
+            # 9-dic-2026 (evento real «XV años»): en Imagen el % NO sale de contar fotos (subida, nube, espera): salía
+            # «145 / 233» con 0 fotos editadas. Sin su cuenta real (el carril «imagen» al descargar), el reloj del paso
+            # y lo que falta (_big), como Luminar. Subiendo, su % sí es real (lo lee de Imagen).
+            up = lanes.get("subida") or ""
+            m = re.search(r"(\d{1,3}) %", up)
+            return (m.group(1), "%") if m else None
         if 0 < self.step_frac <= 1:
             # 4-dic-2026: un paso que solo da su % pero dice cuántas fotos son («Selección IA: separando 917 fotos…»)
             # enseña cuántas lleva: 412 / 917 (el % sale de contar fotos: es la misma cuenta)

@@ -26,6 +26,11 @@ SEED: Dict[str, Tuple[float, float]] = {        # fase: (segundos fijos, segundo
     "pres": (7.0, 2.5),                          # CineSlide tema 4
     "sel": (2.0, 0.08),                          # Selección IA (vista previa del RAW con Vision); se aprende
     "mini": (8.0, 0.55),                         # JPEGmini Pro 5 (4-dic-2026, Windows: 343 → 2:57 · 10 → 9-16 s)
+    # (9-dic-2026) partes de Imagen medidas en SU registro (26-nov → 9-dic, 11 proyectos): de «subida acabada» a
+    # «lista para revisar» (211 → 2:07 · 343 → 2:07 · 838 → 4:12) y de «empieza a bajar» a «bajado» (211 → 19 s ·
+    # 585 → 59 s · 838 → 1:52). Antes la nube se suponía a 6 s/foto (233 fotos → 23 min; fueron ~2 min).
+    "nube": (95.0, 0.18),
+    "descarga": (2.0, 0.1),
 }
 import sys as _sys
 if _sys.platform == "win32":                    # (4.24) Windows tenía las del Mac: 612 fotos salían ≈14 h 30 y eran ≈5 h.
@@ -279,6 +284,11 @@ class Estimator:
                 est[3] = 0.0
             elif (dngs / ".rawflow_imagen_ok").exists():
                 est[3] = p("bridge", n)                       # Imagen ya editó: solo falta Bridge
+            elif (dngs / ".rawflow_imagen_proyecto").exists() and not _rawflow_edits():
+                # (9-dic-2026, «XV años» retomado desde el paso 4: «estimado 15:34» con el proyecto ya subido y
+                # editado) proyecto ya creado y subido: falta lo que quede de nube + bajar + Bridge
+                age = time.time() - (dngs / ".rawflow_imagen_proyecto").stat().st_mtime
+                est[3] = max(0.0, p("nube", n) - age) + p("descarga", n) + p("bridge", n)
             # (revisión 4-dic) con Luminar desactivado, Retouch4me deja las suyas en «2 Fotos finales»: ahí se cuentan
             from .pipeline import luminar_on
             lum_off = not luminar_on(off)                       # (Mac sin Luminar Neo: como desactivado)
