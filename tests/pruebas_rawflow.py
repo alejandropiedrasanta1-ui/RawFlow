@@ -2631,6 +2631,101 @@ def p85c():
          ws._MON_OFF_T[0], ws.monitors_on) = guardado
 
 
+@prueba("Retouch4me frenado o caído (9-dic-2026, boda de 299 fotos: de 35 s a 177 s por foto en 1 h 37 min y luego "
+        "267 fallos seguidos): RawFlow reinicia el motor en cuanto lo nota y sigue con las que faltan, sin gastar "
+        "intentos del paso; un ritmo lento desde el principio o una foto rota sueltos no lo reinician")
+def p85d():
+    import json
+    import queue as q_
+    from types import SimpleNamespace
+    from rawflow import retouch_engine as re_
+    base = td.fresh("p85d")
+    src, dest = base / "Imagen AI", base / "Retouch4me"
+    for i in range(14):
+        td.write(src / f"F{i:02d}.jpg", b"J" * 2000)
+    reloj = [0.0]
+    guion = []                    # por cada arranque del motor: lista de ("ok"|"err", segundos) por foto
+
+    class Cola:
+        def __init__(self):
+            self.cosas = []
+
+        def put(self, x):
+            self.cosas.append(x)
+
+        def get(self, timeout=None):
+            if not self.cosas:
+                raise q_.Empty
+            w, linea, t, out = self.cosas.pop(0)
+            reloj[0] += t
+            if out:
+                Path(out).write_bytes(b"R" * 200_000)        # la foto retocada aparece al decir OK
+            return w, linea
+
+    class Proc:
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+    arranques = []
+
+    def motor(w, job_file, env0, lines):
+        job = json.loads(Path(job_file).read_text(encoding="utf-8"))
+        plan_ = guion[len(arranques)] if len(arranques) < len(guion) else []
+        arranques.append(len(job["items"]))
+        lines.put((w, "READY", 0, None))
+        for j, it in enumerate(job["items"]):
+            kind, secs = plan_[j] if j < len(plan_) else ("ok", 20)
+            lines.put((w, f"START {j}", 0, None))
+            lines.put((w, f"OK {j}" if kind == "ok" else f"ERR {j} x cannot create a Filter Instance", secs,
+                       it["out"] if kind == "ok" else None))
+        lines.put((w, "END", 0, None))
+        lines.put((w, None, 0, None))
+        return Proc()
+
+    def correr(g):
+        guion[:] = g
+        arranques.clear()
+        import shutil
+        shutil.rmtree(dest, ignore_errors=True)
+        log = []
+        n = re_.retouch(src, dest, log.append)
+        return n, list(arranques), log
+    viejo = {k: getattr(re_, k) for k in ("_start_worker", "plan", "warm_wait", "processes", "WORK", "queue", "time")}
+    try:
+        re_._start_worker, re_.plan, re_.warm_wait = motor, lambda p=None: [{"id": "Heal"}], lambda log=None: None
+        re_.processes, re_.WORK = (lambda n: 1), base / "trabajo"
+        re_.queue = SimpleNamespace(Queue=Cola, Empty=q_.Empty)
+        re_.time = SimpleNamespace(monotonic=lambda: reloj[0], sleep=lambda s: None)
+        # se frena (como la boda): 35 s y luego 180 s → se reinicia tras la 9.ª y las 5 que faltan las hace otro motor
+        n, arr, log = correr([[("ok", 35)] * 7 + [("ok", 180)] * 7])
+        assert n == 14 and arr == [14, 5], (n, arr)
+        assert any("se frenó" in m and "(1 de 3)" in m for m in log), log
+        # se cae (5 fallos seguidos): reinicio enseguida, sin fallar las 11 que quedaban
+        n, arr, log = correr([[("ok", 20)] * 3 + [("err", 1)] * 11])
+        assert n == 14 and arr == [14, 11], (n, arr)
+        assert any("se cayó" in m for m in log) and sum("no pudo con" in m for m in log) == 5, log
+        # lento desde el principio (la tarjeta va justa): NO se reinicia; una foto rota suelta tampoco
+        n, arr, log = correr([[("ok", 90)] * 14])
+        assert n == 14 and arr == [14], arr
+        try:
+            correr([[("ok", 20)] * 5 + [("err", 1)] + [("ok", 20)] * 8])
+            raise AssertionError("una foto sin retocar tiene que dar error (el paso la reintenta)")
+        except re_._Restart:
+            raise AssertionError("una foto rota suelta no es un motor caído")
+        except RuntimeError as e:
+            assert "1 fotos sin retocar" in str(e) and arranques == [14], (e, arranques)
+        assert re_._slowed([40, 30, 32, 31, 35, 33, 30, 34]) is None
+        assert re_._slowed([40, 30, 32, 31, 35, 33, 120, 130]) == (32, 120)
+    finally:
+        for k, v in viejo.items():
+            setattr(re_, k, v)
+
+
 @prueba("Luminar (Windows), «Guardar como» (26-nov-2026, revisión): el nombre escrito se reconoce sin mirar tildes ni "
         "mayúsculas", solo_win="Luminar de Windows")
 def p86():

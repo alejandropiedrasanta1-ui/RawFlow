@@ -145,6 +145,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.84 (9-dic-2026): Retouch4me se reinicia solo si se frena o se cae
+- **Pedido**: «corrige eso» (la boda de 299 fotos tardó 3 h 38 min en Retouch4me, estimado 1 h 25 min). Con DaVinci
+  Resolve abierto, el motor fue de 35 s a 108 s y 177 s por foto (32 fotos en 1 h 37 min) y luego se cayó («cannot
+  create a Filter Instance»): las 267 que faltaban fallaron una tras otra. Al reintentar, con un motor NUEVO y
+  Resolve aún abierto, 21-26 s por foto.
+- Ahora RawFlow reinicia el motor en cuanto lo nota (sin gastar intentos del paso, hasta 3 veces): si las 3 últimas
+  fotos tardan más de 2,5 veces lo de las primeras (y 45 s más), o si 5 fotos seguidas fallan. Un ritmo lento desde
+  el principio o una foto rota suelta no lo reinician.
+
 ## 4.83 (9-dic-2026): Bridge al rehacer una foto y monitores apagados de verdad
 - **Bridge** (boda de 299 fotos): Bridge exportó IMG_1133 sin las ediciones de Imagen (lo abrió mientras Imagen
   editaba) y, al rehacer SOLO esa desde «RawFlow faltan en Bridge», el OCR del monitor de 1080p leía «RawFIow» (I por

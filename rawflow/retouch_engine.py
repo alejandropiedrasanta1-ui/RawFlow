@@ -229,11 +229,50 @@ def _mmss(sec: float) -> str:
     return f"{sec // 60}:{sec % 60:02d}" if sec < 3600 else f"{sec // 3600} h {sec % 3600 // 60:02d} min"
 
 
+# ---- motor frenado o caído (9-dic-2026, boda de 299 fotos con DaVinci Resolve abierto): el motor fue de 35 s a 108 s
+# y 177 s por foto (32 fotos en 1 h 37 min) y luego se cayó («cannot create a Filter Instance»): las 267 que faltaban
+# fallaron una tras otra en 4 min. Al reintentar, con el motor NUEVO y Resolve aún abierto, 21-26 s por foto. Así que
+# reiniciar el motor lo arregla: se hace en cuanto se nota, sin gastar los intentos del paso.
+SLOW_MIN_DONE = 8            # fotos hechas antes de juzgar el ritmo
+SLOW_FACTOR = 2.5            # las 3 últimas, más de 2,5 veces lo que tardaban las primeras…
+SLOW_MARGIN_S = 45.0         # …y al menos 45 s más (fotos de grupo: algo más lentas, no es frenarse)
+ERR_STREAK = 5               # fotos seguidas que fallan: el motor se cayó
+MAX_RESTARTS = 3             # reinicios por paso; si sigue igual, falla como antes y el paso lo reintenta
+
+
+class _Restart(RuntimeError):
+    """El motor se frenó o se cayó: se para y se arranca otro con las fotos que faltan."""
+
+
+def _slowed(durs: List[float]) -> Optional[Tuple[float, float]]:
+    """(segundos por foto al principio, ahora) si el motor se frenó; None si va normal. Por proceso: `durs` son lo que
+    tardó cada foto. El principio, sin la primera (lleva el arranque del motor)."""
+    import statistics
+    if len(durs) < SLOW_MIN_DONE:
+        return None
+    base = statistics.median(durs[1:6])
+    now = statistics.median(durs[-3:])
+    return (base, now) if now > max(SLOW_FACTOR * base, base + SLOW_MARGIN_S) else None
+
+
 def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lambda f: None,
             preset: str = PRESET, expected_total: Optional[int] = None) -> int:
     """Retoca los JPEG de `src` con el preajuste de Arams y los deja en `dest` con el mismo nombre.
     Devuelve cuántas fotos retocadas hay en `dest`. Las que ya estaban hechas no se repiten.
-    `expected_total`: fotos de TODO el evento (por tandas aún no están todas en `src`), para el «X de N · quedan»."""
+    `expected_total`: fotos de TODO el evento (por tandas aún no están todas en `src`), para el «X de N · quedan».
+    Si el motor se frena o se cae, se reinicia (hasta MAX_RESTARTS veces) y sigue con las que faltan."""
+    restarts = 0
+    while True:
+        try:
+            return _retouch_once(src, dest, log, should_stop, progress, preset, expected_total,
+                                 can_restart=restarts < MAX_RESTARTS)
+        except _Restart as e:
+            restarts += 1
+            log(f"   {e} Reinicio el motor de Retouch4me ({restarts} de {MAX_RESTARTS}) y sigo con las que faltan.")
+
+
+def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str, expected_total: Optional[int],
+                  can_restart: bool = True) -> int:
     src, dest = Path(src), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     for p in dest.glob(TMP_PREFIX + "*"):              # restos de un intento cortado
@@ -295,6 +334,7 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
 
     total = len(todo)
     ok_n, errors, loaderr, durs = 0, [], [], []
+    streak = 0                                        # fotos seguidas que fallaron
     t_start = last_seen = time.monotonic()
     cur = [-1] * k                                    # foto en curso de cada proceso (índice en `items`)
     photo_t0 = [t_start] * k
@@ -366,6 +406,11 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
                 live.set("ret", f"{already + ok_n:,} de {all_n:,} fotos  ·  {pace() / k:.0f} s por foto"
                                 + (f" ({k} a la vez)" if k > 1 else "") + "  ·  CINEMA")
                 live.set_eta(STEP_RET, eta_pace * left)
+                streak = 0
+                slow = _slowed(durs) if can_restart and left > 0 else None
+                if slow:
+                    stop_all()
+                    raise _Restart(f"El motor se frenó: {slow[1]:.0f} s por foto (al principio, {slow[0]:.0f} s).")
             elif kind == "ERR":
                 p_ = rest.split(" ", 2)
                 j = int(p_[0]) if p_ and p_[0].lstrip("-").isdigit() else -1
@@ -374,6 +419,10 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
                 why = p_[2] if len(p_) > 2 else rest
                 errors.append(f"{name}: {why}")
                 log(f"   Retouch4me no pudo con {name} ({why})")
+                streak += 1
+                if can_restart and streak >= ERR_STREAK:
+                    stop_all()
+                    raise _Restart(f"El motor se cayó: {streak} fotos seguidas sin retocar ({why[:80]}).")
             elif kind in ("LOADERR", "FATAL"):
                 loaderr.append(rest)
             elif kind in ("END", "STOPPED"):

@@ -521,6 +521,7 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {
+    "4.84": ["Retouch4me: si su motor se frena o se cae, RawFlow lo reinicia solo y sigue con las que faltan."],
     "4.83": ["Bridge ya no se atasca al rehacer una sola foto en el monitor de 1080p.",
              "«Apagar monitores»: siguen apagados hasta que pulsas Enter, aunque el evento acabe o haya un error."],
     "4.82": ["El fondo de fotos ya no se mueve con el ratón.",
