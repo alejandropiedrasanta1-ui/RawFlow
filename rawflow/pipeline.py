@@ -1832,7 +1832,7 @@ class Pipeline(QThread):
         bad = core.without_imagen(p for p in img.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
                                   and not p.name.startswith("."))
         for p in bad:
-            p.unlink(missing_ok=True)
+            core.keep_bad_jpeg(p)                     # (9-dic-2026) a «diagnostico» como prueba, no a la basura
         return sorted(p.name for p in bad)
 
     @staticmethod

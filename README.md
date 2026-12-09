@@ -145,6 +145,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.92 (9-dic-2026): un JPEG de Bridge sin Imagen se rehace al momento, sin reintentar el paso
+- Evento real «XV años» (233 fotos): Bridge sacó IMG_1408.jpg sin las ediciones de Imagen aunque su DNG ya las
+  tenía (Imagen las escribió a las 17:05:33; Bridge lo exportó a las 17:06:25, mientras aún hacía vistas previas
+  de la carpeta). El candado lo vio, pero lo BORRÓ y repitió el paso entero: 1,5 min y un «REINTENTO» en pantalla
+  por una foto. Primera vez en todos los eventos registrados.
+- Ahora, con Bridge aún abierto, se mira cada JPEG al acabar de exportar y Bridge rehace SOLO los malos (hasta 2
+  vueltas); los buenos no se tocan. Si aun así queda alguno, lo para el candado como antes.
+- El JPEG malo ya no se borra: va a «diagnostico» (los 10 últimos) con un .txt de su XMP y el de su DNG, para
+  encontrar la causa si vuelve a pasar.
+
 ## 4.91 (9-dic-2026): Imagen no pierde tiempo si la descarga no arranca, y cuenta fotos de verdad
 - Evento real «XV años» (233 fotos): el clic en «Descargar ediciones» no entró y el diálogo se cerró sin descargar.
   Como el botón ya no estaba, RawFlow no lo volvía a pulsar y esperaba el límite (~8 min) para nada. Ahora mira el

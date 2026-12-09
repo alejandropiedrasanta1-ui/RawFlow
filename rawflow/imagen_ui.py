@@ -1313,7 +1313,7 @@ def _run(event_dir, dng_subfolder, log, should_stop, photo_type, out_dir, archiv
     sin = core.without_imagen(j for j in (out / (q.stem.split("-DxO")[0] + ".jpg") for q in dngs) if j.exists())
     if sin:
         for j in sin:
-            j.unlink(missing_ok=True)
+            core.keep_bad_jpeg(j, dng_dir)             # (9-dic-2026) a «diagnostico» como prueba, no a la basura
         raise UIError(f"Bridge exportó {len(sin)} JPEG sin las ediciones de Imagen ({sin[0].name}…): se repiten.")
     _prog(1.0)
     record("bridge", len(dngs), nbytes, time.monotonic() - t0)

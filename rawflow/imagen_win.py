@@ -2069,6 +2069,33 @@ def _running(exe: str) -> bool:
         return False
 
 
+REPAIR_ROUNDS = 2      # vueltas de «rehacer en el momento» los JPEG que Bridge sacó sin Imagen
+
+
+def _jpgs_without_imagen(out: Path, dngs: List[Path]) -> List[Path]:
+    """JPEG de `out` de ESTOS DNG que no llevan las ediciones de Imagen."""
+    want = {core.dng_base(q) for q in dngs}
+    return core.without_imagen(p for p in (out.glob("*.jpg") if out.is_dir() else []) if p.stem.lower() in want)
+
+
+def _repair_without_imagen(s: Screen, dng_dir: Path, out: Path, dngs: List[Path], progress=lambda f: None) -> None:
+    """(9-dic-2026, «XV años»: Bridge sacó IMG_1408.jpg sin las ediciones de Imagen) Antes, el paso entero se
+    repetía (cerrar Bridge, error, reabrir Imagen y el proyecto, Bridge en frío): 1,5 min y un «reintento» en la
+    pantalla por UNA foto. Ahora, con Bridge aún abierto, se mira cada JPEG al momento; el malo va a «diagnostico»
+    (como prueba, ver core.keep_bad_jpeg) y Bridge rehace SOLO esos. Si aun así queda alguno, lo para el candado
+    del pipeline (como antes)."""
+    for vuelta in range(1, REPAIR_ROUNDS + 1):
+        bad = _jpgs_without_imagen(out, dngs)
+        if not bad:
+            return
+        kept = [core.keep_bad_jpeg(p, dng_dir) for p in bad]
+        names = ", ".join(p.name for p in bad[:3]) + ("…" if len(bad) > 3 else "")
+        s.log(f"   (Bridge sacó {len(bad)} JPEG sin las ediciones de Imagen ({names}): "
+              + ("guardado en «diagnostico»; " if any(kept) else "")
+              + f"lo rehago ya con Bridge abierto, vuelta {vuelta} de {REPAIR_ROUNDS})")
+        bridge_export(s, dng_dir, out, len(dngs), progress=lambda f: progress(0.8 + 0.2 * f))
+
+
 def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False, photo_type: str = "Bodas",
         out_dir: Optional[Path] = None, progress=lambda f: None, charge_ok: bool = True) -> Path:
     """Todo el paso en Windows con la app: Imagen edita y descarga las ediciones a los DNG, y Bridge exporta los
@@ -2090,10 +2117,11 @@ def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False
         raise UIError(f"{len(falta)} DNG sin las ediciones de Imagen: no se exportan.")
     close_app(EXE)
     t0 = time.monotonic()
-    k = bridge_export(Screen(log, should_stop, BRIDGE_EXE), dng_dir, out, len(dngs),
-                      progress=lambda f: progress(0.8 + 0.2 * f))
+    bs = Screen(log, should_stop, BRIDGE_EXE)
+    k = bridge_export(bs, dng_dir, out, len(dngs), progress=lambda f: progress(0.8 + 0.2 * f))
     if k >= len(dngs):
         record("bridge", len(dngs), nbytes, time.monotonic() - t0)
+    _repair_without_imagen(bs, dng_dir, out, dngs, progress)
     close_app(BRIDGE_EXE)
     import shutil
     shutil.rmtree(WARM_DIR, ignore_errors=True)

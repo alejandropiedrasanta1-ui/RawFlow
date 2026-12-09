@@ -1608,6 +1608,59 @@ def numero_gigante_de_la_pantalla_de_proceso():
 
 
 @caso
+def jpeg_sin_imagen_se_guarda_y_se_rehace_al_momento():
+    """9-dic-2026 («XV años»): Bridge sacó IMG_1408.jpg sin las ediciones de Imagen; el arreglo lo BORRÓ y repitió el
+    paso entero (1,5 min y un «reintento» en pantalla). Ahora el JPEG malo queda en «diagnostico» con su .txt (XMP del
+    JPEG y del DNG) y Bridge rehace SOLO ese, al momento, con Bridge abierto; los buenos no se tocan."""
+    import tempfile
+    import types
+    from rawflow import imagen_win as iw
+    tmp = Path(tempfile.mkdtemp())
+    ev = tmp / "XV"
+    dng_dir, out = ev / core.OUTPUT_SUBFOLDER, ev / core.IMAGEN_SUBFOLDER
+    dng_dir.mkdir(parents=True)
+    out.mkdir(parents=True)
+    xmp = b"<x:xmpmeta><rdf:Description crs:Temperature=\"5200\" crs:Exposure2012=\"+0.30\"/></x:xmpmeta>"
+    dngs = []
+    for name in ("IMG_1402", "IMG_1405", "IMG_1408"):
+        q = dng_dir / f"{name}-DxO_DeepPRIME XD3.dng"
+        q.write_bytes(b"II*\x00" + b"0" * 32 + xmp)
+        dngs.append(q)
+        j = out / f"{name}.jpg"
+        j.write_bytes(b"\xff\xd8" + b"1" * 64 + (b"" if name == "IMG_1408" else xmp))
+    said, rounds = [], []
+
+    def fake_export(s, d, o, expected, progress=lambda f: None):
+        rounds.append(sorted(p.name for p in o.glob("*.jpg")))
+        for q in dngs:
+            j = o / (core.dng_base(q).upper() + ".jpg")
+            if not j.exists():
+                j.write_bytes(b"\xff\xd8" + b"1" * 64 + xmp)
+        return len(list(o.glob("*.jpg")))
+    orig = iw.bridge_export
+    iw.bridge_export = fake_export
+    try:
+        bueno = (out / "IMG_1402.jpg").stat().st_mtime_ns
+        iw._repair_without_imagen(types.SimpleNamespace(log=said.append), dng_dir, out, dngs)
+        assert rounds == [["IMG_1402.jpg", "IMG_1405.jpg"]], rounds        # una vuelta, sin el malo
+        assert not iw._jpgs_without_imagen(out, dngs)                        # los 3 con Imagen
+        assert (out / "IMG_1402.jpg").stat().st_mtime_ns == bueno           # el bueno, intacto
+        guardados = list(core.diag_dir().glob("*-jpeg-sin-imagen-IMG_1408.jpg"))
+        assert guardados, list(core.diag_dir().glob("*"))
+        txt = Path(str(guardados[0])[:-4] + ".txt").read_text(encoding="utf-8")
+        assert "IMG_1408-DxO" in txt and "con Imagen: True" in txt and "Temperature" in txt, txt
+        assert any("IMG_1408.jpg" in t and "diagnostico" in t and "vuelta 1" in t for t in said), said
+        # y si todo está bien, no se exporta nada
+        rounds.clear()
+        iw._repair_without_imagen(types.SimpleNamespace(log=said.append), dng_dir, out, dngs)
+        assert rounds == [], rounds
+    finally:
+        iw.bridge_export = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(core.diag_dir(), ignore_errors=True)
+
+
+@caso
 def estimacion_de_imagen_con_lo_medido():
     """9-dic-2026: «XV años» retomado desde el paso 4 (proyecto ya subido y editado) decía «estimado 15:34»: contaba
     subir y editar otra vez. Ahora: lo que quede de nube + bajar + Bridge, con lo MEDIDO en el registro de Imagen."""

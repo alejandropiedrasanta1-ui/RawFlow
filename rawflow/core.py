@@ -1526,6 +1526,63 @@ def has_imagen_edits(p) -> bool:
         return False
 
 
+def diag_dir() -> Path:
+    """%APPDATA%\\RawFlow\\diagnostico (Windows) o ~/Library/Application Support/RawFlow/diagnostico (Mac); en
+    pruebas, la carpeta temporal de esa ejecución."""
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return TEST_DIR / "diagnostico"
+    if SYSTEM == "Windows":
+        return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "diagnostico"
+    return Path.home() / "Library/Application Support/RawFlow/diagnostico"
+
+
+KEEP_BAD_JPEGS = 10           # JPEG malos guardados como prueba (~12 MB cada uno): los más nuevos
+
+
+def keep_bad_jpeg(p, dng_dir=None) -> Optional[Path]:
+    """(9-dic-2026, «XV años»: Bridge sacó IMG_1408.jpg sin las ediciones de Imagen y el arreglo lo BORRÓ: no quedó
+    nada para saber por qué) El JPEG sin Imagen se MUEVE a «diagnostico» con un .txt de lo que se sabe (su XMP, el de
+    su DNG, horas), en vez de borrarlo. Devuelve dónde quedó (None si no se pudo: entonces se borra, como antes)."""
+    import time as _t
+    p = Path(p)
+    d = diag_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        stem = d / f"{_t.strftime('%Y%m%d-%H%M%S')}-jpeg-sin-imagen-{p.stem}"
+
+        def crs(q) -> str:
+            data = b"".join(_xmp_blocks(q) or [])
+            if not data:                              # estructura no entendida: el XMP esté donde esté
+                raw = Path(q).read_bytes()
+                i = raw.find(b"<x:xmpmeta")
+                j = raw.find(b"</x:xmpmeta>", i)
+                data = raw[i:j + 12] if 0 <= i < j else b""
+            import re as _re
+            keys = sorted({k.decode() for k in _re.findall(rb"crs:(\w+)", data)})
+            return f"{len(data)} bytes de XMP · {len(keys)} ajustes crs: {', '.join(keys[:25])}"
+        st = p.stat()
+        lines = [f"JPEG: {p}", f"  {st.st_size} bytes · escrito {_t.strftime('%H:%M:%S', _t.localtime(st.st_mtime))}",
+                 f"  {crs(p)}"]
+        ddir = Path(dng_dir) if dng_dir else p.parent.parent / Path(OUTPUT_SUBFOLDER).name
+        dng = next((q for q in ddir.glob("*.dng") if dng_base(q) == p.stem.lower()), None) if ddir.is_dir() else None
+        if dng:
+            ds = dng.stat()
+            lines += [f"DNG: {dng}", f"  escrito {_t.strftime('%H:%M:%S', _t.localtime(ds.st_mtime))} · "
+                      f"con Imagen: {has_imagen_edits(dng)}", f"  {crs(dng)}"]
+        Path(str(stem) + ".txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        dest = Path(str(stem) + p.suffix.lower())
+        shutil.move(str(p), str(dest))
+        for old in sorted(d.glob("*-jpeg-sin-imagen-*.jp*g"))[:-KEEP_BAD_JPEGS]:
+            old.unlink(missing_ok=True)
+        return dest
+    except OSError:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+
+
 def without_imagen(paths) -> List[Path]:
     """Las que NO llevan las ediciones de Imagen."""
     return [Path(p) for p in paths if not has_imagen_edits(p)]
