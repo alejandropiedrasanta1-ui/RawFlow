@@ -145,6 +145,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.85 (9-dic-2026): icono nuevo, teclas Boda / XV años, calendario rápido y ⚙ más simple
+- **Pedidos** («elimina eso», «deja todo por default», y elegir entre 10 propuestas de icono, botones y calendario):
+  - Icono «Pasos sobre lima» (ventana, barra de tareas, instaladores).
+  - Boda / XV años como «teclas físicas»: la elegida hundida y en lima. Sin «Otro»: otro clic en la elegida la quita
+    y el evento queda sin tipo delante del nombre.
+  - Calendario con botones Ayer · Sábado · Domingo arriba.
+  - Sin el texto de espera «Conecta una memoria o arrastra una carpeta…» (el recuadro del centro ya lo dice).
+  - ⚙ sin «Animaciones», «Tamaño del texto» ni «Sonido al terminar»: siempre completas, 100 % y con sonido.
+  - ⚙ sin la sección «Más» (ni Exportar / Importar ajustes). Historial, Registro y Recorrido: Ctrl+H, Ctrl+L y F1.
+
 ## 4.84 (9-dic-2026): Retouch4me se reinicia solo si se frena o se cae
 - **Pedido**: «corrige eso» (la boda de 299 fotos tardó 3 h 38 min en Retouch4me, estimado 1 h 25 min). Con DaVinci
   Resolve abierto, el motor fue de 35 s a 108 s y 177 s por foto (32 fotos en 1 h 37 min) y luego se cayó («cannot

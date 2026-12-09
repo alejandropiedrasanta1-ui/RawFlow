@@ -180,19 +180,25 @@ class ScanWorker(QThread):
 # Piezas
 # ==========================================================================
 # 4-dic-2026 · lobby (propuesta 2): nombre y tipo en UNA barra redonda; menú ⚙ con los pasos y los ajustes
+# 9-dic-2026 (propuesta 10, «teclas físicas»): Boda / XV años son teclas con relieve; la elegida queda hundida y en lima
+KIND_KEY_INK = "#B4B8C1"      # texto e icono de la tecla sin pulsar
 LOBBY_QSS = f"""
 QFrame#lobbyBar {{ background: {T.SURFACE_2}; border: 2px solid {T.BORDER}; border-radius: 42px; }}
 QFrame#lobbyBar[focus="true"] {{ border: 2px solid {T.ACCENT}; }}
 QLineEdit#lobbyName {{ background: transparent; border: none; padding: 0 4px; color: {T.TEXT};
     font-size: 26px; font-weight: 600; }}
 QLineEdit#lobbyName:disabled {{ color: {T.MUTED}; }}
-QPushButton#kindPill {{ background: transparent; border: 1px solid transparent; border-radius: 31px;
-    padding: 0 24px; color: {T.MUTED}; font-size: 15px; font-weight: 600; }}
-QPushButton#kindPill:hover:!checked {{ background: {T.SURFACE_HOVER}; color: {T.TEXT}; }}
-QPushButton#kindPill:focus {{ border: 1px solid {T.BORDER_HI}; }}
-QPushButton#kindPill:checked {{ background: transparent; }}
-QPushButton#kindPill:disabled {{ color: {T.FAINT}; }}
-QPushButton#kindPill[lit="true"] {{ color: {T.ACCENT_INK}; }}
+QPushButton#kindPill {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2A2E38, stop:1 #1F222A);
+    border: 1px solid #30343E; border-bottom: 4px solid #0B0C0F; border-radius: 29px;
+    padding: 0 24px; color: {KIND_KEY_INK}; font-size: 15px; font-weight: 600; }}
+QPushButton#kindPill:hover:!checked {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #323743, stop:1 #252932);
+    color: {T.TEXT}; }}
+QPushButton#kindPill:focus {{ border-top-color: {T.MUTED}; border-left-color: {T.MUTED}; border-right-color: {T.MUTED}; }}
+QPushButton#kindPill:pressed, QPushButton#kindPill:checked {{ margin-top: 3px; border-bottom: 1px solid #0B0C0F; }}
+QPushButton#kindPill:checked {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E3FF7C, stop:1 #CDF43F);
+    border: 1px solid #B9DC3A; color: {T.ACCENT_INK}; }}
+QPushButton#kindPill:disabled {{ background: {T.SURFACE}; border-color: {T.BORDER}; color: {T.FAINT}; }}
+QPushButton#kindPill:checked:disabled {{ background: {T.ACCENT_DIM}; border-color: {T.ACCENT_DIM}; color: {T.ACCENT_INK}; }}
 QFrame#lobbyMenu {{ background: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; border-radius: {T.R_CARD + 2}px; }}
 QFrame#lobbyMenu QLabel {{ background: transparent; }}
 """
@@ -1269,24 +1275,21 @@ class MainWindow(QMainWindow):
         bl.addWidget(div, 0, Qt.AlignmentFlag.AlignVCenter)
         bl.addSpacing(6)
         # 29-nov-2026 (pedido): «Boda» / «XV años» ponen el tipo delante («Boda - 29 nov 2026») y así se llama también
-        # la carpeta. 4-dic-2026: «Otro» = sin tipo delante. Siempre hay uno encendido.
+        # la carpeta. (9-dic-2026: sin «Otro»; un segundo clic en el elegido lo quita y el evento queda sin tipo)
         self.kind_btns = {}
-        # (4.64) el fondo lima del elegido es una pieza que se desliza de un tipo a otro (widgets.SegmentSlider)
-        self.kind_slider = SegmentSlider(self.lobby_bar)
-        self.kind_slider.on_lit = self._kind_lit
-        for kind in ("Boda", "XV años", "Otro"):
+        # (9-dic-2026, propuesta 10) teclas: la elegida se hunde y se pone lima (antes, una pieza lima que se deslizaba)
+        for kind in ("Boda", "XV años"):                 # (9-dic-2026, el usuario: «elimina eso») sin «Otro»
             b = QPushButton("  " + kind, objectName="kindPill")      # (aire entre el icono y el nombre)
             b.setCheckable(True)
             b.setFixedHeight(62)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFont(font(15, QFont.Weight.DemiBold))
-            set_button_icon(b, self.KIND_ICONS[kind], T.MUTED, 16)
-            b.setToolTip("Sin tipo delante del nombre." if kind == "Otro" else
-                         f"Pone «{kind} - » delante del nombre (y de la carpeta del evento).")
+            set_button_icon(b, self.KIND_ICONS[kind], KIND_KEY_INK, 16)
+            b.setToolTip(f"Pone «{kind} - » delante del nombre (y de la carpeta del evento). "
+                         "Otro clic lo quita.")
             b.clicked.connect(lambda _on, k=kind: self._kind_clicked(k))
             bl.addWidget(b)
             self.kind_btns[kind] = b
-            self.kind_slider.buttons.append(b)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(self.lobby_bar, 12)
@@ -1376,7 +1379,8 @@ class MainWindow(QMainWindow):
         self.after_row.hide()
         right.addWidget(self.after_row)
         right.addSpacing(16)
-        self.status = StatusLabel("Conecta una memoria o arrastra una carpeta de fotos para empezar.")
+        # (9-dic-2026, el usuario: «elimina eso») sin texto de espera: el recuadro de arriba ya dice qué hacer
+        self.status = StatusLabel("")
         self.status.setObjectName("muted")
         self.status.setStyleSheet("font-size:14px;")
         self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1474,7 +1478,7 @@ class MainWindow(QMainWindow):
             return None
         return QRect(wide.left() - 48, top - 34, wide.width() + 96, bottom - top + 34 + 28)
 
-    KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple", "Otro": "ph.star"}
+    KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple"}
     LOBBY_TITLE = "¿Cómo se llama el evento?"
     LOBBY_SUB = "Así se llamará la carpeta"
     SEL_TITLE = "Arrastra tu carpeta"
@@ -1548,7 +1552,6 @@ class MainWindow(QMainWindow):
         ajustes que antes llenaban la barra de arriba y la caja del evento (carpeta, copia, Autoejecutar…).
         (4.81, mejoras 23-30) Por secciones que se pliegan (se recuerda cuáles), cada paso con su icono, lo que suma
         de tiempo y su explicación al pasar el ratón; si no cabe en la pantalla, se desplaza (antes se cortaba a 720 px)."""
-        from PySide6.QtWidgets import QButtonGroup
         m = self.menu = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         ml = QVBoxLayout(m)
@@ -1679,43 +1682,8 @@ class MainWindow(QMainWindow):
             r.addStretch(1)
             lay.addLayout(r)
 
-        def seg_row(title: str, options, current: str, on_pick) -> None:
-            r = QHBoxLayout()
-            r.setSpacing(6)
-            t = QLabel(title)
-            t.setFont(font(13, QFont.Weight.DemiBold))
-            r.addWidget(t, 1)
-            grp = QButtonGroup(m)
-            grp.setExclusive(True)
-            for val, txt in options:
-                b = QPushButton(txt, objectName="chipButton")
-                b.setCheckable(True)
-                b.setFixedHeight(28)
-                b.setChecked(val == current)
-                b.clicked.connect(lambda _=False, v=val: on_pick(v))
-                grp.addButton(b)
-                r.addWidget(b)
-            lay.addLayout(r)
-        lay.addSpacing(4)
-        # (4.81, mejora 62) cuánto se anima la app
-        seg_row("Animaciones", (("completas", "Completas"), ("suaves", "Suaves"), ("ninguna", "Ninguna")),
-                T.motion_level(), self._set_motion)
-        # (4.81, mejora 84) tamaño del texto (de toda la ventana; al volver a abrir)
-        seg_row("Tamaño del texto", (("100", "100 %"), ("115", "115 %"), ("130", "130 %")),
-                str(self.settings.value("tamano_texto", "100")), self._set_text_size)
-        sr = QHBoxLayout()                              # (4.81, mejora 47) sonido al terminar
-        sr.setSpacing(10)
-        t2 = QLabel("Sonido al terminar")
-        t2.setFont(font(13, QFont.Weight.DemiBold))
-        sr.addWidget(t2, 1)
-        self.sound_switch = SwitchButton("")
-        self.sound_switch.setFixedSize(52, 28)
-        self.sound_switch.setAccessibleName("Sonido al terminar")
-        self.sound_switch.setChecked(self.settings.value("sonido_fin", True, type=bool))
-        self.sound_switch._step(1.0 if self.sound_switch.isChecked() else 0.0)
-        self.sound_switch.toggled.connect(self._set_sound)
-        sr.addWidget(self.sound_switch)
-        lay.addLayout(sr)
+        # (9-dic-2026, el usuario: «elimina eso, deja todo por default») sin «Animaciones», «Tamaño del texto» ni
+        # «Sonido al terminar» en ⚙: siempre animaciones completas, texto al 100 % y sonido al terminar.
 
         # --- carpeta
         lay = section("carpeta", "CARPETA DEL EVENTO")
@@ -1747,26 +1715,8 @@ class MainWindow(QMainWindow):
         lay.addLayout(brow)
         self._update_backup_label()
 
-        # --- más (49, 60, 90, 99, 100)
-        lay = section("mas", "MÁS")
-        rows = ((("Historial", "ph.clock-counter-clockwise", self._show_history, "Ctrl+H"),
-                 ("Registro", "ph.list-bullets", self._show_log, "Ctrl+L"),
-                 ("Recorrido", "ph.compass", self._show_tour, "F1")),
-                (("Exportar ajustes", "ph.export", self._export_settings, ""),
-                 ("Importar ajustes", "ph.download-simple", self._import_settings, "")))
-        for row_ in rows:
-            r = QHBoxLayout()
-            r.setSpacing(8)
-            for txt, ic, fn, key in row_:
-                b = QPushButton(txt, objectName="chipButton")
-                b.setFixedHeight(T.CHIP_H)
-                set_button_icon(b, ic, T.MUTED, 14)
-                if key:
-                    b.setToolTip(key)
-                b.clicked.connect(lambda _=False, f=fn: (self.menu.hide(), f()))
-                r.addWidget(b)
-            r.addStretch(1)
-            lay.addLayout(r)
+        # (9-dic-2026, el usuario: «elimina eso») sin la sección «MÁS» (Historial, Registro, Recorrido, Exportar e
+        # Importar ajustes). Historial, Registro y Recorrido siguen con sus atajos: Ctrl+H, Ctrl+L y F1.
         bl.addStretch(1)
         m.setFixedWidth(self.MENU_W)
 
@@ -1999,56 +1949,7 @@ class MainWindow(QMainWindow):
         self._histdlg = HistoryDialog(self, ux.history_load(self.LOG))
         self._histdlg.open()
 
-    def _export_settings(self):
-        """(mejora 100) Los ajustes a un .json para pasarlos a otro equipo (sin claves ni contraseñas)."""
-        desk = Path.home() / "Desktop"
-        p, _ = QFileDialog.getSaveFileName(self, "Exportar ajustes de RawFlow",
-                                           str((desk if desk.is_dir() else Path.home()) / "RawFlow ajustes.json"),
-                                           "Ajustes de RawFlow (*.json)")
-        if not p:
-            return
-        try:
-            n = ux.export_settings(self.settings, Path(p))
-            ux.toast(self.centralWidget(), f"{n} ajustes exportados (sin claves): «{Path(p).name}».", "ok")
-        except OSError as e:
-            ux.toast(self.centralWidget(), f"No se pudieron exportar los ajustes: {e}", "error")
 
-    def _import_settings(self):
-        if self._busy():
-            ux.toast(self.centralWidget(), "Hay un evento en marcha: importa los ajustes cuando termine.", "warn")
-            return
-        p, _ = QFileDialog.getOpenFileName(self, "Importar ajustes de RawFlow", str(Path.home()),
-                                           "Ajustes de RawFlow (*.json)")
-        if not p:
-            return
-        from .ux_dialogos import ask
-        if not ask(self, "¿Importar estos ajustes?", f"Se cambian tus ajustes por los de «{Path(p).name}» (las "
-                   "claves no viajan: siguen las de este equipo).", yes="Importar", no="Cancelar"):
-            return
-        try:
-            n = ux.import_settings(self.settings, Path(p))
-        except (OSError, ValueError) as e:
-            ux.toast(self.centralWidget(), f"No se pudieron importar: {e}", "error")
-            return
-        self.steps_off = self._load_steps_off()
-        self.base_dir = self.settings.value("dest_base_v2", self.base_dir)
-        self._update_dest()
-        self._update_summary()
-        ux.toast(self.centralWidget(), f"{n} ajustes importados. Algunos se aplican al volver a abrir RawFlow.", "ok")
-
-    def _set_motion(self, lvl: str):
-        T.set_motion_level(lvl)
-        ux.toast(self.centralWidget(), {"completas": "Animaciones completas.", "suaves": "Animaciones suaves: más "
-                 "cortas y sin adornos.", "ninguna": "Sin animaciones."}.get(lvl, ""), "ok")
-
-    def _set_text_size(self, v: str):
-        self.settings.setValue("tamano_texto", v)
-        ux.toast(self.centralWidget(), f"Tamaño del texto: {v} %. Se aplica al volver a abrir RawFlow.", "ok")
-
-    def _set_sound(self, on: bool):
-        self.settings.setValue("sonido_fin", bool(on))
-        if on:
-            ux.chime(True)
 
     def _new_event(self):
         """(mejoras 43 y 82) Todo listo para otro evento: fuera lo del anterior, el nombre con la fecha de hoy."""
@@ -2107,19 +2008,78 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 pass
 
-    def _pick_date(self):
-        """(mejora 80) La fecha del nombre, en un calendario (hasta hoy)."""
+    _CAL_WD = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+    _CAL_MES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+    def _build_date_popup(self) -> None:
+        """(9-dic-2026, propuesta 3 «Atajos primero») Encima del mes, tres botones para los casos de siempre:
+        Ayer, Sábado y Domingo (los últimos antes de hoy). Hoy no lleva botón: ya sale elegido al abrir."""
         from PySide6.QtWidgets import QCalendarWidget
-        cal = getattr(self, "_cal", None)
-        if cal is None:
-            cal = self._cal = QCalendarWidget(self)
-            cal.setWindowFlags(Qt.WindowType.Popup)
-            cal.setGridVisible(False)
-            cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
-            cal.clicked.connect(self._date_chosen)
-            cal.activated.connect(self._date_chosen)
-            self._style_calendar(cal)
+        pop = self._cal_pop = QFrame(self, objectName="calPop")
+        pop.setWindowFlags(Qt.WindowType.Popup)
+        pop.setStyleSheet(f"""
+            QFrame#calPop {{ background-color: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; }}
+            QPushButton#calQuick {{ background-color: {T.SURFACE}; border: 1px solid {T.BORDER_HI};
+                border-radius: {T.R_BTN}px; }}
+            QPushButton#calQuick:focus {{ border-color: {T.ACCENT}; }}
+            QLabel#calQuickTop {{ color: {T.TEXT}; font-size: 13px; font-weight: 600; background: transparent; }}
+            QLabel#calQuickSub {{ color: {T.MUTED}; font-size: 12px; background: transparent; }}
+            QFrame#calSep {{ background-color: {T.BORDER}; border: none; }}
+        """)
+        lay = QVBoxLayout(pop)
+        lay.setContentsMargins(12, 12, 12, 4)
+        lay.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self._cal_quick = []
+        for title in ("Ayer", "Sábado", "Domingo"):
+            b = QPushButton("", objectName="calQuick")
+            b.setFixedHeight(48)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bl = QVBoxLayout(b)
+            bl.setContentsMargins(4, 5, 4, 5)
+            bl.setSpacing(0)
+            top = QLabel(title, objectName="calQuickTop")
+            sub = QLabel("", objectName="calQuickSub")
+            for lbl in (top, sub):
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                bl.addWidget(lbl)
+            b.clicked.connect(lambda _=False, btn=b: self._date_chosen(btn._rf_date))
+            row.addWidget(b, 1)
+            self._cal_quick.append((b, title, sub))
+        lay.addLayout(row)
+        sep = QFrame(objectName="calSep")
+        sep.setFixedHeight(1)
+        lay.addWidget(sep)
+        cal = self._cal = QCalendarWidget(pop)
+        cal.setGridVisible(False)
+        cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        cal.clicked.connect(self._date_chosen)
+        cal.activated.connect(self._date_chosen)
+        self._style_calendar(cal)
+        lay.addWidget(cal)
+
+    def _quick_dates(self, today: QDate) -> None:
+        """Pone fecha y texto a Ayer / Sábado / Domingo: siempre los últimos ANTES de hoy (hoy domingo: «Domingo» es
+        el de hace una semana). Si la fecha cae en otro mes, lleva el mes («sáb 28 nov»)."""
+        back = {"Ayer": 1, "Sábado": (today.dayOfWeek() - 6) % 7 or 7, "Domingo": (today.dayOfWeek() - 7) % 7 or 7}
+        for b, title, sub in self._cal_quick:
+            d = today.addDays(-back[title])
+            txt = f"{self._CAL_WD[d.dayOfWeek() - 1]} {d.day()}"
+            if d.month() != today.month():
+                txt += f" {self._CAL_MES[d.month() - 1]}"
+            b._rf_date = d
+            sub.setText(txt)
+            b.setAccessibleName(f"{title}, {txt}")
+
+    def _pick_date(self):
+        """(mejora 80) La fecha del nombre, en un calendario (hasta hoy), con atajos Ayer / Sábado / Domingo."""
+        if getattr(self, "_cal_pop", None) is None:
+            self._build_date_popup()
+        pop, cal = self._cal_pop, self._cal
         today = QDate.currentDate()
+        self._quick_dates(today)
         cal.setMaximumDate(today)
         cal.setDateTextFormat(QDate(), QTextCharFormat())            # (los días de después de hoy, apagados)
         off = QTextCharFormat()
@@ -2127,15 +2087,16 @@ class MainWindow(QMainWindow):
         for k in range(1, 46):
             cal.setDateTextFormat(today.addDays(k), off)
         cal.setSelectedDate(today)
-        cal.adjustSize()
+        pop.adjustSize()
         g = self.date_btn.mapToGlobal(self.date_btn.rect().bottomLeft())
         scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        x = max(scr.left() + 8, min(g.x() - cal.width() // 2 + 20, scr.right() - cal.width() - 8))
-        y = g.y() + 6 if g.y() + 6 + cal.height() <= scr.bottom() - 8 else \
-            self.date_btn.mapToGlobal(self.date_btn.rect().topLeft()).y() - cal.height() - 6
-        cal.move(x, max(scr.top() + 8, y))                          # (dentro de la pantalla, aunque la ventana no)
-        cal.show()
-        anim.fade_in_window(cal, anim.ENTER_MS)
+        x = max(scr.left() + 8, min(g.x() - pop.width() // 2 + 20, scr.right() - pop.width() - 8))
+        y = g.y() + 6 if g.y() + 6 + pop.height() <= scr.bottom() - 8 else \
+            self.date_btn.mapToGlobal(self.date_btn.rect().topLeft()).y() - pop.height() - 6
+        pop.move(x, max(scr.top() + 8, y))                          # (dentro de la pantalla, aunque la ventana no)
+        pop.show()
+        cal.setFocus()
+        anim.fade_in_window(pop, anim.ENTER_MS)
 
     CAL_OFF = "#4C515D"        # días que no se pueden elegir (después de hoy) y los de otro mes
 
@@ -2143,7 +2104,7 @@ class MainWindow(QMainWindow):
         """(8-dic-2026) El calendario salía con el estilo de Windows: la fila de los días en blanco, sábados y domingos
         en rojo y los días de después de hoy igual que los demás. Ahora, oscuro como el resto de RawFlow."""
         cal.setStyleSheet(f"""
-            QCalendarWidget {{ background-color: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; }}
+            QCalendarWidget {{ background-color: {T.SURFACE_2}; border: none; }}
             QCalendarWidget QWidget#qt_calendar_navigationbar {{ background-color: {T.SURFACE_2};
                 border-bottom: 1px solid {T.BORDER}; padding: 4px; }}
             QCalendarWidget QToolButton {{ color: {T.TEXT}; background: transparent; border: none;
@@ -2171,8 +2132,8 @@ class MainWindow(QMainWindow):
 
     def _date_chosen(self, qd):
         import datetime as _dt
-        if getattr(self, "_cal", None) is not None:
-            self._cal.hide()
+        if getattr(self, "_cal_pop", None) is not None:
+            self._cal_pop.hide()
         new = core.date_name(_dt.date(qd.year(), qd.month(), qd.day()))
         kind, rest = self._split_kind(self.name_edit.text())
         m = self.DATE_RE.match(rest)
@@ -3015,8 +2976,7 @@ class MainWindow(QMainWindow):
             self.progress.setIndeterminate(False)
             if not self.cards:
                 self.status.setText(getattr(self, "pending_msg", "") or (
-                    "Suelta aquí la carpeta: las malas van a «Descartadas», dentro de ella." if self.sel_mode() else
-                    "Conecta una memoria o arrastra una carpeta de fotos para empezar."))
+                    "Suelta aquí la carpeta: las malas van a «Descartadas», dentro de ella." if self.sel_mode() else ""))
             elif not files:
                 self.status.setText("No hay fotos RAW en las memorias seleccionadas.")
             else:
@@ -3389,10 +3349,12 @@ class MainWindow(QMainWindow):
         return "", text
 
     def _kind_clicked(self, kind: str):
-        """Clic en Boda / XV años / Otro: ese tipo y SIEMPRE uno encendido (un segundo clic no apaga los tres)."""
-        self._set_kind("" if kind == "Otro" else kind)
+        """Clic en Boda / XV años: ese tipo delante del nombre. (9-dic-2026, sin «Otro») un clic en el que ya está
+        puesto lo quita: el evento queda sin tipo."""
+        was = self._split_kind(self.name_edit.text())[0]
+        self._set_kind("" if kind == was else kind)
         self._sync_kind(self.name_edit.text())
-        if kind in getattr(self, "kind_btns", {}):
+        if kind != was and kind in getattr(self, "kind_btns", {}):
             anim.bounce_icon(self.kind_btns[kind], 16, 21)     # (4.81, mejora 6)
 
     def _set_kind(self, kind: str):
@@ -3406,20 +3368,18 @@ class MainWindow(QMainWindow):
         """El botón encendido es el que está escrito delante del nombre (si lo escribes o lo borras a mano, también)."""
         kind, _ = self._split_kind(text)
         for k, b in getattr(self, "kind_btns", {}).items():
-            on = k == (kind or "Otro")                 # (4-dic-2026) «Otro» = sin tipo delante
+            on = k == kind
             if b.isChecked() != on:
                 b.setChecked(on)
-            if on and hasattr(self, "kind_slider"):
-                self.kind_slider.follow(b)
+            if b.property("lit") != on:
+                self._kind_lit(b, on)
 
     def _kind_lit(self, b, lit: bool):
-        """La pieza lima tapa (o deja) este botón: su texto y su icono, en oscuro (o en gris)."""
+        """Tecla hundida (lima): icono en oscuro; sin pulsar, en gris claro."""
         b.setProperty("lit", lit)
-        b.style().unpolish(b)
-        b.style().polish(b)
         k = next((k for k, x in self.kind_btns.items() if x is b), "")
         if k:
-            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else T.MUTED, 16)
+            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else KIND_KEY_INK, 16)
 
     def _choose_base(self):
         d = QFileDialog.getExistingDirectory(self, "¿Dónde crear la carpeta del evento?", self.base_dir)
@@ -4651,8 +4611,7 @@ class MainWindow(QMainWindow):
         notificación de Windows con el resumen y el icono de RawFlow parpadeando en la barra de tareas."""
         if os.environ.get("RAWFLOW_SIN_APPS") == "1":
             return
-        if self.settings.value("sonido_fin", True, type=bool):   # (4.81, mejora 47) suave, y se puede apagar
-            ux.chime(ok)
+        ux.chime(ok)                               # (9-dic-2026) siempre: ya no se apaga en ⚙
         try:
             from PySide6.QtWidgets import QSystemTrayIcon
             if QSystemTrayIcon.isSystemTrayAvailable():
@@ -5038,12 +4997,7 @@ def main():
             pass
     if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-    try:                                    # (4.81, mejora 84) ⚙ › Tamaño del texto: toda la ventana, al abrir
-        size = int(str(user_settings().value("tamano_texto", "100")))
-        if size in (115, 130) and "QT_SCALE_FACTOR" not in os.environ:
-            os.environ["QT_SCALE_FACTOR"] = f"{size / 100:.2f}"
-    except Exception:  # noqa: BLE001
-        pass
+    # (9-dic-2026) ya no hay «Tamaño del texto» en ⚙: siempre al 100 % (un 115/130 % guardado antes no se aplica)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     QLocale.setDefault(QLocale(QLocale.Language.Spanish, QLocale.Country.Mexico))

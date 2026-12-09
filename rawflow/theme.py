@@ -174,14 +174,9 @@ def _system_reduce() -> bool:
 def motion_level() -> str:
     """(4.81, mejora 62) ⚙ › «Animaciones»: completas (todo), suaves (más cortas y sin adornos: rebotes, parallax,
     brillos que cruzan) o ninguna. Con el sistema en «reducir movimiento», ninguna."""
+    # (9-dic-2026, «deja todo por default») ya no se elige en ⚙: siempre «completas» (lo guardado antes no cuenta)
     if not _MOTION:
-        lvl = "completas"
-        try:
-            from .core import user_settings
-            lvl = str(user_settings().value("animaciones", "completas"))
-        except Exception:  # noqa: BLE001
-            pass
-        _MOTION.append(lvl if lvl in MOTION_LEVELS else "completas")
+        _MOTION.append("completas")
     return _MOTION[0]
 
 

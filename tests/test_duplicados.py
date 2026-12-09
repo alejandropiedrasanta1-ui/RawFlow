@@ -1817,18 +1817,20 @@ def lobby_nombre_tipo_y_engranaje():
         assert w.lobby_title.text() == ra.MainWindow.LOBBY_TITLE and w.lobby_bar.isVisible() and w.go.isVisible()
         assert not w.left_panel.isVisible()                            # una memoria o ninguna: sin columna
         w._set_kind("Boda")
-        assert w.kind_btns["Boda"].isChecked() and not w.kind_btns["Otro"].isChecked()
+        assert w.kind_btns["Boda"].isChecked() and not w.kind_btns["XV años"].isChecked()
         assert w.name_edit.text().startswith("Boda - "), w.name_edit.text()
+        assert "Otro" not in w.kind_btns                              # (9-dic-2026) «elimina eso»
         w._set_kind("")
-        assert w.kind_btns["Otro"].isChecked() and not w.name_edit.text().startswith("Boda")
-        # (revisión) un clic en el tipo que ya está encendido no apaga los tres: siempre queda uno
-        w.kind_btns["Otro"].click()
-        assert [k for k, b in w.kind_btns.items() if b.isChecked()] == ["Otro"]
-        w.kind_btns["Boda"].click()
+        w._sync_kind(w.name_edit.text())
+        assert not any(b.isChecked() for b in w.kind_btns.values()) and not w.name_edit.text().startswith("Boda")
+        assert not any(b.property("lit") for b in w.kind_btns.values())   # sin tipo: ninguno en lima
+        w.kind_btns["XV años"].click()
+        assert [k for k, b in w.kind_btns.items() if b.isChecked()] == ["XV años"], w.name_edit.text()
         w.kind_btns["Boda"].click()
         assert [k for k, b in w.kind_btns.items() if b.isChecked()] == ["Boda"], w.name_edit.text()
-        w.kind_btns["Otro"].click()
-        assert not w.name_edit.text().startswith("Boda") and w.kind_btns["Otro"].isChecked()
+        w.kind_btns["Boda"].click()                                    # otro clic en el puesto: sin tipo
+        assert not any(b.isChecked() for b in w.kind_btns.values()), w.name_edit.text()
+        assert not w.name_edit.text().startswith("Boda") and w.name_edit.text().strip(), w.name_edit.text()
         if 5 not in w.steps_off:
             w._menu_step(5, False)                                     # Luminar apagado desde el menú
         assert 5 in w.steps_off and "sin Luminar" in w.steps_note.text() and not w.steps_note.isHidden()
@@ -2619,7 +2621,7 @@ def ventana_481():
         print(f"      captura 1280×720: {_captura('inicio_1280x720', w.grab().toImage())}")
         w._open_menu()
         pump(0.5)
-        assert set(w.menu_sections) >= {"pasos", "ajustes", "carpeta", "mas"}
+        assert set(w.menu_sections) >= {"pasos", "ajustes", "carpeta"} and "mas" not in w.menu_sections
         w.menu_sections["carpeta"][0].setChecked(False)
         assert "carpeta" in str(s.value("menu_plegado", ""))
         w.menu_sections["carpeta"][0].setChecked(True)
@@ -2769,14 +2771,19 @@ def pantallas_sin_cortes():
         for d in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
             assert cal.weekdayTextFormat(d).foreground().color() != QColor(Qt.GlobalColor.red)
         assert cal.dateTextFormat(QDate.currentDate().addDays(1)).foreground().color() == QColor(w.CAL_OFF)
-        assert cal.width() >= 340 and scr.contains(cal.geometry()), cal.geometry()
-        cal.hide()
-        sl = w.kind_slider                                      # quieta: solo el elegido en oscuro
-        w.kind_btns["Boda"].setProperty("lit", True)
-        sl._lit[id(w.kind_btns["Boda"])] = True
-        sl._relit()
+        pop = w._cal_pop
+        assert cal.width() >= 340 and scr.contains(pop.geometry()), pop.geometry()
+        today = QDate.currentDate()                             # (atajos: Ayer, Sábado y Domingo, antes de hoy)
+        quick = {t: b._rf_date for b, t, _ in w._cal_quick}
+        assert quick["Ayer"] == today.addDays(-1), quick
+        assert quick["Sábado"].dayOfWeek() == 6 and 1 <= quick["Sábado"].daysTo(today) <= 7, quick
+        assert quick["Domingo"].dayOfWeek() == 7 and 1 <= quick["Domingo"].daysTo(today) <= 7, quick
+        pop.hide()
+        w._set_kind("XV años")                                  # (teclas físicas) solo la elegida en lima
+        w._sync_kind(w.name_edit.text())
+        pump(0.4)
         lit = {k: bool(b.property("lit")) for k, b in w.kind_btns.items()}
-        assert sum(lit.values()) == 1 and lit[next(k for k, b in w.kind_btns.items() if b is sl.target)], lit
+        assert lit == {"Boda": False, "XV años": True}, lit
         w.resize(1920, 1040)
         pump(0.4)
         assert not w.timepanel.rows_box.isHidden()

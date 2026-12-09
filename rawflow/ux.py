@@ -521,6 +521,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {
+    "4.85": ["Icono nuevo y botones Boda / XV años como teclas (otro clic en la elegida la quita).",
+             "Calendario con Ayer, Sábado y Domingo arriba.",
+             "⚙ más simple: sin «Más», ni animaciones, tamaño de texto o sonido."],
     "4.84": ["Retouch4me: si su motor se frena o se cae, RawFlow lo reinicia solo y sigue con las que faltan."],
     "4.83": ["Bridge ya no se atasca al rehacer una sola foto en el monitor de 1080p.",
              "«Apagar monitores»: siguen apagados hasta que pulsas Enter, aunque el evento acabe o haya un error."],
