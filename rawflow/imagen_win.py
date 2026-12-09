@@ -1554,6 +1554,23 @@ def _close_extra(s: Screen) -> bool:
     return closed
 
 
+_OCR_FOLD = str.maketrans("i10", "llo")
+
+
+def _ocr_fold(t: str) -> str:
+    """Texto para comparar con lo que lee el OCR: sin espacios ni signos, y con las letras que confunde (l/I/1, o/0)
+    iguales."""
+    return _key(t).translate(_OCR_FOLD)
+
+
+def _bridge_here(boxes, folder: str) -> List[dict]:
+    """Rótulos que dicen el nombre de la carpeta que Bridge debe mostrar (barra de ruta, título de la ventana).
+    9-dic-2026 (boda de 299 fotos, monitor de 1080p): el OCR leía «RawFIow faltan en Bridge» (I mayúscula por l) y la
+    reexportación de la foto que faltaba fallaba 4 veces con «Bridge no muestra los DNG», con Bridge mostrándola."""
+    want = _ocr_fold(folder)
+    return [b for b in boxes if want and want in _ocr_fold(b["t"])]
+
+
 def _thumbs(s: Screen, boxes, stems: List[str]) -> List[dict]:
     """Rótulos de las miniaturas de los DNG en el panel de contenido (por el principio de su nombre)."""
     keys = {_key(x)[:7] for x in stems}
@@ -1768,7 +1785,7 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
             raise UIError("Cancelado.")
         _close_extra(s)                               # «Progreso de la exportación» de otra vez, avisos…
         boxes = s.ocr()
-        here = [b for b in boxes if norm(dng_dir.name) in norm(b["t"])]
+        here = _bridge_here(boxes, dng_dir.name)
         thumbs = _thumbs(s, boxes, stems)
         if thumbs and here:
             break
@@ -1777,6 +1794,7 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
             reopened += 1
             _open_bridge(s, dng_dir)
         if el > 120:
+            diag(s, "bridge-no-muestra-dng")         # (captura y lo leído, para ver qué había en pantalla)
             raise UIError("Bridge no muestra los DNG.")
         time.sleep(0.5)
     t = min(thumbs, key=lambda b: (b["y"], b["x"]))

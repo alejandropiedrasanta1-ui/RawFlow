@@ -2575,6 +2575,62 @@ def p85():
         iw._bridge_export_dir, iw.close_app = guardado
 
 
+@prueba("Bridge (Windows), la carpeta de las que faltan (9-dic-2026, boda de 299 fotos): en el monitor de 1080p el "
+        "OCR lee «RawFIow» (I por l) y la reexportación de 1 foto fallaba 4 veces con «Bridge no muestra los DNG»",
+        solo_win="Bridge de Windows")
+def p85b():
+    from rawflow import imagen_win as iw
+    # lo que leyó de verdad el Bridge del evento
+    leido = [{"t": "RawFIow faltan en Bridge - Adobe Bridge"}, {"t": "RawFIow faltan en Bridge"}, {"t": "DNGs"},
+             {"t": "RawFIow_ en Bridge"}, {"t": "Boda -5 dic 2026"}, {"t": "I Original"}]
+    assert len(iw._bridge_here(leido, iw.MISSING_DIR)) == 2
+    assert len(iw._bridge_here(leido, "DNGs")) == 1                                  # la exportación entera, igual
+    assert not iw._bridge_here([{"t": "DNGs"}, {"t": "Boda -5 dic 2026"}], iw.MISSING_DIR)   # en la carpeta grande, no
+    assert iw._bridge_here([{"t": "RawfIow fa1tan en Br1dge"}], iw.MISSING_DIR)
+
+
+@prueba("Apagar monitores (9-dic-2026, «deben estar apagados hasta que yo toque Enter»): las capturas ya no los "
+        "encienden; un clic de RawFlow o mover el ratón los despierta y se apagan otra vez a los 300 ms; al acabar el "
+        "evento (bien o con error) siguen apagados; solo una captura vacía los enciende un instante",
+        solo_win="monitores de Windows")
+def p85c():
+    from rawflow import winscreen as ws
+    from rawflow import runscreen
+    guardado = (ws._monitors_power_off, ws._monitors_wake, ws._capture_hiding_ours, ws.MON_MODE[0],
+                ws._MON_DARK[0], ws._MON_OFF_T[0], ws.monitors_on)
+    hechos = []
+    try:
+        # cuentas de GetTickCount (también al dar la vuelta a los 49 días)
+        for base in (1_000_000, 0xFFFFFF00):
+            ws._MON_OFF_T[0] = base
+            t = lambda ms: (base + ms) & 0xFFFFFFFF                            # noqa: E731
+            assert not ws._woken_since_off(t(1000), t(0))       # ninguna entrada después de apagar: nada
+            assert not ws._woken_since_off(t(1000), t(-50))     # la entrada fue ANTES de apagar
+            assert ws._woken_since_off(t(400), t(200))          # un clic de RawFlow después: otra vez apagar
+            assert not ws._woken_since_off(t(200), t(100))      # aún no pasaron 300 ms del último apagado
+        # capturar no enciende nada (con los monitores «apagados» por el modo)
+        ws._monitors_power_off = lambda: hechos.append("off")
+        ws._monitors_wake = lambda: hechos.append("on")
+        normal = (0, 0, 400, 300, bytes(range(256)) * (400 * 300 * 4 // 256))
+        vacia = (0, 0, 400, 300, b"\x00\x00\x00\xff" * (400 * 300))
+        ws.MON_MODE[0], ws._MON_DARK[0] = True, True
+        ws._capture_hiding_ours = lambda r, sc: normal
+        assert ws.capture((0, 0, 400, 300)) is normal and hechos == []
+        # captura vacía: se encienden un instante, se repite y se apagan
+        tomas = [vacia, normal]
+        ws._capture_hiding_ours = lambda r, sc: tomas.pop(0)
+        assert ws.capture((0, 0, 400, 300)) is normal and hechos == ["on", "off"]
+        assert not ws._blank((0, 0, 20, 10, b"\x00\x00\x00\xff" * 200))   # un trozo pequeño liso es normal
+        # el evento acaba (bien o con error): no se encienden
+        hechos.clear()
+        ws.monitors_on = lambda: hechos.append("monitors_on")
+        runscreen.MonitorsButton.close_all(type("B", (), {"hide": lambda self: hechos.append("hide")})())
+        assert hechos == ["hide"], hechos
+    finally:
+        (ws._monitors_power_off, ws._monitors_wake, ws._capture_hiding_ours, ws.MON_MODE[0], ws._MON_DARK[0],
+         ws._MON_OFF_T[0], ws.monitors_on) = guardado
+
+
 @prueba("Luminar (Windows), «Guardar como» (26-nov-2026, revisión): el nombre escrito se reconoce sin mirar tildes ni "
         "mayúsculas", solo_win="Luminar de Windows")
 def p86():

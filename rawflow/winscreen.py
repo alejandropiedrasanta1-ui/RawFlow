@@ -95,10 +95,17 @@ def _hide_ours(on: bool) -> None:
 # a los 45 s sin capturas (y sin que la persona toque nada) se vuelven a apagar. Así, en DxO y Retouch4me (horas)
 # quedan apagados, y en Imagen, Bridge y Luminar se encienden solo mientras RawFlow mira. ENTER (de la persona)
 # los enciende y termina el modo. Mover el ratón los enciende (Windows) pero el modo sigue: a los 45 s, otra vez off.
+# 9-dic-2026 (el usuario: «se vuelven a prender… deben estar apagados hasta que yo toque Enter; si sale un error,
+# notifica, pero no enciende el monitor»). Se encendían antes de cada captura (Imagen/Bridge/Luminar: cientos), con
+# cada clic o tecla de RawFlow (Windows despierta la pantalla con cualquier entrada) y al acabar el evento. Ahora:
+# las capturas se hacen con los monitores apagados (medido el 30-nov: salen igual); si algo los despierta (un clic de
+# RawFlow, mover el ratón) se apagan otra vez al momento; al terminar el evento, bien o con error, siguen apagados.
+# SOLO el Enter de la persona los enciende. Única excepción: si una captura sale vacía (Windows dejó de dibujar), se
+# encienden lo justo para repetirla y se apagan en seguida.
 MON_MODE = [False]          # el modo está puesto
-_MON_DARK = [False]         # ahora mismo apagados por RawFlow
-_MON_NEED = [0.0]           # cuándo fue la última captura de RawFlow (monotonic)
-MON_IDLE_S = 45.0
+_MON_DARK = [False]         # RawFlow los quiere apagados (todo el modo, salvo el instante de una captura vacía)
+_MON_OFF_T = [0]            # GetTickCount del último «apagar»
+REOFF_MS = 300              # tras algo que los despierta, se apagan otra vez (como mucho ~3 veces por segundo)
 WAKE_WAIT_S = 1.5
 
 
@@ -106,6 +113,22 @@ def _monitors_power_off() -> None:
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)      # HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, apagar
     _MON_DARK[0] = True
+    _MON_OFF_T[0] = kernel32.GetTickCount()
+
+
+def _last_input_tick() -> int:
+    """GetTickCount de la última entrada (de la persona o de RawFlow)."""
+    lii = _LII(ctypes.sizeof(_LII), 0)
+    user32.GetLastInputInfo(ctypes.byref(lii))
+    return lii.dwTime
+
+
+def _woken_since_off(now: int, last_input: int) -> bool:
+    """¿Hubo una entrada (que despierta los monitores) después del último «apagar», y ya pasó REOFF_MS de ese
+    apagado? Cuentas en GetTickCount (vuelve a 0 a los 49 días: todo con & 0xFFFFFFFF)."""
+    since_off = (now - _MON_OFF_T[0]) & 0xFFFFFFFF
+    input_after_off = ((last_input - _MON_OFF_T[0]) & 0xFFFFFFFF) < 0x80000000 and last_input != _MON_OFF_T[0]
+    return input_after_off and since_off >= REOFF_MS
 
 
 def _monitors_wake() -> None:
@@ -133,14 +156,13 @@ def monitors_off() -> None:
             _monitors_power_off()
         return
     MON_MODE[0] = True
-    _MON_NEED[0] = 0.0
     threading.Thread(target=_mon_loop, daemon=True, name="monitores-apagados").start()
     time.sleep(0.4)                                       # (que se suelte el clic del botón: si no, los enciende)
     _monitors_power_off()
 
 
 def monitors_on() -> None:
-    """Fin del modo: se encienden y se quedan encendidos."""
+    """Fin del modo: se encienden y se quedan encendidos. SOLO por el Enter de la persona (9-dic-2026)."""
     if not MON_MODE[0]:
         return
     MON_MODE[0] = False
@@ -154,21 +176,38 @@ def _mon_loop() -> None:
             if _enter_from_person():
                 monitors_on()
                 return
-            if (not _MON_DARK[0] and time.monotonic() - _MON_NEED[0] > MON_IDLE_S
-                    and not user_active(int(MON_IDLE_S * 1000))):
+            # un clic o una tecla de RawFlow, o la persona moviendo el ratón: Windows los despierta. Otra vez apagados.
+            if _MON_DARK[0] and _woken_since_off(kernel32.GetTickCount(), _last_input_tick()):
                 _monitors_power_off()
         except Exception:  # noqa: BLE001
             pass
+
+
+def _blank(shot) -> bool:
+    """¿La captura salió vacía (toda del mismo color)? Solo en una grande: un trozo pequeño liso es normal."""
+    _x, _y, w, h, data = shot
+    if w * h < 300 * 200 or len(data) < 4:
+        return False
+    return data.count(data[:4]) * 4 == len(data)
 
 
 def capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -> Tuple[int, int, int, int, bytes]:
     """Captura (x, y, ancho, alto) del escritorio → (x, y, ancho, alto, BGRA de arriba abajo). Con `scale` > 1 la
     imagen sale ampliada (ancho y alto × scale): la letra pequeña de algunas apps se lee mucho mejor así. Las
     ventanas de RawFlow (pantalla de proceso, «Parar»…) se ocultan solo durante la captura. Con «Apagar monitores»
-    puesto, antes se encienden (ver MON_MODE)."""
-    if MON_MODE[0]:
-        _MON_NEED[0] = time.monotonic()
-        _monitors_wake()
+    puesto, se captura con ellos apagados; solo si sale vacía se encienden un instante (ver MON_MODE)."""
+    shot = _capture_hiding_ours(rect, scale)
+    if MON_MODE[0] and _MON_DARK[0] and _blank(shot):
+        try:
+            _monitors_wake()
+            shot = _capture_hiding_ours(rect, scale)
+        finally:
+            if MON_MODE[0]:
+                _monitors_power_off()
+    return shot
+
+
+def _capture_hiding_ours(rect, scale: int):
     with _CAPLOCK:
         if _HIDDEN:
             _hide_ours(True)

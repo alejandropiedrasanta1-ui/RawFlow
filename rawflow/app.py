@@ -4540,7 +4540,7 @@ class MainWindow(QMainWindow):
         self.runscreen.set_banner("")
         self.runscreen.set_event_dir(None)
         shutdown = self.monbtn.shutdown_after()        # «Apagar la PC al terminar» (se lee antes de cerrar la ventanita)
-        self.monbtn.close_all()                        # (si estaban «apagados», se encienden para ver el final)
+        self.monbtn.close_all()                        # (si estaban «apagados», siguen así hasta tu Enter)
         if shutdown:
             if err:
                 self._log(f"    ⚠ «Apagar {self.monbtn.PC} al terminar»: NO se apaga porque el evento se paró "

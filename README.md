@@ -145,6 +145,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.83 (9-dic-2026): Bridge al rehacer una foto y monitores apagados de verdad
+- **Bridge** (boda de 299 fotos): Bridge exportó IMG_1133 sin las ediciones de Imagen (lo abrió mientras Imagen
+  editaba) y, al rehacer SOLO esa desde «RawFlow faltan en Bridge», el OCR del monitor de 1080p leía «RawFIow» (I por
+  l): RawFlow no reconocía la carpeta y fallaba 4 veces con «Bridge no muestra los DNG». El nombre de la carpeta se
+  compara ahora sin las letras que confunde el OCR (l/I/1, o/0); y si vuelve a fallar, guarda una captura.
+- **Apagar monitores**: «se vuelven a prender… deben estar apagados hasta que yo toque Enter». Se encendían antes de
+  cada captura, con cada clic o tecla de RawFlow y al acabar el evento. Ahora se captura con ellos apagados, lo que
+  los despierta se apaga otra vez a los 0,3 s, y al acabar (también con error) siguen apagados: solo Enter los
+  enciende (excepción: una captura vacía los enciende un instante para repetirla).
+
 ## 4.82 (8-dic-2026): arreglos de pantalla («bugs visuales y adaptabilidad en las pantallas»)
 - **Pedido**: «tiene algunos bugs y problemas visuales y adaptabilidad en las pantallas y no me gusta que el fondo
   se mueva con el mouse». Revisado sin abrir RawFlow, con capturas en los dos monitores del equipo (1920×1080 al

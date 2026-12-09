@@ -1875,9 +1875,8 @@ class MonitorsButton(QWidget):
         self.btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn.setMinimumSize(210, 48)
-        self.btn.setToolTip("Apaga los monitores (ahorra luz) mientras RawFlow sigue trabajando; se encienden solos un "
-                            "momento cuando RawFlow tiene que mirar Imagen, Bridge o Luminar.\nPulsa ENTER para "
-                            "encenderlos.\n"
+        self.btn.setToolTip("Apaga los monitores (ahorra luz) mientras RawFlow sigue trabajando. Siguen apagados hasta "
+                            "el final, aunque haya un error.\nSolo se encienden cuando pulsas ENTER.\n"
                             "No uses Win+L: con Windows bloqueado RawFlow no puede manejar Imagen, Bridge ni Luminar.")
         self.btn.setStyleSheet(                            # fondo SÓLIDO: lo transparente de una ventana así no recibe clics
             f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.TEXT}; "
@@ -1909,7 +1908,7 @@ class MonitorsButton(QWidget):
         lay.addWidget(self.pc)
         lay.addWidget(self.btn)
         # (4-dic-2026) En el Mac no hay «Apagar monitores»: ahí RawFlow lee la pantalla con rfui y, con los monitores
-        # dormidos, Imagen y Retouch4me fallarían (en Windows se encienden solos al mirar). Antes el botón salía en el
+        # dormidos, Imagen y Retouch4me fallarían (en Windows la captura sale bien con ellos apagados). Antes el botón salía en el
         # Mac y no hacía nada.
         self.btn.setVisible(sys.platform == "win32")
 
@@ -1943,8 +1942,8 @@ class MonitorsButton(QWidget):
                 pass
 
     def _off(self):
-        """Apaga los monitores de verdad (winscreen.monitors_off: se encienden solos cuando RawFlow tiene que mirar la
-        pantalla, y con ENTER se encienden y se quedan así)."""
+        """Apaga los monitores de verdad (winscreen.monitors_off): siguen apagados aunque RawFlow mire la pantalla,
+        haga clics o el evento acabe; solo con ENTER se encienden y se quedan así."""
         import sys
         import threading
         if sys.platform != "win32":
@@ -1953,13 +1952,8 @@ class MonitorsButton(QWidget):
         threading.Thread(target=winscreen.monitors_off, daemon=True, name="apagar-monitores").start()
 
     def close_all(self):
-        import sys
-        if sys.platform == "win32":
-            try:
-                from . import winscreen
-                winscreen.monitors_on()
-            except Exception:  # noqa: BLE001
-                pass
+        # 9-dic-2026 (el usuario: «si sale un error, notifica, pero no enciende el monitor; solo con Enter»): al acabar
+        # el evento, bien o con error, los monitores apagados SIGUEN apagados. Antes aquí se encendían.
         self.hide()
 
 

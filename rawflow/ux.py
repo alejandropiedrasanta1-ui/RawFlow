@@ -521,6 +521,8 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {
+    "4.83": ["Bridge ya no se atasca al rehacer una sola foto en el monitor de 1080p.",
+             "«Apagar monitores»: siguen apagados hasta que pulsas Enter, aunque el evento acabe o haya un error."],
     "4.82": ["El fondo de fotos ya no se mueve con el ratón.",
              "El menú ⚙ se abre debajo de ⚙ y el calendario va oscuro como el resto.",
              "Pantallas pequeñas y ultrapanorámicas: nada se tapa ni se corta, tampoco durante el proceso."],
