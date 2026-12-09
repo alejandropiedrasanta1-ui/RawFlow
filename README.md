@@ -145,6 +145,11 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.88 (9-dic-2026): la 4.87, publicada
+- Lo mismo que la 4.87. Su Mac falló en GitHub: pip no encontró PySide6 en PyPI («from versions: none»), un fallo
+  pasajero (la rueda macOS 14 universal2 de 6.12.1 seguía allí, y la 4.86 la bajó 2 horas antes en la misma imagen).
+  Esta cuenta no puede relanzar un trabajo («Must have admin rights»), así que va con número nuevo.
+
 ## 4.87 (9-dic-2026): icono dentro de RawFlow, sin cuadro al arrancar e instalador pulido
 - **Pedidos** («el icono aún sigue sin aparecer en Windows y en Mac sale el icono viejo», «elimina esto», «pule y
   mejora el instalador»):
