@@ -2681,6 +2681,9 @@ def p85d():
         for j, it in enumerate(job["items"]):
             kind, secs = plan_[j] if j < len(plan_) else ("ok", 20)
             lines.put((w, f"START {j}", 0, None))
+            if kind == "cut":                                # (10-dic-2026) se corta sin aviso (driver de la tarjeta)
+                lines.put((w, None, 0, None))
+                return Proc()
             lines.put((w, f"OK {j}" if kind == "ok" else f"ERR {j} x cannot create a Filter Instance", secs,
                        it["out"] if kind == "ok" else None))
         lines.put((w, "END", 0, None))
@@ -2719,6 +2722,17 @@ def p85d():
             raise AssertionError("una foto rota suelta no es un motor caído")
         except RuntimeError as e:
             assert "1 fotos sin retocar" in str(e) and arranques == [14], (e, arranques)
+        # (10-dic-2026) se corta a mitad de foto tras 8 bien (reinicio del driver): otro motor al momento, sin gastar
+        # reinicio ni intento del paso
+        n, arr, log = correr([[("ok", 20)] * 8 + [("cut", 1)]])
+        assert n == 14 and arr == [14, 6], (n, arr)
+        assert any("se cortaron" in m for m in log) and not any("de 3)" in m for m in log), log
+        # cortes seguidos, cada uno tras ≥ 5 bien: todos gratis
+        n, arr, log = correr([[("ok", 20)] * 5 + [("cut", 1)], [("ok", 20)] * 5 + [("cut", 1)]])
+        assert n == 14 and arr == [14, 9, 4], (n, arr)
+        # se corta tras solo 2: eso sí cuenta como reinicio
+        n, arr, log = correr([[("ok", 20)] * 2 + [("cut", 1)]])
+        assert n == 14 and arr == [14, 12] and any("se cortaron" in m and "(1 de 3)" in m for m in log), (arr, log)
         assert re_._slowed([40, 30, 32, 31, 35, 33, 30, 34]) is None
         assert re_._slowed([40, 30, 32, 31, 35, 33, 120, 130]) == (32, 120)
     finally:
@@ -2741,6 +2755,10 @@ def p86():
     assert lw._name_typed(q, [caja("Luminar RawFIow\\Boda- 4 dic 2026 Prueba real.luminarneo")])
     assert lw._name_typed(q, [caja("…2026 Prueba reaI.luminarneo")])
     assert not lw._name_typed(q, [caja("Boda - 3 dic 2026 Otra.luminarneo")])
+    # 10-dic-2026 («Boda - 9 dic 2026»): el campo se le pregunta a Windows; la ruta bien escrita, aunque medio campo
+    # salga resaltado y el OCR lea «umlnarneo», vale. Lo leído es lo escrito, sin parecidos
+    assert lw._field_ok(q, str(q)) and lw._field_ok(q, "  " + str(q).upper() + " ")
+    assert not lw._field_ok(q, None) and not lw._field_ok(q, "x") and not lw._field_ok(q, str(q)[:-3])
 
 
 @prueba("Imagen (Windows): un anuncio encima («Un año de Limitless: −30 %… Black Friday», prueba de 5 fotos del "

@@ -543,6 +543,63 @@ def _name_typed(path: Path, boxes) -> bool:
     return any(w in canon(b["t"]) for b in boxes for w in wants)
 
 
+def _filename_edit(hwnd):
+    """El cuadro de texto de «Nombre de archivo» de un diálogo Abrir/Guardar de Windows (control 0x47C → su Edit),
+    o None."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    u.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.GetDlgItem.restype = wintypes.HWND
+    u.GetDlgCtrlID.argtypes = [wintypes.HWND]
+    u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    u.GetParent.argtypes = [wintypes.HWND]
+    u.GetParent.restype = wintypes.HWND
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _l):
+        buf = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(h, buf, 64)
+        if buf.value == "Edit":
+            par = u.GetParent(h)
+            # Windows 11 (medido 10-dic-2026, árbol del diálogo): «Nombre de archivo» es un Edit con id 0x3E9 dentro
+            # de un ComboBox; el de la barra de direcciones lleva 0xA205 y no vale. Diálogos antiguos: «cmb13» 0x47C
+            if u.GetDlgCtrlID(h) == 0x3E9 or (par and (u.GetDlgCtrlID(par) == 0x47C or (
+                    u.GetParent(par) and u.GetDlgCtrlID(u.GetParent(par)) == 0x47C))):
+                found.append(h)
+                return False
+        return True
+    u.EnumChildWindows(wintypes.HWND(hwnd), each, 0)
+    return found[0] if found else None
+
+
+def _filename_field_text(hwnd) -> Optional[str]:
+    """(10-dic-2026, «Boda - 9 dic 2026») Lo escrito en «Nombre de archivo», leído a Windows (WM_GETTEXT), no a la
+    pantalla: la ruta estaba bien escrita, pero medio campo salía resaltado en azul y el OCR solo leía «umlnarneo»;
+    el paso 6 se paró. None = no se pudo leer (entonces, el OCR como antes)."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        edit = _filename_edit(hwnd)
+        if not edit:
+            return None
+        u = ctypes.windll.user32
+        u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.SendMessageW.restype = ctypes.c_ssize_t
+        n = int(u.SendMessageW(edit, 0x000E, 0, 0))                    # WM_GETTEXTLENGTH
+        buf = ctypes.create_unicode_buffer(max(1, n) + 1)
+        u.SendMessageW(edit, 0x000D, len(buf), ctypes.cast(buf, ctypes.c_void_p).value)   # WM_GETTEXT
+        return buf.value
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _field_ok(want, got: Optional[str]) -> bool:
+    """¿El campo dice la ruta pedida? (mayúsculas y espacios de los lados no cuentan)"""
+    return got is not None and got.strip().lower() == str(want).strip().lower()
+
+
 def _save_as(s, path: Path) -> None:
     """Diálogo «Guardar como» de Windows: la ruta completa en «Nombre de archivo» y Guardar."""
     from . import imagen_win as iw
@@ -563,7 +620,10 @@ def _save_as(s, path: Path) -> None:
             time.sleep(0.6)
             # se ve escrito: Guardar. 26-nov-2026 (revisión): las DOS partes con norm (sin tildes ni mayúsculas);
             # antes solo lo leído, y un catálogo «Boda José…» nunca «se veía escrito» y se reintentaba 30 s.
-            if _name_typed(path, s.ocr()):
+            # 10-dic-2026: primero se le pregunta a Windows qué dice el campo; la pantalla, solo si no se puede
+            got = _filename_field_text(w["hwnd"])
+            if _field_ok(path, got) or (got is None and (_name_typed(path, s.ocr())
+                                                         or _name_typed(path, s.ocr(scale=2)))):
                 s.keys("enter")
                 time.sleep(1.5)
                 return

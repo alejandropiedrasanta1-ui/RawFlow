@@ -240,8 +240,34 @@ ERR_STREAK = 5               # fotos seguidas que fallan: el motor se cayó
 MAX_RESTARTS = 3             # reinicios por paso; si sigue igual, falla como antes y el paso lo reintenta
 
 
+FREE_RESTART_MIN_OK = 5      # (10-dic-2026) un corte tras ≥ 5 fotos bien no gasta reinicio…
+MAX_FREE_RESTARTS = 12       # …hasta este tope (que un motor que hace 5 y se cae no reintente sin fin)
+
+
 class _Restart(RuntimeError):
-    """El motor se frenó o se cayó: se para y se arranca otro con las fotos que faltan."""
+    """El motor se frenó o se cayó: se para y se arranca otro con las fotos que faltan.
+    `progressed`: antes del corte iba bien (≥ FREE_RESTART_MIN_OK fotos): no cuenta como reinicio."""
+
+    def __init__(self, msg: str, progressed: bool = False):
+        super().__init__(msg)
+        self.progressed = progressed
+
+
+def _gpu_reset_recent(window_s: int = 180) -> bool:
+    """¿Windows reinició el driver de la tarjeta gráfica hace poco (NVIDIA «nvlddmkm» 153 / pantalla 4101)? (10-dic-2026,
+    «Boda - 9 dic 2026»: a las 02:15:02 el driver se reinició y a las 02:15:03 los 3 motores se habían cortado a la vez,
+    sin error y con código 0. Pasó 8 veces en 3 días.)"""
+    if sys.platform != "win32" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return False
+    ps = ("$t=(Get-Date).AddSeconds(-%d); @(Get-WinEvent -FilterHashtable @{LogName='System';StartTime=$t} "
+          "-ErrorAction SilentlyContinue | Where-Object { ($_.ProviderName -eq 'nvlddmkm' -and $_.Id -eq 153) -or "
+          "($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) }).Count" % int(window_s))
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return int((r.stdout or "0").strip() or 0) > 0
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _slowed(durs: List[float]) -> Optional[Tuple[float, float]]:
@@ -261,12 +287,16 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
     Devuelve cuántas fotos retocadas hay en `dest`. Las que ya estaban hechas no se repiten.
     `expected_total`: fotos de TODO el evento (por tandas aún no están todas en `src`), para el «X de N · quedan».
     Si el motor se frena o se cae, se reinicia (hasta MAX_RESTARTS veces) y sigue con las que faltan."""
-    restarts = 0
+    restarts = free = 0
     while True:
         try:
             return _retouch_once(src, dest, log, should_stop, progress, preset, expected_total,
-                                 can_restart=restarts < MAX_RESTARTS)
+                                 can_restart=restarts < MAX_RESTARTS and free < MAX_FREE_RESTARTS)
         except _Restart as e:
+            if e.progressed and free < MAX_FREE_RESTARTS:     # iba bien: arranco otro sin gastar reinicio
+                free += 1
+                log(f"   {e} Arranco el motor otra vez y sigo con las que faltan.")
+                continue
             restarts += 1
             log(f"   {e} Reinicio el motor de Retouch4me ({restarts} de {MAX_RESTARTS}) y sigo con las que faltan.")
 
@@ -439,6 +469,13 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                                 + (f" ({loaderr[0]})" if loaderr else f" (código {next((c for c in rcs if c), None)})"))
     if errors or finished_n < k:
         _keep_engine_logs(k, rcs)                      # (9-dic-2026) el reintento los pisaba: no quedaba el porqué
+        if not errors and can_restart and ok_n > 0:
+            # (10-dic-2026) los motores se cortaron sin error a mitad de foto (reinicio del driver de la tarjeta):
+            # antes se gastaba un intento del paso entero; ahora se arranca otro motor al momento
+            why = ("Windows reinició el driver de la tarjeta gráfica y los motores se cortaron"
+                   if _gpu_reset_recent() else "Los motores se cortaron a mitad de foto")
+            raise _Restart(f"{why} ({ok_n} de {total} hechas en este tramo).",
+                           progressed=ok_n >= FREE_RESTART_MIN_OK)
         msg = f"Retouch4me: {len(errors) or total - ok_n} fotos sin retocar"
         raise RuntimeError(msg + (f" ({errors[0]})" if errors else "") + ": reintento con las que faltan.")
     log(f"✓  Retouch4me: {already + ok_n} fotos retocadas con {preset} en «{dest.name}» "

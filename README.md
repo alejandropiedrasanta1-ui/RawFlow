@@ -145,6 +145,13 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.97 (10-dic-2026): «Guardar como» de Luminar y cortes de Retouch4me
+- Paso 6 parado con la ruta del catálogo BIEN escrita: medio campo salía resaltado y el OCR solo leía «umlnarneo».
+  Ahora lo escrito en «Nombre de archivo» se le pregunta a Windows (WM_GETTEXT); la pantalla, solo si no se puede.
+- Retouch4me: los 3 motores se cortaban a la vez a mitad de foto, sin error (reinicio del driver NVIDIA, nvlddmkm
+  153, 8 veces en 3 días) y cada corte gastaba un intento del paso. Si iban bien (≥ 5 fotos), se arranca otro motor
+  al momento sin gastar reinicio ni intento (tope de 12), y el registro dice si fue el driver de la tarjeta.
+
 ## 4.96 (10-dic-2026): Luminar ya no se cuelga ni deja uno colgado
 - Evento real «Boda - 9 dic 2026» (684 fotos), paso 6 parado: las 2 veces que Luminar se colgó con la ventana en
   blanco («XV años» 18:18 y esta boda 07:40) fue el abierto ANTES de su paso, con Retouch4me aún usando la tarjeta
