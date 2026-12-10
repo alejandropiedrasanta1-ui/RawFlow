@@ -2837,6 +2837,10 @@ def p90():
         f._set(iw, "bridge_path", lambda: Path("Bridge.exe"))
         f._set(iw, "warm_up", lambda log, stop: preparados.append("imagen"))
         f._set(imagen, "get_api_key", lambda: "")
+        p0 = pl.Pipeline(ev, [], DXO, "CINEMA", [], 0)  # (10-dic-2026) Luminar ya NO se abre antes: con Retouch4me
+        p0._maybe_prep_luminar(0.99, 100)               # trabajando se colgaba en blanco (2 eventos parados)
+        assert "luminar" not in p0._preps and not preparados, preparados
+        f._set(pl, "PREP_LUMINAR_EARLY", True)          # (lo de abajo prueba el mecanismo, por si vuelve)
         p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 0)
         p.detail.connect(mensajes.append)
         p._maybe_prep_luminar(0.5, 100)                 # 50 por hacer: aún no

@@ -2095,6 +2095,23 @@ def close_app(exe: str, wait: float = 10) -> None:
         time.sleep(0.5)
 
 
+def force_close(exe: str, wait: float = 15) -> bool:
+    """(10-dic-2026, «Boda - 9 dic 2026») Cierra a la fuerza un programa que NO se cerró al pedírselo: uno colgado
+    («No responde») no atiende la X, y close_app lo dejaba abierto. El Luminar colgado de las 07:54 seguía vivo una
+    hora después y el Luminar nuevo no llegaba a abrirse. True = ya no queda ninguno."""
+    if not _running(exe):
+        return True
+    try:
+        subprocess.run(["taskkill", "/F", "/IM", exe], capture_output=True, timeout=15,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:  # noqa: BLE001
+        return False
+    t0 = time.time()
+    while _running(exe) and time.time() - t0 < wait:
+        time.sleep(0.5)
+    return not _running(exe)
+
+
 def _running(exe: str) -> bool:
     """¿Hay algún proceso con ese nombre?"""
     try:

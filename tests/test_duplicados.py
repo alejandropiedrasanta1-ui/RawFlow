@@ -1794,7 +1794,8 @@ def luminar_en_blanco_se_espera_sin_reabrir():
     lo dice y nombra la unidad con avería. Si se ve algo que no es lo esperado, como antes."""
     from rawflow import imagen_win as iw
     from rawflow import luminar_win as lw
-    old = (lw.UI_WAIT, lw.BLANK_MAX, iw._running, core.failing_drives)
+    old = (lw.UI_WAIT, lw.BLANK_MAX, iw._running, core.failing_drives, lw._hung, iw.force_close)
+    killed = []
 
     class S:
         def __init__(self, blank_rounds, shows=None):
@@ -1814,6 +1815,8 @@ def luminar_en_blanco_se_espera_sin_reabrir():
     try:
         lw.UI_WAIT, lw.BLANK_MAX = 0, 3600
         iw._running = lambda exe: True
+        lw._hung = lambda: False
+        iw.force_close = lambda exe, wait=15: killed.append(exe) or True
         core.failing_drives = lambda timeout=15.0: [("G", "MI BODA", "Warning")]
         said = []
         s = S(blank_rounds=3)
@@ -1833,6 +1836,16 @@ def luminar_en_blanco_se_espera_sin_reabrir():
             raise AssertionError("tenía que fallar")
         except iw.UIError as e:
             assert "No apareció" in str(e), e
+        lw._hung = lambda: True                                             # (10-dic-2026) colgado: no se espera,
+        killed.clear()                                                      # se cierra a la fuerza
+        try:
+            lw._wait_ui(S(blank_rounds=99), [].append)
+            raise AssertionError("tenía que fallar")
+        except iw.UIError as e:
+            assert "No responde" in str(e) and killed == [lw.EXE], (e, killed)
+        lw._hung = lambda: False
+        from rawflow import pipeline
+        assert pipeline.PREP_LUMINAR_EARLY is False                         # no se abre con Retouch4me trabajando
         iw._running = lambda exe: False                                     # Luminar se cerró: no se espera
         try:
             lw._wait_ui(S(blank_rounds=99), [].append)
@@ -1840,7 +1853,7 @@ def luminar_en_blanco_se_espera_sin_reabrir():
         except iw.UIError as e:
             assert "ventana en blanco" in str(e), e
     finally:
-        lw.UI_WAIT, lw.BLANK_MAX, iw._running, core.failing_drives = old
+        lw.UI_WAIT, lw.BLANK_MAX, iw._running, core.failing_drives, lw._hung, iw.force_close = old
 
 
 @caso

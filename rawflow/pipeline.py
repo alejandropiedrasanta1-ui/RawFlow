@@ -749,6 +749,7 @@ def _dxo_idle(clk: dict, now: float, usage=None) -> bool:
     return clk["idle"]
 
 
+PREP_LUMINAR_EARLY = False    # (10-dic-2026) abrir Luminar mientras Retouch4me acaba lo colgaba: ver _maybe_prep_luminar
 BOOST_EXES = ("pureraw", "imagenai", "adobe bridge", "luminar neo", "retouch4me", "cineslide", "jpegmini")
 BOOST_EVERY = 4.0
 
@@ -1090,7 +1091,12 @@ class Pipeline(QThread):
         self._prep("imagen", lambda: imagen_win.warm_up(self.detail.emit, self.stopped))
 
     def _maybe_prep_luminar(self, frac: float, total: int) -> None:
-        """Retouch4me (motor sin ventana) con ≤ 12 fotos por hacer: Luminar se abre con su catálogo nuevo."""
+        """Retouch4me (motor sin ventana) con ≤ 12 fotos por hacer: Luminar se abre con su catálogo nuevo.
+        10-dic-2026: APAGADO en Windows. Las 2 veces que Luminar se colgó con la ventana en blanco («XV años» 18:18 y
+        «Boda - 9 dic 2026» 07:40) fue el abierto así, con Retouch4me aún usando la tarjeta gráfica; el abierto en su
+        paso, ya sin Retouch4me, abrió en 13 s. Ganaba ~30 s; costó el evento parado dos veces."""
+        if PREP_LUMINAR_EARLY is False:
+            return
         if "luminar" in self._preps or "luminar-hecho" in self.__dict__ or frac < 0 or total <= 0:
             return
         if (1 - frac) * total > 12 or STEP_LUM in self.off or core.SYSTEM != "Windows" or not _real_apps():

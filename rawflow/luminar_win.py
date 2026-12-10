@@ -263,6 +263,17 @@ def _blank_hint() -> str:
             "quedó así con ella conectada: desconéctala y pulsa Reintentar.")
 
 
+def _hung() -> bool:
+    """¿Las ventanas de Luminar están colgadas («No responde»: Windows lo dice tras 5 s sin atender)? (10-dic-2026:
+    el de las 07:54 seguía así una hora después; esperar no servía de nada)"""
+    try:
+        from . import winscreen as ws
+        wins = ws.windows(exe=EXE)
+        return bool(wins) and all(ws.user32.IsHungAppWindow(w["hwnd"]) for w in wins)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _wait_ui(s, log: Log) -> None:
     """Espera a que la interfaz de Luminar responda («Exportar» / «Añadir fotos»).
     9-dic-2026 («XV años»): la ventana se quedó TODA en blanco (el OCR no leía nada) y a los 90 s se cerraba y se abría
@@ -287,8 +298,12 @@ def _wait_ui(s, log: Log) -> None:
             if not blank:
                 raise                                 # se ve algo, pero no lo de siempre: lo de antes
             secs = int(time.time() - t0)
-            if secs >= BLANK_MAX or not iw._running(EXE):
-                raise iw.UIError(f"Luminar se quedó con la ventana en blanco ({secs // 60}:{secs % 60:02d})."
+            hung = _hung()
+            if secs >= BLANK_MAX or not iw._running(EXE) or hung:
+                if iw._running(EXE):                  # (10-dic-2026) colgado y vivo bloqueaba al siguiente intento
+                    iw.force_close(EXE)
+                raise iw.UIError(f"Luminar se quedó con la ventana en blanco ({secs // 60}:{secs % 60:02d})"
+                                 + (", colgado («No responde»): lo cerré a la fuerza." if hung else ".")
                                  + _blank_hint())
             if not said:
                 hint = _blank_hint()
@@ -303,6 +318,9 @@ def _open(s, log: Log) -> None:
     from . import winscreen as ws
     if s.main_window() or iw._running(EXE):
         iw.close_app(EXE, wait=30)
+        if iw._running(EXE):                         # (10-dic-2026) colgado: no atiende la X y bloquea al nuevo
+            log("   (Luminar no se cerró —estaba colgado—: lo cierro a la fuerza antes de abrirlo otra vez)")
+            iw.force_close(EXE)
     exe = app_path()
     log("Luminar: abriendo…")
     subprocess.Popen([str(exe)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -316,6 +334,7 @@ def _open(s, log: Log) -> None:
         if big and not any(w["rect"][2] < 900 and not w["min"] for w in wins):   # ya no está la pantalla de carga
             break
         if time.time() - t0 > 150:
+            iw.force_close(EXE)                       # (10-dic-2026) que no quede uno colgado para el siguiente
             raise iw.UIError("Luminar no llegó a abrirse.")
         time.sleep(1)
     w = big[0]

@@ -145,6 +145,14 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.96 (10-dic-2026): Luminar ya no se cuelga ni deja uno colgado
+- Evento real «Boda - 9 dic 2026» (684 fotos), paso 6 parado: las 2 veces que Luminar se colgó con la ventana en
+  blanco («XV años» 18:18 y esta boda 07:40) fue el abierto ANTES de su paso, con Retouch4me aún usando la tarjeta
+  gráfica; abierto en su paso, sin Retouch4me, abrió en 13 s. Ya no se abre antes.
+- Al reabrirlo solo se le pedía cerrarse, y uno colgado («No responde») no atiende: el de las 07:54 seguía vivo una
+  hora después y ningún Luminar nuevo llegaba a abrirse. Ahora, si no se cierra al pedírselo, se cierra a la fuerza;
+  si sale «No responde» no se esperan los 4 min; y un intento fallido no deja uno colgado para el siguiente.
+
 ## 4.95 (10-dic-2026): vuelve el instalador del Mac
 - Desde la 4.91 el Mac no se publicaba: una prueba nueva (la estimación de Imagen retomada) solo vale en Windows,
   donde está la app de Imagen, y fallaba en el Mac. Ahora solo corre en Windows. Mismo programa que la 4.94.
