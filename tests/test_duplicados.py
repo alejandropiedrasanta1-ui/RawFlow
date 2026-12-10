@@ -1661,6 +1661,33 @@ def jpeg_sin_imagen_se_guarda_y_se_rehace_al_momento():
 
 
 @caso
+def memoria_usb_que_falla_y_motor_parado():
+    """9-dic-2026 («XV años»): la memoria USB G: «MI BODA» (Windows la marca «Warning») daba errores de lectura cuando
+    Retouch4me se cayó y cada vez que Luminar se quedó en blanco. Se avisa antes de empezar; y si los motores de
+    Retouch4me se paran, su salida queda en «diagnostico» (el reintento la pisaba)."""
+    from rawflow import retouch_engine as re4
+    got = core.parse_volume_health("C||Healthy\nG|MI BODA|Warning\nE|Datos|Healthy\n\nbasura\nH||Unhealthy\n")
+    assert got == [("G", "MI BODA", "Warning"), ("H", "", "Unhealthy")], got
+    assert core.parse_volume_health("") == []
+    work = re4.WORK
+    tmp = Path(__import__("tempfile").mkdtemp())
+    try:
+        re4.WORK = tmp
+        (tmp / "retouch4me-salida.log").write_text("motor 1: GPU perdida\n", encoding="utf-8")
+        (tmp / "retouch4me-avisos-2.txt").write_text("PROG 3\n", encoding="utf-8")
+        re4._keep_engine_logs(3, [3221225477, None, 0])
+        files = sorted(p.name for p in core.diag_dir().glob("*-motor-parado-*"))
+        assert any(n.endswith("retouch4me-salida.log") for n in files), files
+        assert any(n.endswith("retouch4me-avisos-2.txt") for n in files), files
+        cod = next(core.diag_dir().glob("*-motor-parado-codigos.txt")).read_text(encoding="utf-8")
+        assert "3221225477" in cod, cod
+    finally:
+        re4.WORK = work
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(core.diag_dir(), ignore_errors=True)
+
+
+@caso
 def estimacion_de_imagen_con_lo_medido():
     """9-dic-2026: «XV años» retomado desde el paso 4 (proyecto ya subido y editado) decía «estimado 15:34»: contaba
     subir y editar otra vez. Ahora: lo que quede de nube + bajar + Bridge, con lo MEDIDO en el registro de Imagen."""

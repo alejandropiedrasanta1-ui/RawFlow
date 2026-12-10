@@ -3009,6 +3009,11 @@ class MainWindow(QMainWindow):
             if hogs:
                 self._log(f"    ⚠ Antes de empezar: {' y '.join(hogs)} {'está' if len(hogs) == 1 else 'están'} abierto "
                           "y usa la tarjeta gráfica: Retouch4me irá hasta 4 veces más lento. Ciérralo antes del paso 5.")
+            for letter, label, _health in core.failing_drives():    # (9-dic-2026) una memoria USB que falla
+                name = f"{letter}: «{label}»" if label else f"{letter}:"
+                self._log(f"    ⚠ Antes de empezar: la unidad {name} da errores de lectura (Windows la marca con "
+                          "avería). Desconéctala: con ella conectada, Luminar se quedó en blanco y Retouch4me se cayó. "
+                          "Si tiene fotos de un cliente, cópialas a otro disco cuanto antes.")
         threading.Thread(target=work, daemon=True, name="revision-previa").start()
 
     # ------------------------------------------------------------ ¿Boda o XV años? (30-nov-2026)

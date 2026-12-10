@@ -438,6 +438,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         raise EngineUnavailable("el motor no cargó los plugins"
                                 + (f" ({loaderr[0]})" if loaderr else f" (código {next((c for c in rcs if c), None)})"))
     if errors or finished_n < k:
+        _keep_engine_logs(k, rcs)                      # (9-dic-2026) el reintento los pisaba: no quedaba el porqué
         msg = f"Retouch4me: {len(errors) or total - ok_n} fotos sin retocar"
         raise RuntimeError(msg + (f" ({errors[0]})" if errors else "") + ": reintento con las que faltan.")
     log(f"✓  Retouch4me: {already + ok_n} fotos retocadas con {preset} en «{dest.name}» "
@@ -445,6 +446,28 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     if sys.platform == "darwin":                       # (4.65) el Mac aprende si le va mejor 1 motor o 2
         record_pace(k, pace() / k, ok_n)
     return already + ok_n
+
+
+def _keep_engine_logs(k: int, rcs) -> None:
+    """(9-dic-2026, «XV años»: los 3 motores se pararon a la vez con 136 fotos por hacer, sin error ni aviso, y el
+    reintento abrió sus registros con «w»: no quedó nada para saber por qué) Copia la salida y los avisos de cada
+    motor a «diagnostico», con el código con que salió cada proceso."""
+    import shutil
+    try:
+        from . import core
+        d = core.diag_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for w in range(k):
+            suf = "" if w == 0 else f"-{w + 1}"
+            for name in (f"retouch4me-salida{suf}.log", f"retouch4me-avisos{suf}.txt"):
+                src = WORK / name
+                if src.is_file():
+                    shutil.copy2(src, d / f"{stamp}-motor-parado-{name}")
+        (d / f"{stamp}-motor-parado-codigos.txt").write_text(
+            "códigos de salida de los motores: " + ", ".join(str(c) for c in rcs) + "\n", encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _start_worker(w: int, job_file: Path, env0: dict, lines: "queue.Queue") -> subprocess.Popen:

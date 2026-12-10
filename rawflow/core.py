@@ -1526,6 +1526,33 @@ def has_imagen_edits(p) -> bool:
         return False
 
 
+def parse_volume_health(text: str) -> List[Tuple[str, str, str]]:
+    """Líneas «G|MI BODA|Warning» (salida de failing_drives) → [("G", "MI BODA", "Warning")], sin las sanas."""
+    out = []
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) == 3 and len(parts[0]) == 1 and parts[0].isalpha() and parts[2] and parts[2] != "Healthy":
+            out.append((parts[0].upper(), parts[1], parts[2]))
+    return out
+
+
+def failing_drives(timeout: float = 15.0) -> List[Tuple[str, str, str]]:
+    """(9-dic-2026, «XV años») Unidades que Windows marca con avería (Get-Volume: HealthStatus ≠ Healthy). La memoria
+    USB G: «MI BODA» daba errores de lectura (eventos 51/153 de «disk») justo cuando Retouch4me se cayó (17:41) y cada
+    vez que se abría Luminar (18:18, 18:21, 18:23, 18:24): las 4 veces se quedó en blanco. Sin ella, Luminar abrió en
+    13 s. Solo Windows; [] si no se puede saber."""
+    if SYSTEM != "Windows":
+        return []
+    cmd = ("Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object "
+           "{ \"$($_.DriveLetter)|$($_.FileSystemLabel)|$($_.HealthStatus)\" }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True,
+                           text=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return parse_volume_health(r.stdout)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def diag_dir() -> Path:
     """%APPDATA%\\RawFlow\\diagnostico (Windows) o ~/Library/Application Support/RawFlow/diagnostico (Mac); en
     pruebas, la carpeta temporal de esa ejecución."""

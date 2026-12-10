@@ -145,6 +145,13 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.93 (9-dic-2026): aviso de memoria USB que falla, y registro de Retouch4me si se para
+- Evento real «XV años»: la memoria USB G: «MI BODA» (Windows la marca con avería) dio errores de lectura cuando
+  Retouch4me se paró (17:40) y cada vez que se abrió Luminar (18:18, 18:21, 18:23, 18:24): las 4 veces se quedó con
+  la ventana en blanco y el paso falló. A las 22:11, sin errores en G:, Luminar abrió en 13 s.
+- Antes de empezar, RawFlow avisa si una unidad está marcada con avería (Get-Volume) y pide desconectarla.
+- Si los motores de Retouch4me se paran, su salida y sus códigos van a «diagnostico» (el reintento los pisaba).
+
 ## 4.92 (9-dic-2026): un JPEG de Bridge sin Imagen se rehace al momento, sin reintentar el paso
 - Evento real «XV años» (233 fotos): Bridge sacó IMG_1408.jpg sin las ediciones de Imagen aunque su DNG ya las
   tenía (Imagen las escribió a las 17:05:33; Bridge lo exportó a las 17:06:25, mientras aún hacía vistas previas
