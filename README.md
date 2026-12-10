@@ -145,6 +145,10 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.95 (10-dic-2026): vuelve el instalador del Mac
+- Desde la 4.91 el Mac no se publicaba: una prueba nueva (la estimación de Imagen retomada) solo vale en Windows,
+  donde está la app de Imagen, y fallaba en el Mac. Ahora solo corre en Windows. Mismo programa que la 4.94.
+
 ## 4.94 (10-dic-2026): cada ventana a su monitor al aparecer, selector de Imagen y Luminar en blanco
 - Evento real «Boda - 9 dic 2026» (740 fotos): Imagen se abrió en el monitor derecho y RawFlow minimizó el Chrome de
   la persona. Ahora, en modo tranquilo, Windows avisa (SetWinEventHook) en cuanto una ventana aparece o se pone
