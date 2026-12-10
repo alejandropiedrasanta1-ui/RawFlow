@@ -1877,6 +1877,8 @@ def estimacion_de_imagen_con_lo_medido():
     import tempfile
     import time
     from rawflow import timing
+    if sys.platform != "win32":                  # (la app de Imagen y su «.rawflow_imagen_proyecto» son de Windows; en
+        return                                   # el Mac la estimación es otra: el Mac no se publicaba desde la 4.91)
     tmp = Path(tempfile.mkdtemp())
     orig = timing.HIST
     timing.HIST = tmp / "tiempos.csv"                         # sin historial: los puntos de partida medidos
