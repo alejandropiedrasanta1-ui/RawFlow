@@ -1031,7 +1031,9 @@ class MainWindow(QMainWindow):
         self.btn_mine = SwitchButton("Mover mis ventanas")
         self.btn_mine.setToolTip("Encendido: durante el evento, tus ventanas (Chrome, carpetas…) que caigan en el monitor "
                                  "de trabajo se llevan al otro. Apagado: RawFlow no toca ninguna ventana tuya.")
-        self.btn_mine.setChecked(self.settings.value("mover_mis_ventanas", False, type=bool))
+        # (9-dic-2026, el usuario: «que ningún programa que abra o use vaya al monitor izquierdo… solo los programas
+        # que usa RawFlow») ahora viene ENCENDIDO; clave nueva para que no valga el «apagado» guardado de antes
+        self.btn_mine.setChecked(self.settings.value("mover_mis_ventanas_2", True, type=bool))
         self.btn_mine.toggled.connect(self._mine_toggled)
         # (9-dic-2026) solo hide(), NUNCA setVisible(True): aún no están en el menú, y un widget sin padre que se
         # «enseña» sale un instante como ventana suelta al abrir RawFlow (el «cuadro» que aparecía antes de la ventana)
@@ -3059,7 +3061,7 @@ class MainWindow(QMainWindow):
         self.btn_auto.setAccessibleName("Autoejecutar: " + ("sí" if on else "no"))
 
     def _mine_toggled(self, on: bool):
-        self.settings.setValue("mover_mis_ventanas", bool(on))
+        self.settings.setValue("mover_mis_ventanas_2", bool(on))
         if core.SYSTEM == "Windows":
             try:
                 from . import winscreen

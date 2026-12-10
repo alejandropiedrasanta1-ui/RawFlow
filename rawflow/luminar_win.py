@@ -245,6 +245,58 @@ def _jpgs(folder: Path) -> List[Path]:
     return sorted(p for p in Path(folder).glob("*.jp*g") if not p.name.startswith(".")) if Path(folder).is_dir() else []
 
 
+UI_WAIT = 90           # lo normal: la interfaz de Luminar responde antes (medido: 13-40 s)
+BLANK_MAX = 240        # en blanco pero vivo: hasta aquí se espera, sin cerrarlo y abrirlo otra vez
+
+
+def _blank_hint() -> str:
+    """Si hay una unidad con avería, dicha (en «XV años» Luminar se quedó en blanco con la USB G: fallando)."""
+    try:
+        from . import core
+        bad = core.failing_drives()
+    except Exception:  # noqa: BLE001
+        bad = []
+    if not bad:
+        return ""
+    letter, label, _h = bad[0]
+    return (f" La unidad {letter}:{f' «{label}»' if label else ''} da errores de lectura y la última vez Luminar se "
+            "quedó así con ella conectada: desconéctala y pulsa Reintentar.")
+
+
+def _wait_ui(s, log: Log) -> None:
+    """Espera a que la interfaz de Luminar responda («Exportar» / «Añadir fotos»).
+    9-dic-2026 («XV años»): la ventana se quedó TODA en blanco (el OCR no leía nada) y a los 90 s se cerraba y se abría
+    otra vez; las 3 veces igual, en 5 min, y el evento se paró. Ahora, si está en blanco y Luminar sigue vivo, se le da
+    hasta BLANK_MAX (puede estar cargando o esperando al disco) en vez de reabrirlo; y si no se arregla, el error lo
+    dice tal cual y, si hay una unidad con avería, cuál."""
+    from . import imagen_win as iw
+    t0, said = time.time(), False
+    while True:
+        try:
+            s.wait("Exportar", "Añadir fotos", timeout=UI_WAIT if not said else 45)
+            if said:
+                log(f"   (Luminar ya responde, tras {int(time.time() - t0)} s en blanco)")
+            return
+        except iw.UIError as e:
+            if "Cancelado" in str(e):
+                raise
+            try:
+                blank = not s.ocr()
+            except Exception:  # noqa: BLE001
+                blank = False
+            if not blank:
+                raise                                 # se ve algo, pero no lo de siempre: lo de antes
+            secs = int(time.time() - t0)
+            if secs >= BLANK_MAX or not iw._running(EXE):
+                raise iw.UIError(f"Luminar se quedó con la ventana en blanco ({secs // 60}:{secs % 60:02d})."
+                                 + _blank_hint())
+            if not said:
+                hint = _blank_hint()
+                log("   (Luminar sigue con la ventana en blanco: lo dejo cargar en vez de cerrarlo)"
+                    + (" ⚠" + hint if hint else ""))
+                said = True
+
+
 def _open(s, log: Log) -> None:
     """Luminar cerrado y abierto otra vez (estado conocido), maximizado en la pantalla principal."""
     from . import imagen_win as iw
@@ -272,7 +324,7 @@ def _open(s, log: Log) -> None:
         ctypes.windll.user32.ShowWindow(w["hwnd"], 9)
         time.sleep(1.5)
     ws.activate(w["hwnd"], maximize=True, primary=True)
-    s.wait("Exportar", "Añadir fotos", timeout=90)    # la interfaz ya responde
+    _wait_ui(s, log)                                  # la interfaz ya responde
     _check_signed_in(s)
     # (y termina de cargar el catálogo anterior) 4.65: hasta que la ventana deja de cambiar (2-6 s; antes 6 fijos)
     ws.wait_stable(s.rect or w["rect"], min_s=2.0, max_s=6.0, settle=1.2, should_stop=s.should_stop)

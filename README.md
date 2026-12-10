@@ -145,6 +145,19 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.94 (10-dic-2026): cada ventana a su monitor al aparecer, selector de Imagen y Luminar en blanco
+- Evento real «Boda - 9 dic 2026» (740 fotos): Imagen se abrió en el monitor derecho y RawFlow minimizó el Chrome de
+  la persona. Ahora, en modo tranquilo, Windows avisa (SetWinEventHook) en cuanto una ventana aparece o se pone
+  delante: las de las apps del evento (DxO, Imagen, Bridge, Retouch4me, Luminar, CineSlide, JPEGmini y avisos de
+  Adobe) van al monitor de trabajo en ese instante, sin activarlas (medido: <5 ms, antes de que se dibuje); las de
+  la persona que caen ahí, a su monitor («Mover mis ventanas» viene ahora encendido). Nada del otro monitor se
+  minimiza ni se toca. Repaso de red cada 0,5 s y cada 4 s.
+- El selector de carpetas de Imagen no aceptó el clic en «Elegir carpeta» con la ruta bien escrita, y los intentos
+  2-4 no veían «Carpeta:» porque el OCR lo leía pegado a la ruta («Carpeta: C:\…»): «No se abrió el selector».
+  Ahora vale pegado, y si el clic no lo cierra se prueba con Intro.
+- Luminar con la ventana en blanco: antes, a los 90 s se cerraba y se abría (3 veces en 5 min, evento parado).
+  Ahora, si sigue vivo, se le deja cargar hasta 4 min; el error lo dice tal cual y nombra la unidad con avería.
+
 ## 4.93 (9-dic-2026): aviso de memoria USB que falla, y registro de Retouch4me si se para
 - Evento real «XV años»: la memoria USB G: «MI BODA» (Windows la marca con avería) dio errores de lectura cuando
   Retouch4me se paró (17:40) y cada vez que se abrió Luminar (18:18, 18:21, 18:23, 18:24): las 4 veces se quedó con

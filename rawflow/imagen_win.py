@@ -188,14 +188,18 @@ class Screen:
         if lic:                                              # (7-dic-2026) no se minimiza: hay que contestarla
             raise UIError(f"{ADOBE_LICENSE_MSG} (ventana «{lic[0]['title'] or 'Adobe'}»).")
         try:
-            tapan = self._covering()
+            if ws.QUIET[0]:                              # (9-dic-2026) primero, la del programa al monitor de trabajo
+                ws.keep_on_work(self.exe)
+            # y lo que esté en el OTRO monitor (el de la persona) no se toca nunca: en «Boda - 9 dic 2026» Imagen se
+            # abrió en el derecho y se minimizó el Chrome de la persona
+            tapan = [o for o in self._covering() if ws.on_work(o["rect"])]
             for o in tapan:
                 self.log(f"   («{o['title'][:40] or o.get('exe')}» tapaba la ventana: la minimizo)")
                 ws.user32.ShowWindow(o["hwnd"], 6)               # SW_MINIMIZE
                 time.sleep(0.3)
             if not tapan:
                 return True
-            siguen = self._covering()
+            siguen = [o for o in self._covering() if ws.on_work(o["rect"])]
             for o in siguen:
                 self.log(f"   ⚠ «{o['title'][:40] or o.get('exe')}» sigue tapando la ventana (no se deja minimizar)")
             return not siguen
@@ -920,6 +924,31 @@ def _remember(name: str) -> None:
 PICK = ("elegir carpeta", "seleccionar carpeta", "select folder", "choose folder")
 
 
+def _is_folder_label(t: str) -> bool:
+    """«Carpeta:» del selector, solo o (9-dic-2026, «Boda - 9 dic 2026») PEGADO a la ruta ya escrita: el OCR lee
+    «Carpeta: C:\\Users\\…\\DNGs» como UNA caja. Con el selector del intento anterior aún abierto y la ruta dentro,
+    los intentos 2, 3 y 4 no encontraban «Carpeta:» y acababan en «No se abrió el selector de carpetas»."""
+    t = norm(t).strip()
+    return t.rstrip(":") in ("carpeta", "folder") or t.startswith(("carpeta:", "folder:"))
+
+
+def _field_point(b: dict) -> Tuple[float, float]:
+    """Dónde pulsar el campo de la ruta: a la derecha del rótulo; si la caja trae la ruta pegada, en medio de ella."""
+    if len(norm(b["t"]).strip()) > len("carpeta:"):
+        return b["x"] + b["w"] * 0.6, b["y"] + b["h"] / 2
+    return b["x"] + b["w"] + 6 * b["h"], b["y"] + b["h"] / 2
+
+
+def _picker_parts(boxes, rect) -> Tuple[list, list]:
+    """(rótulos «Carpeta:», botones «Elegir/Seleccionar carpeta») en la parte de abajo de la ventana `rect`."""
+    if not rect:
+        return [], []
+    low = rect[1] + 0.6 * rect[3]
+    lab = [b for b in boxes if _is_folder_label(b["t"]) and b["y"] > low]
+    btn = [b for b in boxes if norm(b["t"]).strip() in PICK and b["y"] > low]
+    return lab, btn
+
+
 def _pick_folder(s: Screen, folder: Path) -> None:
     """Selector de carpetas de Windows: se escribe la ruta en «Carpeta:» y se pulsa su botón («Elegir carpeta» en
     Imagen, «Seleccionar carpeta» en Bridge)."""
@@ -933,9 +962,7 @@ def _pick_folder(s: Screen, folder: Path) -> None:
         boxes = s.ocr(scale=2 if k % 2 else 1)           # (ampliada una vuelta sí y otra no: ver Screen.wait)
         k += 1
         w = s.window()
-        lab = [b for b in boxes if norm(b["t"]).strip().rstrip(":") in ("carpeta", "folder")
-               and b["y"] > w["rect"][1] + 0.6 * w["rect"][3]] if w else []
-        btn = [b for b in boxes if norm(b["t"]).strip() in PICK and w and b["y"] > w["rect"][1] + 0.6 * w["rect"][3]]
+        lab, btn = _picker_parts(boxes, w["rect"] if w else None)
         if lab and btn:
             break
         if not again and time.time() - t0 > 10 and not picker():   # el clic en «Explorar» no llegó: otra vez
@@ -948,23 +975,32 @@ def _pick_folder(s: Screen, folder: Path) -> None:
     else:
         diag(s, "selector-de-carpetas", boxes)
         raise UIError("No se abrió el selector de carpetas.")
-    for intento in range(2):
+    for intento in range(3):
         b = lab[0]
-        s.click(b["x"] + b["w"] + 6 * b["h"], b["y"] + b["h"] / 2)          # el campo, a la derecha del rótulo
-        time.sleep(0.3)
-        s.keys("ctrl+a")
-        s.type(str(folder))
-        time.sleep(0.5)
-        s.click_box(max(btn, key=lambda q: q["y"]), after=1.2)
+        with s.holding():                                # (9-dic-2026) campo → ruta → botón sin soltar el teclado
+            s.click(*_field_point(b))                    # el campo, a la derecha del rótulo
+            time.sleep(0.3)
+            s.keys("ctrl+a")
+            s.type(str(folder))
+            time.sleep(0.5)
+            if intento:
+                # 9-dic-2026: el clic en «Elegir carpeta» no cerró el selector (dos veces, con la ruta bien escrita).
+                # Intro con la ruta escrita entra en esa carpeta (o la elige): luego el botón elige donde está.
+                s.keys("enter")
+                time.sleep(1.5)
+            if picker():
+                s.click_box(max(btn, key=lambda q: q["y"]), after=1.2)
         t1 = time.time()
         while picker() and time.time() - t1 < 6:         # ¿se cerró el selector? (si no, la ruta no entró)
             time.sleep(0.4)
         if not picker():
             return
-        s.log("   (el selector de carpetas sigue abierto: escribo la ruta otra vez)")
+        s.log("   (el selector de carpetas sigue abierto: escribo la ruta otra vez" + (", con Intro)" if not intento
+                                                                                      else ")"))
         boxes = s.ocr(scale=2)
-        lab = [q for q in boxes if norm(q["t"]).strip().rstrip(":") in ("carpeta", "folder")] or lab
-        btn = [q for q in boxes if norm(q["t"]).strip() in PICK] or btn
+        w = s.window()
+        lab2, btn2 = _picker_parts(boxes, w["rect"] if w else None)
+        lab, btn = lab2 or lab, btn2 or btn
     diag(s, "selector-no-acepta-ruta", boxes)
     raise UIError(f"El selector de carpetas no aceptó la ruta «{folder}».")
 

@@ -490,6 +490,10 @@ def set_work(rect: Optional[Tuple[int, int, int, int]], quiet: bool = True) -> N
             th = threading.Thread(target=_away_loop, daemon=True, name="tus-ventanas-en-tu-monitor")
             _AWAY["thread"] = th
             th.start()
+    if QUIET[0]:                                     # (9-dic-2026) y cada ventana nueva, a su monitor al aparecer
+        _hook_start()
+    else:
+        _hook_stop()
 
 
 # ---- tus ventanas, en tu monitor (27-nov-2026, el usuario: «no permitas que Google u otras carpetas que use vayan al
@@ -499,10 +503,19 @@ def set_work(rect: Optional[Tuple[int, int, int, int]], quiet: bool = True) -> N
 # sola al monitor libre, del mismo tamaño (maximizada si lo estaba). Nunca mientras la arrastra con el ratón.
 _AWAY = {"thread": None}
 AWAY_EVERY = 0.5
-NOT_YOURS = ("pureraw", "dxo", "cineslide", "rawflow",          # (además de APP_EXES): del evento o RawFlow misma
-             # 30-nov-2026: Bridge, abierto ANTES de su paso (mientras Imagen sube), aún no estaba en APP_EXES y se
-             # tomaba por ventana de la persona: se lo llevaba a su monitor libre. Las apps del evento, nunca suyas.
-             "adobe bridge", "imagenai", "luminar", "retouch4me")
+EVENT_APPS = ("pureraw", "dxo", "cineslide", "adobe bridge", "imagenai", "luminar", "retouch4me", "jpegmini",
+              # (9-dic-2026) y sus avisos: el de licencia de Adobe hay que contestarlo y el fallo de Bridge, verlo
+              "adobe_licensing", "adobe crash processor")
+NOT_YOURS = ("rawflow",) + EVENT_APPS                          # (además de APP_EXES): del evento o RawFlow misma
+# 30-nov-2026: Bridge, abierto ANTES de su paso (mientras Imagen sube), aún no estaba en APP_EXES y se tomaba por
+# ventana de la persona: se lo llevaba a su monitor libre. Las apps del evento, nunca suyas. (9-dic-2026: JPEGmini
+# tampoco estaba: con «Mover mis ventanas» encendido se habría ido al monitor de la persona.)
+
+
+def is_event_app(exe: str) -> bool:
+    """¿Es de las apps que maneja RawFlow (o un aviso suyo)? `exe` en minúsculas, p. ej. «imagenai.exe»."""
+    exe = (exe or "").lower()
+    return bool(exe) and (exe in APP_EXES or exe.startswith(EVENT_APPS))
 _SHELL_CLASSES = ("progman", "workerw", "shell_traywnd", "shell_secondarytraywnd", "notifyiconoverflowwindow",
                   "windows.ui.core.corewindow", "xamlexplorerhostislandwindow", "topleveldragwindow")
 _SHELL_EXES = ("shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "textinputhost.exe",
@@ -549,19 +562,126 @@ def keep_users_away() -> int:
         user32.GetClassNameW(w["hwnd"], buf, 128)
         if not _is_yours(w, buf.value, user32.GetWindowLongW(w["hwnd"], -20) or 0):
             continue
-        zoomed = bool(user32.IsZoomed(w["hwnd"]))
-        if zoomed:
-            user32.ShowWindow(w["hwnd"], 4)                             # SW_SHOWNOACTIVATE (restaurada, sin foco)
-            x, y, ww, hh = w["rect"] if not windows_rect(w["hwnd"]) else windows_rect(w["hwnd"])
-        nw, nh = min(ww, dst[2] - 40), min(hh, dst[3] - 40)
-        # mismo sitio relativo dentro del monitor (ajustado para que quepa entera)
-        nx = dst[0] + min(max(0, x - r[0]), dst[2] - nw)
-        ny = dst[1] + min(max(0, y - r[1]), dst[3] - nh)
-        user32.SetWindowPos(w["hwnd"], None, int(nx), int(ny), int(nw), int(nh), 0x0004 | 0x0010)  # NOZORDER|NOACTIVATE
-        if zoomed:
-            user32.ShowWindow(w["hwnd"], 3)                             # SW_MAXIMIZE (en el monitor libre)
+        _move_into(w["hwnd"], w["rect"], r, dst, rezoom=not _FOCUS["busy"])   # (no le quita el teclado a una app a mitad)
         n += 1
     return n
+
+
+def _target(rect, src, dst) -> Tuple[int, int, int, int]:
+    """Dónde queda una ventana `rect` llevada del monitor `src` (None: se centra) al `dst`: mismo tamaño si cabe y
+    el mismo sitio relativo, siempre ENTERA dentro de `dst`."""
+    x, y, ww, hh = rect
+    nw, nh = min(ww, dst[2] - 40), min(hh, dst[3] - 40)
+    if src is None:
+        return int(dst[0] + (dst[2] - nw) // 2), int(dst[1] + (dst[3] - nh) // 2), int(nw), int(nh)
+    nx = dst[0] + min(max(0, x - src[0]), dst[2] - nw)
+    ny = dst[1] + min(max(0, y - src[1]), dst[3] - nh)
+    return int(nx), int(ny), int(nw), int(nh)
+
+
+def _move_into(hwnd, rect, src, dst, rezoom: bool) -> None:
+    """Lleva la ventana al monitor `dst` sin activarla. Si estaba maximizada se restaura sin foco y, con `rezoom`,
+    se vuelve a maximizar allí (eso sí la activa: solo para las de la persona)."""
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, wintypes.UINT]
+    zoomed = bool(user32.IsZoomed(hwnd))
+    if zoomed:
+        user32.ShowWindow(hwnd, 4)                                      # SW_SHOWNOACTIVATE (restaurada, sin foco)
+        rect = windows_rect(hwnd) or rect
+    nx, ny, nw, nh = _target(rect, src, dst)
+    user32.SetWindowPos(hwnd, None, nx, ny, nw, nh, 0x0004 | 0x0010)    # NOZORDER | NOACTIVATE
+    if zoomed and rezoom:
+        user32.ShowWindow(hwnd, 3)                                      # SW_MAXIMIZE (en ese monitor)
+
+
+def place_window(hwnd) -> str:
+    """(9-dic-2026, el usuario: «solo deja en el monitor izquierdo los programas que usa RawFlow, siempre que abran
+    del monitor izquierdo, así no abren en el derecho y luego lo mueves») Una ventana que ACABA de aparecer o de
+    ponerse delante: si es de una app del evento y está fuera del monitor de trabajo, va a él en ese instante (sin
+    activarla); si es de la persona, cae en el de trabajo y «Mover mis ventanas» está encendido, va a su monitor.
+    Devuelve «app», «tuya» o ''."""
+    if not QUIET[0] or WORK[0] is None or not hwnd:
+        return ""
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    root = user32.GetAncestor(hwnd, 2)                                  # GA_ROOT: solo ventanas de primer nivel
+    if not root or int(root) != int(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return ""
+    pid, exe = _exe_of_hwnd(hwnd)
+    rect = windows_rect(hwnd)
+    if not exe or not rect or pid == os.getpid() or rect[2] < 40 or rect[3] < 40:
+        return ""
+    r = WORK[0]
+    if is_event_app(exe):
+        if on_work(rect):
+            return ""
+        _move_into(hwnd, rect, None, r, rezoom=False)
+        return "app"
+    if not MOVE_USERS[0] or not _inside(r, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2) or _held():
+        return ""
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    buf = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, buf, 128)
+    w = {"hwnd": hwnd, "pid": pid, "exe": exe, "rect": rect, "min": False}
+    dst = free_monitor()
+    if not dst or not _is_yours(w, buf.value, user32.GetWindowLongW(hwnd, -20) or 0):
+        return ""
+    _move_into(hwnd, rect, r, dst, rezoom=not _FOCUS["busy"])
+    return "tuya"
+
+
+# ---- vigilante instantáneo: Windows avisa (SetWinEventHook) en cuanto una ventana aparece o se pone delante, y se
+# coloca en ese momento, antes de que la persona la vea en el monitor equivocado. El repaso de cada 0,5 s
+# (_away_loop) y el de cada 4 s del evento (keep_apps_on_work) quedan de red por si se escapa algún aviso.
+_HOOK = {"thread": None, "tid": 0}
+_WATCH_EVENTS = (0x8002, 0x0003)            # EVENT_OBJECT_SHOW · EVENT_SYSTEM_FOREGROUND
+
+
+def _hook_loop() -> None:
+    proto = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG,
+                               wintypes.DWORD, wintypes.DWORD)
+
+    def cb(_hook, _event, hwnd, id_object, id_child, _thread, _t):
+        if id_object == 0 and id_child == 0 and hwnd:                   # OBJID_WINDOW, la ventana misma
+            try:
+                place_window(hwnd)
+            except Exception:  # noqa: BLE001
+                pass
+    proc = proto(cb)                                                    # (referencia viva mientras dure el bucle)
+    user32.SetWinEventHook.restype = wintypes.HANDLE
+    user32.SetWinEventHook.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, proto, wintypes.DWORD,
+                                       wintypes.DWORD, wintypes.DWORD]
+    user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+    hooks = [user32.SetWinEventHook(e, e, None, proc, 0, 0, 0x0000 | 0x0002) for e in _WATCH_EVENTS]
+    _HOOK["tid"] = kernel32.GetCurrentThreadId()                        # OUTOFCONTEXT | SKIPOWNPROCESS
+    msg = wintypes.MSG()
+    try:
+        while QUIET[0] and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+    finally:
+        for h in hooks:
+            if h:
+                user32.UnhookWinEvent(h)
+        _HOOK["tid"] = 0
+
+
+def _hook_start() -> None:
+    th = _HOOK.get("thread")
+    if sys.platform == "win32" and not (th and th.is_alive()):
+        th = threading.Thread(target=_hook_loop, daemon=True, name="ventanas-en-su-monitor-al-aparecer")
+        _HOOK["thread"] = th
+        th.start()
+
+
+def _hook_stop() -> None:
+    tid = _HOOK.get("tid")
+    if tid and sys.platform == "win32":
+        user32.PostThreadMessageW(tid, 0x0012, 0, 0)                    # WM_QUIT
 
 
 def windows_rect(hwnd) -> Optional[Tuple[int, int, int, int]]:
@@ -811,6 +931,31 @@ def keep_on_work(exe: str, maximize: bool = True) -> int:
             user32.ShowWindow(w["hwnd"], 3)                     # SW_MAXIMIZE (en el monitor de trabajo)
         n += 1
     return n
+
+
+def keep_apps_on_work(names=()) -> int:
+    """(9-dic-2026, el usuario: «todos los programas que vayas usando pásalos al monitor izquierdo sin excepción, así
+    no me tocan el monitor derecho») Modo tranquilo: TODAS las ventanas de las apps del evento (APP_EXES y las que
+    contengan alguno de `names`: «imagenai», «adobe bridge»…) que estén fuera del monitor de trabajo se llevan a él,
+    sin activarlas (no le quita el teclado a la persona). Lo llama el vigilante del evento cada pocos segundos:
+    en «Boda - 9 dic 2026» Imagen se abrió en el monitor derecho y RawFlow minimizó el Chrome de la persona."""
+    if not QUIET[0] or WORK[0] is None:
+        return 0
+    n, done = 0, set()
+    for w in windows():
+        exe = (w.get("exe") or "").lower()
+        if not exe or exe in done or not (is_event_app(exe) or any(k in exe for k in names)):
+            continue
+        done.add(exe)
+        n += keep_on_work(exe, maximize=False)
+    return n
+
+
+def on_work(rect) -> bool:
+    """¿El centro de la ventana `rect` (x, y, ancho, alto) cae en el monitor de trabajo? (sin modo tranquilo: sí)"""
+    if not QUIET[0] or WORK[0] is None:
+        return True
+    return _inside(WORK[0], rect[0] + rect[2] / 2, rect[1] + rect[3] / 2)
 
 
 def _mouse(flags: int, x: int = 0, y: int = 0, data: int = 0) -> _INPUT:

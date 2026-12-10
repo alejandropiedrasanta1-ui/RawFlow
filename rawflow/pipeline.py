@@ -780,6 +780,11 @@ def boost_apps(end, every: float = BOOST_EVERY) -> set:
                     seen[p.info["pid"]] = None
         except Exception:  # noqa: BLE001
             pass
+        try:                                              # (9-dic-2026) y todas al monitor izquierdo, sin excepción
+            from . import winscreen
+            winscreen.keep_apps_on_work(BOOST_EXES)
+        except Exception:  # noqa: BLE001
+            pass
         if end.wait(every):
             break
     for p in seen.values():

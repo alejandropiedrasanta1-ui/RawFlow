@@ -1661,6 +1661,189 @@ def jpeg_sin_imagen_se_guarda_y_se_rehace_al_momento():
 
 
 @caso
+def selector_de_carpetas_con_la_ruta_ya_escrita():
+    """9-dic-2026 («Boda - 9 dic 2026», 740 fotos): el selector de Imagen se quedó abierto con la ruta escrita y el OCR
+    leía «Carpeta: C:\\Users\\…\\DNGs» en UNA caja: los intentos 2, 3 y 4 no veían «Carpeta:» y el paso acabó en «No se
+    abrió el selector de carpetas». Ahora vale el rótulo pegado a la ruta, y el clic va dentro de esa caja."""
+    from rawflow import imagen_win as iw
+    rect = (-1920, 461, 1920, 1080)
+    sola = {"t": "Carpeta:", "x": -1782, "y": 1458, "w": 60, "h": 14}
+    pegada = {"t": r"Carpeta: C:\Users\aleja\Desktop\Boda - 9 dic 2026\1 Original\DNGs", "x": -1782, "y": 1458,
+              "w": 420, "h": 14}
+    boton = {"t": "Elegir carpeta", "x": -244, "y": 1487, "w": 80, "h": 14}
+    titulo = {"t": "Seleccionar carpeta", "x": -1909, "y": 472, "w": 120, "h": 14}
+    lab, btn = iw._picker_parts([titulo, pegada, boton], rect)
+    assert lab == [pegada] and btn == [boton], (lab, btn)                 # el título (arriba) no cuenta
+    lab, btn = iw._picker_parts([titulo, sola, boton], rect)
+    assert lab == [sola] and btn == [boton], (lab, btn)
+    assert iw._picker_parts([pegada, boton], None) == ([], [])
+    assert not iw._is_folder_label("Carpetas recientes") and not iw._is_folder_label("Nueva carpeta")
+    x, _y = iw._field_point(sola)
+    assert x > sola["x"] + sola["w"], x                                    # a la derecha del rótulo
+    x, _y = iw._field_point(pegada)
+    assert pegada["x"] < x < pegada["x"] + pegada["w"], x                  # dentro de la caja con la ruta
+
+
+@caso
+def apps_del_evento_al_monitor_izquierdo():
+    """9-dic-2026, el usuario: «todos los programas que vayas usando pásalos al monitor izquierdo sin excepción, así
+    no me tocan el monitor derecho». Las apps del evento (aunque no estén en APP_EXES) van al de trabajo; las de la
+    persona no se mueven, y lo que está en el monitor derecho nunca cuenta como «tapa la ventana» (no se minimiza)."""
+    from rawflow import winscreen as ws
+    old = (ws.QUIET[0], ws.WORK[0], ws.windows, ws.keep_on_work, set(ws.APP_EXES))
+    movidas = []
+    try:
+        ws.QUIET[0], ws.WORK[0] = True, (-1920, 461, 1920, 1080)       # izquierdo; el derecho es el principal
+        ws.APP_EXES.clear()
+        ws.APP_EXES.add("adobe bridge.exe")
+        ws.windows = lambda title_part="", exe="": [
+            {"hwnd": 1, "exe": "chrome.exe", "rect": (-11, -11, 3462, 1462), "min": False},
+            {"hwnd": 2, "exe": "ImagenAI.exe", "rect": (758, 156, 1923, 1128), "min": False},
+            {"hwnd": 3, "exe": "ImagenAI.exe", "rect": (900, 300, 800, 600), "min": False},   # su selector
+            {"hwnd": 4, "exe": "Adobe Bridge.exe", "rect": (100, 100, 1600, 900), "min": False},
+            {"hwnd": 5, "exe": "Luminar Neo.exe", "rect": (-1900, 500, 1800, 1000), "min": False}]
+        ws.keep_on_work = lambda exe, maximize=True: movidas.append((exe, maximize)) or 1
+        n = ws.keep_apps_on_work(("imagenai", "adobe bridge", "luminar neo"))
+        assert sorted(movidas) == [("adobe bridge.exe", False), ("imagenai.exe", False), ("luminar neo.exe", False)], movidas
+        assert n == 3 and not any(e == "chrome.exe" for e, _ in movidas)
+        assert not ws.on_work((-11, -11, 3462, 1462))                    # Chrome, a la derecha: no se toca
+        assert ws.on_work((-1900, 500, 1800, 1000))
+        ws.QUIET[0] = False
+        movidas.clear()
+        assert ws.keep_apps_on_work(("imagenai",)) == 0 and not movidas   # sin modo tranquilo, nada
+        assert ws.on_work((-11, -11, 3462, 1462))
+    finally:
+        ws.QUIET[0], ws.WORK[0], ws.windows, ws.keep_on_work = old[:4]
+        ws.APP_EXES.clear()
+        ws.APP_EXES.update(old[4])
+
+
+@caso
+def cada_ventana_a_su_monitor_al_aparecer():
+    """9-dic-2026, el usuario: «que ningún programa que abra o use vaya al monitor izquierdo y solo deja en el
+    izquierdo los programas que usa RawFlow, siempre que abran del monitor izquierdo». Ventana que aparece: la de una
+    app del evento, al de trabajo (sin activarla); la tuya, al tuyo; RawFlow, el escritorio o la barra, ni se tocan."""
+    import time
+    from rawflow import winscreen as ws
+    if sys.platform != "win32":
+        return
+    for exe in ("imagenai.exe", "adobe bridge.exe", "luminar neo.exe", "retouch4me arams.exe", "jpegmini pro.exe",
+                "dxo pureraw 5.exe", "cineslide.exe", "adobe_licensing_wf.exe", "adobe crash processor.exe"):
+        assert ws.is_event_app(exe), exe
+    for exe in ("chrome.exe", "explorer.exe", "claude.exe", "adobe premiere pro.exe", "photoshop.exe", ""):
+        assert not ws.is_event_app(exe), exe
+    izq, der = (-1920, 461, 1920, 1080), (0, 0, 3440, 1440)
+    assert ws._target((758, 156, 1923, 1128), None, izq) == (-1900, 481, 1880, 1040)     # cabe entera, centrada
+    x, y, w_, h_ = ws._target((-1800, 600, 800, 500), izq, der)                          # mismo sitio relativo
+    assert (x, y, w_, h_) == (120, 139, 800, 500), (x, y, w_, h_)
+    assert 0 <= x and x + w_ <= 3440 and 0 <= y and y + h_ <= 1440
+    old = (ws.QUIET[0], ws.WORK[0], ws.MOVE_USERS[0], ws._exe_of_hwnd, ws.windows_rect, ws._move_into, ws.free_monitor,
+           ws._held, ws.user32)
+    movs = []
+
+    class U:                                     # Windows simulado: todas de primer nivel, visibles, sin minimizar
+        def __getattr__(self, name):
+            return getattr(old[8], name)
+        GetAncestor = staticmethod(lambda h, f: h)
+        IsWindowVisible = staticmethod(lambda h: 1)
+        IsIconic = staticmethod(lambda h: 0)
+        GetClassNameW = staticmethod(lambda h, buf, n: buf.__setattr__("value", "Chrome_WidgetWin_1"))
+        GetWindowLongW = staticmethod(lambda h, i: 0)
+    win = {1: (77, "imagenai.exe", (758, 156, 1923, 1128)), 2: (78, "chrome.exe", (-1900, 500, 1600, 900)),
+           3: (79, "chrome.exe", (100, 100, 1600, 900)), 4: (__import__("os").getpid(), "rawflow.exe", izq),
+           5: (80, "luminar neo.exe", (-1900, 470, 1880, 1060))}
+    try:
+        ws.QUIET[0], ws.WORK[0], ws.MOVE_USERS[0] = True, izq, True
+        ws.user32 = U()
+        ws._exe_of_hwnd = lambda h: win[h][:2]
+        ws.windows_rect = lambda h: win[h][2]
+        ws._move_into = lambda h, rect, src, dst, rezoom: movs.append((h, dst, rezoom))
+        ws.free_monitor = lambda: der
+        ws._held = lambda: False
+        got = [ws.place_window(h) for h in (1, 2, 3, 4, 5)]
+        assert got == ["app", "tuya", "", "", ""], got
+        assert movs == [(1, izq, False), (2, der, True)], movs                # la app, sin activarla
+        ws.MOVE_USERS[0] = False                                             # «Mover mis ventanas» apagado
+        movs.clear()
+        assert [ws.place_window(h) for h in (1, 2)] == ["app", ""] and len(movs) == 1
+        ws.QUIET[0] = False                                                  # fuera del evento: nada
+        assert ws.place_window(1) == "" and len(movs) == 1
+    finally:
+        (ws.QUIET[0], ws.WORK[0], ws.MOVE_USERS[0], ws._exe_of_hwnd, ws.windows_rect, ws._move_into, ws.free_monitor,
+         ws._held, ws.user32) = old
+    # el vigilante de Windows arranca con el modo tranquilo y se para sin él
+    ws.QUIET[0] = True
+    try:
+        ws._hook_start()
+        for _ in range(50):
+            if ws._HOOK["tid"]:
+                break
+            time.sleep(0.02)
+        assert ws._HOOK["tid"], "el vigilante no arrancó"
+    finally:
+        ws.QUIET[0] = False
+        ws._hook_stop()
+        ws._HOOK["thread"].join(2)
+    assert not ws._HOOK["thread"].is_alive() and not ws._HOOK["tid"]
+
+
+@caso
+def luminar_en_blanco_se_espera_sin_reabrir():
+    """9-dic-2026 («XV años»): la ventana de Luminar se quedó toda en blanco; a los 90 s se cerraba y se abría otra
+    vez (3 veces en 5 min) y el evento se paró. En blanco y vivo: se espera (sin reabrir); si no se arregla, el error
+    lo dice y nombra la unidad con avería. Si se ve algo que no es lo esperado, como antes."""
+    from rawflow import imagen_win as iw
+    from rawflow import luminar_win as lw
+    old = (lw.UI_WAIT, lw.BLANK_MAX, iw._running, core.failing_drives)
+
+    class S:
+        def __init__(self, blank_rounds, shows=None):
+            self.blank_rounds, self.shows, self.waits = blank_rounds, shows, 0
+
+        def should_stop(self):
+            return False
+
+        def wait(self, *texts, timeout=30, **k):
+            self.waits += 1
+            if self.waits > self.blank_rounds:
+                return {"t": "Exportar"}
+            raise iw.UIError("No apareció «Exportar / Añadir fotos» en pantalla.")
+
+        def ocr(self, **k):
+            return self.shows or []
+    try:
+        lw.UI_WAIT, lw.BLANK_MAX = 0, 3600
+        iw._running = lambda exe: True
+        core.failing_drives = lambda timeout=15.0: [("G", "MI BODA", "Warning")]
+        said = []
+        s = S(blank_rounds=3)
+        lw._wait_ui(s, said.append)                                         # en blanco 3 veces y luego responde
+        assert s.waits == 4, s.waits
+        assert any("en blanco" in t and "G: «MI BODA»" in t for t in said), said
+        assert any("ya responde" in t for t in said), said
+        lw.BLANK_MAX = 0                                                    # en blanco demasiado: error claro
+        try:
+            lw._wait_ui(S(blank_rounds=99), [].append)
+            raise AssertionError("tenía que fallar")
+        except iw.UIError as e:
+            assert "ventana en blanco" in str(e) and "desconéctala" in str(e), e
+        lw.BLANK_MAX = 3600                                                 # se ve otra cosa: el error de siempre
+        try:
+            lw._wait_ui(S(blank_rounds=99, shows=[{"t": "Iniciar sesión"}]), [].append)
+            raise AssertionError("tenía que fallar")
+        except iw.UIError as e:
+            assert "No apareció" in str(e), e
+        iw._running = lambda exe: False                                     # Luminar se cerró: no se espera
+        try:
+            lw._wait_ui(S(blank_rounds=99), [].append)
+            raise AssertionError("tenía que fallar")
+        except iw.UIError as e:
+            assert "ventana en blanco" in str(e), e
+    finally:
+        lw.UI_WAIT, lw.BLANK_MAX, iw._running, core.failing_drives = old
+
+
+@caso
 def memoria_usb_que_falla_y_motor_parado():
     """9-dic-2026 («XV años»): la memoria USB G: «MI BODA» (Windows la marca «Warning») daba errores de lectura cuando
     Retouch4me se cayó y cada vez que Luminar se quedó en blanco. Se avisa antes de empezar; y si los motores de
