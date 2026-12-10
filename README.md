@@ -145,6 +145,36 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.99 (10-dic-2026): Retouch4me no se queda lento tras un corte y avisa si se abre Resolve
+- **Pedido**: «pule más el rendimiento y previene errores» (paso 5). Medido en vivo con «Boda - 5 dic 2026» (1111
+  fotos de 6960×4640): la tarjeta va al 99 % todo el rato y Stray Hairs se lleva 46 de los 61 s que tarda cada foto
+  por motor (3 motores → 20,5 s por foto). La tarjeta ya está al tope: más motores no la aceleran. Así que el tiempo
+  se gana no perdiéndolo: en «Boda - 9 dic 2026» el paso tardó 6 h 26 min con 3 h 14 min estimadas.
+- Allí, tras el reinicio del driver de las 02:15:02, los motores nuevos arrancaron 3 s después a 191 s por foto (antes
+  61 s) y siguieron así 2 h 55 min: el vigilante comparaba con el principio de ESE arranque, que ya nació lento.
+  Ahora se recuerda el ritmo sano del evento y cada arranque nuevo se compara con él desde la 4.ª foto (2,5 veces
+  más lento y 45 s más → otro motor). Un evento que va lento desde el principio sigue sin reiniciarse.
+- Tras un reinicio del driver de la tarjeta se esperan 30 s antes de arrancar los motores nuevos.
+- Si DaVinci Resolve (u otra app pesada) se abre A MITAD del paso, se avisa en cuanto aparece (se mira cada 3 min).
+  Antes solo se miraba al arrancar: el 10-dic a las 05:10 ocupaba 10 GB y no se supo hasta el siguiente arranque.
+- **Registros para cuando falla** (pedido: «mejora los logs en caso de problemas»). De los cortes del 10-dic (01:54 y
+  02:15) solo quedó «códigos 0, 0, 0» y «START 52»: el registro interno del motor lo compartían los 3 y se pisaba en
+  cada arranque. Ahora:
+  - Cada motor tiene su propio registro interno (`retouch4me-registro/motor-N`).
+  - El motor avisa cómo sale: «EXIT código» si sale por su guion y «CRASH» si falla el guion. Si se va sin «EXIT»,
+    lo cerró su parte nativa o Windows, y así se dice. Tras cada foto apunta su memoria («MEM»).
+  - Cada reinicio o fallo deja en `diagnostico` un `AAAAMMDD-HHMMSS-retouch4me.txt` legible y un `.zip`. El .txt dice
+    el motivo y, por motor: si salió solo y con qué código, en qué foto estaba y cuánto llevaba, en qué plugin iba
+    («en Stray Hairs desde 02:14:31»), su memoria y sus últimas señales. También el estado de la tarjeta (uso, memoria,
+    temperatura, vatios, reloj, P-state), los reinicios del driver de la última hora, las apps pesadas abiertas y la
+    memoria y el disco libres. El .zip añade los avisos, la salida y el registro interno de cada motor. Se guardan
+    los 30 más nuevos, y el informe de RawFlow lleva también el registro interno de cada motor.
+  - En el registro, una línea con lo esencial: «Diagnóstico: motor 1 a mitad de 113A2406.jpg (0:30), en Stray Hairs
+    desde 02:14:31, salió solo con código 0, sin despedirse · tarjeta uso 99 % · … · todo en «diagnostico/….zip»».
+  - Al acabar el paso, un resumen: «Retouch4me: resumen · 1111 fotos · 6 h 20 min · 1 reinicio (driver de la
+    tarjeta) · la más lenta: 113A2419.jpg (74 s; lo normal, 61 s)».
+  - Si una foto falla, se dice en qué motor («· motor 2»).
+
 ## 4.98 (10-dic-2026): menú de Luminar con la persona usando el PC y Retouch4me atascado
 - Con la 4.97, la persona en Chrome (otro monitor) cerró el menú de Luminar justo al pulsar «Nuevo…»: no salió
   «Guardar como», 30 s de espera y un intento gastado. Ahora, si no sale en 12 s y la persona usaba el PC, se espera

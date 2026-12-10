@@ -1871,12 +1871,18 @@ def memoria_usb_que_falla_y_motor_parado():
         re4.WORK = tmp
         (tmp / "retouch4me-salida.log").write_text("motor 1: GPU perdida\n", encoding="utf-8")
         (tmp / "retouch4me-avisos-2.txt").write_text("PROG 3\n", encoding="utf-8")
-        re4._keep_engine_logs(3, [3221225477, None, 0])
-        files = sorted(p.name for p in core.diag_dir().glob("*-motor-parado-*"))
-        assert any(n.endswith("retouch4me-salida.log") for n in files), files
-        assert any(n.endswith("retouch4me-avisos-2.txt") for n in files), files
-        cod = next(core.diag_dir().glob("*-motor-parado-codigos.txt")).read_text(encoding="utf-8")
-        assert "3221225477" in cod, cod
+        # (4.99) un .zip con todo y un .txt legible; el registro interno de cada motor, en su carpeta
+        re4._engine_logdir(0).mkdir(parents=True)
+        (re4._engine_logdir(0) / re4.ENGINE_LOG).write_text(
+            "[2026-12-10 02:14:31:100] {pool: 1} {plugin: Stray Hairs 9/12} Start processing\n", encoding="utf-8")
+        assert re4._engine_where(0) == "en Stray Hairs desde 02:14:31", re4._engine_where(0)
+        z_ = re4._save_diag("Los motores se cortaron", "Motor 1: salió solo con código 3221225477", 3, tmp)
+        import zipfile
+        names = zipfile.ZipFile(z_).namelist()
+        for n in ("resumen.txt", "retouch4me-salida.log", "retouch4me-avisos-2.txt", "motor-1/" + re4.ENGINE_LOG):
+            assert n in names, names
+        txt = z_.with_suffix(".txt").read_text(encoding="utf-8")
+        assert "Motivo: Los motores se cortaron" in txt and "3221225477" in txt, txt
     finally:
         re4.WORK = work
         shutil.rmtree(tmp, ignore_errors=True)

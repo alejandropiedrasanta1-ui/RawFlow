@@ -2680,6 +2680,9 @@ def p85d():
         lines.put((w, "READY", 0, None))
         for j, it in enumerate(job["items"]):
             kind, secs = plan_[j] if j < len(plan_) else ("ok", 20)
+            if kind == "hueco":                              # (4.99) un rato sin noticias del motor, y la foto bien
+                lines.put((w, "", secs, None))
+                kind, secs = "ok", 20
             lines.put((w, f"START {j}", 0, None))
             if kind == "cut":                                # (10-dic-2026) se corta sin aviso (driver de la tarjeta)
                 lines.put((w, None, 0, None))
@@ -2695,19 +2698,31 @@ def p85d():
         arranques.clear()
         import shutil
         shutil.rmtree(dest, ignore_errors=True)
+        re_._HEALTHY.clear()                                  # cada caso, un evento nuevo
         log = []
         n = re_.retouch(src, dest, log.append)
         return n, list(arranques), log
-    viejo = {k: getattr(re_, k) for k in ("_start_worker", "plan", "warm_wait", "processes", "WORK", "queue", "time")}
+    dormido = []
+    viejo = {k: getattr(re_, k) for k in ("_start_worker", "plan", "warm_wait", "processes", "WORK", "queue", "time",
+                                          "_gpu_reset_recent", "gpu_hogs", "gpu_warning")}
     try:
         re_._start_worker, re_.plan, re_.warm_wait = motor, lambda p=None: [{"id": "Heal"}], lambda log=None: None
         re_.processes, re_.WORK = (lambda n: 1), base / "trabajo"
         re_.queue = SimpleNamespace(Queue=Cola, Empty=q_.Empty)
-        re_.time = SimpleNamespace(monotonic=lambda: reloj[0], sleep=lambda s: None)
+        re_.time = SimpleNamespace(monotonic=lambda: reloj[0], sleep=dormido.append)
         # se frena (como la boda): 35 s y luego 180 s → se reinicia tras la 9.ª y las 5 que faltan las hace otro motor
         n, arr, log = correr([[("ok", 35)] * 7 + [("ok", 180)] * 7])
         assert n == 14 and arr == [14, 5], (n, arr)
         assert any("se frenó" in m and "(1 de 3)" in m for m in log), log
+        # (4.99) cada reinicio deja una línea de diagnóstico y su .zip; al final, un resumen con las causas y la más lenta
+        from rawflow import core as core_
+        diag = [m for m in log if m.strip().startswith("Diagnóstico:")]
+        assert len(diag) == 1 and "motor 1" in diag[0] and "-retouch4me.zip" in diag[0], log
+        zips = sorted(core_.diag_dir().glob("*-retouch4me.zip"))
+        assert zips and "Motivo: El motor se frenó" in zips[-1].with_suffix(".txt").read_text(encoding="utf-8")
+        res = [m for m in log if m.startswith("Retouch4me: resumen")]
+        assert len(res) == 1 and "14 fotos" in res[0] and "1 reinicio (se frenó)" in res[0] and "la más lenta: F" in \
+            res[0], res
         # se cae (5 fallos seguidos): reinicio enseguida, sin fallar las 11 que quedaban
         n, arr, log = correr([[("ok", 20)] * 3 + [("err", 1)] * 11])
         assert n == 14 and arr == [14, 11], (n, arr)
@@ -2715,6 +2730,8 @@ def p85d():
         # lento desde el principio (la tarjeta va justa): NO se reinicia; una foto rota suelta tampoco
         n, arr, log = correr([[("ok", 90)] * 14])
         assert n == 14 and arr == [14], arr
+        assert any(m.startswith("Retouch4me: resumen") and "sin reinicios" in m for m in log), log
+        assert not any("Diagnóstico:" in m for m in log), log
         try:
             correr([[("ok", 20)] * 5 + [("err", 1)] + [("ok", 20)] * 8])
             raise AssertionError("una foto sin retocar tiene que dar error (el paso la reintenta)")
@@ -2727,6 +2744,9 @@ def p85d():
         n, arr, log = correr([[("ok", 20)] * 8 + [("cut", 1)]])
         assert n == 14 and arr == [14, 6], (n, arr)
         assert any("se cortaron" in m for m in log) and not any("de 3)" in m for m in log), log
+        # (4.99) se fue sin «EXIT»: lo cerró su parte nativa, y el diagnóstico dice en qué foto estaba
+        assert any("sin despedirse" in m for m in log), log
+        assert any(m.strip().startswith("Diagnóstico:") and "F08.jpg" in m for m in log), log
         # cortes seguidos, cada uno tras ≥ 5 bien: todos gratis
         n, arr, log = correr([[("ok", 20)] * 5 + [("cut", 1)], [("ok", 20)] * 5 + [("cut", 1)]])
         assert n == 14 and arr == [14, 9, 4], (n, arr)
@@ -2739,6 +2759,47 @@ def p85d():
         assert n == 14 and arr == [14, 12] and any("se cortaron" in m and "(1 de 3)" in m for m in log), (arr, log)
         assert re_._slowed([40, 30, 32, 31, 35, 33, 30, 34]) is None
         assert re_._slowed([40, 30, 32, 31, 35, 33, 120, 130]) == (32, 120)
+        # (4.99, «Boda - 9 dic 2026»: tras el reinicio del driver los motores nuevos nacieron a 191 s por foto en vez de
+        # 61 y nadie lo vio en 2 h 55 min) el ritmo sano del evento se recuerda: el arranque nuevo que va 4 veces más
+        # lento se reinicia a la 4.ª foto, aunque ese arranque «empezara» ya lento
+        assert re_._slowed([80, 80, 80, 80], ref=20) == (20, 80)
+        assert re_._slowed([80, 80, 80], ref=20) is None and re_._slowed([25, 22, 24, 26], ref=20) is None
+        n, arr, log = correr([[("ok", 20)] * 8 + [("cut", 1)], [("ok", 80)] * 6])
+        assert n == 14 and arr == [14, 6, 2], (n, arr)
+        assert any("se frenó" in m and "(1 de 3)" in m for m in log), log
+        # sin el ritmo de antes (evento nuevo), un motor lento desde el principio sigue sin reiniciarse
+        n, arr, log = correr([[("ok", 80)] * 14])
+        assert n == 14 and arr == [14], arr
+        # tras un reinicio del driver, 30 s de espera antes de arrancar los motores (y nada de esperar si no lo hubo)
+        re_._gpu_reset_recent = lambda window_s=180: True
+        dormido.clear()
+        n, arr, log = correr([[("ok", 20)] * 8 + [("cut", 1)]])
+        assert n == 14 and arr == [14, 6] and len(dormido) == 30, (arr, len(dormido))
+        assert any("driver" in m for m in log) and any("Espero 30 s" in m for m in log), log
+        re_._gpu_reset_recent = lambda window_s=180: False
+        dormido.clear()
+        n, arr, log = correr([[("ok", 20)] * 8 + [("cut", 1)]])
+        assert not dormido and not any("Espero" in m for m in log), log
+        # DaVinci Resolve abierto A MITAD del paso: se avisa una vez (antes solo se miraba al arrancar)
+        import os as os_
+        llamadas = [0]
+
+        def hogs_():                                             # al arrancar no está; luego sí
+            llamadas[0] += 1
+            return [] if llamadas[0] == 1 else [("DaVinci Resolve", 9000.0)]
+        re_.gpu_warning = lambda: ""
+        guion_ = [("ok", 20)] * 3 + [("hueco", 200)] + [("ok", 20)] * 4 + [("hueco", 200)] + [("ok", 20)] * 5
+        os_.environ["RAWFLOW_SIN_APPS"] = "0"
+        try:
+            re_.gpu_hogs = lambda: []
+            n, arr, log = correr([guion_])
+            assert n == 14 and not any("se abrió" in m for m in log), log    # no se abrió nada: ningún aviso
+            re_.gpu_hogs = hogs_
+            n, arr, log = correr([guion_])
+            avisos = [m for m in log if "DaVinci Resolve se abrió" in m]
+            assert n == 14 and arr == [14] and len(avisos) == 1, log        # un aviso, y sin cortar el paso
+        finally:
+            os_.environ["RAWFLOW_SIN_APPS"] = "1"
     finally:
         for k, v in viejo.items():
             setattr(re_, k, v)

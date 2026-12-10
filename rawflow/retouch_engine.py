@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -245,42 +246,202 @@ STUCK_FACTOR = 10.0
 FREE_RESTART_MIN_OK = 5     # (10-dic-2026) un corte tras ≥ 5 fotos bien no gasta reinicio…
 MAX_FREE_RESTARTS = 12       # …hasta este tope (que un motor que hace 5 y se cae no reintente sin fin)
 
+# (4.99, 10-dic-2026, «Boda - 9 dic 2026», 684 fotos: 6 h 26 min con 3 h 14 min estimadas) A las 02:15:02 se reinició el
+# driver de la tarjeta; los motores nuevos arrancaron 3 s después y fueron a 191 s por foto (antes, 61 s): 3 veces más
+# lentos durante 2 h 55 min. El vigilante de «se frenó» no lo vio porque comparaba con el principio de ESE arranque, que
+# ya nació lento. Ahora se recuerda el ritmo sano del evento (s/foto ya repartido entre motores) y cada arranque nuevo se
+# compara con él desde la 4.ª foto; y tras un reinicio del driver se espera a que se asiente antes de arrancar motores.
+SLOW_MIN_KNOWN = 4           # con el ritmo sano ya conocido, fotos hechas antes de juzgar
+GPU_RESET_WAIT_S = 30.0      # espera tras un reinicio del driver de la tarjeta antes de arrancar motores
+HOG_CHECK_S = 180.0          # cada cuánto se mira si se abrió una app pesada (DaVinci Resolve…) durante el paso
+_HEALTHY: Dict[str, float] = {}   # carpeta de destino del evento → mejor s/foto (repartido) medido en este evento
+
 
 class _Restart(RuntimeError):
     """El motor se frenó o se cayó: se para y se arranca otro con las fotos que faltan.
-    `progressed`: antes del corte iba bien (≥ FREE_RESTART_MIN_OK fotos): no cuenta como reinicio."""
+    `progressed`: antes del corte iba bien (≥ FREE_RESTART_MIN_OK fotos): no cuenta como reinicio.
+    `gpu_reset`: Windows reinició el driver de la tarjeta (None: no se miró)."""
 
-    def __init__(self, msg: str, progressed: bool = False):
+    def __init__(self, msg: str, progressed: bool = False, gpu_reset: Optional[bool] = None):
         super().__init__(msg)
         self.progressed = progressed
+        self.gpu_reset = gpu_reset
 
 
-def _gpu_reset_recent(window_s: int = 180) -> bool:
-    """¿Windows reinició el driver de la tarjeta gráfica hace poco (NVIDIA «nvlddmkm» 153 / pantalla 4101)? (10-dic-2026,
-    «Boda - 9 dic 2026»: a las 02:15:02 el driver se reinició y a las 02:15:03 los 3 motores se habían cortado a la vez,
-    sin error y con código 0. Pasó 8 veces en 3 días.)"""
+def _gpu_resets(window_s: int = 180) -> List[str]:
+    """Horas (HH:MM:SS) a las que Windows reinició el driver de la tarjeta gráfica en los últimos `window_s` segundos
+    (NVIDIA «nvlddmkm» 153 / pantalla 4101). (10-dic-2026, «Boda - 9 dic 2026»: a las 02:15:02 el driver se reinició y a
+    las 02:15:03 los 3 motores se habían cortado a la vez, sin error y con código 0. 26 veces en 7 días.)"""
     if sys.platform != "win32" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
-        return False
-    ps = ("$t=(Get-Date).AddSeconds(-%d); @(Get-WinEvent -FilterHashtable @{LogName='System';StartTime=$t} "
+        return []
+    ps = ("$t=(Get-Date).AddSeconds(-%d); Get-WinEvent -FilterHashtable @{LogName='System';StartTime=$t} "
           "-ErrorAction SilentlyContinue | Where-Object { ($_.ProviderName -eq 'nvlddmkm' -and $_.Id -eq 153) -or "
-          "($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) }).Count" % int(window_s))
+          "($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) } | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') }"
+          % int(window_s))
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return int((r.stdout or "0").strip() or 0) > 0
+        return sorted({x.strip() for x in (r.stdout or "").splitlines() if x.strip()})
     except Exception:  # noqa: BLE001
-        return False
+        return []
 
 
-def _slowed(durs: List[float]) -> Optional[Tuple[float, float]]:
-    """(segundos por foto al principio, ahora) si el motor se frenó; None si va normal. Por proceso: `durs` son lo que
-    tardó cada foto. El principio, sin la primera (lleva el arranque del motor)."""
-    import statistics
-    if len(durs) < SLOW_MIN_DONE:
+def _gpu_reset_recent(window_s: int = 180) -> bool:
+    """¿Windows reinició el driver de la tarjeta gráfica hace poco?"""
+    return bool(_gpu_resets(window_s))
+
+
+# ---------------------------------------------------------------- (4.99) diagnóstico cuando algo falla
+# 10-dic-2026: de los cortes de las 01:54 y 02:15 solo quedó «códigos 0, 0, 0» y «START 52»: el registro interno del
+# motor (qué plugin hacía, si leía o guardaba la foto) lo compartían los 3 motores y se pisaba en cada arranque, y nada
+# decía cómo estaba la tarjeta. Ahora cada fallo o reinicio deja en «diagnostico» un resumen .txt y un .zip con todo.
+ENGINE_LOG = "r4me_engine_events.log"
+DIAG_KEEP = 30               # incidentes de Retouch4me que se guardan (los más nuevos)
+
+
+def _engine_logdir(w: int) -> Path:
+    """Carpeta del registro interno de cada motor (cada uno la suya: antes los 3 escribían en el mismo archivo)."""
+    return WORK / "retouch4me-registro" / f"motor-{w + 1}"
+
+
+def _tail_bytes(p: Path, n: int) -> bytes:
+    try:
+        with open(p, "rb") as f:
+            size = p.stat().st_size
+            if size > n:
+                f.seek(size - n)
+                data = f.read()
+                return b"[... solo el final ...]\n" + data[data.find(b"\n") + 1:]
+            return f.read()
+    except OSError:
+        return b""
+
+
+def _engine_where(w: int) -> str:
+    """Qué hacía el motor w según su registro interno: «en Stray Hairs desde 02:14:31», «leyendo la foto»…"""
+    lines = _tail_bytes(_engine_logdir(w) / ENGINE_LOG, 300_000).decode("utf-8", "replace").splitlines()
+    import re
+    state, last = "", ""
+    for ln in lines:
+        if not ln.startswith("[20"):
+            continue
+        t = ln[12:20]
+        last = t
+        m = re.search(r"\{plugin: ([^}]+?) \d+/\d+\} (Start processing|Processing finished)", ln)
+        if m:
+            state = (f"en {m.group(1)} desde {t}" if m.group(2) == "Start processing"
+                     else f"acabó {m.group(1)} a las {t}")
+        elif "Loading image" in ln:
+            state = f"leyendo la foto desde {t}"
+        elif "SaveImageToFile" in ln:
+            state = f"guardando la foto desde {t}"
+        elif "Image saved successfully" in ln:
+            state = f"foto guardada a las {t}"
+    return (state + (f" (última línea {last})" if last and last not in state else "")) if state else ""
+
+
+def _gpu_snapshot() -> str:
+    """«uso 99 % · 11.2 de 15.9 GB · 52 °C · 157 W · 2850 MHz · P2», o "" si no hay nvidia-smi."""
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return ""
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,"
+                            "power.draw,clocks.sm,pstate", "--format=csv,noheader,nounits"],
+                           capture_output=True, timeout=5, **core.TEXT,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        v = [x.strip() for x in (r.stdout or "").splitlines()[0].split(",")]
+        return (f"uso {v[0]} % · {float(v[1]) / 1024:.1f} de {float(v[2]) / 1024:.1f} GB · {v[3]} °C · "
+                f"{float(v[4]):.0f} W · {v[5]} MHz · {v[6]}")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _system_snapshot(dest: Path) -> str:
+    out = []
+    try:
+        import shutil
+        out.append(f"Libre en el disco de las fotos: {shutil.disk_usage(dest).free / 1024 ** 3:.1f} GB")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        out.append(f"Memoria del equipo: {vm.available / 1024 ** 3:.1f} GB libres de {vm.total / 1024 ** 3:.0f} GB · "
+                   f"procesador al {psutil.cpu_percent(interval=0.3):.0f} %")
+    except Exception:  # noqa: BLE001
+        pass
+    return "\n".join(out)
+
+
+def _save_diag(reason: str, state: str, k: int, dest: Path) -> Optional[Path]:
+    """Guarda en «diagnostico» `AAAAMMDD-HHMMSS-retouch4me.txt` (resumen legible) y `.zip` (resumen + avisos, salida y
+    registro interno de cada motor). Devuelve el .zip, o None si no se pudo (nunca para el paso)."""
+    import zipfile
+    from datetime import datetime
+    try:
+        from . import __version__
+        d = core.diag_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        n = 2
+        while (d / f"{stamp}-retouch4me.zip").exists():
+            stamp = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{n}"
+            n += 1
+        body = [f"RawFlow {__version__} · Retouch4me · {datetime.now():%Y-%m-%d %H:%M:%S}", f"Motivo: {reason}", "",
+                state or "(los motores no llegaron a arrancar)", ""]
+        if os.environ.get("RAWFLOW_SIN_APPS") != "1":
+            body += ["Tarjeta gráfica: " + (_gpu_snapshot() or "no pude leerla"),
+                     "Reinicios del driver de la tarjeta (última hora): " + (", ".join(_gpu_resets(3600)) or "ninguno"),
+                     "Apps pesadas abiertas: " + (", ".join(a for a, _ in gpu_hogs()) or "ninguna")]
+        body.append(_system_snapshot(dest))
+        text = "\n".join(body).rstrip() + "\n"
+        (d / f"{stamp}-retouch4me.txt").write_text(text, encoding="utf-8")
+        out = d / f"{stamp}-retouch4me.zip"
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            z.writestr("resumen.txt", text)
+            for w in range(k):
+                suf = "" if w == 0 else f"-{w + 1}"
+                for name in (f"retouch4me-avisos{suf}.txt", f"retouch4me-salida{suf}.log"):
+                    if (WORK / name).is_file():
+                        z.writestr(name, _tail_bytes(WORK / name, 1_500_000))
+                for name in (ENGINE_LOG, "r4me_engine_events.bak"):
+                    p = _engine_logdir(w) / name
+                    if p.is_file():
+                        z.writestr(f"motor-{w + 1}/{name}", _tail_bytes(p, 3_000_000))
+        old = sorted(d.glob("*-retouch4me.zip"), key=lambda p: p.stat().st_mtime, reverse=True)[DIAG_KEEP:]
+        for p in old:
+            p.unlink(missing_ok=True)
+            p.with_suffix(".txt").unlink(missing_ok=True)
+        return out
+    except Exception:  # noqa: BLE001
         return None
-    base = statistics.median(durs[1:6])
+
+
+RUN: Dict[str, object] = {}   # el arranque en curso: «snap» (estado para el diagnóstico), «slowest», «k»
+
+
+def _slowed(durs: List[float], ref: Optional[float] = None) -> Optional[Tuple[float, float]]:
+    """(segundos por foto al principio, ahora) si el motor se frenó; None si va normal. Por proceso: `durs` son lo que
+    tardó cada foto. El principio, sin la primera (lleva el arranque del motor). `ref`: lo que tardaba cada foto por
+    proceso cuando iba sano antes en este evento (4.99): con él se juzga ya desde la 4.ª foto, y vale el más rápido."""
+    import statistics
+    known = ref is not None and ref > 0
+    if len(durs) < (SLOW_MIN_KNOWN if known else SLOW_MIN_DONE):
+        return None
+    base = statistics.median(durs[1:6]) if len(durs) >= SLOW_MIN_DONE else None
+    if known:
+        base = ref if base is None else min(base, ref)
     now = statistics.median(durs[-3:])
     return (base, now) if now > max(SLOW_FACTOR * base, base + SLOW_MARGIN_S) else None
+
+
+def _wait_driver(log, should_stop) -> None:
+    """(4.99) Tras un reinicio del driver de la tarjeta, espera a que se asiente antes de arrancar motores nuevos."""
+    log(f"   Espero {GPU_RESET_WAIT_S:.0f} s a que la tarjeta gráfica se recupere antes de arrancar los motores.")
+    for _ in range(int(GPU_RESET_WAIT_S)):
+        if should_stop():
+            raise RuntimeError("Cancelado.")
+        time.sleep(1.0)
 
 
 def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lambda f: None,
@@ -290,21 +451,71 @@ def retouch(src: Path, dest: Path, log, should_stop=lambda: False, progress=lamb
     `expected_total`: fotos de TODO el evento (por tandas aún no están todas en `src`), para el «X de N · quedan».
     Si el motor se frena o se cae, se reinicia (hasta MAX_RESTARTS veces) y sigue con las que faltan."""
     restarts = free = 0
+    causes: List[str] = []                             # (4.99) por qué se reinició cada vez, para el resumen final
+    slowest: List = [0.0, "", 0.0]                     # foto más lenta del paso: segundos, nombre, lo normal entonces
+    t_all = time.monotonic()
     while True:
         try:
-            return _retouch_once(src, dest, log, should_stop, progress, preset, expected_total,
-                                 can_restart=restarts < MAX_RESTARTS and free < MAX_FREE_RESTARTS)
+            n = _retouch_once(src, dest, log, should_stop, progress, preset, expected_total,
+                              can_restart=restarts < MAX_RESTARTS and free < MAX_FREE_RESTARTS)
+            _note_slowest(slowest)
+            if RUN.get("snap") or causes:              # (solo si de verdad se retocó algo ahora)
+                log(f"Retouch4me: resumen · {n} fotos · {_mmss(time.monotonic() - t_all)} · "
+                    + (f"{len(causes)} reinicio{'s' if len(causes) > 1 else ''} ({'; '.join(causes)})" if causes
+                       else "sin reinicios")
+                    + (f" · la más lenta: {slowest[1]} ({slowest[0]:.0f} s; lo normal, {slowest[2]:.0f} s)"
+                       if slowest[1] else ""))
+            return n
         except _Restart as e:
+            _note_slowest(slowest)
+            reset = e.gpu_reset if e.gpu_reset is not None else _gpu_reset_recent()
+            causes.append(_cause(str(e), reset))
             if e.progressed and free < MAX_FREE_RESTARTS:     # iba bien: arranco otro sin gastar reinicio
                 free += 1
                 log(f"   {e} Arranco el motor otra vez y sigo con las que faltan.")
-                continue
-            restarts += 1
-            log(f"   {e} Reinicio el motor de Retouch4me ({restarts} de {MAX_RESTARTS}) y sigo con las que faltan.")
+            else:
+                restarts += 1
+                log(f"   {e} Reinicio el motor de Retouch4me ({restarts} de {MAX_RESTARTS}) y sigo con las que faltan.")
+            _diag_and_log(str(e), dest, log)
+            if reset:
+                _wait_driver(log, should_stop)
+        except Exception as e:  # noqa: BLE001
+            if "Cancelado" not in str(e) and RUN.get("snap"):    # falla el paso (lo reintenta el pipeline)
+                _diag_and_log(str(e), dest, log)
+            raise
+
+
+def _cause(msg: str, reset: bool) -> str:
+    """Causa corta de un reinicio, para el resumen: «driver de la tarjeta», «se frenó»…"""
+    if reset or "driver" in msg:
+        return "driver de la tarjeta"
+    for clave, txt in (("se frenó", "se frenó"), ("se cayó", "fotos seguidas sin retocar"),
+                       ("sin acabar ninguna", "atascado"), ("se cortaron", "se cortaron sin aviso")):
+        if clave in msg:
+            return txt
+    return msg[:60]
+
+
+def _note_slowest(slowest: List) -> None:
+    s = RUN.get("slowest")
+    if isinstance(s, list) and s and s[0] > slowest[0]:
+        slowest[:] = list(s)
+
+
+def _diag_and_log(reason: str, dest: Path, log) -> None:
+    """Guarda el diagnóstico del arranque que acaba de fallar y deja en el registro UNA línea con lo esencial."""
+    snap = RUN.get("snap")
+    full, short = snap() if callable(snap) else ("", "")
+    zip_ = _save_diag(reason, full, int(RUN.get("k") or 1), Path(dest))
+    gpu = _gpu_snapshot()
+    log("   Diagnóstico: " + "; ".join(x for x in (short, ("tarjeta " + gpu) if gpu else "") if x)
+        + (f" · todo en «diagnostico/{zip_.name}»" if zip_ else ""))
+    RUN.pop("snap", None)
 
 
 def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str, expected_total: Optional[int],
                   can_restart: bool = True) -> int:
+    RUN.clear()
     src, dest = Path(src), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     for p in dest.glob(TMP_PREFIX + "*"):              # restos de un intento cortado
@@ -330,10 +541,16 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     k = processes(len(items))
     if LAST_DECISION[0]:
         log(LAST_DECISION[0])
-    aviso = gpu_warning() if os.environ.get("RAWFLOW_SIN_APPS") != "1" else ""
+    real = os.environ.get("RAWFLOW_SIN_APPS") != "1"
+    aviso = gpu_warning() if real else ""
     if aviso:
         log("⚠ " + aviso)
         live.set("ret", aviso)
+    key = str(dest)
+    ref_eff = _HEALTHY.get(key)                       # (4.99) s/foto sano de este evento (repartido entre motores)
+    ref = ref_eff * k if ref_eff else None            # lo mismo, por proceso con k motores
+    hogs_seen = {a for a, _ in gpu_hogs()} if real else set()   # las que ya estaban (ya avisadas si estorbaban)
+    hog_t = [time.monotonic()]
     parts = [list(range(i, len(items), k)) for i in range(k)]   # foto i → proceso i % k (cada uno, su parte)
     env0 = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
     for v in ("NODE_OPTIONS", "ELECTRON_NO_ASAR", "RF_FD", "RF_FILE"):
@@ -345,7 +562,8 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         old.unlink(missing_ok=True)
     for w, idx in enumerate(parts):
         job_file = WORK / ("retouch4me-trabajo.json" if w == 0 else f"retouch4me-trabajo-{w + 1}.json")
-        job_file.write_text(json.dumps({"logDir": str(WORK / "retouch4me-registro"), "stopFile": str(stop_file),
+        _engine_logdir(w).mkdir(parents=True, exist_ok=True)
+        job_file.write_text(json.dumps({"logDir": str(_engine_logdir(w)), "stopFile": str(stop_file),
                                         "plugins": chain, "quality": 100, "items": [items[i] for i in idx]},
                                        ensure_ascii=False), encoding="utf-8")
         procs.append(_start_worker(w, job_file, env0, lines))
@@ -372,6 +590,17 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     photo_t0 = [t_start] * k
     ready_n = ended = finished_n = 0
     rcs: List[Optional[int]] = [None] * k
+    # (4.99) lo que hace falta para el diagnóstico si algo falla
+    done_w = [0] * k                                  # fotos hechas por cada motor
+    mem_w = [0] * k                                   # memoria del motor tras su última foto (MB)
+    said_exit = [False] * k                           # salió por Node («EXIT»): si no, lo cerró su parte nativa
+    rc_own: List[Optional[int]] = [None] * k          # código con que salió SOLO (antes de que RawFlow lo parara)
+    killed = [False] * k                              # RawFlow lo paró
+    tail_w = [collections.deque(maxlen=6) for _ in range(k)]   # sus últimas señales (sin PROG)
+    prog_w = [""] * k                                 # su último PROG
+    lost_w = [""] * k                                 # la foto a cuya mitad salió
+    slowest = RUN.setdefault("slowest", [0.0, "", 0.0])
+    RUN["k"] = k
 
     def pace() -> float:
         """Segundos por foto de CADA proceso: media de las ya hechas en este evento (sin la primera, que lleva el
@@ -380,9 +609,45 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         return sum(d) / len(d) if d else 55.0
 
     def stop_all():
-        for p in procs:
+        for j, p in enumerate(procs):
             if p.poll() is None:
+                killed[j] = True
                 p.kill()
+
+    def snap() -> Tuple[str, str]:
+        """(texto completo, resumen de una línea) de cómo estaba cada motor al fallar."""
+        now_ = time.monotonic()
+        full = [f"Fotos: {already + ok_n} de {already + total} hechas ({ok_n} en este arranque, que lleva "
+                f"{_mmss(now_ - t_start)}) · {k} motor{'es' if k > 1 else ''} a la vez",
+                f"Ritmo: {pace():.0f} s por foto en cada motor" + (f" · cuando iba bien en este evento, {ref:.0f} s"
+                                                                     if ref else "")
+                + (f" · la más lenta: {slowest[1]} ({slowest[0]:.0f} s)" if slowest[1] else ""),
+                f"Errores de fotos en este arranque: {len(errors)}" + (f" (la última: {errors[-1]})" if errors else "")]
+        short = []
+        for j in range(k):
+            name = Path(items[cur[j]]["in"]).name if cur[j] >= 0 else ""
+            where = _engine_where(j)
+            if rc_own[j] is not None:
+                how = (f"salió solo con código {rc_own[j]}" + ("" if said_exit[j] else
+                       " SIN despedirse (lo cerró su parte nativa o Windows)"))
+            elif killed[j]:
+                how = "vivo hasta que RawFlow lo paró"
+            else:
+                how = "vivo"
+            full.append(f"Motor {j + 1}: {how} · {done_w[j]} fotos hechas"
+                        + (f" · en {name} desde hace {_mmss(now_ - photo_t0[j])}" if name else
+                           f" · salió a mitad de {lost_w[j]}" if lost_w[j] else " · sin foto en curso")
+                        + (f" (progreso {prog_w[j]})" if name and prog_w[j] else "")
+                        + (f" · {where}" if where else "") + (f" · memoria {mem_w[j]} MB" if mem_w[j] else "")
+                        + (" · últimas señales: " + " | ".join(tail_w[j]) if tail_w[j] else ""))
+            short.append(f"motor {j + 1} "
+                         + (f"en {name} ({_mmss(now_ - photo_t0[j])}{', ' + where if where else ''})" if name
+                            else f"a mitad de {lost_w[j]}{', ' + where if where else ''}" if lost_w[j]
+                            else "sin foto")
+                         + (f", salió solo con código {rc_own[j]}{'' if said_exit[j] else ', sin despedirse'}"
+                            if rc_own[j] is not None else ""))
+        return "\n".join(full), ", ".join(short)
+    RUN["snap"] = snap
 
     try:
         while ended < k:
@@ -403,7 +668,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
             # PROG y el vigilante de abajo, que mira CUALQUIER señal, no saltaba: 2 h 9 min perdidas). Vale lo acabado:
             # sin ninguna foto terminada en 10× lo normal (mín. 10 min), o una foto que lleva eso, se corta y se sigue.
             if ready_n:
-                stuck_lim = max(STUCK_MIN_S, pace() * STUCK_FACTOR)
+                stuck_lim = max(STUCK_MIN_S, min(pace(), ref or pace()) * STUCK_FACTOR)
                 oldest = min([photo_t0[j] for j in range(k) if cur[j] >= 0] or [now])
                 idle = max(now - last_done, now - oldest)
                 if idle > stuck_lim:
@@ -414,6 +679,15 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                     raise RuntimeError(msg + ": reintento con las que faltan.")
             if line is None:                                # ese proceso terminó
                 if 0 <= w < k:
+                    if not killed[w]:
+                        try:
+                            rc_own[w] = procs[w].poll()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if rc_own[w] is None:
+                            rc_own[w] = -999                 # (terminó, sin código legible)
+                    if cur[w] >= 0:                         # se fue a mitad de foto: que lo diga el diagnóstico
+                        lost_w[w] = f"{Path(items[cur[w]]['in']).name} ({_mmss(now - photo_t0[w])})"
                     cur[w] = -1
                 ended += 1
                 continue
@@ -426,9 +700,33 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                 busy = [min(0.95, (now - photo_t0[j]) / pace()) for j in range(k) if cur[j] >= 0]
                 if busy:                                    # barra suave dentro de cada foto (por tiempo)
                     progress((ok_n + sum(busy)) / total)
+                if real and now - hog_t[0] > HOG_CHECK_S:
+                    # (4.99) una app pesada abierta A MITAD del paso (el 10-dic a las 05:10 DaVinci Resolve ocupaba
+                    # 10 GB y nadie lo dijo hasta el siguiente arranque): se avisa en cuanto aparece
+                    hog_t[0] = now
+                    for app in [a for a, _ in gpu_hogs() if a not in hogs_seen]:
+                        hogs_seen.add(app)
+                        msg = (f"{app} se abrió y usa la tarjeta gráfica: Retouch4me irá más lento mientras siga "
+                               "abierto. Ciérralo para que vaya a su ritmo.")
+                        log("⚠ " + msg)
+                        live.set("ret", msg)
                 continue
             last_seen = now
             kind, _, rest = line.partition(" ")
+            if 0 <= w < k:                                  # (4.99) para el diagnóstico
+                if kind == "PROG":
+                    prog_w[w] = rest.rpartition(" ")[2]
+                elif kind != "MEM":
+                    tail_w[w].append(f"{datetime.now():%H:%M:%S} {line[:140]}")
+                if kind == "MEM":
+                    try:
+                        mem_w[w] = int(rest.split()[-1])
+                    except (ValueError, IndexError):
+                        pass
+                elif kind == "EXIT":
+                    said_exit[w] = True
+                elif kind == "CRASH":
+                    log(f"   Retouch4me (motor {w + 1}): error interno del guion: {rest[:200]}")
             if kind in ("READY", "OK", "ERR"):
                 last_done = now
             if kind == "READY":
@@ -442,6 +740,10 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
             elif kind == "OK":
                 ok_n += 1
                 durs.append(now - photo_t0[w])
+                if 0 <= w < k:
+                    done_w[w] += 1
+                    if durs[-1] > slowest[0] and 0 <= cur[w] < len(items):
+                        slowest[:] = [durs[-1], Path(items[cur[w]]["in"]).name, pace()]
                 cur[w] = -1
                 all_n = max(expected_total or 0, already + total)
                 left = all_n - already - ok_n
@@ -456,10 +758,15 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                                 + (f" ({k} a la vez)" if k > 1 else "") + "  ·  CINEMA")
                 live.set_eta(STEP_RET, eta_pace * left)
                 streak = 0
-                slow = _slowed(durs) if can_restart and left > 0 else None
+                slow = _slowed(durs, ref) if can_restart and left > 0 else None
                 if slow:
                     stop_all()
-                    raise _Restart(f"El motor se frenó: {slow[1]:.0f} s por foto (al principio, {slow[0]:.0f} s).")
+                    raise _Restart(f"El motor se frenó: {slow[1]:.0f} s por foto (cuando iba bien, {slow[0]:.0f} s).")
+                if len(durs) >= SLOW_MIN_DONE:              # (4.99) el ritmo sano del evento, para los arranques nuevos
+                    import statistics
+                    eff = statistics.median(durs[1:6]) / k
+                    if eff > 0 and (key not in _HEALTHY or eff < _HEALTHY[key]):
+                        _HEALTHY[key] = eff
             elif kind == "ERR":
                 p_ = rest.split(" ", 2)
                 j = int(p_[0]) if p_ and p_[0].lstrip("-").isdigit() else -1
@@ -468,7 +775,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                 why = p_[2] if len(p_) > 2 else rest
                 errors.append(f"{name}: {why}")
                 cur[w] = -1
-                log(f"   Retouch4me no pudo con {name} ({why})")
+                log(f"   Retouch4me no pudo con {name} ({why})" + (f" · motor {w + 1}" if k > 1 else ""))
                 streak += 1
                 if can_restart and streak >= ERR_STREAK:
                     stop_all()
@@ -488,14 +795,17 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         raise EngineUnavailable("el motor no cargó los plugins"
                                 + (f" ({loaderr[0]})" if loaderr else f" (código {next((c for c in rcs if c), None)})"))
     if errors or finished_n < k:
-        _keep_engine_logs(k, rcs)                      # (9-dic-2026) el reintento los pisaba: no quedaba el porqué
+        # (el diagnóstico de este arranque lo guarda retouch() al recibir el error: avisos, salida y registro interno)
         if not errors and can_restart and ok_n > 0:
             # (10-dic-2026) los motores se cortaron sin error a mitad de foto (reinicio del driver de la tarjeta):
             # antes se gastaba un intento del paso entero; ahora se arranca otro motor al momento
+            reset = _gpu_reset_recent()
+            quiet = [j for j in range(k) if rc_own[j] is not None and not said_exit[j]]
             why = ("Windows reinició el driver de la tarjeta gráfica y los motores se cortaron"
-                   if _gpu_reset_recent() else "Los motores se cortaron a mitad de foto")
+                   if reset else "Los motores se cortaron a mitad de foto"
+                   + (" sin despedirse (los cerró su parte nativa, no RawFlow)" if quiet else ""))
             raise _Restart(f"{why} ({ok_n} de {total} hechas en este tramo).",
-                           progressed=ok_n >= FREE_RESTART_MIN_OK)
+                           progressed=ok_n >= FREE_RESTART_MIN_OK, gpu_reset=reset)
         msg = f"Retouch4me: {len(errors) or total - ok_n} fotos sin retocar"
         raise RuntimeError(msg + (f" ({errors[0]})" if errors else "") + ": reintento con las que faltan.")
     log(f"✓  Retouch4me: {already + ok_n} fotos retocadas con {preset} en «{dest.name}» "
@@ -503,28 +813,6 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     if sys.platform == "darwin":                       # (4.65) el Mac aprende si le va mejor 1 motor o 2
         record_pace(k, pace() / k, ok_n)
     return already + ok_n
-
-
-def _keep_engine_logs(k: int, rcs) -> None:
-    """(9-dic-2026, «XV años»: los 3 motores se pararon a la vez con 136 fotos por hacer, sin error ni aviso, y el
-    reintento abrió sus registros con «w»: no quedó nada para saber por qué) Copia la salida y los avisos de cada
-    motor a «diagnostico», con el código con que salió cada proceso."""
-    import shutil
-    try:
-        from . import core
-        d = core.diag_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        for w in range(k):
-            suf = "" if w == 0 else f"-{w + 1}"
-            for name in (f"retouch4me-salida{suf}.log", f"retouch4me-avisos{suf}.txt"):
-                src = WORK / name
-                if src.is_file():
-                    shutil.copy2(src, d / f"{stamp}-motor-parado-{name}")
-        (d / f"{stamp}-motor-parado-codigos.txt").write_text(
-            "códigos de salida de los motores: " + ", ".join(str(c) for c in rcs) + "\n", encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def _start_worker(w: int, job_file: Path, env0: dict, lines: "queue.Queue") -> subprocess.Popen:

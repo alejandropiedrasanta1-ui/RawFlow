@@ -13,7 +13,9 @@
 // }
 // Salida (una línea por evento, la lee rawflow/retouch_engine.py):
 //   READY <s>  ·  LOADERR <id> <código> <texto>  ·  START <i>  ·  PROG <i> <0..1>
-//   OK <i> <s>  ·  ERR <i> <código> <texto>  ·  END
+//   OK <i> <s>  ·  MEM <i> <MB>  ·  ERR <i> <código> <texto>  ·  END
+//   (4.99, para el diagnóstico) CRASH <texto>: error de JavaScript sin capturar · EXIT <código> <s>: sale por Node.
+//   Si el motor se cierra SIN «EXIT», lo cerró su parte nativa (o Windows), no este guion.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -42,11 +44,16 @@ function say(...a) {
 }
 function clean(s) { return String(s || '').replace(/\s+/g, ' ').slice(0, 300); }
 
+const t0 = Date.now();
+const secs = since => ((Date.now() - since) / 1000).toFixed(2);
+// (4.99) el 10-dic a las 01:54 y 02:15 los 3 motores se cerraron con código 0 a mitad de foto y sin decir nada: no se
+// supo si salió este guion o el motor nativo. Ahora la salida por Node siempre deja «EXIT», y un error suelto, «CRASH».
+process.on('exit', code => say('EXIT', code, secs(t0)));
+process.on('uncaughtException', e => { say('CRASH', clean(e && (e.stack || e.message))); process.exit(5); });
+
 if (!ENGINE) { say('FATAL 1 No encuentro el motor de Retouch4me dentro de Arams'); process.exit(3); }
 const { EngineWrapper, parseErrorCode } = require(ENGINE);
 const job = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const t0 = Date.now();
-const secs = since => ((Date.now() - since) / 1000).toFixed(2);
 
 try {
   fs.mkdirSync(job.logDir, { recursive: true });
@@ -114,6 +121,7 @@ for (let i = 0; i < job.items.length; i++) {
     try {
       fs.renameSync(it.tmp, it.out);                 // la foto final aparece entera, de golpe
       say('OK', i, secs(ts));
+      say('MEM', i, Math.round(process.memoryUsage().rss / 1048576));   // memoria del motor: ¿crece foto a foto?
     } catch (e) {
       say('ERR', i, 27, clean('No pude guardar ' + it.out + ': ' + (e && e.message)));
     }

@@ -318,6 +318,8 @@ def build(dest: Optional[Path] = None, settings=None) -> Path:
                 z.writestr(name, data)
         for p in _recent(d, 30, 12, "retouch4me-*"):            # Retouch4me: sus avisos, salida y trabajo
             z.writestr(f"retouch4me/{p.name}", _tail(p, 1_000_000))
+        for p in sorted((d / "retouch4me-registro").glob("motor-*/r4me_engine_events.log")):   # (4.99) su registro
+            z.writestr(f"retouch4me/{p.parent.name}-{p.name}", _tail(p, 1_000_000))             # interno, por motor
         for p in _recent(d / "diagnostico", 7, 40):
             z.write(p, f"diagnostico/{p.name}")
         if sys.platform == "darwin":
