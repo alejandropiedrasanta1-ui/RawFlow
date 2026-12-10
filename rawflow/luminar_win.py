@@ -456,15 +456,24 @@ def _menu(s, *path: str, then: str = "") -> None:
         # Windows) y se cierra en cuanto otra ventana coge el foco; un clic de la persona en otro sitio a mitad del
         # recorrido = «No encuentro "Archivo"/"Catálogo"», 3 intentos y evento parado. Eso no es un fallo de
         # Luminar: se espera a que la persona pare un momento y se repite, sin gastar los intentos del paso.
-        if time.time() - told > 120:
-            told = time.time()
-            s.log("   (Luminar necesita unos segundos sin que uses ratón ni teclado para abrir su menú: en cuanto "
-                  "pares un momento, sigo)")
-        t0 = time.time()
-        while ws.user_active(MENU_IDLE_MS) and time.time() - t0 < 600:
-            if s.should_stop():
-                raise iw.UIError("Cancelado.")
-            time.sleep(0.3)
+        told = _wait_user_idle(s, told)
+
+
+def _wait_user_idle(s, told: float) -> float:
+    """Espera a que la persona pare un momento (ratón y teclado quietos MENU_IDLE_MS), avisando como mucho cada 2 min.
+    Devuelve cuándo avisó por última vez."""
+    from . import imagen_win as iw
+    from . import winscreen as ws
+    if time.time() - told > 120:
+        told = time.time()
+        s.log("   (Luminar necesita unos segundos sin que uses ratón ni teclado para abrir su menú: en cuanto "
+              "pares un momento, sigo)")
+    t0 = time.time()
+    while ws.user_active(MENU_IDLE_MS) and time.time() - t0 < 600:
+        if s.should_stop():
+            raise iw.UIError("Cancelado.")
+        time.sleep(0.3)
+    return told
 
 
 MENU_USER_TRIES = 15        # menús cerrados porque la persona usaba el PC (modo tranquilo) antes de darlo por perdido
@@ -637,15 +646,66 @@ def _save_as(s, path: Path) -> None:
     raise iw.UIError("No pude escribir el nombre del catálogo en «Guardar como» de Luminar.")
 
 
+SAVE_DIALOG_WAIT = 12        # s tras «Nuevo…» hasta ver «Guardar como»
+SAVE_DIALOG_TRIES = 8        # menús repetidos porque la persona usaba el PC…
+SAVE_DIALOG_OTHER = 2        # …y por otra causa (estas sí acaban en fallo)
+
+
+def _save_dialog_open(s) -> bool:
+    """¿Hay un «Guardar como» de Luminar abierto?"""
+    from . import imagen_win as iw
+    from . import winscreen as ws
+    w = s.window()
+    if w and "guardar" in iw.norm(w["title"]):
+        return True
+    try:
+        return any("guardar" in iw.norm(o.get("title", "")) for o in ws.windows(exe=EXE))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _open_save_dialog(s) -> None:
+    """Archivo → Catálogo → Nuevo… hasta que aparezca «Guardar como». (10-dic-2026, «Boda - 9 dic 2026» con la 4.97:
+    la persona veía una película en Chrome en el otro monitor; su clic cerró el menú de Luminar justo al pulsar
+    «Nuevo…», el diálogo no salió, se esperaron 30 s y se gastó un intento del paso. Ahora: si no sale en 12 s y la
+    persona usaba el PC, se espera a que pare y se repite el menú, sin gastar intentos.)"""
+    from . import imagen_win as iw
+    told, other = 0.0, 0
+    for _ in range(SAVE_DIALOG_TRIES):
+        if s.should_stop():
+            raise iw.UIError("Cancelado.")
+        err = None
+        try:
+            with s.holding():
+                _menu(s, "Archivo", "Catálogo", then="Nuevo")
+                s.tap("Nuevo...", "Nuevo…", timeout=10)
+        except iw.UIError as e:
+            err = e
+        if err is None:
+            t0 = time.time()
+            while time.time() - t0 < SAVE_DIALOG_WAIT:
+                if _save_dialog_open(s):
+                    return
+                time.sleep(0.4)
+        if _user_closed_menu():
+            told = _wait_user_idle(s, told)
+            continue
+        other += 1
+        if other >= SAVE_DIALOG_OTHER:
+            if err is not None:
+                raise err
+            break
+    iw.diag(s, "luminar-guardar-como")
+    raise iw.UIError("Luminar no abrió «Guardar como» para el catálogo nuevo.")
+
+
 def _new_catalog(s, path: Path, log: Log) -> None:
     from . import imagen_win as iw
     path.parent.mkdir(parents=True, exist_ok=True)
     log(f"Luminar: catálogo nuevo «{path.stem}»…")
     # (26-nov-2026, prueba de 5 fotos: el submenú se abre al pasar el ratón; si el cursor volvía a su sitio al acabar
     # _menu, se cerraba antes de pulsar «Nuevo…». Todo el recorrido, con el último clic, va junto)
-    with s.holding():
-        _menu(s, "Archivo", "Catálogo", then="Nuevo")
-        s.tap("Nuevo...", "Nuevo…", timeout=10)
+    _open_save_dialog(s)
     _save_as(s, path)
     t0 = time.time()
     while time.time() - t0 < 60:                     # el catálogo NUEVO está vacío: «Aún no hay fotos»

@@ -2730,6 +2730,10 @@ def p85d():
         # cortes seguidos, cada uno tras ≥ 5 bien: todos gratis
         n, arr, log = correr([[("ok", 20)] * 5 + [("cut", 1)], [("ok", 20)] * 5 + [("cut", 1)]])
         assert n == 14 and arr == [14, 9, 4], (n, arr)
+        # (10-dic-2026) atascado: una foto 5000 s (los motores seguían mandando PROG): se corta a los 10 min y sigue
+        n, arr, log = correr([[("ok", 20)] * 6 + [("ok", 5000)]])
+        assert n == 14 and arr == [14, 7], (n, arr)
+        assert any("sin acabar ninguna foto" in m for m in log) and not any("de 3)" in m for m in log), log
         # se corta tras solo 2: eso sí cuenta como reinicio
         n, arr, log = correr([[("ok", 20)] * 2 + [("cut", 1)]])
         assert n == 14 and arr == [14, 12] and any("se cortaron" in m and "(1 de 3)" in m for m in log), (arr, log)
@@ -2759,6 +2763,33 @@ def p86():
     # salga resaltado y el OCR lea «umlnarneo», vale. Lo leído es lo escrito, sin parecidos
     assert lw._field_ok(q, str(q)) and lw._field_ok(q, "  " + str(q).upper() + " ")
     assert not lw._field_ok(q, None) and not lw._field_ok(q, "x") and not lw._field_ok(q, str(q)[:-3])
+    # 10-dic-2026 (4.97): la persona en Chrome cerró el menú justo al pulsar «Nuevo…»: no salió «Guardar como». Se
+    # espera a que pare y se repite el menú, sin gastar intentos; sin nadie usando el PC, 2 veces y falla
+    import contextlib
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    menus, esperas, abre_en = [], [], [3]
+    s = SimpleNamespace(should_stop=lambda: False, holding=contextlib.nullcontext, tap=lambda *a, **k: None)
+    viejo = (lw._menu, lw._save_dialog_open, lw._user_closed_menu, lw._wait_user_idle, iw.diag, lw.SAVE_DIALOG_WAIT)
+    usando = [True]
+    try:
+        lw._menu = lambda s_, *p, then="": menus.append(p)
+        lw._save_dialog_open = lambda s_: len(menus) >= abre_en[0]
+        lw._user_closed_menu = lambda: usando[0]
+        lw._wait_user_idle = lambda s_, told: esperas.append(1) or told
+        iw.diag = lambda *a, **k: None
+        lw.SAVE_DIALOG_WAIT = 0.05
+        lw._open_save_dialog(s)
+        assert len(menus) == 3 and len(esperas) == 2, (menus, esperas)
+        menus.clear(), esperas.clear()
+        usando[0], abre_en[0] = False, 99
+        try:
+            lw._open_save_dialog(s)
+            raise AssertionError("tenía que fallar")
+        except iw.UIError as e:
+            assert "Guardar como" in str(e) and len(menus) == 2 and not esperas, (e, menus)
+    finally:
+        lw._menu, lw._save_dialog_open, lw._user_closed_menu, lw._wait_user_idle, iw.diag, lw.SAVE_DIALOG_WAIT = viejo
 
 
 @prueba("Imagen (Windows): un anuncio encima («Un año de Limitless: −30 %… Black Friday», prueba de 5 fotos del "

@@ -145,6 +145,14 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 4.98 (10-dic-2026): menú de Luminar con la persona usando el PC y Retouch4me atascado
+- Con la 4.97, la persona en Chrome (otro monitor) cerró el menú de Luminar justo al pulsar «Nuevo…»: no salió
+  «Guardar como», 30 s de espera y un intento gastado. Ahora, si no sale en 12 s y la persona usaba el PC, se espera
+  a que pare y se repite el menú sin gastar intentos (sin nadie usándolo, 2 veces y falla).
+- Retouch4me pasó 2 h 9 min (02:50 → 04:59) sin acabar ninguna foto: los motores mandaban avances (PROG) y el
+  vigilante, que miraba cualquier señal, no saltaba. Ahora solo cuentan las fotos acabadas: 10 min (o 10× lo normal)
+  sin acabar ninguna, o una foto que lleva eso, y se corta y sigue con las que faltan (gratis si iba bien).
+
 ## 4.97 (10-dic-2026): «Guardar como» de Luminar y cortes de Retouch4me
 - Paso 6 parado con la ruta del catálogo BIEN escrita: medio campo salía resaltado y el OCR solo leía «umlnarneo».
   Ahora lo escrito en «Nombre de archivo» se le pregunta a Windows (WM_GETTEXT); la pantalla, solo si no se puede.

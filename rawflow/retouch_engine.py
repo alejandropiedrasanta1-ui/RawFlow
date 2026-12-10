@@ -240,7 +240,9 @@ ERR_STREAK = 5               # fotos seguidas que fallan: el motor se cayó
 MAX_RESTARTS = 3             # reinicios por paso; si sigue igual, falla como antes y el paso lo reintenta
 
 
-FREE_RESTART_MIN_OK = 5      # (10-dic-2026) un corte tras ≥ 5 fotos bien no gasta reinicio…
+STUCK_MIN_S = 600.0          # (10-dic-2026) sin acabar ninguna foto este rato (o 10× lo normal): motor atascado
+STUCK_FACTOR = 10.0
+FREE_RESTART_MIN_OK = 5     # (10-dic-2026) un corte tras ≥ 5 fotos bien no gasta reinicio…
 MAX_FREE_RESTARTS = 12       # …hasta este tope (que un motor que hace 5 y se cae no reintente sin fin)
 
 
@@ -365,7 +367,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     total = len(todo)
     ok_n, errors, loaderr, durs = 0, [], [], []
     streak = 0                                        # fotos seguidas que fallaron
-    t_start = last_seen = time.monotonic()
+    t_start = last_seen = last_done = time.monotonic()
     cur = [-1] * k                                    # foto en curso de cada proceso (índice en `items`)
     photo_t0 = [t_start] * k
     ready_n = ended = finished_n = 0
@@ -397,7 +399,22 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
             except queue.Empty:
                 w, line = -1, ""
             now = time.monotonic()
+            # (10-dic-2026, «Boda - 9 dic 2026»: de 02:50 a 04:59 ninguna foto acabó, pero los motores seguían mandando
+            # PROG y el vigilante de abajo, que mira CUALQUIER señal, no saltaba: 2 h 9 min perdidas). Vale lo acabado:
+            # sin ninguna foto terminada en 10× lo normal (mín. 10 min), o una foto que lleva eso, se corta y se sigue.
+            if ready_n:
+                stuck_lim = max(STUCK_MIN_S, pace() * STUCK_FACTOR)
+                oldest = min([photo_t0[j] for j in range(k) if cur[j] >= 0] or [now])
+                idle = max(now - last_done, now - oldest)
+                if idle > stuck_lim:
+                    stop_all()
+                    msg = f"Retouch4me lleva {_mmss(idle)} sin acabar ninguna foto ({ok_n} de {total} en este tramo)"
+                    if can_restart:
+                        raise _Restart(msg + ".", progressed=ok_n >= FREE_RESTART_MIN_OK)
+                    raise RuntimeError(msg + ": reintento con las que faltan.")
             if line is None:                                # ese proceso terminó
+                if 0 <= w < k:
+                    cur[w] = -1
                 ended += 1
                 continue
             if not line:
@@ -412,6 +429,8 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                 continue
             last_seen = now
             kind, _, rest = line.partition(" ")
+            if kind in ("READY", "OK", "ERR"):
+                last_done = now
             if kind == "READY":
                 ready_n += 1
                 if ready_n == 1:
@@ -448,6 +467,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                 name = Path(items[i]["in"]).name if 0 <= i < len(items) else "?"
                 why = p_[2] if len(p_) > 2 else rest
                 errors.append(f"{name}: {why}")
+                cur[w] = -1
                 log(f"   Retouch4me no pudo con {name} ({why})")
                 streak += 1
                 if can_restart and streak >= ERR_STREAK:
