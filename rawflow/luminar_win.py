@@ -263,6 +263,81 @@ def _blank_hint() -> str:
             "quedó así con ella conectada: desconéctala y pulsa Reintentar.")
 
 
+def _state() -> str:
+    """Cómo estaban la tarjeta y los procesos cuando Luminar se quedó en blanco o no salió de su pantalla de carga.
+    10-dic-2026 («Boda - 5 dic» 22:39-22:51): 3 intentos en blanco seguidos, justo tras 6 h 45 min de Retouch4me; a
+    las 23:10, abierto a mano, salió en 12 s (con el mismo catálogo). Se descartó el catálogo; sin medir en el momento
+    no se sabe qué lo retiene (¿motores de Retouch4me vivos, la tarjeta llena, otra app?). Nunca falla: '' si no sabe."""
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":   # (las pruebas: sin nvidia-smi ni el segundo de espera)
+        return ""
+    parts: List[str] = []
+    try:
+        from . import retouch_engine as r4m
+        g = r4m._gpu_snapshot()
+        if g:
+            parts.append("tarjeta: " + g)
+    except Exception:  # noqa: BLE001
+        r4m = None
+    try:
+        from . import core
+        r = subprocess.run(["nvidia-smi", "--query-compute-apps=process_name,used_memory",
+                            "--format=csv,noheader,nounits"], capture_output=True, timeout=5, **core.TEXT,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        apps = []
+        for line in (r.stdout or "").splitlines():
+            name, _, used = line.rpartition(",")
+            name = Path(name.strip()).name
+            if name:
+                used = used.strip()
+                apps.append(name + (f" {float(used) / 1024:.1f} GB" if used.replace(".", "").isdigit() else ""))
+        if r.returncode == 0:
+            parts.append("cálculo en la tarjeta: " + (", ".join(apps[:6]) + (" …" if len(apps) > 6 else "")
+                                                      if apps else "nadie"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import psutil
+        hogs = dict(r4m.GPU_HOGS) if r4m else {}
+        r4m_exe = Path(str(r4m.BIN)).name.lower() if r4m else "retouch4me arams.exe"
+        lum, n_r4m, others = [], 0, set()
+        for p in psutil.process_iter(["name"]):
+            n = (p.info.get("name") or "").lower()
+            if n == EXE.lower():
+                lum.append(p)
+            elif n == r4m_exe:
+                n_r4m += 1
+            elif n in hogs:
+                others.add(hogs[n])
+        for p in lum:
+            try:
+                p.cpu_percent(None)
+            except psutil.Error:
+                pass
+        time.sleep(1.0)
+        cpu = ram = 0.0
+        for p in lum:
+            try:
+                cpu += p.cpu_percent(None)
+                ram += p.memory_info().rss
+            except psutil.Error:
+                pass
+        parts.append(f"Luminar: {len(lum)} proceso{'s' if len(lum) != 1 else ''}, "
+                     f"{cpu / (psutil.cpu_count() or 1):.0f} % de la CPU, {ram / 1024 ** 3:.1f} GB de memoria")
+        parts.append(f"motores de Retouch4me vivos: {n_r4m}")
+        if others:
+            parts.append("otras apps de la tarjeta abiertas: " + ", ".join(sorted(others)))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        lines = (DATA / "mipl" / "Logs" / "log_mipl.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+        last = next((ln for ln in reversed(lines) if ln.startswith("<")), "")
+        if last:
+            parts.append("registro de Luminar: " + last[:110])
+    except OSError:
+        pass
+    return " · ".join(parts)
+
+
 def _hung() -> bool:
     """¿Las ventanas de Luminar están colgadas («No responde»: Windows lo dice tras 5 s sin atender)? (10-dic-2026:
     el de las 07:54 seguía así una hora después; esperar no servía de nada)"""
@@ -300,6 +375,9 @@ def _wait_ui(s, log: Log) -> None:
             secs = int(time.time() - t0)
             hung = _hung()
             if secs >= BLANK_MAX or not iw._running(EXE) or hung:
+                st = _state()
+                if st:
+                    log(f"   (estado al rendirme: {st})")
                 if iw._running(EXE):                  # (10-dic-2026) colgado y vivo bloqueaba al siguiente intento
                     iw.force_close(EXE)
                 raise iw.UIError(f"Luminar se quedó con la ventana en blanco ({secs // 60}:{secs % 60:02d})"
@@ -309,6 +387,9 @@ def _wait_ui(s, log: Log) -> None:
                 hint = _blank_hint()
                 log("   (Luminar sigue con la ventana en blanco: lo dejo cargar en vez de cerrarlo)"
                     + (" ⚠" + hint if hint else ""))
+                st = _state()
+                if st:
+                    log(f"   (estado: {st})")
                 said = True
 
 
@@ -334,6 +415,9 @@ def _open(s, log: Log) -> None:
         if big and not any(w["rect"][2] < 900 and not w["min"] for w in wins):   # ya no está la pantalla de carga
             break
         if time.time() - t0 > 150:
+            st = _state()
+            if st:
+                log(f"   (estado al no abrirse: {st})")
             iw.force_close(EXE)                       # (10-dic-2026) que no quede uno colgado para el siguiente
             raise iw.UIError("Luminar no llegó a abrirse.")
         time.sleep(1)

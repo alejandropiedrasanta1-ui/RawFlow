@@ -145,6 +145,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.04 (10-dic-2026): Luminar en blanco deja dicho cómo estaba el equipo
+
+- **Luminar en Windows:** «Boda - 5 dic» paró en el paso 6 con 3 intentos en blanco seguidos (22:39-22:51), justo
+  tras 6 h 45 min de Retouch4me; a las 23:10, abierto a mano, salió en 12 s. Se descartó el catálogo de inicio (uno
+  con su carpeta borrada abre igual de bien). Ahora, cuando Luminar se queda en blanco, al rendirse y si no sale de su
+  pantalla de carga, el registro apunta el estado de ese momento: tarjeta (uso, memoria, °C, W, MHz), quién calcula
+  en ella, CPU y memoria de Luminar, motores de Retouch4me vivos, otras apps pesadas abiertas y la última línea del
+  registro de Luminar. Tarda ≈1 s y no abre ventanas.
+
 ## 5.03 (10-dic-2026): el reporte del Mac (DxO «se cerró», JPEGmini, ajustes de macOS)
 
 - **DxO en el Mac:** el evento de 760 NEF paró con «DxO se cerró (0 de 760)» en tres intentos de ~26 s. RawFlow daba
