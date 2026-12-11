@@ -297,6 +297,145 @@ def mac_crash_reports(folder: Optional[Path] = None) -> List[Path]:
     return out
 
 
+# ---------------------------------------------------------------- (5.00) reporte para COPIAR y pegar en el chat
+# 10-dic-2026, pedido: «mejora los logs para solo copiarlos y mandarte el reporte». El .zip hay que guardarlo y
+# adjuntarlo; esto es TEXTO: un botón lo copia y se pega tal cual. Lo esencial primero (equipo, programas, lo que falla
+# ahora), luego los errores de los últimos días, los diagnósticos guardados y el final del registro, con las líneas de
+# avance repetidas resumidas. Cabe en un mensaje (≈ 60.000 caracteres como mucho).
+COPY_MAX = 60_000
+ERR_WORDS = re.compile(r"(⚠|✗|\berror\b|traceback|exception|falló|fallo|no pude|no se pudo|se trabó|se cortaron|"
+                       r"se frenó|se cayó|no encuentro|no existe|cancelad|sin retocar|no respond)", re.I)
+
+
+def _lines_tail(p: Path, n_bytes: int) -> List[str]:
+    if not p.is_file():
+        return []
+    return _tail(p, n_bytes).decode("utf-8", "replace").splitlines()
+
+
+def collapse_progress(lines: List[str]) -> List[str]:
+    """Las líneas seguidas que solo cambian en los números («Retouch4me: 178 de 1111 retocadas…», cientos) quedan en
+    la primera, «… (N iguales) …» y la última."""
+    out: List[str] = []
+    run: List[str] = []
+    key = None
+
+    def flush():
+        if len(run) > 3:
+            out.extend([run[0], f"      … ({len(run) - 2} líneas iguales con otros números) …", run[-1]])
+        else:
+            out.extend(run)
+    for ln in lines:
+        msg = ln[20:] if re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", ln) else ln
+        k = re.sub(r"\d[\d,.:]*", "#", msg).strip()
+        if k == key and "#" in k:
+            run.append(ln)
+            continue
+        flush()
+        run, key = [ln], k
+    flush()
+    return out
+
+
+def problems_now() -> List[str]:
+    """Lo que ya se sabe que está mal en este equipo (para leerlo primero)."""
+    out: List[str] = []
+    try:
+        from . import programas
+        for k, v in programas.found().items():
+            if not v:
+                out.append(f"No encuentro {k}.")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"(programas: {e})")
+    try:
+        if sys.platform == "darwin":
+            from . import luminar_mac
+            ok, why = luminar_mac.available()
+            if not ok:
+                out.append(f"Luminar Neo: {why}.")
+            from . import permissions
+            for p in permissions.all_perms():
+                if p.key.startswith("auto_") or p.key == "utm":
+                    continue
+                if _try(p.check, False) is not True:
+                    out.append(f"Falta el permiso de {p.title} para RawFlow.")
+        else:
+            from . import luminar_win
+            ok, why = luminar_win.available()
+            if not ok:
+                out.append(f"Luminar Neo: {why}.")
+    except Exception as e:  # noqa: BLE001
+        out.append(f"(comprobaciones: {e})")
+    try:
+        from . import jpegmini_win
+        ok, why = jpegmini_win.available()
+        if not ok:
+            out.append(f"JPEGmini: {why}.")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def copy_text(settings=None, max_chars: int = COPY_MAX) -> str:
+    """El reporte en texto, para copiarlo y pegarlo en el chat."""
+    from . import __version__
+    d = data_dir()
+    head = [f"REPORTE DE RAWFLOW {__version__} · {'Mac' if sys.platform == 'darwin' else 'Windows'} · "
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
+    now = problems_now()
+    head += ["== Lo que falla ahora"] + ([f"- {x}" for x in now] or ["(nada detectado)"]) + [""]
+    summ = _try(lambda: summary(settings), "(no pude armar el resumen)")
+    summ_lines = str(summ).splitlines()[2:]              # (sin el título ni «Mándalo tal cual…»)
+    while summ_lines and not summ_lines[0].strip():
+        summ_lines.pop(0)
+    cut = next((i for i, ln in enumerate(summ_lines) if ln.startswith("== Ajustes")), None)
+    if cut is not None:                                  # los ajustes, al final y recortados
+        rest = summ_lines[cut:]
+        summ_lines = summ_lines[:cut] + rest[:1] + rest[1:41] + (["(…)"] if len(rest) > 41 else [])
+    log = _lines_tail(d / "registro.log", 3_000_000)
+    errs = [ln for ln in log if ERR_WORDS.search(ln)]
+    errs = list(dict.fromkeys(errs))[-80:]
+    diags = []
+    for p in _recent(d / "diagnostico", 7, 6, "*.txt"):
+        diags += [f"--- {p.name}"] + _lines_tail(p, 2500)
+    crashes = _lines_tail(d / "fallos.log", 12_000)
+    if crashes:
+        crashes = clean_crash_log("\n".join(crashes))[0].splitlines()[-60:]
+    probs = _lines_tail(d / "problemas.log", 6000)[-40:]
+    tail = collapse_progress(log[-1500:])[-250:]
+    # (título, líneas, si no cabe se guarda el FINAL): lo más útil primero
+    sections = [("", head, False), ("", summ_lines, False),
+                ("== Errores y avisos del registro (los últimos)", errs, True),
+                ("== Diagnósticos guardados (los más nuevos)", diags, False),
+                ("== fallos.log (el final)", crashes, True), ("== problemas.log (el final)", probs, True),
+                ("== Registro (el final, avance resumido)", tail, True)]
+    out: List[str] = []
+    budget = max_chars
+    for title, body, keep_end in sections:
+        if not body:
+            continue
+        text = "\n".join(([title] if title else []) + body + [""])
+        if len(text) > budget:                         # no cabe entera: un trozo, y se dice
+            keep: List[str] = []
+            used = len(title) + 80
+            for ln in (reversed(body) if keep_end else body):
+                if used + len(ln) + 1 > budget:
+                    break
+                keep.append(ln)
+                used += len(ln) + 1
+            if keep_end:
+                keep.reverse()
+            note = "(… recortado: lo de antes va en el informe .zip)" if keep_end else \
+                "(… recortado: el resto va en el informe .zip)"
+            text = "\n".join(([title] if title else []) + ([note] if keep_end else []) + keep
+                             + ([] if keep_end else [note]) + [""])
+        out.append(text)
+        budget -= len(text)
+        if budget < 200:
+            break
+    return "\n".join(out).rstrip() + "\n"
+
+
 def build(dest: Optional[Path] = None, settings=None) -> Path:
     """Crea el .zip y devuelve su ruta."""
     from . import __version__

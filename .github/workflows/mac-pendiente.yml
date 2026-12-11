@@ -1,0 +1,81 @@
+# (5.00, 10-dic-2026, «en Mac no recibe actualizaciones») Si una versión se publicó SIN el instalador del Mac (GitHub no
+# tenía un Mac libre, como en la 4.97 y la 4.98, que se cancelaron tras 15 min en cola), aquí se compila el Mac de ESA
+# versión y se añade a ella. Así el Mac no se queda atrás hasta la siguiente versión.
+#
+# Se lanza solo: al acabar «Compilar y publicar», y cada 3 horas por si GitHub seguía sin Macs libres.
+# A mano: empujar cualquier commit a la rama «reintentar-mac» (desde aquí «Run workflow» da 403).
+# Si la última versión ya trae su .zip del Mac, no hace nada.
+name: Mac pendiente
+
+on:
+  workflow_run:
+    workflows: ["Compilar y publicar"]
+    types: [completed]
+  schedule:
+    - cron: '17 */3 * * *'
+  push:
+    branches: ['reintentar-mac']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-pendiente
+  cancel-in-progress: false
+
+jobs:
+  buscar:
+    name: ¿A la última versión le falta el Mac?
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.mira.outputs.tag }}
+    steps:
+      - id: mira
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          MAC=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+                --jq '[.assets[].name | select(test("Mac.*\\.zip$"))] | length')
+          echo "Última versión: $TAG · instaladores del Mac: $MAC"
+          if [ "$MAC" = "0" ]; then echo "tag=$TAG" >> "$GITHUB_OUTPUT"; fi
+
+  mac:
+    name: Mac (instalador de un clic) para la versión publicada
+    needs: buscar
+    if: needs.buscar.outputs.tag != ''
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ needs.buscar.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.buscar.outputs.tag }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - name: Carpetas de los programas (vacías, solo para las pruebas)
+        run: |
+          sudo mkdir -p "/Applications/ImagenAI.app" "/Applications/Retouch4me Arams.app" \
+                        "/Applications/Adobe Bridge 2026/Adobe Bridge 2026.app" \
+                        "/Applications/PureRAW 6/DxO PureRAW 6.app"
+      - name: Compilar RawFlow.app y «Instalar RawFlow.app» (antes pasa las pruebas)
+        env:
+          RAWFLOW_WINDOWS: '0'
+          PYTHONFAULTHANDLER: '1'
+        run: bash build_mac.sh
+      - name: Añadirlo a la versión publicada
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(python3 -c "import re; print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', open('rawflow/__init__.py').read()).group(1))")
+          if [ "v$VER" != "$TAG" ]; then echo "La etiqueta es $TAG pero el código dice $VER: no se añade."; exit 1; fi
+          # (otra vez: por si otra ejecución ya lo añadió mientras se compilaba)
+          MAC=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+                --jq '[.assets[].name | select(test("Mac.*\\.zip$"))] | length')
+          if [ "$MAC" != "0" ]; then echo "La $TAG ya tiene su Mac."; exit 0; fi
+          mkdir -p salida
+          cp "dist/Instalar RawFlow (Mac).zip" "salida/RawFlow-$VER-Mac.zip"
+          gh release upload "$TAG" "salida/RawFlow-$VER-Mac.zip" --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "RawFlow $VER para Windows y Mac (el Mac se añadió después: GitHub no tenía un Mac libre al publicar). Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."

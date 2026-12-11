@@ -24,6 +24,7 @@ from typing import Callable, Optional, Tuple
 
 REPO = "alejandropiedrasanta1-ui/RawFlow"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
+API_LIST = f"https://api.github.com/repos/{REPO}/releases?per_page=15"   # (5.00) las últimas, para el Mac
 PAGE = f"https://github.com/{REPO}/releases/latest"
 HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/", "https://release-assets.githubusercontent.com/")
 
@@ -57,21 +58,23 @@ def _asset_for_this_system(assets: list) -> Optional[dict]:
     return None
 
 
-def check(current: str, timeout: float = 8.0) -> Optional[dict]:
-    """La última versión publicada, si es más nueva que `current` y trae instalador para este sistema:
-    {"version", "name", "url", "size", "sha256", "notes"}. None si no hay nada nuevo (o no hay red)."""
-    if not enabled():
-        return None
-    req = urllib.request.Request(API, headers={"Accept": "application/vnd.github+json", "User-Agent": "RawFlow"})
+def _get_json(url: str, timeout: float):
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "RawFlow"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
+            return json.loads(r.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return None
-    tag = str(data.get("tag_name", ""))
-    if data.get("draft") or data.get("prerelease") or not newer(tag, current):
+
+
+def _offer(rel, current: str) -> Optional[dict]:
+    """Lo que se ofrece de una versión publicada: si es más nueva que `current` y trae instalador para este sistema."""
+    if not isinstance(rel, dict):
         return None
-    a = _asset_for_this_system(data.get("assets") or [])
+    tag = str(rel.get("tag_name", ""))
+    if rel.get("draft") or rel.get("prerelease") or not newer(tag, current):
+        return None
+    a = _asset_for_this_system(rel.get("assets") or [])
     if not a:
         return None
     url = str(a.get("browser_download_url", ""))
@@ -80,7 +83,29 @@ def check(current: str, timeout: float = 8.0) -> Optional[dict]:
     digest = str(a.get("digest") or "")
     return {"version": ".".join(str(x) for x in version_tuple(tag)), "name": Path(str(a.get("name"))).name, "url": url,
             "size": int(a.get("size") or 0), "sha256": digest.split(":", 1)[1] if digest.startswith("sha256:") else "",
-            "notes": str(data.get("body") or "").strip()}
+            "notes": str(rel.get("body") or "").strip()}
+
+
+def check(current: str, timeout: float = 8.0) -> Optional[dict]:
+    """La versión publicada más nueva que `current` que trae instalador para este sistema:
+    {"version", "name", "url", "size", "sha256", "notes"}. None si no hay nada nuevo (o no hay red).
+    (5.00, 10-dic-2026, «en Mac no recibe actualizaciones») Antes solo se miraba la ÚLTIMA: la 4.97 y la 4.98 salieron
+    sin Mac (GitHub no tenía un Mac libre) y el Mac no veía ni la 4.96, que sí traía su .zip. Ahora, si la última no
+    trae el instalador de este sistema, se busca entre las últimas 15 la más nueva que sí lo traiga."""
+    if not enabled():
+        return None
+    latest = _get_json(API, timeout)
+    if not isinstance(latest, dict):
+        return None
+    got = _offer(latest, current)
+    if got or not newer(str(latest.get("tag_name", "")), current):
+        return got
+    rels = _get_json(API_LIST, timeout)
+    if not isinstance(rels, list):
+        return None
+    rels = sorted((r for r in rels if isinstance(r, dict)), key=lambda r: version_tuple(str(r.get("tag_name", ""))),
+                  reverse=True)
+    return next((o for o in (_offer(r, current) for r in rels) if o), None)
 
 
 def download(info: dict, progress: Callable[[float], None] = lambda f: None,

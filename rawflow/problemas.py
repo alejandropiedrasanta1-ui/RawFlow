@@ -127,6 +127,28 @@ def make_report(parent=None, dest=None) -> "Path | None":
     return p
 
 
+def copy_report(parent=None) -> int:
+    """(5.00) Copia el reporte en TEXTO (informe.copy_text) para pegarlo en el chat; también queda en
+    «Reporte RawFlow.txt» junto al registro. Devuelve cuántos caracteres se copiaron (0 si no se pudo)."""
+    from . import informe
+    settings = getattr(parent, "settings", None)
+    if settings is None and parent is not None and parent.parent() is not None:
+        settings = getattr(parent.parent(), "settings", None)
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        text = informe.copy_text(settings)
+        QApplication.clipboard().setText(text)
+        try:
+            (informe.data_dir() / "Reporte RawFlow.txt").write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+        return len(text)
+    except Exception:  # noqa: BLE001
+        return 0
+    finally:
+        QApplication.restoreOverrideCursor()
+
+
 def _open_path(p: Path) -> None:
     try:
         if sys.platform == "win32":
@@ -577,6 +599,11 @@ class ProblemsDialog(QDialog):
         self.copy_btn = QPushButton("Copiar todo")
         self.copy_btn.clicked.connect(self._copy)
         row.addWidget(self.copy_btn)
+        self.copy_rep_btn = QPushButton("Copiar reporte")       # (5.00) texto listo para pegar en el chat
+        self.copy_rep_btn.setToolTip("Copia un reporte en texto (equipo, programas, lo que falla, errores, diagnósticos "
+                                     "y el final del registro; sin fotos ni claves) para pegarlo en el chat.")
+        self.copy_rep_btn.clicked.connect(self._copy_report)
+        row.addWidget(self.copy_rep_btn)
         for txt, fn in (("Abrir capturas", lambda: _open_path(self.diag_dir)),
                         ("Abrir registro completo", lambda: _open_path(self.log_path))):
             b = QPushButton(txt)
@@ -712,6 +739,12 @@ class ProblemsDialog(QDialog):
         self.copied.setText("✓ Informe en el Escritorio" if p else "No se pudo crear el informe")
         self.copied.setToolTip(str(p) if p else "")     # (el nombre entero empujaba los botones de la fila)
         self.last_report = p
+        QTimer.singleShot(6000, lambda: self.copied.setText(""))
+
+    def _copy_report(self) -> None:
+        n = copy_report(self)
+        self.copied.setStyleSheet(f"color: {T.OK if n else T.DANGER}; padding-left: 6px;")
+        self.copied.setText("✓ Reporte copiado: pégalo en el chat" if n else "No se pudo copiar el reporte")
         QTimer.singleShot(6000, lambda: self.copied.setText(""))
 
     def _copy(self) -> None:

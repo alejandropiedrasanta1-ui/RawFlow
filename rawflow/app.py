@@ -1081,8 +1081,15 @@ class MainWindow(QMainWindow):
         self.btn_report.setToolTip("Deja en el Escritorio un .zip con los registros, las capturas de los fallos y los "
                                    "datos del equipo (sin fotos ni claves). Mándalo a quien te ayuda con RawFlow.")
         self.btn_report.clicked.connect(self._make_report)
+        # (5.00, «mejora los logs para solo copiarlos y mandarte el reporte») el reporte en texto, para pegarlo
+        self.btn_copy_report = QPushButton("Copiar reporte", objectName="chipButton")
+        self.btn_copy_report.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_report.setToolTip("Copia un reporte en texto (equipo, programas, lo que falla, errores, "
+                                        "diagnósticos y el final del registro; sin fotos ni claves) para pegarlo "
+                                        "en el chat con quien te ayuda con RawFlow.")
+        self.btn_copy_report.clicked.connect(self._copy_report)
         for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_imagen,
-                  self.btn_report):
+                  self.btn_report, self.btn_copy_report):
             w.setFixedHeight(T.CHIP_H)             # (4.81, mejora 87) 32 px: más fáciles de pulsar
         # 4-dic-2026 (lobby, propuesta 2): los ajustes y los pasos van al menú del engranaje; aquí solo el aviso de
         # pasos apagados («7 pasos · sin Luminar», para que no se olvide) y el botón ⚙.
@@ -1640,7 +1647,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.editor_note)
         lay.addSpacing(4)
         for group in ((self.btn_auto, self.btn_mine), (self.btn_sel, self.btn_gemma), (self.btn_imagen, self.btn_perms, self.btn_vm),
-                      (self.btn_report,)):
+                      (self.btn_copy_report, self.btn_report)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila
             r.setSpacing(8)
             for w in group:
@@ -1749,6 +1756,16 @@ class MainWindow(QMainWindow):
 
     def _off_names(self) -> List[str]:
         return [STEPS[k][0] for k in sorted(self.steps_off)]
+
+    def _copy_report(self):
+        from .problemas import copy_report
+        n = copy_report(self)
+        self._log("Reporte copiado: pégalo en el chat." if n else "⚠ No se pudo copiar el reporte.")
+        ux.toast(self.centralWidget(), "Reporte copiado: pégalo en el chat." if n else
+                 "No se pudo copiar el reporte.", "ok" if n else "error")
+        if n:
+            self.btn_copy_report.setText("✓ Reporte copiado")
+            QTimer.singleShot(5000, lambda: self.btn_copy_report.setText("Copiar reporte"))
 
     def _make_report(self):
         from .problemas import make_report
@@ -4560,11 +4577,11 @@ class MainWindow(QMainWindow):
             if err != "Cancelado.":            # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
                 from .ux_dialogos import ask   # (4.81, mejora 51) qué pasó, qué hacer y su botón
                 if ask(self, f"Se detuvo en el paso {self.failed_step + 1}: {STEPS[self.failed_step][0]}",
-                       err, yes="Crear informe para soporte", no="Cerrar", kind="error",
-                       detail="Pulsa «Reintentar» para seguir desde ese paso. El informe es un .zip en el Escritorio "
-                              "con los registros y las capturas del fallo (sin fotos ni claves): mándalo a quien te "
-                              "ayuda con RawFlow."):
-                    self._make_report()
+                       err, yes="Copiar reporte", no="Cerrar", kind="error",
+                       detail="Pulsa «Reintentar» para seguir desde ese paso. «Copiar reporte» copia en texto lo que "
+                              "pasó (sin fotos ni claves): pégalo en el chat con quien te ayuda con RawFlow. Si pide "
+                              "las capturas, «Crear informe para soporte» (⚙) deja un .zip en el Escritorio."):
+                    self._copy_report()
         else:
             _, _, img, _ = folders(ev, STEP_IMG not in self.steps_off, self.steps_off)
             final = deliver_dir(ev, self.steps_off)

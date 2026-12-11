@@ -1,8 +1,9 @@
 # Compila RawFlow para Windows y Mac y publica la versión en «Releases» con los dos instaladores (Mac de nuevo, 4.60).
 # RawFlow instalada mira ahí la última versión y ofrece actualizarse sola (rawflow/update.py).
 # (9-dic-2026, 4.89, el usuario: «sí, cámbialo») Si el Mac no sale (GitHub sin un Mac libre, como en la 4.85 y la 4.88,
-# o un fallo suyo), se publica igual con el instalador de Windows. El Mac no ve esa versión (update.py busca su .zip
-# y, si no está, no ofrece nada) y se pone al día con la siguiente que sí lo traiga. Windows sí tiene que salir.
+# o un fallo suyo), se publica igual con el instalador de Windows. Windows sí tiene que salir.
+# (5.00) Y entonces «Mac pendiente» (mac-pendiente.yml) compila el Mac de ESA versión y lo añade: al acabar este
+# workflow y cada 3 h hasta que GitHub tenga un Mac libre. Mientras, el Mac ofrece la más nueva que traiga su .zip.
 #
 # Para publicar una versión nueva:
 #   1. Sube el número en rawflow/__init__.py   (p. ej. 4.20)
@@ -115,6 +116,6 @@ jobs:
             NOTAS="RawFlow $VER para Windows y Mac. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
           else
             echo "::warning::El Mac no salió ($MAC): se publica solo Windows."
-            NOTAS="RawFlow $VER para Windows (esta vez sin Mac: GitHub no lo compiló; el Mac se actualiza con la próxima versión). Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+            NOTAS="RawFlow $VER para Windows (el Mac se añade en cuanto GitHub tenga un Mac libre: lo hace solo «Mac pendiente»). Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
           fi
           gh release create "$GITHUB_REF_NAME" salida/* --title "RawFlow $VER" --notes "$NOTAS"

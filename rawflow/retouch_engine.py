@@ -1070,8 +1070,33 @@ GPU_HOGS = {"resolve.exe": "DaVinci Resolve", "adobe premiere pro.exe": "Premier
             "Topaz Video AI", "cineslide.exe": "CineSlide"}
 
 
+# (5.00, «que el Mac tenga lo mismo que Windows») En el Mac la tarjeta es compartida con todo el sistema: una app pesada
+# abierta frena Retouch4me igual o más. Allí no hay nvidia-smi: se mira por el nombre del proceso (ps).
+MAC_GPU_HOGS = {"resolve": "DaVinci Resolve", "adobe premiere pro": "Premiere Pro", "after effects": "After Effects",
+                "adobe photoshop": "Photoshop", "adobe lightroom": "Lightroom", "lightroom": "Lightroom",
+                "obs": "OBS", "topaz video ai": "Topaz Video AI", "final cut pro": "Final Cut Pro",
+                "cineslide": "CineSlide"}
+
+
+def _mac_hogs(ps_out: str) -> List[Tuple[str, float]]:
+    """Las apps pesadas en la salida de «ps -axco comm» (un nombre de proceso por línea)."""
+    names = {ln.strip().lower() for ln in ps_out.splitlines() if ln.strip()}
+    found = []
+    for key, app in MAC_GPU_HOGS.items():
+        if app not in [a for a, _ in found] and any(n == key or n.startswith(key + " ") for n in names):
+            found.append((app, 0.0))
+    return found
+
+
 def gpu_hogs() -> List[Tuple[str, float]]:
-    """[(app, MB de la tarjeta que ocupa)] de las apps pesadas abiertas que usan la tarjeta gráfica (Windows)."""
+    """[(app, MB de la tarjeta que ocupa)] de las apps pesadas abiertas que usan la tarjeta gráfica (en el Mac, MB 0:
+    no se puede saber por app)."""
+    if sys.platform == "darwin":
+        try:
+            return _mac_hogs(subprocess.run(["ps", "-axco", "comm"], capture_output=True, text=True,
+                                            timeout=5).stdout or "")
+        except (OSError, subprocess.SubprocessError):
+            return []
     if sys.platform != "win32":
         return []
     try:
@@ -1095,6 +1120,10 @@ def gpu_hogs() -> List[Tuple[str, float]]:
 def gpu_warning() -> str:
     """Aviso si otra app pesada ocupa la tarjeta y deja poca memoria: medido con DaVinci Resolve abierto (9-11 GB),
     Retouch4me fue de 23 s a 98 s por foto y no cabía más de un motor."""
+    if sys.platform == "darwin":                       # (5.00) sin medir memoria: basta con que esté abierta
+        hogs = [a for a, _ in gpu_hogs()]
+        return (f"{' y '.join(hogs)} {'está abierto' if len(hogs) == 1 else 'están abiertos'} y comparte la tarjeta "
+                "gráfica del Mac: Retouch4me irá bastante más lento. Ciérralo para que vaya más rápido.") if hogs else ""
     free = _gpu_free_mb()
     if free is None or free >= MAX_PROCS * VRAM_PER_PROC + 1500:
         return ""

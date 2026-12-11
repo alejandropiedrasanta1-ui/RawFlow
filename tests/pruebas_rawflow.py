@@ -4714,5 +4714,134 @@ def p129():
     shutil.rmtree(d, ignore_errors=True)
 
 
+@prueba("(10-dic-2026, «en Mac no recibe actualizaciones») Si la última versión salió sin instalador para este sistema "
+        "(la 4.97 y la 4.98, sin Mac), se ofrece la más nueva que sí lo trae (la 4.96); nada si ya la tiene, y la última "
+        "si trae el suyo")
+def p134():
+    from rawflow import update as up
+    R = "https://github.com/" + up.REPO + "/releases/download/"
+
+    def rel(v, mac=True, win=True, **kw):
+        a = [{"name": f"RawFlow-{v}-Windows-Instalador.exe", "browser_download_url": R + f"v{v}/w.exe", "size": 5}] * win
+        a += [{"name": f"RawFlow-{v}-Mac.zip", "browser_download_url": R + f"v{v}/m.zip", "size": 7,
+               "digest": "sha256:abc"}] * mac
+        return dict({"tag_name": f"v{v}", "assets": a, "body": f"RawFlow {v}"}, **kw)
+    lista = [rel("4.98", mac=False), rel("4.96"), rel("4.97", mac=False), rel("4.95"), rel("4.99", draft=True)]
+    pedidas = []
+
+    def get(url, timeout):
+        pedidas.append(url)
+        return lista[0] if url == up.API else (lista if url == up.API_LIST else None)
+    viejo = (up._get_json, up.enabled, up.sys)
+    try:
+        up._get_json, up.enabled = get, lambda: True
+        up.sys = type("S", (), {"platform": "darwin"})
+        got = up.check("4.90")
+        assert got and got["version"] == "4.96" and got["name"] == "RawFlow-4.96-Mac.zip" and got["sha256"] == "abc", got
+        assert pedidas == [up.API, up.API_LIST], pedidas
+        assert up.check("4.96") is None                       # ya tiene la más nueva con Mac
+        pedidas.clear()
+        lista[0] = rel("4.99")                                 # la última trae su .zip: ni se mira la lista
+        assert up.check("4.96")["version"] == "4.99" and pedidas == [up.API], pedidas
+        up.sys = type("S", (), {"platform": "win32"})          # Windows: la última (siempre trae el suyo)
+        lista[0] = rel("4.98", mac=False)
+        assert up.check("4.97")["name"] == "RawFlow-4.98-Windows-Instalador.exe"
+        assert up.check("4.98") is None
+    finally:
+        up._get_json, up.enabled, up.sys = viejo
+
+
+@prueba("(10-dic-2026, «ya está instalado Luminar y dice que no existe») Mac: Luminar se encuentra dentro de una "
+        "carpeta de Aplicaciones o solo en el registro de apps de macOS (sin Spotlight); instalado con RawFlow abierto "
+        "se ve a los 20 s sin reiniciar; un Luminar viejo (AI) no cuenta; y el nombre del proceso sale de su Info.plist")
+def p135():
+    import plistlib
+    from types import SimpleNamespace
+    from rawflow import luminar_mac as lm
+    base = td.fresh("p135")
+    apps = base / "Applications"
+    apps.mkdir(parents=True)
+    reloj = [1000.0]
+    dump = [""]
+
+    def run(cmd, **kw):
+        return SimpleNamespace(stdout=dump[0] if cmd[0] == lm.LSREGISTER else "", returncode=0)
+
+    def instala(p: Path, nombre="Luminar Neo", exe="Luminar Neo"):
+        (p / "Contents").mkdir(parents=True)
+        (p / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleName": nombre, "CFBundleExecutable": exe}))
+    viejo = (lm.sys, lm._bases, lm.subprocess, lm.time, dict(lm._FOUND), lm.APP, lm.EXE)
+    try:
+        lm.sys = SimpleNamespace(platform="darwin")
+        lm._bases = lambda: [apps]
+        lm.subprocess = SimpleNamespace(run=run)
+        lm.time = SimpleNamespace(monotonic=lambda: reloj[0])
+        lm._FOUND.update(path=None, t=-1e9)
+        instala(apps / "Luminar AI.app")                        # el viejo no es Luminar Neo
+        assert lm.app_path() is None
+        instala(apps / "Luminar Neo" / "Luminar Neo.app", exe="LuminarNeo")    # se instala con RawFlow abierto…
+        reloj[0] += 5
+        assert lm.app_path() is None                            # …no se vuelve a buscar a cada momento…
+        reloj[0] += 20
+        p = lm.app_path()                                       # …pero a los 20 s ya está, dentro de su carpeta
+        assert p == apps / "Luminar Neo" / "Luminar Neo.app", p
+        assert lm.APP == "Luminar Neo" and lm.EXE == "LuminarNeo", (lm.APP, lm.EXE)
+        shutil.rmtree(apps / "Luminar Neo")                     # desinstalado: se busca otra vez (no se recuerda)
+        assert lm.app_path() is None
+        # solo lo conoce el registro de apps de macOS (fuera de Aplicaciones y sin Spotlight)
+        otro = base / "Descargas" / "Luminar Neo.app"
+        instala(otro)
+        dump[0] = f"bundle id: 1\n    path:                       {otro} (0x1a2b)\n    name: Luminar Neo\n"
+        reloj[0] += 30
+        assert lm.app_path() == otro, lm.app_path()
+    finally:
+        lm.sys, lm._bases, lm.subprocess, lm.time, found, lm.APP, lm.EXE = viejo
+        lm._FOUND.clear()
+        lm._FOUND.update(found)
+
+
+@prueba("(10-dic-2026, «mejora los logs para solo copiarlos y mandarte el reporte») «Copiar reporte»: texto con lo que "
+        "falla, los errores, los diagnósticos y el final del registro; las líneas de avance repetidas quedan en 3; si "
+        "no cabe, del registro se guarda lo ÚLTIMO; y nunca una clave")
+def p136():
+    from rawflow import informe
+    d = td.fresh("p136")
+    (d / "diagnostico").mkdir(parents=True)
+    log = ["2026-12-10 01:00:00  · Retouch4me retocando 684 fotos con CINEMA…"]
+    log += [f"2026-12-10 01:{i // 60:02d}:{i % 60:02d}      Retouch4me: {i} de 684 retocadas  ·  21 s por foto"
+            for i in range(1, 500)]
+    log += ["2026-12-10 02:15:03      Se trabó (Retouch4me: 455 fotos sin retocar: reintento con las que faltan.)",
+            "2026-12-10 02:15:04      ÚLTIMA LÍNEA DEL REGISTRO"]
+    (d / "registro.log").write_text("\n".join(log) + "\n", encoding="utf-8")
+    (d / "diagnostico" / "20261210-021503-retouch4me.txt").write_text("Motivo: Los motores se cortaron\n",
+                                                                         encoding="utf-8")
+
+    class Ajustes:
+        def allKeys(self):
+            return ["imagen_api_key", "pasos_apagados"]
+
+        def value(self, k):
+            return "SECRETO-123" if "key" in k else "[]"
+    viejo = informe.data_dir
+    try:
+        informe.data_dir = lambda: d
+        t = informe.copy_text(Ajustes())
+        assert t.startswith("REPORTE DE RAWFLOW") and "== Lo que falla ahora" in t, t[:300]
+        assert "Se trabó (Retouch4me: 455" in t and "Motivo: Los motores se cortaron" in t, t
+        assert "(497 líneas iguales con otros números)" in t and t.count("de 684 retocadas") == 2, t
+        assert "SECRETO-123" not in t and "imagen_api_key = (oculto)" in t
+        corto = informe.copy_text(Ajustes(), max_chars=3000)
+        assert len(corto) <= 3400 and "ÚLTIMA LÍNEA DEL REGISTRO" not in corto or corto.rstrip().endswith(
+            "ÚLTIMA LÍNEA DEL REGISTRO"), corto[-300:]
+        assert informe.collapse_progress(["a 1", "a 2"]) == ["a 1", "a 2"]
+    finally:
+        informe.data_dir = viejo
+    # (5.00) Mac: las apps pesadas se ven por el nombre del proceso (no hay nvidia-smi), como en Windows
+    from rawflow import retouch_engine as re_
+    ps = "launchd\nResolve\nAdobe Premiere Pro 2027\nObsidian\nFinder\ncineslide\n"
+    assert [a for a, _ in re_._mac_hogs(ps)] == ["DaVinci Resolve", "Premiere Pro", "CineSlide"], re_._mac_hogs(ps)
+    assert re_._mac_hogs("launchd\nFinder\nObsidian\n") == []
+
+
 if __name__ == "__main__":
     sys.exit(main())

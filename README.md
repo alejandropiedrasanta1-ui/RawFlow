@@ -145,6 +145,34 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.00 (10-dic-2026): el Mac vuelve a recibir actualizaciones
+- **Pedido**: «en Mac no recibe actualizaciones y tiene fallos». El Mac solo preguntaba por la ÚLTIMA versión y, si
+  no traía su .zip, no ofrecía nada. De la 4.91 a la 4.94 su compilación falló (una prueba que solo era de Windows,
+  arreglada en la 4.95) y la 4.97 y la 4.98 salieron sin Mac (GitHub no tenía un Mac libre: 15 min en cola y
+  cancelado). La 4.95 y la 4.96 sí traían el Mac, pero estuvieron poco rato como «última» (la 4.97 salió 20 min
+  después de la 4.96). Así que el Mac apenas veía actualizaciones.
+- Ahora, si la última versión no trae el instalador de este sistema, se ofrece la más nueva de las últimas 15 que sí
+  lo trae (`update.check`).
+- Nuevo workflow **«Mac pendiente»** (`.github/workflows/mac-pendiente.yml`): si la última versión salió sin Mac,
+  compila el Mac de ESA versión y lo añade a ella. Se lanza al acabar «Compilar y publicar» y cada 3 h hasta que
+  GitHub tenga un Mac libre; a mano, empujando a la rama `reintentar-mac`. Si ya tiene su .zip, no hace nada.
+- La 4.99 ya salió con Windows y Mac, así que un Mac con cualquier versión anterior la ve como última y se actualiza.
+- **Luminar en el Mac** («ya está instalado Luminar y dice que no existe»): solo se buscaba «Luminar Neo*.app»
+  directamente en Aplicaciones (o Spotlight), y el «no está» se guardaba hasta cerrar RawFlow. Ahora se mira también
+  dentro de una carpeta (`/Applications/Luminar Neo/Luminar Neo.app`) y en el registro de apps de macOS (sin depender
+  de Spotlight); si no está, se vuelve a mirar a los 20 s (instalado con RawFlow abierto, aparece sin reiniciar); los
+  Luminar viejos (4, AI…) no cuentan; y el nombre del proceso sale de su Info.plist.
+- **«Copiar reporte»** (pedido: «mejora los logs para solo copiarlos y mandarte el reporte»): un botón (en ⚙, en la
+  ventana de problemas y en el aviso cuando un evento se detiene) copia un reporte en TEXTO para pegarlo en el chat:
+  lo que falla ahora (programas, permisos del Mac, Luminar, JPEGmini), equipo y programas, los errores y avisos de los
+  últimos días, los diagnósticos guardados, fallos.log, problemas.log y el final del registro con las líneas de avance
+  repetidas resumidas (1.115 de Retouch4me → 3). Sin fotos ni claves; ≤ 60.000 caracteres (medido aquí: 24.000 en
+  1,9 s). También queda en `Reporte RawFlow.txt` junto al registro.
+- **Mac igual que Windows** en Retouch4me: avisa si DaVinci Resolve, Premiere, Final Cut, Photoshop, Lightroom, OBS,
+  Topaz o CineSlide están abiertos al empezar o se abren a mitad (allí la tarjeta es compartida con todo el sistema).
+  Sigue faltando en el Mac: Gemma y CLIP en la Selección IA (necesitan numpy y su motor de IA, que la app del Mac no
+  lleva; allí la Selección usa la IA de Apple).
+
 ## 4.99 (10-dic-2026): Retouch4me no se queda lento tras un corte y avisa si se abre Resolve
 - **Pedido**: «pule más el rendimiento y previene errores» (paso 5). Medido en vivo con «Boda - 5 dic 2026» (1111
   fotos de 6960×4640): la tarjeta va al 99 % todo el rato y Stray Hairs se lleva 46 de los 61 s que tarda cada foto

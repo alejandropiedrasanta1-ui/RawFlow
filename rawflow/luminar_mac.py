@@ -44,25 +44,95 @@ CONFIRM = ("Elegir", "Abrir", "Seleccionar", "Añadir", "Choose", "Open", "Selec
 
 
 # ---------------------------------------------------------------- dónde está
-@lru_cache(maxsize=1)
-def app_path() -> Optional[Path]:
-    """Luminar Neo.app (Aplicaciones, la del usuario, Setapp, o donde la encuentre Spotlight)."""
-    if sys.platform != "darwin":
-        return None
+# (5.00, 10-dic-2026: «ya está instalado Luminar y dice que no existe») Antes: solo «Luminar Neo*.app» directamente en
+# /Applications (o ~/Applications, Setapp, Skylum) o lo que dijera Spotlight, y el «no está» se guardaba hasta cerrar
+# RawFlow: instalado con RawFlow abierto, o dentro de una carpeta (/Applications/Luminar Neo/Luminar Neo.app) con
+# Spotlight sin indexarlo, seguía «no disponible aquí». Ahora se mira también un nivel dentro de cada carpeta y el
+# registro de apps de macOS (LaunchServices, no depende de Spotlight); el «no está» se vuelve a mirar a los 20 s; y el
+# nombre del proceso sale de la propia app (Info.plist), no se supone.
+OLD_LUMINAR = ("luminar 2018", "luminar 3", "luminar 4", "luminar ai", "luminar flex", "luminar share", "luminar bridge")
+RECHECK_S = 20.0
+_FOUND: dict = {"path": None, "t": -1e9}
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/"
+              "lsregister")
+
+
+def _bases() -> List[Path]:
     home = Path.home()
-    for base in (Path("/Applications"), home / "Applications", Path("/Applications/Setapp"),
-                 Path("/Applications/Skylum")):
-        for p in sorted(base.glob("Luminar Neo*.app")) if base.is_dir() else []:
-            return p
-    try:
+    return [Path("/Applications"), home / "Applications", Path("/Applications/Setapp"), Path("/Applications/Skylum")]
+
+
+def _is_neo(p: Path) -> bool:
+    """¿Es Luminar Neo (o como se llame ahora)? No los Luminar viejos (4, AI…), que tienen otros menús."""
+    n = p.name[:-4].strip().lower() if p.name.lower().endswith(".app") else ""
+    return n.startswith("luminar") and not n.startswith(OLD_LUMINAR) and p.is_dir()
+
+
+def _rank(p: Path):
+    n = p.name.lower()
+    return (0 if n.startswith("luminar neo") else 1, "/trash/" in str(p).lower(), len(str(p)), str(p))
+
+
+def _candidates() -> List[Path]:
+    found: List[Path] = []
+    for base in _bases():
+        if not base.is_dir():
+            continue
+        for pat in ("Luminar*.app", "*/Luminar*.app"):       # (y un nivel dentro: /Applications/Luminar Neo/…)
+            try:
+                found += [p for p in base.glob(pat) if _is_neo(p)]
+            except OSError:
+                continue
+    if found:
+        return found
+    try:                                                     # Spotlight
         out = subprocess.run(["mdfind", "kMDItemContentType == 'com.apple.application-bundle' && "
-                              "kMDItemFSName == 'Luminar Neo*.app'"], capture_output=True, text=True, timeout=8).stdout
-        for line in out.splitlines():
-            if line.endswith(".app") and Path(line).is_dir():
-                return Path(line)
+                              "kMDItemFSName == 'Luminar*.app'"], capture_output=True, text=True, timeout=8).stdout
+        found += [Path(x) for x in out.splitlines() if x.endswith(".app") and _is_neo(Path(x))]
     except Exception:  # noqa: BLE001
         pass
-    return None
+    if found:
+        return found
+    try:                                                     # registro de apps de macOS (sin Spotlight)
+        out = subprocess.run([LSREGISTER, "-dump"], capture_output=True, text=True, timeout=20, errors="replace").stdout
+        for m in re.finditer(r"path:\s+(.+?\.app)(?=\s|$)", out, re.M):
+            p = Path(m.group(1).strip())
+            if _is_neo(p) and p not in found:
+                found.append(p)
+    except Exception:  # noqa: BLE001
+        pass
+    return found
+
+
+def _names_from(app: Path) -> None:
+    """APP (para «tell application») y EXE (proceso, para pgrep/pkill) de la app encontrada, por su Info.plist."""
+    global APP, EXE
+    try:
+        import plistlib
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    except Exception:  # noqa: BLE001
+        info = {}
+    APP = str(info.get("CFBundleName") or app.name[:-4])
+    EXE = str(info.get("CFBundleExecutable") or APP)
+
+
+def app_path() -> Optional[Path]:
+    """Luminar Neo.app: en Aplicaciones (o una carpeta dentro), la del usuario, Setapp, Spotlight o el registro de apps
+    de macOS. Encontrada, se recuerda mientras exista; no encontrada, se vuelve a mirar pasados RECHECK_S segundos."""
+    if sys.platform != "darwin":
+        return None
+    p = _FOUND["path"]
+    if p is not None and Path(p).is_dir():
+        return p
+    if p is None and time.monotonic() - _FOUND["t"] < RECHECK_S:
+        return None
+    cands = sorted(set(_candidates()), key=_rank)
+    p = cands[0] if cands else None
+    if p is not None and p != _FOUND["path"]:
+        _names_from(p)
+        _preset_files.cache_clear()                          # (recién instalado: sus preajustes, también nuevos)
+    _FOUND.update(path=p, t=time.monotonic())
+    return p
 
 
 def _data_dirs() -> List[Path]:
@@ -296,7 +366,7 @@ def _wait_panel(s, before: int, timeout: float = 15) -> bool:
 
 
 def _running() -> bool:
-    return subprocess.run(["pgrep", "-x", APP], capture_output=True).returncode == 0
+    return subprocess.run(["pgrep", "-x", EXE], capture_output=True).returncode == 0
 
 
 def close(wait: int = 30) -> None:
@@ -312,7 +382,7 @@ def close(wait: int = 30) -> None:
             _osa(f'tell application "System Events" to tell process "{APP}"\n'
                  f'  try\n    click button "{t}" of window 1\n  end try\nend tell', timeout=5)
     if _running():
-        subprocess.run(["pkill", "-x", APP], capture_output=True)
+        subprocess.run(["pkill", "-x", EXE], capture_output=True)
         time.sleep(1)
 
 
