@@ -1,0 +1,453 @@
+"""IA local de la Selección en el Mac: CLIP, los dos SigLIP2 y Gemma 4, como en Windows (10-dic-2026, el usuario:
+«que tenga lo mismo que en Windows, que no le falte ninguna función» y «sí, llévalos»).
+
+En Windows esas IAs corren con el Python de CineCaptions (PyTorch + transformers) y sus modelos ya descargados. En el
+Mac no hay nada de eso, así que RawFlow lo instala él cuando se pide (⚙ › «IA local», nunca solo):
+  · un Python propio con PyTorch (la GPU del Mac: «mps»), transformers, OpenCV y numpy en
+    ~/Library/Application Support/RawFlow/IA local (con uv, de astral.sh);
+  · los modelos en la cache de Hugging Face (~/.cache/huggingface/hub), los MISMOS que en Windows:
+    CLIP L/14 (1,6 GB), SigLIP2 base (1,4 GB), SigLIP2 large 384 (3,3 GB) y, si se elige, Gemma 4 E4B (14,9 GB).
+Hace falta un Mac con chip Apple (M1 o posterior) y macOS 14; Gemma, además, 24 GB de memoria o más.
+
+En la Selección (seleccion.analyze, en el Mac) cada foto, según la va midiendo Vision, se manda a ia_mac_run.py (con
+ese Python): lee la misma vista previa que Windows, mide la nitidez como Windows («nitz» y la «nitn» de cada cara que
+vio Vision) y pasa las fotos a CLIP y Gemma con el MISMO código que en Windows (clip_win, gemma_win). Así las reglas
+de seleccion.py, calibradas en Windows con esas medidas, valen igual. Si algo falla, la selección sigue sin ellas.
+Este módulo no importa nada que no venga con Python: también lo usa la app del Mac, que no lleva numpy ni OpenCV.
+"""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+UV_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz"
+PY_VER = "3.14"            # (todo lo de PAQUETES tiene paquete hecho para 3.14 en el Mac)
+# Las de transformers y tokenizers, las del Python de CineCaptions con el que se midió todo en Windows
+PAQUETES = ["torch>=2.9", "transformers==5.24.1", "tokenizers==0.23.3", "safetensors", "numpy",
+            "opencv-python-headless", "huggingface_hub", "psutil"]
+# (repo, GB que se descargan, archivos): los mismos que busca clip_win._snapshot / gemma_win._modelo
+MODELOS = [("openai/clip-vit-large-patch14", 1.6, ["*.json", "*.txt", "model.safetensors"]),
+           ("google/siglip2-base-patch16-224", 1.4, ["*.json", "model.safetensors", "tokenizer.model"]),
+           ("google/siglip2-large-patch16-384", 3.3, ["*.json", "model.safetensors", "tokenizer.model"])]
+GEMMA = ("google/gemma-4-E4B-it", 14.9, ["*.json", "model.safetensors", "chat_template.jinja"])
+PYTHON_GB = 1.2               # lo que ocupa el Python con PyTorch y lo demás
+MIN_RAM_GB = 16               # CLIP + los dos SigLIP ≈ 3,5 GB, con Vision y RawFlow al lado
+GEMMA_RAM_GB = 24             # Gemma ≈ 10 GB más (en Windows: 9,6 GB de pico)
+MARGEN_DISCO_GB = 5
+MAC_MIN = (14, 0)             # PyTorch 2.15 para el Mac pide macOS 14 (y bfloat16 en la GPU, para Gemma)
+SIN_NOTICIAS_S = 600.0        # en la selección: tanto sin ninguna respuesta del ayudante = se trabó (Gemma carga ≤ 4 min)
+
+
+# ---------------------------------------------------------------------------------------------------- dónde
+def base() -> Path:
+    return Path.home() / "Library/Application Support/RawFlow/IA local"
+
+
+def _py_path() -> Path:
+    return base() / "python" / "bin" / "python3"
+
+
+def python() -> Optional[str]:
+    """El Python de la IA local, si ya se instaló entero (si la instalación se cortó, no cuenta)."""
+    p = _py_path()
+    return str(p) if p.exists() and (base() / "python" / ".listo").exists() else None
+
+
+def _hub() -> Path:
+    h = os.environ.get("HF_HUB_CACHE") or os.path.join(
+        os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
+    return Path(h)
+
+
+def _repo_dir(repo: str) -> Path:
+    return _hub() / ("models--" + repo.replace("/", "--"))
+
+
+def _model_ok(repo: str) -> bool:
+    from . import clip_win
+    return clip_win._snapshot(_repo_dir(repo).name) is not None
+
+
+def raiz() -> Optional[Path]:
+    """La carpeta que contiene el paquete «rawflow» en .py. La app del Mac lleva una copia aparte, en «ia_py» (ver
+    build_mac.sh): NO la carpeta de la app, donde psutil y demás están compilados para OTRO Python."""
+    here = Path(__file__).resolve().parent
+    if (here / "ia_mac_run.py").is_file() and not getattr(sys, "frozen", False):
+        return here.parent
+    mei = getattr(sys, "_MEIPASS", None)
+    if mei and (Path(mei) / "ia_py" / "rawflow" / "ia_mac_run.py").is_file():
+        return Path(mei) / "ia_py"
+    return None
+
+
+def script(name: str) -> Optional[Path]:
+    """Un .py de esa copia (clip_run.py, gemma_run.py…), o None."""
+    r = raiz()
+    p = r / "rawflow" / name if r else None
+    return p if p is not None and p.is_file() else None
+
+
+# ---------------------------------------------------------------------------------------------------- qué hay
+def ram_gb() -> float:
+    try:
+        r = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=5)
+        return int(r.stdout.strip()) / 2**30
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def _mac_version() -> tuple:
+    try:
+        return tuple(int(x) for x in platform.mac_ver()[0].split(".")[:2])
+    except ValueError:
+        return (0, 0)
+
+
+def requisitos(gemma: bool = False, ram: Optional[float] = None, machine: Optional[str] = None,
+               mac: Optional[tuple] = None, system: Optional[str] = None) -> str:
+    """'' si este Mac puede con la IA local (con Gemma si gemma=True); si no, por qué no."""
+    if os.environ.get("RAWFLOW_IA_SIN_REQUISITOS") == "1" and system is None:   # solo la prueba en el Mac de GitHub
+        return ""                                                               # (7 GB de memoria)
+    system = system or sys.platform
+    if system != "darwin":
+        return "solo en el Mac (en Windows se usa la de CineCaptions)"
+    if (machine or platform.machine()) != "arm64":
+        return "hace falta un Mac con chip Apple (M1 o posterior): en uno con Intel iría demasiado lento"
+    mac = mac or _mac_version()
+    if mac < MAC_MIN:
+        return f"hace falta macOS {MAC_MIN[0]} o más nuevo"
+    ram = ram_gb() if ram is None else ram
+    if ram and ram < MIN_RAM_GB - 0.5:
+        return f"este Mac tiene {ram:.0f} GB de memoria y hacen falta {MIN_RAM_GB}"
+    if gemma and ram and ram < GEMMA_RAM_GB - 0.5:
+        return f"Gemma necesita un Mac con {GEMMA_RAM_GB} GB de memoria (este tiene {ram:.0f})"
+    return ""
+
+
+def status() -> Dict[str, bool]:
+    return {"python": python() is not None, "clip": _model_ok(MODELOS[0][0]), "siglip": _model_ok(MODELOS[1][0]),
+            "siglip_l": _model_ok(MODELOS[2][0]), "gemma": _model_ok(GEMMA[0])}
+
+
+def installed() -> bool:
+    s = status()
+    return s["python"] and s["clip"]
+
+
+def available() -> bool:
+    """¿Se usa en la Selección? (Mac, instalada, y la copia de los .py que corre con su Python)."""
+    return sys.platform == "darwin" and os.environ.get("RAWFLOW_CLIP") != "0" and installed() and raiz() is not None
+
+
+def describe() -> str:
+    s = status()
+    partes = [n for n, k in (("CLIP", "clip"), ("SigLIP2 base", "siglip"), ("SigLIP2 large", "siglip_l"),
+                             ("Gemma 4", "gemma")) if s[k]]
+    if not s["python"]:
+        return "No instalada."
+    return "Instalada: " + (", ".join(partes) if partes else "solo el motor (faltan los modelos)") + "."
+
+
+def size_gb(gemma: bool) -> float:
+    s = status()
+    gb = 0.0 if s["python"] else PYTHON_GB
+    for (repo, g, _), k in zip(MODELOS, ("clip", "siglip", "siglip_l")):
+        gb += 0.0 if s[k] else g
+    if gemma and not s["gemma"]:
+        gb += GEMMA[1]
+    return gb
+
+
+# ---------------------------------------------------------------------------------------------------- instalar
+class Cancelado(RuntimeError):
+    pass
+
+
+def _run(args: List[str], log, should_stop, env=None, timeout: float = 3600.0) -> str:
+    """Corre un comando; lo que escribe se guarda y, si falla, sus últimas líneas van al error."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:
+        p = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, env=env)
+        t0 = time.monotonic()
+        while p.poll() is None:
+            if should_stop():
+                p.kill()
+                raise Cancelado("Cancelado.")
+            if time.monotonic() - t0 > timeout:
+                p.kill()
+                raise RuntimeError(f"{Path(args[0]).name} tardó más de {timeout / 60:.0f} min")
+            time.sleep(0.5)
+        out.seek(0)
+        txt = out.read()
+    if p.returncode != 0:
+        cola = " · ".join(ln.strip() for ln in txt.strip().splitlines()[-6:])
+        raise RuntimeError(f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} falló ({p.returncode}): {cola}")
+    return txt
+
+
+def _dir_bytes(p: Path) -> int:
+    n = 0
+    for dp, _, fs in os.walk(p):
+        for f in fs:
+            try:
+                n += os.path.getsize(os.path.join(dp, f))
+            except OSError:
+                pass
+    return n
+
+
+def _get_uv(log, should_stop) -> Path:
+    uv = base() / "uv"
+    if uv.is_file():
+        return uv
+    import urllib.request
+    log("IA local: descargando uv (el instalador de Python, de astral.sh)…")
+    tmp = Path(tempfile.mkdtemp(prefix="rawflow_uv_"))
+    try:
+        tgz = tmp / "uv.tar.gz"
+        with urllib.request.urlopen(UV_URL, timeout=60) as r, open(tgz, "wb") as f:
+            while True:
+                if should_stop():
+                    raise Cancelado("Cancelado.")
+                b = r.read(1 << 20)
+                if not b:
+                    break
+                f.write(b)
+        with tarfile.open(tgz) as t:
+            m = next((m for m in t.getmembers() if m.isfile() and Path(m.name).name == "uv"), None)
+            if m is None:
+                raise RuntimeError("el paquete de uv no trae «uv»")
+            src = t.extractfile(m)
+            uv.parent.mkdir(parents=True, exist_ok=True)
+            with open(uv, "wb") as f:
+                shutil.copyfileobj(src, f)
+        uv.chmod(0o755)
+        return uv
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float], None] = lambda f: None,
+            should_stop: Callable[[], bool] = lambda: False) -> None:
+    """Instala lo que falte (el Python y los modelos). Lanza RuntimeError con el motivo si no se puede."""
+    why = requisitos(gemma)
+    if why:
+        raise RuntimeError(why)
+    need = size_gb(gemma)
+    b = base()
+    b.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(b).free / 2**30
+    if free < need + MARGEN_DISCO_GB:
+        raise RuntimeError(f"hacen falta {need + MARGEN_DISCO_GB:.0f} GB libres en el disco y hay {free:.0f}")
+    total = max(need, 0.1)
+    hecho = [0.0]
+
+    def avance(gb_extra: float = 0.0):
+        progress(min(1.0, (hecho[0] + gb_extra) / total))
+
+    if python() is None:
+        uv = _get_uv(log, should_stop)
+        env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(b / "pythons"), UV_CACHE_DIR=str(b / "cache"),
+                   UV_NO_PROGRESS="1")
+        log(f"IA local: instalando Python {PY_VER}…")
+        # su PROPIO Python (dentro de «IA local»): si el del sistema o el de Homebrew se actualiza, esto no se rompe
+        _run([str(uv), "venv", "--clear", "--managed-python", "--python", PY_VER, str(b / "python")], log,
+             should_stop, env)
+        log("IA local: instalando PyTorch, transformers y OpenCV (≈1 GB)…")
+        _run([str(uv), "pip", "install", "--python", str(_py_path()), *PAQUETES], log, should_stop, env)
+        r = _run([str(_py_path()), "-c", "import torch, transformers, cv2, numpy; "
+                  "print(torch.__version__, transformers.__version__, torch.backends.mps.is_available())"],
+                 log, should_stop, env, timeout=300)
+        log(f"IA local: motor listo (torch, transformers, GPU del Mac): {r.strip()}")
+        (b / "python" / ".listo").write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
+        shutil.rmtree(b / "cache", ignore_errors=True)       # los paquetes descargados ya no hacen falta
+        hecho[0] += PYTHON_GB
+        avance()
+    for repo, gb, pats in MODELOS + ([GEMMA] if gemma else []):
+        if _model_ok(repo):
+            continue
+        log(f"IA local: descargando {repo.split('/')[1]} ({gb:.1f} GB)…")
+        d = _repo_dir(repo)
+        antes = _dir_bytes(d) if d.exists() else 0
+        code = ("import sys; from huggingface_hub import snapshot_download; "
+                "snapshot_download(sys.argv[1], allow_patterns=sys.argv[2:])")
+        fin = threading.Event()
+        err: List[BaseException] = []
+
+        def bajar():
+            try:
+                _run([str(_py_path()), "-c", code, repo, *pats], log, should_stop, timeout=4 * 3600)
+            except BaseException as e:  # noqa: BLE001
+                err.append(e)
+            finally:
+                fin.set()
+        threading.Thread(target=bajar, daemon=True, name="ia-mac-modelo").start()
+        while not fin.wait(2.0):
+            got = (_dir_bytes(d) if d.exists() else 0) - antes
+            avance(min(gb, got / 2**30))
+        if err:
+            raise err[0]
+        if not _model_ok(repo):
+            raise RuntimeError(f"{repo} no quedó completo (¿se cortó internet?)")
+        hecho[0] += gb
+        avance()
+    log("IA local: lista. " + describe())
+
+
+def remove(log: Callable[[str], None] = lambda m: None) -> None:
+    """Quita el Python de la IA local y sus modelos (deja libre ese espacio)."""
+    shutil.rmtree(base(), ignore_errors=True)
+    for repo, _, _ in MODELOS + [GEMMA]:
+        shutil.rmtree(_repo_dir(repo), ignore_errors=True)
+    try:                                         # quitada a propósito: la Selección no avisa de que «faltan»
+        from .seleccion import ia_forget
+        ia_forget()
+    except Exception:  # noqa: BLE001
+        pass
+    log("IA local: quitada (el Python y los modelos).")
+
+
+# ---------------------------------------------------------------------------------------------------- en la selección
+class Extra:
+    """El ayudante (ia_mac_run.py) mientras Vision mide: add() por foto, finish() al final (lo junta en las filas)."""
+
+    def __init__(self, p: subprocess.Popen, log: Callable[[str], None]):
+        self.p, self.log = p, log
+        self.ok = True
+        self.n = 0
+        self.medidas: Dict[int, dict] = {}
+        self.clip: Dict[int, dict] = {}
+        self.gemma: Dict[int, dict] = {}
+        self.gemma_n = 0
+        self.t_msg = time.monotonic()
+        self.t0 = time.monotonic()
+        self.fin = threading.Event()
+        self.lock = threading.Lock()
+        threading.Thread(target=self._leer, daemon=True, name="ia-mac-lee").start()
+
+    @classmethod
+    def start(cls, log: Callable[[str], None] = lambda m: None) -> Optional["Extra"]:
+        if not available():
+            return None
+        try:
+            env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8",
+                       PYTORCH_ENABLE_MPS_FALLBACK="1")
+            env.pop("RAWFLOW_CLIP_PYTHON", None)                  # (el ayudante pone el suyo)
+            err = subprocess.DEVNULL
+            try:
+                err = open(os.path.join(tempfile.gettempdir(), "rawflow_ia_mac.log"), "w", encoding="utf-8")
+            except OSError:
+                pass
+            r = raiz()
+            p = subprocess.Popen([python(), "-u", str(r / "rawflow" / "ia_mac_run.py"), str(r)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env,
+                                 text=True, encoding="utf-8", errors="replace")
+        except Exception as e:  # noqa: BLE001
+            log(f"Selección IA: la IA local no arrancó ({type(e).__name__}); sigo sin ella")
+            return None
+        log("Selección IA: con la IA local del Mac (CLIP" + (" y Gemma" if status()["gemma"]
+                                                            and os.environ.get("RAWFLOW_GEMMA") != "0" else "") + ")")
+        return cls(p, log)
+
+    def _leer(self) -> None:
+        try:
+            for line in self.p.stdout:
+                self.t_msg = time.monotonic()
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                t = d.pop("t", "")
+                i = d.pop("i", None)
+                if t == "m" and i is not None:
+                    self.medidas[int(i)] = d
+                elif t == "clip" and i is not None:
+                    self.clip[int(i)] = d
+                elif t == "gemma" and i is not None:
+                    self.gemma[int(i)] = d
+                elif t == "g":
+                    self.gemma_n = int(d.get("n", 0))
+                elif t == "log":
+                    self.log(str(d.get("m", "")))
+                elif t == "fin":
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self.ok = False
+            self.fin.set()
+
+    def add(self, i: int, path: str, row: dict) -> None:
+        if not self.ok:
+            return
+        caras = [{k: f.get(k) for k in ("x", "y", "w", "h", "px")} for f in row.get("caras", [])
+                 if all(isinstance(f.get(k), (int, float)) for k in ("x", "y", "w", "h"))]
+        try:
+            with self.lock:
+                self.p.stdin.write(json.dumps({"i": i, "path": path, "caras": caras}) + "\n")
+                self.p.stdin.flush()
+            self.n += 1
+        except Exception:  # noqa: BLE001  (se cayó: el lector lo nota)
+            self.ok = False
+
+    def finish(self, rows: List[dict], should_stop: Callable[[], bool] = lambda: False,
+               progress: Callable[[float], None] = lambda f: None) -> int:
+        """Espera a que termine (mientras siga contestando) y añade a cada fila lo que vio. Devuelve cuántas."""
+        try:
+            self.p.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self.t_msg = time.monotonic()
+        while not self.fin.wait(1.0):
+            if should_stop():
+                self.cancel()
+                break
+            if time.monotonic() - self.t_msg > SIN_NOTICIAS_S:
+                self.log("Selección IA: la IA local dejó de contestar; sigo con lo que dijo")
+                self.cancel()
+                break
+            if self.n:
+                progress(min(1.0, max(len(self.clip), self.gemma_n) / self.n))
+        if self.p.poll() is None:
+            try:
+                self.p.wait(5)
+            except subprocess.TimeoutExpired:
+                self.cancel()
+        return self.merge(rows)
+
+    def merge(self, rows: List[dict]) -> int:
+        from .seleccion_win import _set_clip, _set_gemma
+        n = 0
+        for i, row in enumerate(rows):
+            m = self.medidas.get(i)
+            if m and m.get("error") is None:
+                if isinstance(m.get("nitz"), (int, float)):
+                    row["nitz"] = m["nitz"]
+                nitn = m.get("nitn") or []
+                caras = row.get("caras") or []
+                for f, v in zip(caras, nitn):
+                    if isinstance(v, (int, float)) and v >= 0:
+                        f["nitn"] = v
+                n += 1
+            if i in self.clip:
+                _set_clip(row, self.clip[i])
+            if i in self.gemma:
+                _set_gemma(row, self.gemma[i])
+        self.log(f"Selección IA: IA local del Mac: {n} fotos medidas, CLIP {len(self.clip)}, Gemma {len(self.gemma)}, "
+                 f"en {time.monotonic() - self.t0:.0f} s")
+        return n
+
+    def cancel(self) -> None:
+        try:
+            self.p.kill()
+        except Exception:  # noqa: BLE001
+            pass

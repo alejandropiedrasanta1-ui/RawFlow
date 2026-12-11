@@ -62,11 +62,15 @@ def main():
     ap.add_argument("--siglip_l", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
+    import os
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     import numpy as np
     import torch
     from transformers import CLIPModel, CLIPTokenizer
-    disp = "cuda" if torch.cuda.is_available() and not a.cpu else "cpu"
-    tipo = torch.float16 if disp == "cuda" else torch.float32
+    mps = getattr(torch.backends, "mps", None)
+    disp = ("cpu" if a.cpu else "cuda" if torch.cuda.is_available()      # (5.01) «mps»: la GPU del Mac (ia_mac.py)
+            else "mps" if mps is not None and mps.is_available() else "cpu")
+    tipo = torch.float16 if disp in ("cuda", "mps") else torch.float32
     m = CLIPModel.from_pretrained(a.modelo, dtype=tipo).to(disp).eval()
     tok = CLIPTokenizer.from_pretrained(a.modelo)
     media = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=disp).view(1, 3, 1, 1)

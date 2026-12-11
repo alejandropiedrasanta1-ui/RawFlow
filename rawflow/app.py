@@ -1050,14 +1050,23 @@ class MainWindow(QMainWindow):
         # 7-dic-2026 (el usuario: «agrega otra IA local para que analice más las tomas»): Gemma 4 revisa cada foto
         # entera en la Selección IA (rawflow/gemma_win.py). Encendido por defecto; apagado, la selección va más rápida
         self.btn_gemma = SwitchButton("Análisis profundo")
-        self.btn_gemma.setToolTip("Encendido: además de medir cada foto, una IA local (Gemma 4, la de CineCaptions) la "
-                                  "mira entera como un fotógrafo y aparta las movidas o desenfocadas que se colaban. "
-                                  "Tarda unos 0,3 s más por foto (mientras se copia la memoria, casi nada).")
+        self.btn_gemma.setToolTip("Encendido: además de medir cada foto, una IA local (Gemma 4) la mira entera como un "
+                                  "fotógrafo y aparta las movidas o desenfocadas que se colaban. Tarda unos 0,3 s más "
+                                  "por foto en Windows (mientras se copia la memoria, casi nada); en el Mac, más.")
         self.btn_gemma.setChecked(self.settings.value("seleccion_gemma", True, type=bool))
         self.btn_gemma.toggled.connect(self._gemma_toggled)
-        if not (core.SYSTEM == "Windows" and self._gemma_here()):
+        if not self._gemma_here():                 # (5.01) también en el Mac, con la IA local instalada
             self.btn_gemma.hide()
         self._gemma_toggled(self.btn_gemma.isChecked(), quiet=True)
+        # (5.01, «que el Mac tenga lo mismo que Windows»): CLIP, SigLIP2 y Gemma en el Mac (rawflow/ia_mac.py)
+        self.btn_ia_mac = QPushButton("IA local", objectName="chipButton")
+        self.btn_ia_mac.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ia_mac.setToolTip("Instala en este Mac las IAs que usa la Selección en Windows (CLIP, SigLIP2 y, si "
+                                   "quieres, Gemma 4) para apartar mejor las fotos movidas o desenfocadas.")
+        self.btn_ia_mac.clicked.connect(self._ia_mac)
+        self.ia_mac_dialog = None
+        if core.SYSTEM != "Darwin":
+            self.btn_ia_mac.hide()
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
@@ -1068,7 +1077,7 @@ class MainWindow(QMainWindow):
         self.btn_vm.clicked.connect(self._install_vm)
         if core.SYSTEM != "Darwin":
             self.btn_vm.hide()
-        for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_gemma, self.btn_perms, self.btn_vm):
+        for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_gemma, self.btn_ia_mac, self.btn_perms, self.btn_vm):
             b.setMinimumWidth(b.sizeHint().width())
         # Imagen AI: su app con Bridge, o una clave API; aquí se escribe la clave y se eligen el perfil y el tipo de
         # foto (Mac y Windows)
@@ -1088,7 +1097,7 @@ class MainWindow(QMainWindow):
                                         "diagnósticos y el final del registro; sin fotos ni claves) para pegarlo "
                                         "en el chat con quien te ayuda con RawFlow.")
         self.btn_copy_report.clicked.connect(self._copy_report)
-        for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_imagen,
+        for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_ia_mac, self.btn_imagen,
                   self.btn_report, self.btn_copy_report):
             w.setFixedHeight(T.CHIP_H)             # (4.81, mejora 87) 32 px: más fáciles de pulsar
         # 4-dic-2026 (lobby, propuesta 2): los ajustes y los pasos van al menú del engranaje; aquí solo el aviso de
@@ -1646,7 +1655,8 @@ class MainWindow(QMainWindow):
         lay.addLayout(er)
         lay.addWidget(self.editor_note)
         lay.addSpacing(4)
-        for group in ((self.btn_auto, self.btn_mine), (self.btn_sel, self.btn_gemma), (self.btn_imagen, self.btn_perms, self.btn_vm),
+        for group in ((self.btn_auto, self.btn_mine), (self.btn_sel, self.btn_gemma, self.btn_ia_mac),
+                      (self.btn_imagen, self.btn_perms, self.btn_vm),
                       (self.btn_copy_report, self.btn_report)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila
             r.setSpacing(8)
@@ -4671,6 +4681,18 @@ class MainWindow(QMainWindow):
         self.perm_dialog.show()
         self.perm_dialog.raise_()
         self.perm_dialog.activateWindow()
+
+    def _ia_mac(self):
+        """(5.01) ⚙ › IA local (Mac): instalar o quitar CLIP, SigLIP2 y Gemma (rawflow/ia_mac_dialog.py)."""
+        from .ia_mac_dialog import IAMacDialog
+        if self.ia_mac_dialog is None or (self.ia_mac_dialog.worker is None and not self.ia_mac_dialog.isVisible()):
+            self.ia_mac_dialog = IAMacDialog(self._log, self)
+            self.ia_mac_dialog.finished.connect(self._ia_mac_closed)
+        self.ia_mac_dialog.show()
+        self.ia_mac_dialog.raise_()
+
+    def _ia_mac_closed(self, *_):
+        self.btn_gemma.setVisible(self._gemma_here())     # con Gemma recién instalada, aparece «Análisis profundo»
 
     def _install_vm(self):
         from .vm_dialog import InstallVMDialog

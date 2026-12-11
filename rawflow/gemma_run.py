@@ -47,6 +47,8 @@ PATCH, POOL, MAX_TROZOS = 16, 3, 280 * 9     # los de processor_config.json de G
 TARJETA_GB = 15.0
 NECESITA_GB = 10.0
 MARGEN_GB = 0.8
+MAC_RAM_GB = 23.5        # (5.01, Mac) memoria total mínima: Gemma ≈10 GB más Vision, CLIP, RawFlow y macOS
+CPU = [False]            # --cpu: solo para probar sin GPU
 
 
 class SinMemoria(RuntimeError):
@@ -96,15 +98,34 @@ def cargar(ruta):
         texto = texto[0]
     if texto.count(tok.image_token) != 1:
         raise RuntimeError("la plantilla de Gemma no trae el sitio de la imagen")
-    if not torch.cuda.is_available():
+    mps = getattr(torch.backends, "mps", None)
+    if CPU[0]:                                   # (pruebas) sin GPU
+        disp, dtype = "cpu", torch.bfloat16
+    elif torch.cuda.is_available():
+        disp = "cuda:0"
+        libre, total = (x / 2**30 for x in torch.cuda.mem_get_info())
+        if total < TARJETA_GB:                   # con CLIP a la vez no cabe (CLIP arranca a la par y no lo vería)
+            raise SinMemoria("tarjeta de %.0f GB" % total)
+        if libre < NECESITA_GB:                  # otra cosa ocupa la tarjeta (DaVinci renderizando…): sin Gemma
+            raise SinMemoria("%.1f GB libres de video" % libre)
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    elif mps is not None and mps.is_available():
+        # (5.01) el Mac (rawflow/ia_mac.py): la memoria es la misma para todo. Gemma pide ≈10 GB que estén LIBRES:
+        # si no, macOS pasaría memoria al disco y todo iría lentísimo (lo mismo que con la tarjeta en Windows)
+        disp = "mps"
+        import psutil
+        vm = psutil.virtual_memory()
+        if vm.total / 2**30 < MAC_RAM_GB:
+            raise SinMemoria("Mac de %.0f GB de memoria" % (vm.total / 2**30))
+        if vm.available / 2**30 < NECESITA_GB + MARGEN_GB:
+            raise SinMemoria("%.1f GB de memoria libres" % (vm.available / 2**30))
+        try:
+            torch.zeros(1, dtype=torch.bfloat16, device="mps")
+            dtype = torch.bfloat16
+        except Exception:  # noqa: BLE001  (macOS 13: sin bfloat16 en la GPU)
+            dtype = torch.float16
+    else:
         raise RuntimeError("sin GPU")
-    disp = "cuda:0"
-    libre, total = (x / 2**30 for x in torch.cuda.mem_get_info())
-    if total < TARJETA_GB:                       # con CLIP a la vez no cabe (CLIP arranca a la par y no lo vería)
-        raise SinMemoria("tarjeta de %.0f GB" % total)
-    if libre < NECESITA_GB:                      # otra cosa ocupa la tarjeta (DaVinci renderizando…): sin Gemma
-        raise SinMemoria("%.1f GB libres de video" % libre)
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     m = AutoModelForImageTextToText.from_pretrained(ruta, dtype=dtype, device_map="cpu").eval()
     lm = m.model.language_model
     tabla = lm.embed_tokens_per_layer
@@ -126,7 +147,7 @@ def cargar(ruta):
             hijo.to(disp)
     type(m).device = property(lambda s: torch.device(disp))
     torch.set_num_threads(2)                     # lo pesado va en la GPU (como en Tráiler automático)
-    libre = torch.cuda.mem_get_info()[0] / 2**30
+    libre = torch.cuda.mem_get_info()[0] / 2**30 if disp.startswith("cuda") else MARGEN_GB
     if libre < MARGEN_GB:                        # cargada no queda sitio para trabajar: Windows pasaría la memoria
         raise SinMemoria("quedan %.1f GB libres de video" % libre)   # a la RAM y TODO iría lentísimo
     return torch, m, tok, texto, disp, dtype
@@ -135,16 +156,22 @@ def cargar(ruta):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--modelo", required=True)
+    ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
+    CPU[0] = a.cpu
+    import os
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     import numpy as np
     try:
         torch, m, tok, texto, disp, dtype = cargar(a.modelo)
     except SinMemoria as e:
-        sys.stdout.write("AVISO no cabe en la tarjeta de video (%s)\n" % e)
+        sys.stdout.write("AVISO no cabe en %s (%s)\n" % ("la memoria del Mac" if sys.platform == "darwin"
+                                                          else "la tarjeta de video", e))
         sys.stdout.flush()
         return
     ids_letra = [tok.encode(c, add_special_tokens=False)[0] for c in LETRAS]
-    sys.stderr.write("memoria de video: %.1f GB al cargar\n" % (torch.cuda.memory_allocated() / 2**30))
+    if disp.startswith("cuda"):
+        sys.stderr.write("memoria de video: %.1f GB al cargar\n" % (torch.cuda.memory_allocated() / 2**30))
     out = sys.stdout
     out.write("LISTO %s\n" % disp)
     out.flush()
@@ -195,7 +222,7 @@ def main():
             trozo.append(x)
         try:
             lote(trozo)
-            if not pico:
+            if not pico and disp.startswith("cuda"):
                 pico.append(torch.cuda.max_memory_allocated() / 2**30)
                 sys.stderr.write("memoria de video: %.1f GB de pico con %d fotos\n" % (pico[0], len(trozo)))
                 sys.stderr.flush()

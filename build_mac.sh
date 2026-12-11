@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 [ -x .venv/bin/python ] || python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt pyinstaller -q
+.venv/bin/python -m pip install --upgrade -r requirements.txt pyinstaller -q   # (5.01) al día, como en Windows
 
 # Icono: se dibuja con el mismo código de la app (rawflow/widgets.py)
 rm -rf build/RawFlow.iconset && mkdir -p build/RawFlow.iconset
@@ -32,9 +32,17 @@ FALLO=0                                    # se pasan las dos tandas enteras par
 swiftc -O tools/rfui.swift -o build/rfui 2>/dev/null || { echo "rfui (ayudante nativo) no compila: no se sigue"; exit 1; }
 cp build/rfui tools/rfui                # el mismo ayudante al abrir RawFlow desde el código
 
+# (5.01) IA local del Mac (rawflow/ia_mac.py): los .py que corren con SU Python (CLIP, SigLIP2, Gemma y el ayudante),
+# en una carpeta aparte («ia_py»): en la de la app, psutil y demás están compilados para el Python de la app
+IA_PY=""
+for f in __init__ core seleccion seleccion_win clip_win gemma_win clip_run gemma_run ia_mac ia_mac_run; do
+  IA_PY="$IA_PY --add-data rawflow/$f.py:ia_py/rawflow"
+done
+
 .venv/bin/python -m PyInstaller --noconfirm --windowed --name RawFlow \
   --icon build/RawFlow.icns --add-binary "build/rfui:." --add-data "rawflow/cineslide_run.py:rawflow" --add-data "rawflow/r4m_worker.js:rawflow" \
   --add-data "rawflow/fonts:rawflow/fonts" \
+  $IA_PY \
   --add-data "rawflow/fondo:rawflow/fondo" \
   --collect-data qtawesome --hidden-import qtawesome \
   --osx-bundle-identifier com.rawflow.app RawFlow.py
@@ -48,7 +56,9 @@ P=dist/RawFlow.app/Contents/Info.plist
   || /usr/libexec/PlistBuddy -c "Set :NSAppSleepDisabled true" "$P"
 VERSION=$(.venv/bin/python -c "import rawflow; print(rawflow.__version__)")
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$P"
-/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" "$P" 2>/dev/null || true
+# (5.01) macOS 14: lo que pide PySide6 6.12 (antes decía 12.0 y en un macOS 12-13 se abría y se cerraba sin decir nada)
+/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 14.0" "$P" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 14.0" "$P"
 
 # Firma SIEMPRE con el mismo certificado local («RawFlow Firma Local», en el llavero):
 # macOS reconoce que es la misma app y conserva los permisos en cada actualización.
@@ -82,7 +92,7 @@ cat > "$INST/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION_I</string>
   <key>CFBundleVersion</key><string>$VERSION_I</string>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

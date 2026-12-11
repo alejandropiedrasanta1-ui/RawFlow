@@ -126,6 +126,17 @@ def analyze(paths: List[str], rfui: str, log: Callable[[str], None] = lambda m: 
     rows: List[dict] = []
     if not paths:
         return rows
+    extra = None
+    try:                                                # (5.01) la IA local del Mac (CLIP, SigLIP2, Gemma), si está
+        from . import ia_mac
+        extra = ia_mac.Extra.start(log)
+    except Exception:  # noqa: BLE001  (nunca para la selección)
+        extra = None
+    if extra is not None:                               # la barra: 70 % Vision, 30 % lo que le quede a la IA local
+        _progress = progress
+
+        def progress(f: float) -> None:
+            _progress(0.7 * f)
     p = subprocess.Popen([rfui, "cull"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                          text=True, encoding="utf-8", errors="replace")
     try:
@@ -143,17 +154,32 @@ def analyze(paths: List[str], rfui: str, log: Callable[[str], None] = lambda m: 
             except ValueError:
                 continue
             k = len(rows)
+            if extra is not None and k <= len(paths):
+                extra.add(k - 1, paths[k - 1], rows[-1])
             progress(k / len(paths))
             if k % 25 == 0 or k == len(paths):
                 el = time.monotonic() - t0
                 log(f"Selección IA: {k} de {len(paths)} fotos analizadas"
                     + (f"  ·  quedan {int((len(paths) - k) * el / k)} s" if k < len(paths) else ""))
         p.wait(30)
+    except BaseException:
+        if extra is not None:
+            extra.cancel()
+        raise
     finally:
         if p.poll() is None:
             p.kill()
     if paths and not rows:
+        if extra is not None:
+            extra.cancel()
         raise RuntimeError("la IA del Mac no respondió (¿ayudante rfui antiguo?)")
+    if extra is not None:
+        try:
+            extra.finish(rows, should_stop, lambda f: _progress(0.7 + 0.3 * f))
+        except Exception:  # noqa: BLE001  (nunca para la selección)
+            extra.cancel()
+        if should_stop():
+            raise RuntimeError("Cancelado.")
     return rows
 
 
@@ -1229,6 +1255,48 @@ CORRECCIONES_FILE = "seleccion_correcciones.jsonl"   # las que tú devolviste: l
 MAX_BYTES = 20 * 1024 * 1024
 
 
+IA_SEEN = "ia_seleccion.json"
+
+
+def ia_missing(log: Callable[[str], None] = lambda m: None) -> List[str]:
+    """(5.01) Las IAs locales (CLIP, Gemma) que ESTABAN en este equipo y ya no. El 10-dic-2026 en Windows desaparecieron
+    sus modelos (la cache de Hugging Face) y la Selección siguió sin ellas, sin decir nada: ahora se avisa en cada
+    selección hasta que vuelvan. Si se quitan a propósito (⚙ › IA local › Quitar, en el Mac), se olvida."""
+    from . import clip_win, gemma_win
+    now = {"CLIP": bool(clip_win._python() and clip_win._modelo()),
+           "Gemma": bool(clip_win._python() and gemma_win._modelo())}   # (sin mirar «Análisis profundo»: eso es elegir)
+    f = _data_dir() / IA_SEEN
+    try:
+        before = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):                       # la primera vez: lo que diga el registro (CLIP o Gemma miraron
+        before = {}                                     # fotos aquí → estaban)
+        try:
+            with open(_data_dir() / "registro.log", "rb") as lf:
+                txt = lf.read().decode("utf-8", "replace")
+            before = {"CLIP": "Selección IA: CLIP (" in txt, "Gemma": "Selección IA: Gemma (" in txt}
+        except OSError:
+            pass
+    falta =[k for k in ("CLIP", "Gemma") if before.get(k) and not now[k]]
+    try:
+        f.write_text(json.dumps({k: bool(before.get(k) or now[k]) for k in now}), encoding="utf-8")
+    except OSError:
+        pass
+    if falta:
+        import sys
+        donde = ("vuelve a instalarlas en ⚙ › IA local" if sys.platform == "darwin" else
+                 "vuelven al reinstalar CineCaptions / Tráiler automático o descargar sus modelos")
+        log(f"⚠ Selección IA sin {' ni '.join(falta)}: sus modelos ya no están en este equipo (antes sí). Aparta igual, "
+            f"pero se le pueden colar más fotos movidas o desenfocadas; {donde}.")
+    return falta
+
+
+def ia_forget() -> None:
+    try:
+        (_data_dir() / IA_SEEN).unlink()
+    except OSError:
+        pass
+
+
 def _data_dir() -> Path:
     """7-dic-2026 (el usuario: «aplica todo», mejora 4: aprender de tus correcciones). Junto a registro.log; en las
     pruebas, en su carpeta temporal."""
@@ -1400,6 +1468,10 @@ def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = 
     exts: extensiones que se miran (Modo selección: también JPG). Por defecto, los RAW."""
     from . import core
     raw_dir = Path(raw_dir)
+    try:                                                 # (5.01) CLIP o Gemma desaparecidos: que se sepa
+        ia_missing(log)
+    except Exception:  # noqa: BLE001
+        pass
     keep = kept_restored(raw_dir, bad_name)
     try:                                                 # (4.75) las que devolviste a mano: aprender de ellas
         n_new = note_corrections(raw_dir, keep, bad_name)

@@ -4843,5 +4843,101 @@ def p136():
     assert re_._mac_hogs("launchd\nFinder\nObsidian\n") == []
 
 
+@prueba("(10-dic-2026, «sí, llévalos») IA local del Mac: qué Mac puede (chip Apple, macOS 14, 16 GB; Gemma 24 GB), y "
+        "lo que dice el ayudante (nitidez como Windows, CLIP, Gemma) se junta en cada fila de Vision sin romper nada")
+def p137():
+    import subprocess
+    from rawflow import ia_mac
+    rq = ia_mac.requisitos
+    assert "solo en el Mac" in rq(system="win32")
+    assert "chip Apple" in rq(system="darwin", machine="x86_64", mac=(14, 5), ram=32)
+    assert "macOS 14" in rq(system="darwin", machine="arm64", mac=(13, 6), ram=32)
+    assert "16" in rq(system="darwin", machine="arm64", mac=(14, 5), ram=8)
+    assert rq(system="darwin", machine="arm64", mac=(14, 5), ram=16) == ""
+    assert "24 GB" in rq(True, system="darwin", machine="arm64", mac=(14, 5), ram=16)
+    assert rq(True, system="darwin", machine="arm64", mac=(15, 1), ram=32) == ""
+    # el ayudante de mentira contesta como ia_mac_run.py (una foto sin vista previa, otra con dos caras)
+    d = td.fresh("p137")
+    falso = d / "ayudante.py"
+    falso.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    q = json.loads(line)\n"
+        "    if q['i'] == 1:\n"
+        "        print(json.dumps({'t': 'm', 'i': 1, 'error': 'sin vista previa'})); continue\n"
+        "    print(json.dumps({'t': 'm', 'i': q['i'], 'nitz': 0.05, 'nitn': [0.04, -1.0][:len(q['caras'])]}))\n"
+        "print(json.dumps({'t': 'log', 'm': 'Selección IA: CLIP (mps) miró 1 fotos en 3 s'}))\n"
+        "print(json.dumps({'t': 'clip', 'i': 0, 'borrosa': 0.9, 'suelo': 0.01, 'cara': 0.7}))\n"
+        "print(json.dumps({'t': 'g', 'n': 1}))\n"
+        "print(json.dumps({'t': 'gemma', 'i': 0, 'p': [0.1, 0.8, 0, 0, 0, 0, 0.1]}))\n"
+        "print(json.dumps({'t': 'fin'}))\n", encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-u", str(falso)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         text=True, encoding="utf-8")
+    log = []
+    ex = ia_mac.Extra(p, log.append)
+    rows = [{"foto": "a.cr3", "caras": [{"x": 0.4, "y": 0.5, "w": 0.1, "h": 0.12, "px": 300},
+                                        {"x": 0.1, "y": 0.2, "w": 0.05, "h": 0.06, "px": 150}]},
+            {"foto": "b.cr3", "caras": []}]
+    for i, r in enumerate(rows):
+        ex.add(i, f"/fotos/{r['foto']}", r)
+    assert ex.finish(rows) == 1
+    a, b = rows
+    assert a["nitz"] == 0.05 and a["caras"][0]["nitn"] == 0.04 and "nitn" not in a["caras"][1], a
+    assert a["clip_borrosa"] == 0.9 and a["clip_cara"] == 0.7 and a["gemma_borrosa"] == 0.8, a
+    assert "nitz" not in b and "clip_borrosa" not in b, b
+    assert any("CLIP (mps)" in m for m in log) and any("1 fotos medidas" in m for m in log), log
+    # con eso, las reglas de Windows deciden igual en el Mac: CLIP borrosa + nada nítido → apartada
+    from rawflow import seleccion as sel
+    assert "borrosa" in sel._zone_blur(a) or "Gemma" in sel._zone_blur(a), sel._zone_blur(a)
+    # un ayudante que se cae a mitad no para la selección: se sigue con lo que dijo
+    p2 = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.readline(); sys.exit(3)"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    ex2 = ia_mac.Extra(p2, log.append)
+    rows2 = [{"foto": "c.cr3", "caras": []}, {"foto": "d.cr3", "caras": []}]
+    for i, r in enumerate(rows2):
+        ex2.add(i, "x", r)
+    assert ex2.finish(rows2) == 0 and "nitz" not in rows2[0]
+    # fuera del Mac no se usa nunca
+    assert ia_mac.available() is False and ia_mac.Extra.start() is None
+
+
+@prueba("(10-dic-2026, en este PC desaparecieron los modelos y la Selección siguió sin CLIP ni Gemma sin decir nada) "
+        "si CLIP o Gemma estaban (o el registro dice que miraron fotos) y ya no, avisa en cada selección; quitadas a "
+        "propósito, no")
+def p138():
+    from rawflow import clip_win, gemma_win
+    from rawflow import seleccion as sel
+    d = sel._data_dir()
+    for n in (sel.IA_SEEN, "registro.log"):
+        try:
+            (d / n).unlink()
+        except OSError:
+            pass
+    viejo = (clip_win._python, clip_win._modelo, gemma_win._modelo)
+    try:
+        clip_win._python, clip_win._modelo, gemma_win._modelo = (lambda: "py"), (lambda: None), (lambda: None)
+        (d / "registro.log").write_text("2026-12-09 23:30:11      Selección IA: CLIP (cuda) miró 740 fotos en 2593 s\n"
+                                        "2026-12-09 23:31:33      Selección IA: Gemma (cuda:0) revisó 740 fotos\n",
+                                        encoding="utf-8")
+        log = []
+        assert sel.ia_missing(log.append) == ["CLIP", "Gemma"], log
+        assert log and log[0].startswith("⚠ Selección IA sin CLIP ni Gemma") and problemas_ok(log[0]), log
+        (d / "registro.log").unlink()
+        assert sel.ia_missing() == ["CLIP", "Gemma"]                 # (se acuerda aunque el registro rote)
+        clip_win._modelo = lambda: "clip"                            # vuelve CLIP: solo falta Gemma
+        assert sel.ia_missing() == ["Gemma"]
+        sel.ia_forget()                                              # quitada a propósito
+        clip_win._modelo = lambda: None
+        assert sel.ia_missing() == []
+    finally:
+        clip_win._python, clip_win._modelo, gemma_win._modelo = viejo
+        sel.ia_forget()
+
+
+def problemas_ok(line: str) -> bool:
+    from rawflow import problemas
+    return problemas.is_problem(line)
+
+
 if __name__ == "__main__":
     sys.exit(main())

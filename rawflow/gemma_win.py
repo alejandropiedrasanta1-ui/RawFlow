@@ -54,11 +54,15 @@ def _modelo() -> Optional[str]:
 
 def _script() -> Optional[Path]:
     p = Path(__file__).with_name("gemma_run.py")
+    if not p.is_file() and sys.platform == "darwin":     # (5.01) la app del Mac: la copia de ia_mac
+        from . import ia_mac
+        return ia_mac.script("gemma_run.py")
     return p if p.is_file() else None
 
 
 def available() -> bool:
-    if os.environ.get("RAWFLOW_GEMMA") == "0" or sys.platform != "win32" and not os.environ.get("RAWFLOW_CLIP_PYTHON"):
+    if os.environ.get("RAWFLOW_GEMMA") == "0" or (sys.platform not in ("win32", "darwin")
+                                                  and not os.environ.get("RAWFLOW_CLIP_PYTHON")):
         return False
     return bool(clip_win._python() and _modelo() and _script())
 
@@ -196,7 +200,8 @@ class Gemma:
                 err = open(os.path.join(tempfile.gettempdir(), "rawflow_gemma.log"), "w", encoding="utf-8")
             except OSError:
                 pass
-            p = subprocess.Popen([clip_win._python(), "-u", str(_script()), "--modelo", _modelo()],
+            p = subprocess.Popen([clip_win._python(), "-u", str(_script()), "--modelo", _modelo()]
+                                 + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env,
                                  creationflags=flags)
         except Exception as e:  # noqa: BLE001

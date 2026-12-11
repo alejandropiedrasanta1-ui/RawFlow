@@ -45,6 +45,9 @@ def _python() -> Optional[str]:
     if env:
         return env if os.path.isfile(env) else None
     base = os.environ.get("LOCALAPPDATA", "")
+    if sys.platform == "darwin":                  # (Mac) la IA local que instala RawFlow (rawflow/ia_mac.py)
+        from . import ia_mac
+        return ia_mac.python()
     for p in (os.path.join(base, "TrailerAutomatico", "ia", "motor", "python", "python.exe"),
               os.path.join(base, "CineCaptions", "motor_qwen", "python", "python.exe")):
         if os.path.isfile(p):
@@ -56,7 +59,7 @@ def _modelo() -> Optional[str]:
     """La carpeta de CLIP L/14: la propia de Tráiler automático o la de la cache de Hugging Face (CineCaptions)."""
     base = os.environ.get("LOCALAPPDATA", "")
     propia = os.path.join(base, "TrailerAutomatico", "ia", "modelos", "clip")
-    if all(os.path.exists(os.path.join(propia, f)) for f in ARCHIVOS):
+    if base and all(os.path.exists(os.path.join(propia, f)) for f in ARCHIVOS):
         return propia
     return _snapshot(REPO)
 
@@ -99,11 +102,15 @@ def _snapshot(repo: str) -> Optional[str]:
 
 def _script() -> Optional[Path]:
     p = Path(__file__).with_name("clip_run.py")
+    if not p.is_file() and sys.platform == "darwin":     # (5.01) la app del Mac: la copia de ia_mac
+        from . import ia_mac
+        return ia_mac.script("clip_run.py")
     return p if p.is_file() else None
 
 
 def available() -> bool:
-    if os.environ.get("RAWFLOW_CLIP") == "0" or sys.platform != "win32" and not os.environ.get("RAWFLOW_CLIP_PYTHON"):
+    if os.environ.get("RAWFLOW_CLIP") == "0" or (sys.platform not in ("win32", "darwin")
+                                                 and not os.environ.get("RAWFLOW_CLIP_PYTHON")):
         return False
     return bool(_python() and _modelo() and _script())
 
@@ -161,7 +168,8 @@ class Clip:
             env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
             sig, sigl = _siglip(), _siglip_l()
             args = ([_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
-                    + (["--siglip_l", sigl] if sigl else []))
+                    + (["--siglip_l", sigl] if sigl else []) + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1"
+                                                                else []))
             p = subprocess.Popen(args, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=flags)
         except Exception as e:  # noqa: BLE001

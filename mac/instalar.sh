@@ -13,6 +13,14 @@ aviso() {      # un aviso normal de macOS (sin Terminal)
   /usr/bin/osascript -e "display alert \"Instalar RawFlow\" message \"$1\" as critical buttons {\"Cerrar\"} default button 1" >/dev/null 2>&1
 }
 
+# (5.01) PySide6 6.12 (la ventana de RawFlow) solo funciona desde macOS 14: en uno anterior se abriría y se cerraría
+# sin decir nada. Mejor decirlo aquí, antes de reemplazar la versión que ya funciona.
+MACOS=$(/usr/bin/sw_vers -productVersion 2>/dev/null)
+if [ -n "$MACOS" ] && [ "${MACOS%%.*}" -lt 14 ] 2>/dev/null; then
+  aviso "Esta versión de RawFlow necesita macOS 14 (Sonoma) o más nuevo, y este Mac tiene macOS $MACOS. Actualiza macOS en Ajustes del Sistema › General › Actualización de software y vuelve a abrir este instalador."
+  exit 1
+fi
+
 if [ ! -d "$ORIGEN" ]; then
   aviso "A este instalador le falta RawFlow dentro. Vuelve a descomprimir el zip entero y ábrelo otra vez."
   exit 1

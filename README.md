@@ -145,6 +145,38 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.01 (10-dic-2026): CLIP, SigLIP2 y Gemma también en el Mac
+
+Pedido: «que tenga lo mismo que en Windows, que no le falte ninguna función» y «sí, llévalos».
+- **⚙ › IA local** (solo Mac): instala las IAs que usa la Selección en Windows: CLIP L/14, SigLIP2 base y large
+  (≈7,5 GB con el motor) y, si se marca, Gemma 4 E4B para el «Análisis profundo» (+15 GB). RawFlow pone su propio
+  Python con PyTorch (con uv, en `~/Library/Application Support/RawFlow/IA local`) y los modelos en la cache de
+  Hugging Face; corren en la GPU del Mac («mps»), sin internet una vez descargados. Pide un Mac con chip Apple,
+  macOS 14 y 16 GB (Gemma: 24 GB); si no, lo dice y no instala. «Quitar» lo borra todo.
+- En la Selección del Mac, cada foto que mide Vision pasa a la vez por `rawflow/ia_mac_run.py`, que la lee, mide y
+  recorta con el MISMO código que Windows (vista previa, «nitz», la «nitn» de cada cara que vio Vision, recortes para
+  CLIP/SigLIP2/Gemma). Así valen las reglas de `seleccion.py` calibradas en Windows: medido con 6 fotos y 23 caras de
+  «Boda - 5 dic 2026», la nitidez sale IGUAL (diferencia 0,0). Con eso el Mac también aparta como Windows las caras
+  borrosas («nitn») y las fotos sin nada nítido («nitz»), aunque no haya CLIP.
+- Si la IA local falla o se traba (10 min sin contestar), la selección sigue con lo que tenga, como en Windows.
+- **Aviso si CLIP o Gemma desaparecen** (pedido: «sigue puliendo errores»): el 10-dic-2026 en este PC ya no estaban
+  sus modelos (la cache de Hugging Face) y la Selección del evento siguió sin ellos sin decir nada. Ahora, si estaban
+  (se anota en `ia_seleccion.json`; la primera vez lo dice el registro) y ya no, cada selección avisa con ⚠ (también
+  en problemas.log y en el reporte). La Gemma de Tráiler automático que queda («gemma_chica») es la E2B, no la E4B con
+  la que se calibró: no se usa sola.
+- **Librerías al día** (revisado el 10-dic-2026 contra PyPI): PySide6 6.12.1, psutil 7.2.2, numpy 2.5.5, OpenCV
+  5.1.0.95, qtawesome 1.4.2, winrt 4.2.1, PyInstaller 6.22.3 y Python 3.15.3: todo en su última versión, en Windows
+  y en el Mac. El Mac ahora instala con `--upgrade` (como Windows). Las acciones de GitHub, en su última versión
+  (checkout/setup-python/upload-artifact v7, download-artifact v8). La IA local del Mac: Python 3.14, PyTorch 2.15;
+  transformers se queda en 5.24.1 a propósito (con esa se comprobó, número a número, la entrada de Gemma de
+  gemma_run.entradas; la 5.27 sin probar).
+- **macOS 14 como mínimo, dicho claro**: PySide6 6.12 (y PyTorch 2.15) solo existen para macOS 14 o más nuevo, pero la
+  app declaraba macOS 12: en un macOS 12-13 se abría y se cerraba sin decir nada. Ahora la app y el instalador piden
+  macOS 14 (macOS lo dice), y el instalador avisa antes de reemplazar la versión que funciona.
+- Probado en un Mac de GitHub (workflow «Probar IA local del Mac»): instalación entera y CLIP + SigLIP2 en el
+  procesador (allí no hay GPU ni memoria para Gemma). Sin probar: la GPU de un Mac de verdad y Gemma en el Mac
+  (velocidad sin medir: en Windows 0,3 s por foto; en un Mac será más lento).
+
 ## 5.00 (10-dic-2026): el Mac vuelve a recibir actualizaciones
 - **Pedido**: «en Mac no recibe actualizaciones y tiene fallos». El Mac solo preguntaba por la ÚLTIMA versión y, si
   no traía su .zip, no ofrecía nada. De la 4.91 a la 4.94 su compilación falló (una prueba que solo era de Windows,

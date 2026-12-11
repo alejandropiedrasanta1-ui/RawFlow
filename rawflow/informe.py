@@ -176,6 +176,14 @@ def summary(settings=None) -> str:
                                        " (sin él, las fotos finales son las de Retouch4me)"))
         except Exception as e:  # noqa: BLE001
             w(f"Luminar: {e}")
+    try:                                                    # (5.01) CLIP, SigLIP2 y Gemma de la Selección
+        from . import clip_win, gemma_win
+        if sys.platform == "darwin":
+            from . import ia_mac
+            w(f"IA local (Selección): {ia_mac.describe()} · {ia_mac.requisitos(True) or 'Mac apto también para Gemma'}")
+        w(f"Selección IA: CLIP {'sí' if clip_win.available() else 'no'} · Gemma {'sí' if gemma_win.available() else 'no'}")
+    except Exception as e:  # noqa: BLE001
+        w(f"IA local: {e}")
     if sys.platform == "darwin":
         w("")
         w("== Permisos del Mac")

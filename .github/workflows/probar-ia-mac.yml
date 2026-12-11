@@ -1,0 +1,74 @@
+# Prueba de verdad, en un Mac de GitHub, de la IA local del Mac (rawflow/ia_mac.py): instala el Python con PyTorch y
+# los modelos (CLIP, SigLIP2 base y large; sin Gemma: el Mac de GitHub tiene 7 GB de memoria) como lo haría el botón
+# «IA local», y pasa unas fotos por el ayudante (ia_mac_run.py). Se lanza al empujar a la rama «probar-ia-mac».
+name: Probar IA local del Mac
+
+on:
+  push:
+    branches: [probar-ia-mac]
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - name: Instalar como el botón «IA local» (sin Gemma)
+        env:
+          RAWFLOW_IA_SIN_REQUISITOS: '1'
+        run: |
+          python -m pip install -q psutil
+          python - <<'EOF'
+          import time
+          from rawflow import ia_mac
+          t = time.monotonic()
+          ia_mac.install(False, print, lambda f: None)
+          print("estado:", ia_mac.status(), f"en {time.monotonic() - t:.0f} s")
+          assert ia_mac.installed() and ia_mac.status()["siglip_l"]
+          print("raíz:", ia_mac.raiz(), "script clip:", ia_mac.script("clip_run.py"))
+          EOF
+          du -sh "$HOME/Library/Application Support/RawFlow/IA local" ~/.cache/huggingface/hub
+      - name: Pasar fotos por el ayudante (CLIP y SigLIP2 en este Mac)
+        run: |
+          PY="$HOME/Library/Application Support/RawFlow/IA local/python/bin/python3"
+          mkdir -p /tmp/fotos
+          "$PY" - <<'EOF'
+          import cv2, numpy as np
+          rng = np.random.default_rng(1)
+          for k in range(3):
+              im = np.full((2000, 3000, 3), 90, np.uint8)
+              cv2.rectangle(im, (0, 1400), (3000, 2000), (60, 80, 120), -1)
+              cv2.circle(im, (1500, 800), 260, (150, 170, 210), -1)         # «una cara»
+              cv2.circle(im, (1420, 740), 30, (20, 20, 20), -1)
+              cv2.circle(im, (1580, 740), 30, (20, 20, 20), -1)
+              im = cv2.add(im, rng.integers(0, 25, im.shape, dtype=np.uint8))
+              if k == 2:
+                  im = cv2.GaussianBlur(im, (0, 0), 12)                    # una movida
+              cv2.imwrite(f"/tmp/fotos/{k}.jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 92])
+          EOF
+          python - <<'EOF'
+          import json, os, subprocess, time
+          from rawflow import ia_mac
+          r = ia_mac.raiz()
+          p = subprocess.Popen([ia_mac.python(), "-u", str(r / "rawflow" / "ia_mac_run.py"), str(r)],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                               env=dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"))
+          for k in range(3):   # la cara, como la da Vision (0-1, «y» desde abajo)
+              p.stdin.write(json.dumps({"i": k, "path": f"/tmp/fotos/{k}.jpg",
+                                        "caras": [{"x": 0.413, "y": 0.47, "w": 0.174, "h": 0.26, "px": 520}]}) + "\n")
+          p.stdin.close()
+          t = time.monotonic()
+          got = {"m": 0, "clip": 0}
+          for line in p.stdout:
+              print(line.strip())
+              d = json.loads(line)
+              got[d["t"]] = got.get(d["t"], 0) + 1
+              if d["t"] == "clip":
+                  assert 0 <= d["borrosa"] <= 1 and "cara" in d and "ojos" in d, d
+          p.wait()
+          print(f"{time.monotonic() - t:.0f} s", got)
+          assert got["m"] == 3 and got["clip"] == 3, got
+          EOF
