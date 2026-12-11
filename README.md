@@ -145,6 +145,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.06 (11-dic-2026): Luminar exporta aunque el OCR no lea el número de fotos
+
+- **Causa** («Boda - 5 dic», 1.111 fotos, 54 min reintentando): el OCR de Windows no lee «1111». La cabecera gris
+  del menú Exportar, «1111 fotos seleccionadas», desaparecía entera de la lectura, a cualquier escala y con
+  cualquier contraste. Sin el número lee «fotos seleccionadas» al momento. El menú sí estaba abierto y con las
+  1.111 seleccionadas.
+- **Ahora**, si el menú está abierto y su cabecera no sale, RawFlow la lee sola, quitándole el número por la
+  izquierda. «seleccionadas» (plural) tras el Ctrl+A cuenta como todas, y al exportar se sigue comprobando que
+  salgan las n. «1 foto seleccionada» no cuenta. Medido en el monitor de trabajo con Luminar real: las 1.111 → sí;
+  1 → no.
+- Si el menú no llega a abrirse, el registro lo dice («el menú no se abrió»).
+
 ## 5.05 (11-dic-2026): Luminar ya no sale en blanco con las pantallas apagadas
 
 - **Causa encontrada** (gracias al registro de la 5.04): con las pantallas apagadas, la interfaz de Luminar (Chromium)

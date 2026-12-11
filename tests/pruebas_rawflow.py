@@ -5133,5 +5133,27 @@ def p142():
                 _o.environ["RAWFLOW_SIN_APPS"] = old_env
 
 
+@prueba("(11-dic-2026, «Boda - 5 dic», 1.111 fotos: 54 min reintentando Exportar) El OCR no lee «1111 fotos "
+        "seleccionadas»: con el menú abierto se lee la cabecera sin el número; «seleccionadas» = todas, «1 foto "
+        "seleccionada» no; sin menú abierto, no")
+def p143():
+    from rawflow import luminar_win as L
+    menu = [{"t": "Exportar", "x": 3100, "y": 30, "w": 80, "h": 18},
+            {"t": "Nueva exportación...", "x": 3093, "y": 172, "w": 160, "h": 18}]
+    rects = []
+
+    def fake(texto, desde):                        # el número se «come» la línea si el trozo empieza a su izquierda
+        def ocr(r):
+            rects.append(r)
+            return [{"t": texto}] if r[0] >= desde else []
+        return ocr
+    assert L._menu_all(menu, fake("fotos seleccionadas", 3093 + 2 * 18))
+    assert all(r[1] < 172 - 18 and r[1] + r[3] < 172 for r in rects)     # la franja está encima de «Nueva…»
+    assert not L._menu_all(menu, fake("1 foto seleccionada", 0))
+    assert not L._menu_all(menu, fake("", 0))
+    assert not L._menu_all(menu[:1], fake("fotos seleccionadas", 0))      # menú cerrado
+    assert not L._menu_all(menu, lambda r: 1 / 0)                       # un fallo del OCR no lo da por bueno
+
+
 if __name__ == "__main__":
     sys.exit(main())

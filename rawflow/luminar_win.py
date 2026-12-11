@@ -990,6 +990,34 @@ def _count(text: str, n: int) -> int:
     return k
 
 
+def _menu_all(boxes: List[dict], ocr=None) -> bool:
+    """(11-dic-2026, «Boda - 5 dic 2026», 1.111 fotos) El OCR de Windows no lee «1111»: la cabecera gris del menú
+    Exportar, «1111 fotos seleccionadas», desaparece ENTERA de la lectura (a cualquier escala, con o sin contraste);
+    sin el número lee «fotos seleccionadas» al momento. Se pasó 54 min reintentando con el menú abierto y las 1.111
+    seleccionadas. Si el menú está abierto y su cabecera no salió, se lee la cabecera sola quitándole por la
+    izquierda un trozo cada vez más ancho: con «seleccionadas» (plural) están todas, porque se acaba de hacer Ctrl+A
+    en la carpeta (y al exportar se comprueba que salgan las n)."""
+    from . import imagen_win as iw
+    from . import winscreen as ws
+    ocr = ocr or (lambda r: ws.ocr(r, scale=3))
+    nb = [b for b in boxes if "nueva export" in iw.norm(b["t"])]
+    if not nb:
+        return False
+    b = min(nb, key=lambda x: x["y"])
+    h = max(8.0, b["h"])
+    for off in (0, 1.5, 3, 4.5, 6):                  # la cabecera está a ~2,7 alturas de letra sobre «Nueva…»
+        rect = (int(b["x"] + (off - 1) * h), int(b["y"] - 3.8 * h), int((17 - off) * h), int(2.4 * h))
+        try:
+            ts = [iw.norm(x["t"]) for x in ocr(rect)]
+        except Exception:  # noqa: BLE001
+            return False
+        if any("seleccionadas" in t for t in ts):
+            return True
+        if any("seleccionada" in t for t in ts):    # «1 foto seleccionada»: no es «todas»
+            return False
+    return False
+
+
 def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=lambda f: None) -> int:
     """Exportar → «JPEG · 100 % de calidad» → carpeta `out`. Espera a que estén las `n` fotos enteras."""
     import re
@@ -1009,12 +1037,16 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
                 if "seleccionad" in iw.norm(b["t"]):
                     seen = b["t"]
                     k = max(k, _count(b["t"], n))
+            if not seen and _menu_all(boxes):
+                k, seen = n, f"{n} fotos seleccionadas (el número no se lee)"
             if k >= n:
                 break
             time.sleep(1)
         if k >= n:
             break
-        log(f"Luminar: el menú Exportar muestra {k} de {n} seleccionadas («{seen}»); reintento…")
+        menu = any("nueva export" in iw.norm(b["t"]) for b in boxes)
+        log(f"Luminar: el menú Exportar muestra {k} de {n} seleccionadas («{seen}»"
+            + ("" if menu else "; el menú no se abrió") + "); reintento…")
         s.esc()
         time.sleep(1)
     else:
