@@ -4934,6 +4934,155 @@ def p138():
         sel.ia_forget()
 
 
+@prueba("(10-dic-2026, reporte del Mac: «DxO se cerró (0 de 760)» sin saber por qué, y los ajustes de macOS tapando "
+        "los de RawFlow) el reporte lee los cierres que vio macOS (.ips), lo importante del registro de DxO, y solo "
+        "los ajustes propios")
+def p139():
+    import json as _j
+    from rawflow import informe
+    d = td.fresh("p139")
+    rep = d / "Reports"
+    rep.mkdir()
+    head = _j.dumps({"app_name": "DxO PureRAW 6", "app_version": "6.2.1", "bug_type": "309"})
+    body = _j.dumps({"exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGSEGV", "subtype": "KERN_INVALID_ADDRESS"},
+                     "termination": {"namespace": "SIGNAL", "indicator": "Segmentation fault: 11"},
+                     "threads": [{"frames": [{"symbol": "x"}]},
+                                 {"triggered": True, "frames": [{"symbol": "NikonDecoder::read"}, {"symbol": "load"}]}]})
+    (rep / "DxO PureRAW 6-2026-12-10-182701.ips").write_text(head + "\n" + body, encoding="utf-8")
+    (rep / "Safari-2026-12-10-1.ips").write_text(head + "\n{}", encoding="utf-8")       # no es de los nuestros
+    lines = informe.mac_crash_lines(days=2, folder=rep)
+    assert len(lines) == 1 and "DxO PureRAW 6 6.2.1" in lines[0] and "EXC_BAD_ACCESS SIGSEGV" in lines[0] \
+        and "NikonDecoder::read" in lines[0], lines
+    (rep / "PureRAWv6.crash").write_text("Process: PureRAWv6\nException Type:  EXC_CRASH (SIGABRT)\n", encoding="utf-8")
+    assert any("Exception Type:  EXC_CRASH (SIGABRT)" in ln for ln in informe.mac_crash_lines(2, rep))
+    # registro de DxO: los errores y el final, no el DEBUG de cada foto
+    old_env = {k: os.environ.get(k) for k in ("LOCALAPPDATA", "HOME")}
+    try:
+        os.environ["LOCALAPPDATA"] = str(d)                      # Windows: %LOCALAPPDATA%\DxO_Labs\…
+        lg = d / "DxO_Labs" / "DxO PureRAW 6" / "Logs"
+        if sys.platform == "darwin":                             # Mac: ~/Library/Application Support/DxO PureRAW 6/…
+            os.environ["HOME"] = str(d)
+            lg = d / "Library" / "Application Support" / "DxO PureRAW 6" / "Logs"
+            (d / "Library" / "Logs").mkdir(parents=True)
+        lg.mkdir(parents=True)
+        txt = [f"17969 [1] DEBUG PureRAWv6.txt <> - saveAsDNG: foto {i}" for i in range(500)]
+        txt[100] = "17969 [1] ERROR PureRAWv6.txt <> - Unsupported camera: NIKON Z6_3"
+        (lg / "PureRAWv6.txt").write_text("\n".join(txt) + "\n", encoding="utf-8")
+        t = informe.pureraw_log_tail(30)
+        assert any("Unsupported camera" in ln for ln in t) and "foto 499" in t[-1] and len(t) <= 31, t
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    # ajustes: los de macOS fuera
+    class S:
+        fb = True
+
+        def fallbacksEnabled(self):
+            return self.fb
+
+        def setFallbacksEnabled(self, v):
+            self.fb = v
+
+        def allKeys(self):
+            return ["pasos_apagados", "AppleLocale", "NSGlassTintAmount", "com/apple/finder/x", "KeyRepeat",
+                    "imagen_api_key"] if self.fb else ["pasos_apagados", "imagen_api_key"]
+
+        def value(self, k):
+            return "x"
+    s = S()
+    txt = informe.summary(s)
+    assert "pasos_apagados = x" in txt and "AppleLocale" not in txt and "imagen_api_key = (oculto)" in txt, txt[-400:]
+    assert s.fb is True                                      # se deja como estaba
+    assert informe._ver("PySide6") not in ("", "-")
+
+
+@prueba("(10-dic-2026, Mac: «DxO se cerró (0 de 760)» en 3 intentos de ~26 s) si PureRAW aún no se ha visto abierto, "
+        "RawFlow espera a que se abra (macOS lo revisa tras una actualización) en vez de darlo por cerrado; si se "
+        "abrió y luego desaparece, sí es un cierre")
+def p140():
+    import types
+    from rawflow import pipeline as pl
+    d = td.fresh("p140")
+    dngs = d / "2 DNGs"
+    dngs.mkdir()
+    reloj = [1000.0]
+    fake_t = types.SimpleNamespace(monotonic=lambda: reloj[0], time=lambda: reloj[0],
+                                   sleep=lambda s: reloj.__setitem__(0, reloj[0] + s))
+
+    class Yo:
+        ev_dir = d
+
+        def __init__(self):
+            self.msgs = []
+            self.detail = types.SimpleNamespace(emit=self.msgs.append)
+            self.progress = types.SimpleNamespace(emit=lambda v: None)
+
+        def _maybe_prep_imagen(self, done, total):
+            pass
+
+        def _dxo_dialog(self, stop):
+            return None
+
+    def correr(abierto):
+        yo = Yo()
+        reloj[0] = 1000.0
+        try:
+            pl.Pipeline._wait_dxo(yo, dngs, {"a", "b"}, 2, lambda: False)
+        except RuntimeError as e:
+            return str(e), reloj[0] - 1000.0, yo.msgs
+        return "", reloj[0] - 1000.0, yo.msgs
+
+    with _Parches() as p:
+        p.set(pl, "time", fake_t)
+        p.set(pl, "_dxo_idle", lambda clk, now, usage=None: False)
+        p.set(pl, "_dxo_closed_why", lambda since: "")
+        # 1) tarda 60 s en abrirse y luego no avanza: NO es «se cerró» a los 25 s
+        p.set(pl, "_running", lambda *n: reloj[0] - 1000.0 > 60)
+        err, t, msgs = correr(None)
+        assert "se cerró" not in err and t > 60, (err, t)
+        assert any("tarda en abrirse" in m for m in msgs), msgs
+        # 2) nunca se abre: lo dice claro tras DXO_OPEN_MAX
+        p.set(pl, "_running", lambda *n: False)
+        err, t, msgs = correr(None)
+        assert "no llegó a abrirse" in err and pl.DXO_OPEN_MAX <= t < pl.DXO_OPEN_MAX + 5, (err, t)
+        # 3) abierto a los 30 s y cerrado a los 50 s: sí es un cierre (sin esperar al tope)
+        p.set(pl, "_running", lambda *n: reloj[0] - 1000.0 < 50)
+        err, t, msgs = correr(None)
+        assert "DxO se cerró (0 de 2" in err and t < 55, (err, t)
+
+
+@prueba("(10-dic-2026, reporte del Mac: JPEGmini con «Copies» elegido paraba el evento) con JPEGmini cerrado, RawFlow "
+        "elige solo su «Reemplazar originales» (guardando una copia del archivo); abierto, o sin ese preajuste, no toca nada")
+def p141():
+    import json as _j
+    from rawflow import jpegmini_win as jm
+    d = td.fresh("p141")
+    pre = {"version": 9, "selectedId": "copies", "presets": [
+        {"id": "copies", "name": "Copies", "sizes": [{"rule": {"m": "full"}}], "to": {"kind": "beside"}},
+        {"id": "ig", "name": "Mío", "sizes": [{"rule": {"m": "w1080"}}], "to": {"kind": "replace"}},
+        {"id": "replace", "builtIn": "replace", "name": "Replace originals", "sizes": [{"rule": {"m": "full"}}],
+         "to": {"kind": "replace"}}], "otra": [1, 2]}
+    f = d / "presets.json"
+    f.write_text(_j.dumps(pre), encoding="utf-8")
+    with _Parches() as p:
+        p.set(jm, "_appdata", lambda: d)
+        p.set(jm, "_running", lambda: True)
+        assert "Copies" in jm.setup_problem() and jm.fix_setup() == ""          # abierto: no se toca
+        assert _j.loads(f.read_text(encoding="utf-8"))["selectedId"] == "copies"
+        p.set(jm, "_running", lambda: False)
+        assert jm.fix_setup() == "Replace originals" and jm.setup_problem() == ""
+        nuevo = _j.loads(f.read_text(encoding="utf-8"))
+        assert nuevo["selectedId"] == "replace" and nuevo["otra"] == [1, 2] and len(nuevo["presets"]) == 3
+        assert _j.loads((d / "presets.json.rawflow").read_text(encoding="utf-8"))["selectedId"] == "copies"
+        assert jm.fix_setup() == ""                                             # ya bien: nada que hacer
+        pre["presets"] = pre["presets"][:2]                                     # sin «Reemplazar» a tamaño completo
+        f.write_text(_j.dumps(pre), encoding="utf-8")
+        assert jm.fix_setup() == "" and jm.setup_problem()
+
+
 def problemas_ok(line: str) -> bool:
     from rawflow import problemas
     return problemas.is_problem(line)

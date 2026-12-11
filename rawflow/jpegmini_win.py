@@ -114,6 +114,39 @@ def setup_problem() -> str:
     return ""
 
 
+def fix_setup() -> str:
+    """(5.03, reporte del Mac del 10-dic-2026: «JPEGmini tiene elegido Copies») si JPEGmini está CERRADO y tiene el
+    preajuste «Reemplazar originales» (a tamaño completo), lo deja elegido en vez de parar el evento. Devuelve el
+    nombre del preajuste elegido ('' si no cambió nada). Guarda una copia del archivo antes (presets.json.rawflow)."""
+    d = _appdata()
+    f = d / "presets.json"
+    try:
+        pre = json.loads(f.read_text(encoding="utf-8"))
+        sel = next((x for x in pre.get("presets", []) if x.get("id") == pre.get("selectedId")), None)
+    except (OSError, ValueError):
+        return ""
+    if sel is not None and (sel.get("to") or {}).get("kind") == "replace":
+        return ""
+
+    def ok(x):
+        sizes = x.get("sizes") or []
+        return ((x.get("to") or {}).get("kind") == "replace" and len(sizes) == 1
+                and (sizes[0].get("rule") or {}).get("m") == "full")
+    good = sorted((x for x in pre.get("presets", []) if ok(x)), key=lambda x: x.get("builtIn") != "replace")
+    if not good or _running():                          # abierto, JPEGmini volvería a escribir su archivo
+        return ""
+    try:
+        raw = f.read_bytes()
+        (d / "presets.json.rawflow").write_bytes(raw)
+        pre["selectedId"] = good[0]["id"]
+        tmp = d / "presets.json.rawflow-tmp"
+        tmp.write_text(json.dumps(pre, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        return ""
+    return str(good[0].get("name") or good[0]["id"])
+
+
 def _jpgs(folder: Path) -> List[Path]:
     return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg") and not p.name.startswith("."))
 

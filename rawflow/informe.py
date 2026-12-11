@@ -28,6 +28,8 @@ from typing import Callable, List, Optional
 
 TAIL = 4_000_000                       # del registro, solo el final (lo de los últimos eventos)
 SECRET = re.compile(r"(key|clave|token|pass|secret|api)", re.I)
+# ajustes globales de macOS que QSettings mezcla con los de RawFlow (por si fallbacksEnabled no basta)
+_MAC_GLOBAL = re.compile(r"^(Apple|NS|AK|KB_|UI[A-Z]|com/apple/|Country$|InitialKeyRepeat$|KeyRepeat$)")
 
 
 def data_dir() -> Path:
@@ -66,10 +68,25 @@ def _try(fn: Callable[[], object], default="?"):
         return f"{default} ({type(e).__name__}: {e})" if default == "?" else default
 
 
+_MOD_OF = {"PySide6": "PySide6", "psutil": "psutil", "numpy": "numpy", "opencv-python": "cv2",
+           "opencv-python-headless": "cv2"}
+
+
 def _ver(mod: str) -> str:
     try:
         from importlib.metadata import version
         return version(mod)
+    except Exception:  # noqa: BLE001
+        pass
+    # (5.03) la app compilada no lleva los datos de instalación de los paquetes («PySide6 -» en el reporte del Mac):
+    # la versión del propio módulo, si ya está cargado o se puede cargar
+    name = _MOD_OF.get(mod)
+    if not name:
+        return "-"
+    try:
+        import importlib
+        m = importlib.import_module(name)
+        return str(getattr(m, "__version__", "") or "-")
     except Exception:  # noqa: BLE001
         return "-"
 
@@ -137,7 +154,7 @@ def summary(settings=None) -> str:
         w(f"(memoria/disco: {e})")
     w(f"RawFlow {'compilada' if getattr(sys, 'frozen', False) else 'desde el código'}: {sys.executable}")
     w(f"Python {platform.python_version()} · PySide6 {_ver('PySide6')} · psutil {_ver('psutil')} · "
-      f"numpy {_ver('numpy')} · opencv {_ver('opencv-python') if _ver('opencv-python') != '-' else _ver('opencv-python-headless')}")
+      f"numpy {_ver('numpy')} · opencv {_ver('opencv-python-headless')}")
     try:
         from PySide6.QtGui import QGuiApplication
         for s in QGuiApplication.screens():
@@ -199,9 +216,19 @@ def summary(settings=None) -> str:
         w("")
         w("== Ajustes de RawFlow (sin claves)")
         try:
-            for k in sorted(settings.allKeys()):
-                v = settings.value(k)
-                w(f"{k} = {'(oculto)' if SECRET.search(k) else str(v)[:200]}")
+            # (5.03) en el Mac, QSettings también da los ajustes GLOBALES de macOS (AppleLocale, NSGlass…, KeyRepeat):
+            # en el reporte del 10-dic-2026 tapaban los de RawFlow. Solo los propios.
+            fb = settings.fallbacksEnabled() if hasattr(settings, "fallbacksEnabled") else None
+            if fb:
+                settings.setFallbacksEnabled(False)
+            try:
+                keys = sorted(k for k in settings.allKeys() if not _MAC_GLOBAL.match(k))
+                for k in keys:
+                    v = settings.value(k)
+                    w(f"{k} = {'(oculto)' if SECRET.search(k) else str(v)[:200]}")
+            finally:
+                if fb:
+                    settings.setFallbacksEnabled(True)
         except Exception as e:  # noqa: BLE001
             w(f"(ajustes: {e})")
     ev = last_event(data_dir() / "registro.log")
@@ -366,7 +393,9 @@ def problems_now() -> List[str]:
                 if p.key.startswith("auto_") or p.key == "utm":
                     continue
                 if _try(p.check, False) is not True:
-                    out.append(f"Falta el permiso de {p.title} para RawFlow.")
+                    out.append(f"Falta el permiso de {p.title} para RawFlow"
+                               + (" (opcional: solo evita que macOS pregunte por carpetas)." if p.key == "fulldisk"
+                                  else "."))
         else:
             from . import luminar_win
             ok, why = luminar_win.available()
@@ -379,9 +408,111 @@ def problems_now() -> List[str]:
         ok, why = jpegmini_win.available()
         if not ok:
             out.append(f"JPEGmini: {why}.")
+        elif jpegmini_win.setup_problem():               # (5.03) estaba solo en «Programas»: es algo que falla
+            out.append(f"JPEGmini: {jpegmini_win.setup_problem()}")
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                                 # (5.03) programas que macOS vio cerrarse solos (2 días)
+        if sys.platform == "darwin":
+            for ln in mac_crash_lines(days=2):
+                out.append(f"Se cerró solo: {ln}")
     except Exception:  # noqa: BLE001
         pass
     return out
+
+
+def _ips(p: Path) -> dict:
+    """Lo esencial de un informe de cierre de macOS (.ips: una línea JSON de cabecera y luego JSON; o .crash en
+    texto): {"app", "hora", "motivo"}."""
+    try:
+        raw = p.read_bytes()[:2_000_000].decode("utf-8", "replace")
+    except OSError:
+        return {}
+    out = {"app": p.name.split("-")[0], "hora": time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))}
+    head, _, body = raw.partition("\n")
+    motivo = []
+    try:
+        h = json.loads(head)
+        out["app"] = h.get("app_name") or h.get("name") or out["app"]
+        if h.get("app_version"):
+            out["app"] += f" {h['app_version']}"
+        b = json.loads(body)
+        ex = b.get("exception") or {}
+        if ex:
+            motivo.append(" ".join(str(ex.get(k)) for k in ("type", "signal", "subtype") if ex.get(k)))
+        term = b.get("termination") or {}
+        if term.get("indicator") or term.get("namespace"):
+            motivo.append(" ".join(str(term.get(k)) for k in ("namespace", "indicator") if term.get(k)))
+        asi = b.get("asi") or {}
+        for v in asi.values():
+            if isinstance(v, list) and v:
+                motivo.append(str(v[0])[:200])
+                break
+        th = (b.get("threads") or [])
+        for t in th:
+            if t.get("triggered"):
+                fr = [f.get("symbol") for f in (t.get("frames") or [])[:4] if f.get("symbol")]
+                if fr:
+                    motivo.append("en " + " ← ".join(fr)[:200])
+                break
+    except (ValueError, AttributeError, TypeError):
+        for key in ("Exception Type:", "Termination Reason:", "Application Specific Information:"):
+            i = raw.find(key)
+            if i >= 0:
+                motivo.append(raw[i:i + 160].splitlines()[0].strip())
+    out["motivo"] = " · ".join(m for m in motivo if m) or "(sin motivo legible)"
+    return out
+
+
+def mac_crash_lines(days: int = 2, folder: Optional[Path] = None) -> List[str]:
+    """Una línea por cierre inesperado reciente de RawFlow o de los programas que maneja (macOS DiagnosticReports)."""
+    base = Path(folder) if folder else Path.home() / "Library/Logs/DiagnosticReports"
+    lines = []
+    for d in (base, base / "Retired"):
+        for pattern, _, limit in MAC_CRASHES:
+            for p in _recent(d, days, limit, pattern):
+                i = _ips(p)
+                if i:
+                    ln = f"{i['app']} ({i['hora']}): {i['motivo']}"
+                    if ln not in lines:
+                        lines.append(ln)
+    return lines[:12]
+
+
+def pureraw_log_tail(n: int = 30) -> List[str]:
+    """(5.03) Las últimas líneas del registro de DxO PureRAW (Mac o Windows): dice por qué no procesa o se cierra."""
+    home = Path.home()
+    if sys.platform == "win32":
+        bases = [Path(os.environ.get("LOCALAPPDATA", "")) / "DxO_Labs"]
+    else:                     # Mac: las carpetas de DxO dentro de Logs, Application Support y Containers, se llamen como se llamen
+        bases = []
+        for root in (home / "Library/Logs", home / "Library/Application Support", home / "Library/Containers"):
+            try:
+                bases += [p for p in root.iterdir() if p.is_dir() and ("dxo" in p.name.lower() or "pureraw" in p.name.lower())]
+            except OSError:
+                pass
+    best = None
+    for b in bases:
+        if not b.is_dir():
+            continue
+        for dp, dns, fns in os.walk(b):
+            if dp.count(os.sep) - str(b).count(os.sep) >= 5:
+                dns[:] = []
+            for f in fns:
+                if "pureraw" in (dp + f).lower() and f.lower().endswith((".txt", ".log")):
+                    p = Path(dp) / f
+                    try:
+                        if best is None or p.stat().st_mtime > best.stat().st_mtime:
+                            best = p
+                    except OSError:
+                        pass
+    if best is None:
+        return []
+    lines = _lines_tail(best, 400_000)
+    bad = re.compile(r"(\b(ERROR|WARN\w*|FATAL|CRITICAL)\b|exception|crash|fail|unsupported|not supported|licen|"
+                     r"camera|cámara|denied|permission)", re.I)
+    keep = [ln for ln in lines[:-8] if bad.search(ln)][-(n - 8):] + lines[-8:]
+    return [f"({best})"] + [ln[:300] for ln in keep]
 
 
 def copy_text(settings=None, max_chars: int = COPY_MAX) -> str:
@@ -411,10 +542,14 @@ def copy_text(settings=None, max_chars: int = COPY_MAX) -> str:
         crashes = clean_crash_log("\n".join(crashes))[0].splitlines()[-60:]
     probs = _lines_tail(d / "problemas.log", 6000)[-40:]
     tail = collapse_progress(log[-1500:])[-250:]
+    dxo = _try(lambda: pureraw_log_tail(30), [])        # (5.03) «DxO se cerró»: lo que dijo DxO
+    crash_mac = _try(lambda: mac_crash_lines(days=7), []) if sys.platform == "darwin" else []
     # (título, líneas, si no cabe se guarda el FINAL): lo más útil primero
     sections = [("", head, False), ("", summ_lines, False),
                 ("== Errores y avisos del registro (los últimos)", errs, True),
+                ("== Cierres inesperados que vio macOS (7 días)", crash_mac, False),
                 ("== Diagnósticos guardados (los más nuevos)", diags, False),
+                ("== Registro de DxO PureRAW (el final)", dxo, True),
                 ("== fallos.log (el final)", crashes, True), ("== problemas.log (el final)", probs, True),
                 ("== Registro (el final, avance resumido)", tail, True)]
     out: List[str] = []

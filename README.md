@@ -145,6 +145,24 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.03 (10-dic-2026): el reporte del Mac (DxO «se cerró», JPEGmini, ajustes de macOS)
+
+- **DxO en el Mac:** el evento de 760 NEF paró con «DxO se cerró (0 de 760)» en tres intentos de ~26 s. RawFlow daba
+  PureRAW por cerrado si no lo veía abierto a los 25 s; tras una actualización (de macOS o de DxO) la primera apertura
+  tarda más, porque macOS revisa la app. Ahora, si nunca se le vio abierto, espera hasta 150 s («DxO tarda en abrirse…»);
+  si no aparece, lo dice claro. También lo reconoce por su ruta si cambia el nombre de su programa, y si macOS guardó un
+  informe de cierre de PureRAW, el motivo va al registro.
+- **JPEGmini** con «Copies» elegido ya no para el evento: con JPEGmini cerrado, RawFlow elige su «Reemplazar originales»
+  (guarda una copia del archivo en `presets.json.rawflow`).
+- **Copiar reporte:** «Lo que falla ahora» incluye JPEGmini mal ajustado y los programas que macOS vio cerrarse;
+  secciones nuevas con los cierres inesperados (7 días) y las líneas importantes del registro de DxO PureRAW; los
+  ajustes son solo los de RawFlow (no los de macOS); las versiones de PySide6, psutil, numpy y OpenCV salen también en
+  la app compilada; el Acceso total al disco figura como opcional.
+- **Prueba en un Mac de GitHub** (`probar-mac.yml`, rama `probar-mac`): pruebas y compilación; la app compilada en
+  autoprueba (`RAWFLOW_AUTOPRUEBA=<archivo>`: módulos, rfui y «Copiar reporte», sin ventana); un PureRAW falso que se
+  cae de verdad (RawFlow lee el informe de macOS) y otro con otro nombre de programa; y Actualizar desde la 5.00.
+  Pasó entero el 11-dic-2026.
+
 ## 5.02 (10-dic-2026): la 5.01 no compilaba en Windows
 
 La 5.01 no salió: el número de versión del .exe se escribía (5, 01, 0, 0) y PyInstaller no acepta el 0 delante.

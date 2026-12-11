@@ -4947,6 +4947,43 @@ def restore_window(win) -> bool:
     return False
 
 
+AUTOPRUEBA_MODS = ("core", "pipeline", "informe", "seleccion", "seleccion_win", "imagen_ui", "luminar_mac",
+                   "retouch_engine", "jpegmini_win", "ia_mac", "ia_mac_dialog", "clip_win", "gemma_win", "permissions",
+                   "permissions_dialog", "update", "programas", "cineslide_mcp", "malas_dialog", "runscreen")
+
+
+def _autoprueba(out: str) -> int:
+    """(5.03) Solo para la prueba en un Mac de GitHub (RAWFLOW_AUTOPRUEBA=<archivo>): la app YA COMPILADA carga sus
+    módulos, encuentra rfui y escribe el texto de «Copiar reporte» en <archivo>; sin abrir la ventana. 0 = bien."""
+    import importlib
+    import traceback
+    lines, bad = [], 0
+    for m in AUTOPRUEBA_MODS:
+        try:
+            importlib.import_module(f"rawflow.{m}")
+            lines.append(f"OK módulo {m}")
+        except Exception:  # noqa: BLE001
+            bad += 1
+            lines.append(f"FALLO módulo {m}: {traceback.format_exc()}")
+    if sys.platform == "darwin":
+        try:
+            from .imagen_ui import _rfui
+            lines.append(f"OK rfui {_rfui()}")
+        except Exception as e:  # noqa: BLE001
+            bad += 1
+            lines.append(f"FALLO rfui: {e}")
+    try:
+        from . import core, informe
+        txt = informe.copy_text(core.user_settings())
+        lines.append(f"OK reporte ({len(txt)} caracteres)")
+        lines += ["", "=" * 20 + " REPORTE", txt]
+    except Exception:  # noqa: BLE001
+        bad += 1
+        lines.append(f"FALLO reporte: {traceback.format_exc()}")
+    Path(out).write_text("\n".join(lines), encoding="utf-8")
+    return 1 if bad else 0
+
+
 def main():
     _crash_guard()
     # Barra de tareas: icono y grupo propios, pero SOLO al abrir RawFlow desde el código (si no, sale como «Python»).
@@ -4982,6 +5019,8 @@ def main():
     app.setStyleSheet(T.QSS)
     ux.install(app)                         # (4.81, mejoras 67, 79 y 81) mano, foco con Tab, botones que se aclaran suave
     app.setWindowIcon(app_icon())
+    if os.environ.get("RAWFLOW_AUTOPRUEBA"):
+        sys.exit(_autoprueba(os.environ["RAWFLOW_AUTOPRUEBA"]))
     win = MainWindow()
     app.aboutToQuit.connect(win.shutdown)   # también al salir con ⌘Q o desde el Dock
     import threading

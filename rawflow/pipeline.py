@@ -710,6 +710,7 @@ def _pureraw_started(since: float) -> bool:
 
 
 DXO_IDLE_AFTER = 90.0        # s sin el primer DNG antes de mirar si DxO está parado
+DXO_OPEN_MAX = 150.0         # s que se espera a que PureRAW aparezca abierto la primera vez (macOS lo revisa)
 DXO_IDLE_WINDOW = 45.0       # s seguidos sin procesador ni disco = parado
 
 
@@ -919,7 +920,34 @@ def _running(*names) -> bool:
         return any(n.lower().split()[0] in out for n in names)
     if core.SYSTEM != "Darwin":
         return True
-    return any(subprocess.run(["pgrep", "-x", n], capture_output=True).returncode == 0 for n in names)
+    if any(subprocess.run(["pgrep", "-x", n], capture_output=True).returncode == 0 for n in names):
+        return True
+    # (5.03, el Mac del 10-dic-2026: «DxO se cerró (0 de 760)» tres veces) si PureRAW cambia el nombre de su programa
+    # al actualizarse, por el nombre exacto no se ve aunque esté trabajando: se mira también por su ruta (…PureRAW….app)
+    if any("pureraw" in n.lower() for n in names):
+        try:
+            return subprocess.run(["pgrep", "-if", r"PureRAW[^/]*\.app/Contents/MacOS/"], capture_output=True,
+                                  timeout=10).returncode == 0
+        except Exception:  # noqa: BLE001
+            return True
+    return False
+
+
+def _dxo_closed_why(since: float) -> str:
+    """(5.03) Por qué se cerró DxO, si macOS lo sabe (un informe de cierre de PureRAW posterior a `since`, time.time())."""
+    if core.SYSTEM != "Darwin":
+        return ""
+    try:
+        from . import informe
+        base = Path.home() / "Library/Logs/DiagnosticReports"
+        for p in sorted([*base.glob("*PureRAW*"), *base.glob("DxO*")], key=lambda q: q.stat().st_mtime, reverse=True):
+            if p.stat().st_mtime >= since:
+                i = informe._ips(p)
+                return f"macOS dice que se cayó: {i.get('motivo', '?')[:160]}" if i else ""
+            break
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 def _device_of(path):
@@ -1806,6 +1834,11 @@ class Pipeline(QThread):
             return "skip"
         why = jpegmini_win.setup_problem()
         if why:
+            fixed = jpegmini_win.fix_setup()           # (5.03) «Copias» elegido y «Reemplazar originales» existe
+            if fixed:
+                self.detail.emit(f"JPEGmini tenía elegido dejar copias: elijo «{fixed}» (como lo necesita RawFlow).")
+                why = jpegmini_win.setup_problem()
+        if why:
             raise SetupMissing(f"JPEGmini: {why}.")
         self.work[STEP_MINI] = (len(todo), _bytes(todo))
         self.progress.emit(-1)
@@ -2626,7 +2659,25 @@ class Pipeline(QThread):
                 if not done:
                     raise RuntimeError(f"DxO no empezó (0 de {total}): mira si DxO PureRAW pide algo en su ventana.")
                 raise RuntimeError(f"DxO dejó de avanzar ({done} de {total}): reintento con los que faltan.")
-            if now - t0 > 25 and not _running("PureRAWv6", "DxO PureRAW 6"):
+            alive = now - t0 > 25 and _running("PureRAWv6", "DxO PureRAW 6")
+            if alive:
+                clk["seen"] = True
+            # (5.03, Mac 10-dic-2026: tres intentos de ~26 s, «DxO se cerró (0 de 760)») tras una actualización de
+            # macOS o de DxO, la primera apertura tarda (macOS revisa la app) y PureRAW aún no existe a los 25 s: no
+            # está «cerrado», está abriéndose. Si nunca se le vio abierto, se espera hasta DXO_OPEN_MAX.
+            if now - t0 > 25 and not alive and not clk.get("seen") and now - t0 < DXO_OPEN_MAX:
+                if not clk.get("slow_open"):
+                    clk["slow_open"] = True
+                    self.detail.emit("   DxO tarda en abrirse (macOS lo revisa tras una actualización): espero…")
+                time.sleep(0.5)
+                continue
+            if now - t0 > 25 and not alive:
+                if not clk.get("seen"):
+                    raise RuntimeError(f"DxO PureRAW no llegó a abrirse en {int(DXO_OPEN_MAX)} s (0 de {total}): "
+                                       "ábrelo una vez a mano por si pide algo y pulsa Reintentar.")
+                why = _dxo_closed_why(clk.get("wall", 0.0))
+                if why:                                      # (5.03) lo que dijo macOS, al registro (y al reporte)
+                    self.detail.emit(f"   DxO PureRAW: {why}")
                 raise RuntimeError(f"DxO se cerró ({done} de {total} hechos): reintento con los que faltan.")
             time.sleep(0.5)
 

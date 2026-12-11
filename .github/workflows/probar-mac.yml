@@ -1,0 +1,132 @@
+# (5.03) Prueba de verdad en un Mac de GitHub, sin publicar nada. Se lanza al empujar a la rama «probar-mac».
+# 1. Las dos tandas de pruebas y la compilación (build_mac.sh, como al publicar).
+# 2. La app YA COMPILADA arranca en modo autoprueba: carga sus módulos, encuentra rfui y escribe «Copiar reporte»
+#    (con un ajuste propio guardado de verdad en las preferencias de macOS: no deben salir los de macOS).
+# 3. Un «PureRAW» falso que se cae de verdad: macOS escribe su informe (.ips) y RawFlow debe leer el motivo.
+# 4. Un «PureRAW» abierto con otro nombre de programa: RawFlow debe verlo abierto (no «DxO se cerró»).
+# 5. Actualizar: el Mac debe ver la versión publicada más nueva que trae su .zip.
+name: Probar en un Mac
+
+on:
+  push:
+    branches: [probar-mac]
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - name: Carpetas de los programas (vacías, solo para las pruebas)
+        run: |
+          sudo mkdir -p "/Applications/ImagenAI.app" "/Applications/Retouch4me Arams.app" \
+                        "/Applications/Adobe Bridge 2026/Adobe Bridge 2026.app" \
+                        "/Applications/PureRAW 6/DxO PureRAW 6.app"
+      - name: 1 · Pruebas y compilación (build_mac.sh)
+        env:
+          RAWFLOW_WINDOWS: '0'
+          PYTHONFAULTHANDLER: '1'
+        run: bash build_mac.sh
+
+      - name: 2 · La app compilada, en autoprueba (módulos, rfui, «Copiar reporte»)
+        run: |
+          .venv/bin/python - <<'EOF'
+          from PySide6.QtCore import QSettings
+          s = QSettings("RawFlow", "RawFlow")
+          s.setValue("prueba_nube", "si")
+          s.sync()
+          print("ajuste guardado en", s.fileName())
+          EOF
+          set +e
+          RAWFLOW_AUTOPRUEBA=/tmp/auto.txt "dist/RawFlow.app/Contents/MacOS/RawFlow"
+          rc=$?
+          set -e
+          cat /tmp/auto.txt || true
+          [ "$rc" = "0" ] || { echo "::error::la app compilada falló la autoprueba ($rc)"; exit 1; }
+          grep -q "prueba_nube = si" /tmp/auto.txt || { echo "::error::el reporte no trae los ajustes de RawFlow"; exit 1; }
+          if grep -qE "^(AppleLocale|AppleLanguages|NSGlass|com/apple/)" /tmp/auto.txt; then
+            echo "::error::el reporte trae ajustes de macOS"; exit 1; fi
+          if grep -q "PySide6 - " /tmp/auto.txt; then echo "::error::sin versión de PySide6 en la app compilada"; exit 1; fi
+
+      - name: 3 · Un «PureRAW» que se cae de verdad (informe .ips de macOS)
+        run: |
+          mkdir -p /tmp/caida
+          printf '#include <stdio.h>\nint main(void){volatile int *p=0; puts("PureRAWv6 falso"); fflush(stdout); return *p;}\n' > /tmp/caida/c.c
+          clang -O0 -o /tmp/caida/PureRAWv6 /tmp/caida/c.c
+          date +%s > /tmp/caida/desde
+          /tmp/caida/PureRAWv6 || echo "se cayó (código $?)"
+          for i in $(seq 1 60); do
+            ls ~/Library/Logs/DiagnosticReports/PureRAWv6* >/dev/null 2>&1 && break; sleep 1; done
+          ls -la ~/Library/Logs/DiagnosticReports/ || true
+          .venv/bin/python - <<'EOF'
+          import sys
+          from pathlib import Path
+          from rawflow import informe, pipeline
+          base = Path.home() / "Library/Logs/DiagnosticReports"
+          ips = sorted(base.glob("PureRAWv6*"))
+          if not ips:
+              print("::warning::este Mac de GitHub no guardó el informe de cierre (ReportCrash apagado): no se puede probar")
+              sys.exit(0)
+          print("informe:", ips[-1].name)
+          print(ips[-1].read_text(errors="replace")[:1500])
+          d = informe._ips(ips[-1])
+          print("leído:", d)
+          assert "EXC_BAD_ACCESS" in d["motivo"] or "SIGSEGV" in d["motivo"], d
+          lines = informe.mac_crash_lines(days=1)
+          print("reporte:", lines)
+          assert any("PureRAWv6" in ln for ln in lines), lines
+          since = float(open("/tmp/caida/desde").read()) - 2
+          why = pipeline._dxo_closed_why(since)
+          print("pipeline:", why)
+          assert "macOS dice que se cayó" in why, why
+          EOF
+
+      - name: 4 · Un «PureRAW» abierto con otro nombre de programa (no debe decir «DxO se cerró»)
+        run: |
+          A="/Applications/PureRAW 6/DxO PureRAW 6.app"
+          sudo mkdir -p "$A/Contents/MacOS"
+          printf '#include <unistd.h>\nint main(void){sleep(90); return 0;}\n' > /tmp/caida/s.c
+          clang -O0 -o /tmp/caida/PureRAWv7 /tmp/caida/s.c
+          sudo cp /tmp/caida/PureRAWv7 "$A/Contents/MacOS/PureRAWv7"
+          sudo tee "$A/Contents/Info.plist" >/dev/null <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>PureRAWv7</string>
+            <key>CFBundleIdentifier</key><string>com.rawflow.pureraw-falso</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSBackgroundOnly</key><true/>
+          </dict></plist>
+          EOF
+          .venv/bin/python - <<'EOF'
+          import time
+          from rawflow import core, pipeline
+          assert not pipeline._running("PureRAWv6", "DxO PureRAW 6"), "visto abierto antes de abrirlo"
+          batch = core.start_pureraw_batch("/Applications/PureRAW 6/DxO PureRAW 6.app", ["/tmp/x.NEF"])
+          ok = False
+          for _ in range(40):
+              time.sleep(0.5)
+              if pipeline._running("PureRAWv6", "DxO PureRAW 6"):
+                  ok = True
+                  break
+          print("lote:", batch, "· visto abierto:", ok)
+          import subprocess
+          print(subprocess.run(["pgrep", "-ifl", "PureRAW"], capture_output=True, text=True).stdout)
+          assert ok, "RawFlow no ve abierto un PureRAW con otro nombre de programa"
+          subprocess.run(["pkill", "-f", "PureRAWv7"])
+          time.sleep(1)
+          assert not pipeline._running("PureRAWv6", "DxO PureRAW 6"), "sigue «abierto» tras cerrarlo"
+          print("bien: abierto y cerrado se distinguen")
+          EOF
+
+      - name: 5 · Actualizar (lo que vería un Mac con la 5.00)
+        run: |
+          .venv/bin/python - <<'EOF'
+          from rawflow import update
+          info = update.check("5.00", timeout=20)
+          print("ofrece:", info)
+          assert info and "Mac" in (info.get("name") or info.get("url") or str(info)), info
+          EOF
