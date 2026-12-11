@@ -5088,5 +5088,50 @@ def problemas_ok(line: str) -> bool:
     return problemas.is_problem(line)
 
 
+@prueba("(10-dic-2026, «Boda - 5 dic»: Luminar en blanco 6 veces con las pantallas apagadas) Luminar trabaja con las "
+        "pantallas encendidas: al entrar se despiertan (ratón 1 px y de vuelta); con «Apagar monitores» no se apagan "
+        "mientras dure, y al salir se apagan otra vez", solo_win="pantallas de Windows")
+def p142():
+    import os as _o
+    from rawflow import winscreen as ws, luminar_win as L
+    sent, posted, logs = [], [], []
+
+    class _U:
+        def __getattr__(self, n):
+            return getattr(ws.ctypes.windll.user32, n)
+    fu = _U()
+    fu.PostMessageW = lambda *a: posted.append(a[2:])
+    old_env = _o.environ.get("RAWFLOW_SIN_APPS")
+    with _Parches() as p:
+        p.set(ws, "_send", lambda *i: sent.append(i[0].u.mi.dx))
+        p.set(ws, "user32", fu)
+        p.set(ws, "WAKE_WAIT_S", 0)
+        p.set(L, "_run", lambda *a, **k: (ws._LIT[0], ws._MON_DARK[0]))
+        _o.environ["RAWFLOW_SIN_APPS"] = "0"
+        try:
+            # sin «Apagar monitores» (Windows las apagó solo): se despiertan y al acabar no se apaga nada
+            assert L.run(Path("."), Path("."), Path("."), logs.append) == (1, False)
+            assert sent == [1, -1] and posted == [] and ws._LIT[0] == 0 and not logs
+            # con «Apagar monitores»: dentro no se apagan ni tras una captura vacía; al acabar, sí
+            ws.MON_MODE[0], ws._MON_DARK[0] = True, True
+            with ws.displays_on():
+                assert ws._MON_DARK[0] is False
+                ws._monitors_power_off()
+                assert posted == []
+                with ws.displays_on():
+                    pass
+                assert posted == []
+            assert len(posted) == 1 and posted[0][0] == 0xF170
+            posted.clear()
+            L.run(Path("."), Path("."), Path("."), logs.append)
+            assert len(posted) == 1 and any("enciendo las pantallas" in m for m in logs)
+        finally:
+            ws.MON_MODE[0], ws._MON_DARK[0], ws._LIT[0] = False, False, 0
+            if old_env is None:
+                _o.environ.pop("RAWFLOW_SIN_APPS", None)
+            else:
+                _o.environ["RAWFLOW_SIN_APPS"] = old_env
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -110,6 +110,8 @@ WAKE_WAIT_S = 1.5
 
 
 def _monitors_power_off() -> None:
+    if _LIT[0]:                                           # (5.05) Luminar trabajando: se apagan cuando acabe
+        return
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)      # HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, apagar
     _MON_DARK[0] = True
@@ -147,6 +149,50 @@ def _enter_from_person() -> bool:
     if not user32.GetAsyncKeyState(0x0D) & 0x8000:                    # VK_RETURN
         return False
     return ((kernel32.GetTickCount() - _OURS[0]) & 0xFFFFFFFF) > 600  # un Enter que acaba de mandar RawFlow no cuenta
+
+
+# ---- (5.05) Pantallas ENCENDIDAS mientras trabaja Luminar. 10-dic-2026, medido: su interfaz es Chromium (CEF) y
+# con las pantallas apagadas no dibuja nada: ventana en blanco, 0 % de CPU, la tarjeta libre, y así se queda (el
+# paso 6 de «Boda - 5 dic» falló 6 veces, 22:39-23:46). Con ellas encendidas, el mismo Luminar abrió en 11 s.
+# Pasaba con «Apagar monitores» y también cuando Windows las apagó solo: el evento empezó a las 23:32 tras 16 min
+# sin tocar el PC (Windows las apaga a los 15), y SetThreadExecutionState(ES_DISPLAY_REQUIRED) de full_speed() impide
+# que se apaguen pero NO enciende las que ya lo están. Un movimiento de ratón de 1 px (y de vuelta) sí.
+_LIT = [0]                  # pasos que necesitan las pantallas encendidas ahora mismo (Luminar)
+
+
+def _nudge_mouse() -> None:
+    """1 px a la derecha y de vuelta (SendInput relativo): Windows enciende las pantallas; el puntero no se mueve."""
+    for dx in (1, -1):
+        _send(_INPUT(0, _U(mi=_MI(dx, 0, 0, 0x0001, 0, None))))     # INPUT_MOUSE, MOUSEEVENTF_MOVE
+        time.sleep(0.05)
+
+
+class displays_on:
+    """`with displays_on():` las pantallas se encienden al entrar (si estaban apagadas, por «Apagar monitores» o por
+    Windows) y no se apagan hasta salir; al salir, si «Apagar monitores» sigue puesto, se apagan otra vez."""
+
+    def __enter__(self):
+        if sys.platform == "win32":
+            _LIT[0] += 1
+            if os.environ.get("RAWFLOW_SIN_APPS") == "1":       # (las pruebas: ni ratón ni espera)
+                return self
+            try:
+                _MON_DARK[0] = False
+                _nudge_mouse()
+                time.sleep(WAKE_WAIT_S)
+            except Exception:  # noqa: BLE001
+                pass
+        return self
+
+    def __exit__(self, *_exc):
+        if sys.platform == "win32":
+            _LIT[0] = max(0, _LIT[0] - 1)
+            if not _LIT[0] and MON_MODE[0]:
+                try:
+                    _monitors_power_off()
+                except Exception:  # noqa: BLE001
+                    pass
+        return False
 
 
 def monitors_off() -> None:

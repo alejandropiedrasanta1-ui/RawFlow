@@ -145,6 +145,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.05 (11-dic-2026): Luminar ya no sale en blanco con las pantallas apagadas
+
+- **Causa encontrada** (gracias al registro de la 5.04): con las pantallas apagadas, la interfaz de Luminar (Chromium)
+  no se dibuja: ventana en blanco, Luminar al 0 % de CPU y la tarjeta libre. «Boda - 5 dic» falló así 6 veces
+  (22:39-23:46). Pasaba con «Apagar monitores» y también cuando Windows las apaga solo: el evento empezó a las 23:32
+  tras 16 min sin tocar el PC (Windows las apaga a los 15). RawFlow ya impedía que se apagaran DURANTE el evento,
+  pero no encendía las que ya lo estaban. Medido: pantallas apagadas → en blanco siempre; encendidas → interfaz en
+  6-11 s (mismo Luminar, mismo catálogo).
+- **Ahora**, mientras trabaja Luminar (y al prepararlo antes), RawFlow enciende las pantallas (un movimiento de ratón
+  de 1 px y de vuelta) y no las deja apagar. Con «Apagar monitores» puesto se encienden solo durante Luminar y se
+  apagan otra vez al acabar su paso.
+
 ## 5.04 (10-dic-2026): Luminar en blanco deja dicho cómo estaba el equipo
 
 - **Luminar en Windows:** «Boda - 5 dic» paró en el paso 6 con 3 intentos en blanco seguidos (22:39-22:51), justo

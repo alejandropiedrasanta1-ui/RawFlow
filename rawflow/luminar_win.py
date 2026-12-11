@@ -95,7 +95,28 @@ def _catalog_for(event_dir: Path) -> Path:
     return cat.parent / (cat.name + ".luminarneo")   # Luminar crea él la carpeta «<evento>»
 
 
+def _lit(log: Log):
+    """Pantallas encendidas mientras trabaja Luminar (winscreen.displays_on): con ellas apagadas su interfaz
+    (Chromium) no se dibuja y la ventana se queda en blanco (5.05, 10-dic-2026)."""
+    from . import winscreen as ws
+    if ws.MON_MODE[0]:
+        log("   (enciendo las pantallas mientras trabaja Luminar: apagadas, su ventana sale en blanco; al acabar se "
+            "apagan otra vez)")
+    return ws.displays_on()
+
+
 def prepare(event_dir: Path, log: Log, should_stop=lambda: False) -> Path:
+    with _lit(log):
+        return _prepare(event_dir, log, should_stop)
+
+
+def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: False,
+        progress=lambda f: None, prepared: Optional[Path] = None) -> int:
+    with _lit(log):
+        return _run(event_dir, src, out, log, should_stop, progress, prepared)
+
+
+def _prepare(event_dir: Path, log: Log, should_stop=lambda: False) -> Path:
     """27-nov-2026 (más rápido): Luminar abierto y con el catálogo NUEVO y vacío del evento, mientras Retouch4me
     termina sus últimas fotos (el motor de Retouch4me no tiene ventana: no se estorban). No toca ninguna foto: el
     paso 6 empieza igual, después del 5, solo que sin esperar a que Luminar se abra (~1:30 menos). Devuelve el
@@ -140,8 +161,8 @@ def _still_prepared(s, cat: Path, log: Log = lambda m: None) -> bool:
     return False
 
 
-def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: False,
-        progress=lambda f: None, prepared: Optional[Path] = None) -> int:
+def _run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: False,
+         progress=lambda f: None, prepared: Optional[Path] = None) -> int:
     """Todo el paso. Devuelve cuántas fotos hay en `out` al terminar (con el preajuste comprobado).
     `prepared`: catálogo vacío ya abierto por prepare() (si ya no está, se abre todo como siempre)."""
     from . import imagen_win as iw
