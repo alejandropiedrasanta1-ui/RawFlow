@@ -145,7 +145,12 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
-## 5.01 (10-dic-2026): CLIP, SigLIP2 y Gemma también en el Mac
+## 5.02 (10-dic-2026): la 5.01 no compilaba en Windows
+
+La 5.01 no salió: el número de versión del .exe se escribía (5, 01, 0, 0) y PyInstaller no acepta el 0 delante.
+`windows/build_windows.ps1` lo pasa ahora a números: 5.01 → (5, 1, 0, 0). Lleva todo lo de la 5.01.
+
+## 5.01 (10-dic-2026, no publicada): CLIP, SigLIP2 y Gemma también en el Mac
 
 Pedido: «que tenga lo mismo que en Windows, que no le falte ninguna función» y «sí, llévalos».
 - **⚙ › IA local** (solo Mac): instala las IAs que usa la Selección en Windows: CLIP L/14, SigLIP2 base y large

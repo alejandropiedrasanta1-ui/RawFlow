@@ -14,7 +14,8 @@ function Paso([string]$t) { Write-Host ''; Write-Host "==> $t" -ForegroundColor 
 
 $ver = [regex]::Match((Get-Content 'rawflow\__init__.py' -Raw), '__version__\s*=\s*"([^"]+)"').Groups[1].Value
 if (-not $ver) { throw 'No se pudo leer la versión de rawflow\__init__.py' }
-$n = @($ver.Split('.') + '0', '0', '0')[0..3] -join ', '
+# (5.01) cada parte como número: «5.01» daba (5, 01, 0, 0) y PyInstaller no lo acepta (un 0 delante no vale en Python)
+$n = @(@($ver.Split('.') | ForEach-Object { [int]$_ }) + 0, 0, 0)[0..3] -join ', '
 Write-Host "RawFlow $ver · compilación para Windows" -ForegroundColor Yellow
 
 Paso 'Entorno de compilación (.venv-win) con las librerías más nuevas...'
