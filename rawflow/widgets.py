@@ -609,7 +609,8 @@ class ActivityView(QWidget):
         s = text.strip()
         s = s.lstrip("·").strip()
         if s and not s.startswith("==="):
-            self._pending.append((_t.strftime("%H:%M:%S"), s))
+            from .timing import clock
+            self._pending.append((clock(secs=True), s))      # (11-dic-2026) «3:05:12 PM»
 
     def _drain(self) -> None:
         if not self._pending:
@@ -663,6 +664,7 @@ class ActivityView(QWidget):
         shift = (1.0 - k) * row if lleno else 0.0                    # todo sube un renglón mientras entra el nuevo
         y0 = h - len(vis) * row if lleno else top                    # mientras caben, bajo el título y hacia abajo
         p.setClipRect(QRectF(0, top - 4, w, h - top + 4))
+        tw = QFontMetrics(tf).horizontalAdvance("12:59:59 PM") + 2     # (11-dic-2026) la hora en 12 h es más ancha
         for i, (hh, s, _t0) in enumerate(vis):
             y = y0 + i * row + shift
             depth = len(vis) - 1 - i                                 # 0 = el más nuevo
@@ -673,7 +675,7 @@ class ActivityView(QWidget):
             c.setAlphaF(a * 0.9)
             p.setPen(c)
             p.setFont(tf)
-            p.drawText(QRectF(0, y, 70, row), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, hh)
+            p.drawText(QRectF(0, y, tw, row), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, hh)
             c = QColor(T.TEXT if depth == 0 else T.MUTED)
             if s.startswith(("✓", "✔")):
                 c = QColor(T.OK)
@@ -682,8 +684,8 @@ class ActivityView(QWidget):
             c.setAlphaF(a)
             p.setPen(c)
             p.setFont(lf)
-            p.drawText(QRectF(78, y, w - 78, row), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(s, Qt.TextElideMode.ElideRight, int(w - 82)))
+            p.drawText(QRectF(tw + 8, y, w - tw - 8, row), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(s, Qt.TextElideMode.ElideRight, int(w - tw - 12)))
 
 
 # --------------------------------------------------------------------------

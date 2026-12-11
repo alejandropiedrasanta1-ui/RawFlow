@@ -226,8 +226,8 @@ def _jpgs(folder: Path) -> List[Path]:
 
 
 def _mmss(sec: float) -> str:
-    sec = int(max(0, sec))
-    return f"{sec // 60}:{sec % 60:02d}" if sec < 3600 else f"{sec // 3600} h {sec % 3600 // 60:02d} min"
+    from .timing import left_str              # (11-dic-2026) «45 s», «6:42» o «1 h 05 min» (no «340:07»)
+    return left_str(sec)
 
 
 # ---- motor frenado o caído (9-dic-2026, boda de 299 fotos con DaVinci Resolve abierto): el motor fue de 35 s a 108 s

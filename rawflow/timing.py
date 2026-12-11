@@ -12,7 +12,7 @@ from __future__ import annotations
 import csv
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 HIST = Path.home() / "Library/Application Support/RawFlow/tiempos.csv"
 
@@ -218,10 +218,13 @@ class Estimator:
 
         def p(ph):
             f, spp, _ = model(ph, h)
-            if ph == "ret" and n > 30:                 # muchas fotos = horas de GPU: ritmo sostenido (el más lento)
-                paces = [(sec - f) / k for k, _, sec in h.get("ret", [])[-6:] if k > 0]
-                paces = sorted(paces)
-                spp = max(spp, paces[len(paces) // 2]) if paces else spp    # mediana: sin extremos
+            if ph == "ret" and n > 30:                 # muchas fotos = horas de GPU: ritmo SOSTENIDO
+                # (11-dic-2026, «datos reales más precisos») el ritmo de los 3 últimos eventos GRANDES (> 30 fotos):
+                # antes, la mediana de los 6 últimos contando pruebas de 5 fotos (una tardó 23 min con DaVinci
+                # abierto) y nunca menos que el modelo: 266 fotos salían en 1 h 37 y fueron 1 h 09.
+                big = [(sec - f) / k for k, _, sec in h.get("ret", []) if k > 30][-3:]
+                if big:
+                    spp = _median(big)
             return f + spp * n
         # Imagen: lo medido (crear proyecto + editar + descargar) + la SUBIDA de los DNG a la velocidad real
         dng_bytes = nbytes * DNG_PER_RAW
@@ -401,14 +404,67 @@ def approx(sec: float) -> str:
 _DIAS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 
 
+def clock(when=None, secs: bool = False) -> str:
+    """(11-dic-2026, el usuario: «los tiempos en formato 12 horas, AM o PM») Una hora del día: «3:05 PM»,
+    «12:40 AM», «9:07:31 AM» con `secs`. `when`: segundos de time.time() o un datetime (None = ahora)."""
+    import datetime as _dt
+    if when is None:
+        d = _dt.datetime.now()
+    elif isinstance(when, _dt.datetime):
+        d = when
+    else:
+        d = _dt.datetime.fromtimestamp(float(when))
+    h = d.hour % 12 or 12
+    return f"{h}:{d.minute:02d}" + (f":{d.second:02d}" if secs else "") + (" AM" if d.hour < 12 else " PM")
+
+
+def left_str(sec: float) -> str:
+    """Lo que falta en una línea de avance: «45 s», «6:42» (min:s) o, desde 1 h, «1 h 05 min» (antes salía
+    «quedan 340:07»)."""
+    sec = int(round(max(0.0, float(sec))))
+    if sec < 60:
+        return f"{sec} s"
+    if sec < 3600:
+        return f"{sec // 60}:{sec % 60:02d}"
+    return f"{sec // 3600} h {sec % 3600 // 60:02d} min"
+
+
+class Pace:
+    """(11-dic-2026, «datos reales más precisos») Segundos por foto con el ritmo REAL de las últimas `window`
+    fotos, sin el arranque del programa (la primera foto de DxO tardó 31 s y salía «quedan 340:07» para un paso
+    de 30 min) y siguiendo los cambios de ritmo (el procesador baja de 4,4 a 2,7 GHz a los pocos segundos, otro
+    programa abierto…). per() es None hasta tener 2 fotos hechas."""
+
+    def __init__(self, window: int = 30):
+        self.window = max(2, int(window))
+        self.marks: List[tuple] = []          # (momento, hechas)
+
+    def add(self, done: int, now: float = None) -> None:
+        now = time.monotonic() if now is None else now
+        if not self.marks or done > self.marks[-1][1]:
+            self.marks.append((now, done))
+            while len(self.marks) > 2 and self.marks[-1][1] - self.marks[1][1] >= self.window:
+                self.marks.pop(0)
+
+    def per(self) -> Optional[float]:
+        if len(self.marks) < 2:
+            return None
+        (t0, n0), (t1, n1) = self.marks[0], self.marks[-1]
+        return (t1 - t0) / (n1 - n0) if n1 > n0 and t1 > t0 else None
+
+    def left(self, total: int) -> Optional[float]:
+        p = self.per()
+        return None if p is None or not self.marks else p * max(0, total - self.marks[-1][1])
+
+
 def end_phrase(left: float, now: float = None) -> str:
-    """A qué hora termina: «≈ 17:48», «mañana ≈ 10:33» o «el jue ≈ 10:33». Sin «mañana», un evento de 13 h
-    empezado por la noche parecía acabar a las 10:33 de HOY."""
+    """A qué hora termina: «≈ 5:48 PM», «mañana ≈ 10:33 AM» o «el jue ≈ 10:33 AM». Sin «mañana», un evento de
+    13 h empezado por la noche parecía acabar a las 10:33 de HOY."""
     import datetime as _dt
     t0 = _dt.datetime.fromtimestamp(time.time() if now is None else now)
     end = t0 + _dt.timedelta(seconds=max(0.0, float(left)))
     days = (end.date() - t0.date()).days
-    hhmm = end.strftime("%H:%M")
+    hhmm = clock(end)
     if days <= 0:
         return f"≈ {hhmm}"
     if days == 1:

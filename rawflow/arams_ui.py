@@ -214,7 +214,7 @@ def retouch(src: Path, project: str, log, should_stop=lambda: False, preset: str
                 else:
                     per = last - t0
                 log(f"Retouch4me: {moved + len(already)} de {len(photos) + len(already)} retocadas  ·  "
-                    f"{per:.0f} s por foto" + (f"  ·  quedan {int(per * rest) // 60}:{int(per * rest) % 60:02d}"
+                    f"{per:.0f} s por foto" + (f"  ·  quedan {__import__('rawflow.timing', fromlist=['x']).left_str(per * rest)}"
                                                if rest else ""))
         progress(moved / len(photos))
         if moved >= len(photos):

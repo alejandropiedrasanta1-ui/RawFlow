@@ -145,6 +145,23 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.08 (11-dic-2026): proyecto nuevo, horas AM/PM, tiempos reales y prioridad alta (solo Windows)
+
+- **«Proyecto nuevo»**, al lado de «Reintentar el paso»: empieza un evento limpio, con el nombre y el disco que tú
+  elijas. Una carpeta arrastrada que ya tenía «1 Original» (copiada de otro equipo) se tomaba como un evento a medias
+  y se seguía en su sitio (así acabó «6 PEPI» en D:); con este botón sus fotos pasan a un evento nuevo.
+- **Horas en 12 h**: «Termina ≈ 5:48 PM», «mañana ≈ 12:30 AM», y el registro en pantalla con «3:05:12 PM».
+- **Tiempos con el ritmo real**: «s por foto» y «quedan» salen de las últimas 30-40 fotos, sin el arranque del
+  programa (la primera foto de DxO tarda 31 s y salía «quedan 340:07» en un paso de 30 min). Lo que falta, como
+  «6:42» o «1 h 05 min». Retouch4me se estima con los últimos eventos grandes: 266 fotos salían en 1 h 37 y fueron
+  1 h 09 (ahora 1 h 17).
+- **Prioridad alta** para DxO, Imagen, Bridge, Retouch4me, Luminar, CineSlide y JPEGmini mientras dura el evento
+  (antes «por encima de lo normal»); al acabar vuelven a normal.
+- **Al empezar se cierra lo que solo quita rendimiento** (NVIDIA Overlay, Armoury Crate, Blip…). Se quedan Chrome,
+  Claude, Tráiler automático, DaVinci Resolve y CineSlide. Un programa que pregunta «¿guardar?» no se fuerza.
+- **Bridge espera a ver todas las fotos** antes de seleccionarlas («262 elementos» con 266 DNG repetía Ctrl+A en
+  vano y daba un aviso falso).
+
 ## 5.07 (11-dic-2026): tu ratón libre, sin reintentos (solo Windows)
 
 - **El ratón, tuyo** («que pueda usar mi monitor derecho sin problemas»): cada clic de RawFlow es ahora UNA sola

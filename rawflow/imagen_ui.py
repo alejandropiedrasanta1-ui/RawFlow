@@ -70,8 +70,8 @@ def _prog(f: float):
 
 
 def _mmss(sec: float) -> str:
-    sec = int(max(0, sec))
-    return f"{sec // 60}:{sec % 60:02d}"
+    from .timing import left_str              # (11-dic-2026) «45 s», «6:42» o «1 h 05 min» (no «340:07»)
+    return left_str(sec)
 
 
 def _rfui() -> str:

@@ -2892,7 +2892,8 @@ def p88():
 
 
 @prueba("Windows (27-nov-2026, más rápido): durante el evento DxO, Imagen, Bridge, Retouch4me, Luminar y CineSlide van "
-        "con prioridad «por encima de lo normal» (la persona sigue usando el equipo) y al acabar vuelven a «normal»")
+        "con prioridad ALTA (11-dic-2026, pedido del usuario; antes «por encima de lo normal», que también se sube) y al "
+        "acabar vuelven a «normal»")
 def p89():
     import threading
     from rawflow import pipeline as pl
@@ -2915,7 +2916,8 @@ def p89():
             return True
     procs = [P(1, "Adobe Bridge.exe", psutil.NORMAL_PRIORITY_CLASS), P(2, "chrome.exe", psutil.NORMAL_PRIORITY_CLASS),
              P(3, "Retouch4me Arams.exe", psutil.NORMAL_PRIORITY_CLASS),
-             P(4, "PureRAWv6.exe", psutil.HIGH_PRIORITY_CLASS)]          # ya iba más alto: no se toca
+             P(4, "PureRAWv6.exe", psutil.HIGH_PRIORITY_CLASS),          # ya iba en alta: no se toca
+             P(5, "JPEGmini Pro 5.exe", psutil.ABOVE_NORMAL_PRIORITY_CLASS)]   # (la dejó así un RawFlow anterior)
     orig = psutil.process_iter
     psutil.process_iter = lambda attrs=None: list(procs)
     try:
@@ -2924,11 +2926,10 @@ def p89():
         vistos = pl.boost_apps(end, every=0.01)
     finally:
         psutil.process_iter = orig
-    assert vistos == {1, 3, 4}, vistos                                    # chrome: nunca
-    assert puestas == [("Adobe Bridge.exe", psutil.ABOVE_NORMAL_PRIORITY_CLASS),
-                       ("Retouch4me Arams.exe", psutil.ABOVE_NORMAL_PRIORITY_CLASS),
-                       ("Adobe Bridge.exe", psutil.NORMAL_PRIORITY_CLASS),
-                       ("Retouch4me Arams.exe", psutil.NORMAL_PRIORITY_CLASS)], puestas
+    assert vistos == {1, 3, 4, 5}, vistos                                 # chrome: nunca
+    H, N = psutil.HIGH_PRIORITY_CLASS, psutil.NORMAL_PRIORITY_CLASS
+    assert puestas == [("Adobe Bridge.exe", H), ("Retouch4me Arams.exe", H), ("JPEGmini Pro 5.exe", H),
+                       ("Adobe Bridge.exe", N), ("Retouch4me Arams.exe", N), ("JPEGmini Pro 5.exe", N)], puestas
 
 
 @prueba("Abrir antes (27-nov-2026, más rápido): con ≤ 12 fotos por retocar Luminar se abre con su catálogo nuevo, y con "
@@ -5337,6 +5338,185 @@ def p149():
         ok = L._lost_catalog(S(["No se ha encontrado el catálogo Luminar", "Crear nuevo catálogo..",
                                 "Selecciona un Catálogo Diferente..."]), lambda m: None)
         assert ok and done == [("clic", "Crear nuevo catálogo.."), ("guarda", "RawFlow arranque.luminarneo")], done
+
+
+@prueba("(11-dic-2026, «D:\\6 PEPI») Una carpeta arrastrada que parece un evento ofrece «Seguir» y, a la par, «Proyecto "
+        "nuevo»: sus RAW originales (sueltos, en Fotos buenas/malas; sin DNG ni basura de macOS) quedan como fotos de "
+        "un proyecto nuevo con tu nombre; con un evento a medias, «Proyecto nuevo» lo olvida sin borrar nada")
+def p150():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, pipeline
+    base = td.fresh("p150") / "6 PEPI"
+    o = base / "1 Original"
+    for n in ("A.NEF", "B.NEF", "Fotos buenas/C.NEF", "Fotos malas/D.NEF"):
+        td.write(o / n, b"x" * 50)
+    for n in (".DS_Store", "._A.NEF", "DNGs/A.dng", "nota.txt"):
+        td.write(o / n, b"x" * 50)
+    got = sorted(q.name for q in pipeline.event_raws(base))
+    assert got == ["A.NEF", "B.NEF", "C.NEF", "D.NEF"], got
+    w = ra.MainWindow()
+    w.btn_auto.blockSignals(True)
+    w.btn_auto.setChecked(False)
+    w.btn_auto.blockSignals(False)
+    w._log = lambda m: None
+    w.settings = QSettings(str(td.TMP / "p150.ini"), QSettings.Format.IniFormat)
+    w.show()
+    app.processEvents()
+    w._offer_event(base)
+    app.processEvents()
+    assert w.retry.isVisible() and w.new_btn.isVisible(), "«Proyecto nuevo» debía salir a la par de «Seguir»"
+    w.new_btn.click()
+    app.processEvents()
+    assert not w.retry.isVisible() and not w.new_btn.isVisible() and w.last_event is None
+    sueltas = [v for k, v in w.dropped.items() if k.startswith("arrastradas-")]
+    assert len(sueltas) == 1 and sorted(Path(x).name for x in sueltas[0]) == got, w.dropped
+    assert (o / "A.NEF").exists() and (o / "DNGs" / "A.dng").exists()                  # el origen, intacto
+    # evento a medias: «Proyecto nuevo» lo olvida (pendiente fuera), sin fotos cargadas y sin borrar nada
+    w.dropped.clear()
+    w.settings.setValue("pendiente_evento", str(base))
+    w.settings.setValue("pendiente_paso", 3)
+    w._offer_pending()
+    app.processEvents()
+    assert w.retry.isVisible() and w.new_btn.isVisible()
+    w.new_btn.click()
+    app.processEvents()
+    assert not w.settings.value("pendiente_evento", "") and not w.dropped and (o / "A.NEF").exists()
+    assert not w.retry.isVisible()
+    w.shutdown()
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+@prueba("(11-dic-2026, «cierra lo que solo quita rendimiento; deja Google, Claude y Tráiler Cinema») Al empezar, también "
+        "en modo tranquilo, se cierran los demás programas; Chrome, Claude, Tráiler y su DaVinci Resolve se quedan, y "
+        "el que pregunta «¿guardar?» no se fuerza", solo_win="cierre de programas de Windows")
+def p151():
+    from rawflow import pipeline as pl, winscreen as ws
+    import psutil
+    wins = [{"hwnd": i, "pid": 100 + i, "exe": e, "rect": (0, 0, 800, 600)} for i, e in enumerate(
+        ("chrome.exe", "claude.exe", "TrailerAutomatico.exe", "Resolve.exe", "Blip.exe", "notepad.exe",
+         "NVIDIA Overlay.exe"))]
+    killed, closed = [], []
+
+    class P:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def is_running(self):
+            return True
+
+    with _Parches() as p:
+        p.set(ws, "windows", lambda *a, **k: wins)
+        p.set(pl, "_own_tree", lambda: set())
+        p.set(pl, "_under_claude", lambda pid: False)
+        apps = pl.windows_apps_to_close()
+        assert sorted(e for e, _ in apps.values()) == ["Blip.exe", "NVIDIA Overlay.exe", "notepad.exe"], apps
+        # notepad sigue con su ventana (pregunta «¿guardar?»): con gentle no se fuerza; los otros dos sí salen
+        p.set(ws, "close_window", lambda h: closed.append(h))
+        p.set(psutil, "Process", P)
+        p.set(pl, "_kill_tree", lambda q: killed.append(q.pid))
+        p.set(pl, "background_sweep", lambda *a, **k: [])
+        p.set(pl, "_pids_of", lambda exes: set())
+        p.set(ws, "windows", lambda *a, **k: [w for w in wins if w["exe"] == "notepad.exe"] if closed else wins)
+        r = pl.quit_other_apps_windows(lambda m: None, wait=0.2, keep_extra=[], gentle=True)
+        assert r["abiertas"] == ["notepad.exe"] and 105 not in killed and not r["forzadas"], (r, killed)
+        killed.clear()
+        closed.clear()
+        r = pl.quit_other_apps_windows(lambda m: None, wait=0.2, keep_extra=[], gentle=False)
+        assert r["forzadas"] == ["notepad.exe"] and 105 in killed, (r, killed)
+    # Barrido de fondo: lo que abrió el Explorador (Blip, UGREEN NAS, Pic-Time) SÍ se cierra; lo que cuelga de Claude,
+    # de Tráiler o de Chrome, y DaVinci Resolve, no. Lo de la carpeta de Windows, nunca.
+    ended = []
+
+    class F:
+        def __init__(self, pid, ppid, name, exe):
+            self.pid, self.info, self.dead = pid, {"pid": pid, "ppid": ppid, "name": name, "exe": exe,
+                                                   "username": "yo"}, False
+
+        def memory_info(self):
+            return type("M", (), {"rss": 1})()
+
+        def terminate(self):
+            ended.append(self.info["name"])
+            self.dead = True
+
+        kill = terminate
+
+        def is_running(self):
+            return not self.dead
+
+        def status(self):
+            return "running"
+
+    pf = r"C:\Program Files"
+    fake = [F(1, 0, "explorer.exe", r"C:\Windows\explorer.exe"),
+            F(2, 1, "Blip.exe", pf + r"\Blip\Blip.exe"), F(3, 1, "UGREEN NAS.exe", pf + r"\UGREEN NAS\UGREEN NAS.exe"),
+            F(4, 1, "PCPClientNG.exe", pf + r"\pic-time\PCPClientNG.exe"),
+            F(5, 1, "claude.exe", r"C:\Users\x\claude.exe"), F(6, 5, "python.exe", r"C:\x\python.exe"),
+            F(7, 1, "TrailerAutomatico.exe", r"C:\x\trailerautomatico.exe"), F(8, 7, "Resolve.exe", pf + r"\Resolve.exe"),
+            F(9, 1, "chrome.exe", pf + r"\chrome.exe"), F(10, 9, "chrome_helper.exe", pf + r"\helper.exe"),
+            F(11, 1, "SearchHost.exe", r"C:\Windows\SystemApps\SearchHost.exe")]
+    with _Parches() as p:
+        p.set(psutil, "process_iter", lambda attrs=None: fake)
+        p.set(psutil, "Process", lambda pid=None: type("Me", (), {"username": lambda self: "yo"})())
+        p.set(pl, "_own_tree", lambda: set())
+        pl.background_sweep(lambda m: None)
+    assert sorted(ended) == ["Blip.exe", "PCPClientNG.exe", "UGREEN NAS.exe"], ended
+
+
+@prueba("(11-dic-2026, «Boda - 6 dic»: «262 elementos, 262 seleccionados» con 266 DNG, Ctrl+A ×3 en vano) Antes de "
+        "seleccionar, se espera a que Bridge liste todos los DNG; si la barra no se lee, no se espera")
+def p152():
+    from rawflow import imagen_win as iw
+    assert iw._bridge_items([{"t": "262 elementos, 262 seleccionado - 2,52 G"}]) == 262
+    assert iw._bridge_items([{"t": "7 elementos"}]) == 7 and iw._bridge_items([{"t": "Generando"}]) is None
+    reads = iter(["262 elementos, 262 seleccionados", "264 elementos", "266 elementos, 0 seleccionados"])
+    seen = []
+
+    class S:
+        should_stop = staticmethod(lambda: False)
+
+        def ocr(self, scale=1):
+            t = next(reads, "266 elementos")
+            seen.append(t)
+            return [{"t": t}]
+
+    with _Parches() as p:
+        p.set(iw.time, "sleep", lambda s: None)
+        iw._bridge_wait_listed(S(), 266)
+        assert len(seen) == 3, seen                        # paró en cuanto contó los 266
+        seen.clear()
+        reads = iter([])
+        S.ocr = lambda self, scale=1: seen.append(1) or [{"t": "?"}]
+        iw._bridge_wait_listed(S(), 266)
+        assert len(seen) == 2, seen                        # sin leer la barra: una mirada (y ampliada) y sigue
+
+
+@prueba("(11-dic-2026) Horas en 12 h con AM/PM («3:05 PM», «mañana ≈ 12:30 AM»); lo que falta como «6:42» o «5 h 40 "
+        "min» (no «340:07»); el ritmo es el real de las últimas fotos, sin el arranque de la primera")
+def p153():
+    import datetime as dt
+    from rawflow import timing as tm
+    assert tm.clock(dt.datetime(2026, 12, 11, 15, 5)) == "3:05 PM"
+    assert tm.clock(dt.datetime(2026, 12, 11, 0, 40)) == "12:40 AM"
+    assert tm.clock(dt.datetime(2026, 12, 11, 12, 0)) == "12:00 PM"
+    assert tm.clock(dt.datetime(2026, 12, 11, 9, 7, 31), secs=True) == "9:07:31 AM"
+    noche = time.mktime((2026, 12, 11, 23, 30, 0, 0, 0, -1))
+    assert tm.end_phrase(3600, noche) == "mañana ≈ 12:30 AM", tm.end_phrase(3600, noche)
+    assert tm.end_phrase(600, noche) == "≈ 11:40 PM"
+    assert (tm.left_str(5), tm.left_str(402), tm.left_str(20407)) == ("5 s", "6:42", "5 h 40 min")
+    p = tm.Pace(3)
+    assert p.per() is None
+    for t_, n in [(0, 1), (31, 1), (32, 2), (35, 3), (38, 4), (41, 5)]:    # la 1.ª con 31 s de arranque
+        p.add(n, t_)
+    assert p.per() == 3.0 and p.left(10) == 15.0, (p.per(), p.marks)
+    for t_, n in [(47, 6), (53, 7), (59, 8)]:                              # el equipo va más lento: lo sigue
+        p.add(n, t_)
+    assert p.per() == 6.0, p.per()
 
 
 if __name__ == "__main__":

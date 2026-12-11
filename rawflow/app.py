@@ -22,7 +22,7 @@ from . import core
 from . import theme as T
 from .core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
 from .pipeline import (FINAL_DIR, IMAGEN_DIR, JPEG_SIN_DIR, PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, effective_off, event_root,
-                       editor, folders, luminar_on, resume_step)
+                       editor, event_raws, folders, luminar_on, resume_step)
 from .timing import Estimator, approx, end_phrase, fmt, fmt_est
 from . import anim
 from . import ux
@@ -1314,6 +1314,18 @@ class MainWindow(QMainWindow):
         self.retry.hide()
         self.retry.installEventFilter(self)        # al salir o irse, el lobby se recoloca (_sync_actions)
         brow.addWidget(self.retry)
+        # (11-dic-2026, el usuario: «a la par de reintentar el paso haya un botón de proyecto nuevo… lo está guardando
+        # en el D: y con un nombre que no escogí»). Arrastró «D: PEPI», que traía dentro «1 Original» (copiada de un
+        # Mac): RawFlow la tomó por un evento suyo y lo siguió AHÍ, en D: y con ese nombre. Este botón, siempre al lado
+        # de Reintentar/Seguir/Revisar: esas fotos como un proyecto NUEVO (tu nombre, tu carpeta de siempre; la carpeta
+        # de origen no se toca), o —con un evento que quedó a medias— olvidarlo (sin borrar nada) y empezar otro.
+        self.new_btn = QPushButton("Proyecto nuevo")
+        set_button_icon(self.new_btn, "ph.plus", T.TEXT, 16)
+        self.new_btn.setMinimumHeight(64)
+        self.new_btn.setToolTip("Empezar un proyecto nuevo, con el nombre que tú escribas, en vez de seguir este")
+        self.new_btn.clicked.connect(self._new_project)
+        self.new_btn.hide()
+        brow.addWidget(self.new_btn)
         self.open_btn = QPushButton("Abrir carpeta")
         set_button_icon(self.open_btn, "ph.folder-open", T.TEXT, 16)
         self.open_btn.setMinimumHeight(64)
@@ -1444,7 +1456,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QRect
         root = self.centralWidget()
         wide, top, bottom = QRect(), None, None
-        for name in ("lobby_title", "lobby_sub", "result_strip", "cullview", "lobby_bar", "btn_events", "go", "retry",
+        for name in ("lobby_title", "lobby_sub", "result_strip", "cullview", "lobby_bar", "btn_events", "go", "retry", "new_btn",
                      "open_btn", "bad_btn", "after_row", "cancel", "status", "detail", "space_line"):
             w = getattr(self, name, None)
             if w is None or not w.isVisibleTo(root) or w.height() <= 1 or (name == "detail" and not w.full()):
@@ -1474,7 +1486,7 @@ class MainWindow(QMainWindow):
         if self.pipe is not None and self.pipe.isRunning():
             return                                  # durante el proceso manda la pantalla de proceso
         if self.sel_mode():                         # (7-dic-2026) Modo selección: solo «arrastra tu carpeta»
-            for w in (self.go, self.lobby_bar, self.retry, self.open_btn, self.bad_btn):
+            for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.bad_btn):
                 w.setVisible(False)
             cv = self.cullview
             cv.setVisible(bool(cv.phase))
@@ -1485,14 +1497,16 @@ class MainWindow(QMainWindow):
             self.lobby_sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
             return
         import re
+        self.new_btn.setVisible(self.retry.isVisibleTo(self))      # siempre a la par de Reintentar/Seguir/Revisar
         prim = (self.retry if self.retry.isVisibleTo(self) else
                 self.open_btn if self.open_btn.isVisibleTo(self) else None)
         scanning = any(self.cards[k].selected for k in getattr(self, "scanners", {}) if k in self.cards)
         ev_mode = prim is not None and not self.go.isEnabled() and not scanning   # (leyendo una memoria: sin parpadeo)
         self.go.setVisible(not ev_mode)
         self.lobby_bar.setVisible(not ev_mode)
-        icons = {self.retry: "ph.arrow-counter-clockwise", self.open_btn: "ph.folder-open", self.bad_btn: "ph.image"}
-        for b in (self.retry, self.open_btn, self.bad_btn):
+        icons = {self.retry: "ph.arrow-counter-clockwise", self.new_btn: "ph.plus", self.open_btn: "ph.folder-open",
+                 self.bad_btn: "ph.image"}
+        for b in (self.retry, self.new_btn, self.open_btn, self.bad_btn):
             main = ev_mode and b is prim
             b.setObjectName("primary" if main else "")
             b.setMinimumWidth(380 if main else 0)
@@ -1928,6 +1942,40 @@ class MainWindow(QMainWindow):
         self._update_summary()
         self._sync_actions()
         self._focus_name()
+
+    def _new_project(self):
+        """Botón «Proyecto nuevo» (al lado de Reintentar/Seguir). Se olvida el evento ofrecido —sin borrar nada— y
+        queda todo listo para uno nuevo con tu nombre. Si era una carpeta arrastrada que parecía un evento, sus fotos
+        originales quedan cargadas como fotos sueltas del proyecto nuevo (se COPIAN o mueven a la carpeta nueva
+        como siempre; DNG y archivos de paso de la carpeta de origen no se usan)."""
+        if self._busy():
+            return
+        ev, drop = self.last_event, getattr(self, "_offered_drop", None)
+        try:
+            if ev is not None and str(self.settings.value("pendiente_evento", "") or "") == str(ev):
+                self.settings.remove("pendiente_evento")
+                self.settings.remove("pendiente_paso")
+        except Exception:  # noqa: BLE001
+            pass
+        self.pending_msg = ""
+        self._retry_full = None
+        self.retry.hide()
+        self.new_btn.hide()
+        self.last_event, self.failed_step, self._offered_drop = None, 0, None
+        self._move_job = None
+        self._new_event()
+        raws = event_raws(drop) if drop is not None else []
+        if raws:
+            self._add_dropped(raws)
+            n = len(raws)
+            self.status.setText(f"Proyecto nuevo con las {n} foto{'s' if n != 1 else ''} de «{drop.name}»: escribe el "
+                                "nombre y pulsa Empezar. La carpeta de origen no se toca.")
+            self._log(f"Proyecto nuevo con las {n} fotos de {drop} (en vez de seguirlo ahí)")
+        else:
+            self.status.setText("Listo para un proyecto nuevo: mete la memoria o arrastra las fotos.")
+            if ev is not None:
+                self._log(f"Proyecto nuevo: se deja «{ev}» como estaba (no se borra nada)")
+        self._sync_actions()
 
     def _open_folder_dialog(self):
         if self._busy():
@@ -3529,6 +3577,7 @@ class MainWindow(QMainWindow):
             return
         step, falta = r
         self.last_event, self.failed_step = ev, step
+        self._offered_drop = ev                    # (para «Proyecto nuevo»: sus fotos como proyecto nuevo)
         if falta:
             self.retry.setText(f"Seguir «{ev.name}» desde el paso {step + 1}")
             self.status.setText(f"«{ev.name}»: le falta {falta}. Pulsa «Seguir» y sigue desde el paso {step + 1} "
@@ -3847,7 +3896,7 @@ class MainWindow(QMainWindow):
         self.cull.begin.connect(lambda *_: self._sync_actions())
         self.cull.seen.connect(self.cullview.add)
         self.cull.finished_cull.connect(self._cull_done)
-        for w in (self.go, self.retry, self.open_btn, self.bad_btn):
+        for w in (self.go, self.retry, self.new_btn, self.open_btn, self.bad_btn):
             w.hide()
         self.cancel.setText("Cancelar")
         self.cancel.show()
@@ -3938,6 +3987,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             pass
         self.last_event, self.failed_step = ev, step
+        self._offered_drop = None
         self.retry.setText(f"Reintentar «{ev.name}» desde el paso {step + 1}")
         anim.reveal(self.retry)
         self.pending_msg = (f"«{ev.name}» quedó a medias en «{STEPS[step][0]}». "
@@ -3967,6 +4017,7 @@ class MainWindow(QMainWindow):
         if self.pipe is not None and self.pipe.isRunning():   # un doble clic no arranca el mismo evento dos veces
             return
         self.last_event = event
+        self._offered_drop = None
         if event.is_dir():
             core.migrate_event_layout(event)           # evento de antes de 4.15: carpetas 1-5 (solo renombra)
         if files:
@@ -4063,7 +4114,7 @@ class MainWindow(QMainWindow):
         self._run_name = event.name
         self._progress_start()                     # (4.81, mejoras 40, 97 y 98) avance en la bandeja y la barra
         self._run_tick()
-        for w in (self.go, self.retry, self.open_btn, self.bad_btn):
+        for w in (self.go, self.retry, self.new_btn, self.open_btn, self.bad_btn):
             w.hide()
         self.run_spacer.show()
         self.cancel.show()

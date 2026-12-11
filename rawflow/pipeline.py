@@ -25,6 +25,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QThread, Signal
 
 from . import core, live
+from .timing import Pace, left_str
 
 
 class LaneFailed(RuntimeError):
@@ -187,6 +188,26 @@ def event_root(path: Path) -> "Path | None":
     return None
 
 
+def event_raws(ev: Path) -> List[Path]:
+    """(11-dic-2026, «Proyecto nuevo») Las fotos originales de un evento (o de una carpeta que lo parece): los RAW de
+    «1 Original», sueltos o ya en «Fotos buenas»/«Fotos malas»; nunca los DNG de DxO (su carpeta «DNGs») ni la basura
+    de macOS («._…», «.DS_Store»)."""
+    raw = Path(ev) / RAW_DIR
+    dng = (Path(ev) / DNG_DIR).resolve()
+    out: List[Path] = []
+    if not raw.is_dir():
+        return out
+    for q in sorted(raw.rglob("*")):
+        try:
+            if (not q.is_file() or q.name.startswith(".") or q.suffix.lower() not in core.RAW_EXTENSIONS
+                    or "-DxO" in q.stem or dng in q.resolve().parents):
+                continue
+        except OSError:
+            continue
+        out.append(q)
+    return out
+
+
 def event_cleaned(ev: Path, off=()) -> bool:
     """(7-dic-2026) ¿Evento terminado y ya limpio? Al acabar bien se borran los RAW y los JPEG de paso (Imagen AI,
     Retouch4me…) y en «1 Original» quedan solo los DNG: sin esas carpetas, lo que falta no se puede medir como antes
@@ -292,14 +313,12 @@ def quit_other_apps(log=lambda s: None, wait: float = 12.0):
             quiet = winscreen.QUIET[0]
         except Exception:  # noqa: BLE001
             quiet = False
-        if quiet:
-            # 26-nov-2026 (prueba de 5 fotos): con el modo tranquilo la persona TRABAJA en el otro monitor; cerrar sus
-            # programas (se cerró DaVinci Resolve dos veces) o forzar los que preguntan «¿guardar?» le haría perder
-            # trabajo. RawFlow solo cierra las apps que maneja él, paso a paso (quit_apps), como siempre.
-            log("Modo tranquilo: tus programas siguen abiertos (RawFlow no cierra nada tuyo)")
-            return
+        # 11-dic-2026, el usuario: «cierra procesos de Windows cuando empieces que solo quiten rendimiento; deja Google,
+        # Claude y Tráiler Cinema». Antes, con el modo tranquilo, no se cerraba nada (26-nov: se había cerrado DaVinci
+        # Resolve dos veces). Ahora se cierra también con él, pero: Chrome, Claude, Tráiler y su DaVinci Resolve se
+        # quedan (_KEEP_WIN, _KEEP_BG_WORDS) y lo que pregunta «¿guardar?» NO se fuerza (no se pierde trabajo).
         if os.environ.get("RAWFLOW_SIN_APPS") != "1":   # pruebas: en Windows nunca se cierra nada de verdad (en el Mac
-            quit_other_apps_windows(log, wait)          # las pruebas simulan osascript y sí lo recorren)
+            quit_other_apps_windows(log, wait, gentle=quiet)   # las pruebas simulan osascript y sí lo recorren)
         return
     if core.SYSTEM != "Darwin":
         return
@@ -362,7 +381,17 @@ _KEEP_WIN = {"explorer.exe", "shellexperiencehost.exe", "startmenuexperiencehost
 _KEEP_BG_WORDS = ("fancontrol", "fan control", "speedfan", "argus", "icue", "nzxt", "liquidctl", "aquasuite",
                   "defender", "securityhealth", "antivirus", "avast", "avg", "eset", "kaspersky", "norton", "mcafee",
                   "bitdefender", "malwarebytes", "sophos", "trend micro",
-                  "claude")          # 25-nov-2026, pedido del usuario: Claude abierto para vigilar y arreglar el evento
+                  "claude",          # 25-nov-2026, pedido del usuario: Claude abierto para vigilar y arreglar el evento
+                  # 11-dic-2026, pedido del usuario: «deja Google, Claude y Tráiler Cinema». Tráiler arma los tráilers
+                  # en DaVinci Resolve: Resolve y sus ayudantes (Blackmagic) también se quedan.
+                  "trailerautomatico", "trailer automatico", "tráiler", "davinci", "resolve", "blackmagic",
+                  "cineslide")       # (es de RawFlow: su paso 7 la usa)
+
+
+# Lo del escritorio de Windows (no son «programas tuyos» que protejan a sus hijos en background_sweep)
+_SHELL_WIN = {"explorer.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe", "searchhost.exe",
+              "searchapp.exe", "textinputhost.exe", "lockapp.exe", "applicationframehost.exe", "systemsettings.exe",
+              "securityhealthsystray.exe", "ctfmon.exe", "dwm.exe", "taskmgr.exe"}
 
 
 def windows_apps_to_close(keep_extra=()) -> dict:
@@ -439,9 +468,6 @@ def apps_to_close_names() -> list:
     extra = [x.strip() for x in os.environ.get("RAWFLOW_NO_CERRAR", "").split(",") if x.strip()]
     try:
         if core.SYSTEM == "Windows":
-            from . import winscreen
-            if winscreen.QUIET[0]:
-                return []
             apps = windows_apps_to_close([x if x.lower().endswith(".exe") else x + ".exe" for x in extra])
             return sorted({exe[:-4] if exe.lower().endswith(".exe") else exe for exe, _ in apps.values()},
                           key=str.lower)
@@ -455,12 +481,14 @@ def apps_to_close_names() -> list:
     return []
 
 
-def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=None) -> dict:
+def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=None, gentle: bool = False) -> dict:
     """Windows: cierra TODAS las apps con ventana (primero como su X, para que las que pueden guarden solas) y luego
     termina, con sus subprocesos, las que se quedan en segundo plano o en la bandeja (Claude, Chrome, Steam…) y las
     que siguen abiertas preguntando algo («¿guardar?»): esas se FUERZAN y lo que no estuviera guardado se pierde
     (decisión del usuario, 24-nov-2026: «que cierre todo sin excepciones»). Después, todo lo de segundo plano
-    (background_sweep). Devuelve {"cerradas": [...], "forzadas": [...], "fondo": [...]}."""
+    (background_sweep). Devuelve {"cerradas": [...], "forzadas": [...], "fondo": [...]}.
+    gentle (modo tranquilo, 11-dic-2026): la que sigue con su ventana abierta preguntando algo NO se fuerza: se queda
+    abierta (va en "abiertas"), porque la persona trabaja en el otro monitor y perdería lo no guardado."""
     import os
     import psutil
     from . import winscreen as ws
@@ -488,12 +516,15 @@ def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=N
             break
         time.sleep(0.5)
     vivas = {w["pid"] for w in ws.windows()}
-    forzadas, cerradas = set(), set()
+    forzadas, cerradas, abiertas = set(), set(), set()
     for pid, p in procs.items():
         exe = apps[pid][0]
         try:
             if not p.is_running():
                 cerradas.add(exe)
+                continue
+            if gentle and pid in vivas:                         # preguntaba algo: se queda, sin perder nada
+                abiertas.add(exe)
                 continue
             (forzadas if pid in vivas else cerradas).add(exe)   # con ventana todavía = preguntaba algo
             _kill_tree(p)
@@ -502,8 +533,28 @@ def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=N
     if forzadas:
         log(f"Cerradas a la fuerza (preguntaban algo, p. ej. si guardar; lo no guardado se pierde): "
             f"{', '.join(sorted(forzadas))}")
-    fondo = background_sweep(log, keep_extra)
-    return {"cerradas": sorted(cerradas - forzadas), "forzadas": sorted(forzadas), "fondo": fondo}
+    if abiertas:
+        log(f"Siguen abiertas (preguntaban algo, p. ej. si guardar; no se fuerzan): {', '.join(sorted(abiertas))}")
+    fondo = background_sweep(log, keep_extra, protected=_pids_of(abiertas))
+    return {"cerradas": sorted(cerradas - forzadas), "forzadas": sorted(forzadas), "fondo": fondo,
+            "abiertas": sorted(abiertas)}
+
+
+def _pids_of(exes) -> set:
+    """PIDs (y subprocesos) de los programas `exes` que se dejaron abiertos: el barrido de fondo no los toca."""
+    if not exes:
+        return set()
+    import psutil
+    low = {e.lower() for e in exes}
+    out = set()
+    for p in psutil.process_iter(["pid", "name"]):
+        try:
+            if (p.info["name"] or "").lower() in low:
+                out.add(p.pid)
+                out |= {c.pid for c in p.children(recursive=True)}
+        except psutil.Error:
+            continue
+    return out
 
 
 def _own_tree() -> set:
@@ -552,7 +603,10 @@ def background_sweep(log=lambda s: None, keep_extra=(), protected=(), filtro=Non
         while i and i.get("ppid") and i["ppid"] not in seen and len(seen) < 25:
             seen.add(i["ppid"])
             i = info.get(i["ppid"])
-            if i and kept(i):
+            # (11-dic-2026) el Explorador y lo demás del escritorio de Windows (_KEEP_WIN sin navegadores) NO cuentan
+            # como «padre que se queda»: casi todo lo abre el Explorador y así el barrido no cerraba nada tuyo (Blip,
+            # UGREEN NAS, Pic-Time… seguían). Solo protege colgar de Claude, Tráiler, un navegador o keep_extra.
+            if i and kept(i) and (i.get("name") or "").lower() not in _SHELL_WIN:
                 return True
         return False
     targets = []
@@ -753,11 +807,12 @@ def _dxo_idle(clk: dict, now: float, usage=None) -> bool:
 PREP_LUMINAR_EARLY = False    # (10-dic-2026) abrir Luminar mientras Retouch4me acaba lo colgaba: ver _maybe_prep_luminar
 BOOST_EXES = ("pureraw", "imagenai", "adobe bridge", "luminar neo", "retouch4me", "cineslide", "jpegmini")
 BOOST_EVERY = 4.0
+BOOST_CLASS = 0x80          # HIGH_PRIORITY_CLASS de Windows (antes ABOVE_NORMAL, 0x8000)
 
 
 def boost_apps(end, every: float = BOOST_EVERY) -> set:
-    """Windows, mientras dura el evento: DxO, Imagen, Bridge, Retouch4me, Luminar y CineSlide con prioridad «por
-    encima de lo normal». La persona sigue usando el equipo (Chrome, DaVinci…) y, a la par, Windows repartía el
+    """Windows, mientras dura el evento: DxO, Imagen, Bridge, Retouch4me, Luminar, CineSlide y JPEGmini con prioridad
+    ALTA (11-dic-2026; antes «por encima de lo normal»). La persona sigue usando el equipo (Chrome, DaVinci…) y, a la par, Windows repartía el
     procesador a medias: Bridge exportando (todo procesador) iba más lento en cuanto había otra cosa abierta. Con
     esto los programas del evento van primero; lo de la persona sigue fluido (el ratón, el teclado y las ventanas
     tienen su propio empuje en Windows). Al acabar, los que sigan abiertos vuelven a «normal»."""
@@ -773,8 +828,10 @@ def boost_apps(end, every: float = BOOST_EVERY) -> set:
                 if p.info["pid"] in seen or not any(k in n for k in BOOST_EXES):
                     continue
                 try:
-                    if p.nice() == psutil.NORMAL_PRIORITY_CLASS:
-                        p.nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+                    # (11-dic-2026, el usuario: «prioridad alta los procesos que están en marcha») ALTA, ya no «por
+                    # encima de lo normal» (también sube a los que dejó así un RawFlow anterior)
+                    if p.nice() in (psutil.NORMAL_PRIORITY_CLASS, psutil.ABOVE_NORMAL_PRIORITY_CLASS):
+                        p.nice(BOOST_CLASS)
                         seen[p.info["pid"]] = p
                     else:
                         seen[p.info["pid"]] = None        # ya iba con otra prioridad: no se toca
@@ -792,7 +849,7 @@ def boost_apps(end, every: float = BOOST_EVERY) -> set:
     for p in seen.values():
         if p is not None:
             try:
-                if p.is_running() and p.nice() == psutil.ABOVE_NORMAL_PRIORITY_CLASS:
+                if p.is_running() and p.nice() == BOOST_CLASS:
                     p.nice(psutil.NORMAL_PRIORITY_CLASS)
             except Exception:  # noqa: BLE001
                 pass
@@ -2348,7 +2405,7 @@ class Pipeline(QThread):
             speed = done / el
             eta = int((total - done) / speed) if speed else 0
             self.progress.emit(done / total)
-            self.detail.emit(f"{name}  ·  {core.human_size(speed)}/s  ·  quedan {eta // 60}:{eta % 60:02d}")
+            self.detail.emit(f"{name}  ·  {core.human_size(speed)}/s  ·  quedan {left_str(eta)}")
             live.set("mover", f"{core.human_size(speed)}/s  ·  {core.human_size(done)} de {core.human_size(total)}")
             live.set_eta(STEP_MOVE, eta)
 
@@ -2645,21 +2702,22 @@ class Pipeline(QThread):
             self._maybe_prep_imagen(done, total)
             if done != last:
                 last, changed = done, now
-                if done >= 1 and "first" not in clk:
-                    clk["first"] = now
-                first_t = clk.get("first", t0)
                 if emit and clk.get("shown") != done:        # al empezar otra espera no se repite la misma línea
                     clk["shown"] = done
                     eta = ""
-                    if done:
-                        # (varios DNG vistos a la vez la primera vez: sin esto salía «0.0 s por foto» y «faltan 0»)
-                        per = ((now - first_t) / (done - 1) if done >= 2 and now - first_t > 1
-                               else (now - t0) / done)
+                    pace = clk.setdefault("pace", Pace(30))
+                    pace.add(done, now)
+                    per = pace.per()
+                    if done and per is None:
+                        # (11-dic-2026) la 1.ª foto lleva el arranque de DxO (31 s): sin ritmo todavía (antes
+                        # «31.1 s por foto · quedan 340:07» para un paso que tardó 30 min)
+                        eta = "  ·  calculando el ritmo…"
+                    elif done and per is not None:
+                        # (ritmo de las últimas 30 fotos: sigue los cambios de velocidad, sin el arranque)
                         r = int(per * (total - done))
-                        eta = f"  ·  {per:.1f} s por foto" + (f"  ·  quedan {r // 60}:{r % 60:02d}" if r else "")
+                        eta = f"  ·  {per:.1f} s por foto" + (f"  ·  quedan {left_str(r)}" if r else "")
                         live.set("dxo", f"{done:,} de {total:,} DNG  ·  {per:.1f} s/foto  ·  DeepPRIME XD3")
-                        if done >= 2:
-                            live.set_eta(STEP_DXO, r)
+                        live.set_eta(STEP_DXO, r)
                     self.detail.emit(f"{done:,} / {total:,} DNG{eta}")
                     self.progress.emit(min(1.0, done / max(1, total)))
             if done >= want and core.files_settled(

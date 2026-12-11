@@ -92,8 +92,8 @@ def _prog(f: float) -> None:
 
 
 def _mmss(sec: float) -> str:
-    sec = int(max(0, sec))
-    return f"{sec // 60}:{sec % 60:02d}"
+    from .timing import left_str              # (11-dic-2026) «45 s», «6:42» o «1 h 05 min» (no «340:07»)
+    return left_str(sec)
 
 
 def app_path() -> Optional[Path]:
@@ -1851,6 +1851,35 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progre
     return clean_exports(out_dir)
 
 
+def _bridge_items(boxes) -> Optional[int]:
+    """«262 elementos, 262 seleccionados» → 262 (cuántas lista Bridge en la carpeta). None si no se lee."""
+    for b in boxes:
+        m = re.search(r"(\d[\d.]*)\s*(?:elementos?|items?)\b", norm(b["t"]))
+        if m:
+            try:
+                return int(m.group(1).replace(".", ""))
+            except ValueError:
+                pass
+    return None
+
+
+BRIDGE_LIST_WAIT = 15.0      # s que se espera a que Bridge liste todos los DNG antes de seleccionarlos
+
+
+def _bridge_wait_listed(s: Screen, want: int) -> None:
+    """(11-dic-2026, «Boda - 6 dic 2026») Bridge aún estaba listando la carpeta («262 elementos, 262 seleccionados»,
+    «Generando…» con 266 DNG): Ctrl+A se repetía tres veces en vano (~20 s y un aviso falso). Antes de seleccionar se
+    espera (hasta BRIDGE_LIST_WAIT s) a que su barra de estado cuente todos. Si no se lee, se sigue como siempre."""
+    t0 = time.time()
+    while time.time() - t0 < BRIDGE_LIST_WAIT:
+        if s.should_stop():
+            return
+        n = _bridge_items(s.ocr()) or _bridge_items(s.ocr(scale=2))
+        if n is None or n >= want:
+            return
+        time.sleep(1.0)
+
+
 def _bridge_selected(boxes) -> Optional[int]:
     """«120 elementos, 120 seleccionados - 2,81 GB» (barra de estado de Bridge) → 120. None si no se lee.
     (7-dic-2026, prueba completa) «7 elementos» a secas = NINGUNA seleccionada (antes None: se exportaba sin nada
@@ -1944,6 +1973,7 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
             diag(s, "bridge-no-muestra-dng")         # (captura y lo leído, para ver qué había en pantalla)
             raise UIError("Bridge no muestra los DNG.")
         time.sleep(0.5)
+    _bridge_wait_listed(s, len(stems))
     t = min(thumbs, key=lambda b: (b["y"], b["x"]))
     for k in range(3):
         s.click(t["x"] + t["w"] / 2, t["y"] - 3.5 * t["h"])    # la miniatura (encima de su nombre)
@@ -2064,6 +2094,8 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
         s.click_box(go, after=0.8)
     t0 = last_t = time.time()
     last_n = 0
+    from .timing import Pace
+    pace = Pace(40)                              # (11-dic-2026) ritmo real de las últimas 40, sin el arranque de Bridge
     while True:                                  # vigilante: sin JPEG nuevo mucho más de lo normal → reintento
         new = [p for p in out_dir.glob("*.jpg") if p.name not in before]
         if len(new) >= expected and core.files_settled(new, 0.5):
@@ -2074,11 +2106,13 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
             last_n, last_t = len(new), time.time()
             progress(last_n / max(1, expected))
             el = last_t - t0
-            log(f"Bridge: {last_n} de {expected} JPEG" + (f"  ·  quedan {_mmss(el / last_n * (expected - last_n))}"
-                                                           if last_n else ""))
+            pace.add(last_n, last_t)
+            per = pace.per() or (el / last_n if last_n else 0)
+            log(f"Bridge: {last_n} de {expected} JPEG" + (f"  ·  quedan {_mmss(per * (expected - last_n))}"
+                                                           if last_n and pace.per() else ""))
             if last_n:
-                live.set("bridge", f"{last_n:,} de {expected:,} JPEG  ·  {el / last_n:.1f} s/foto  ·  calidad 12")
-                live.set_eta(core.STEP_IMG, el / last_n * (expected - last_n))   # (lo que falta, con el ritmo real)
+                live.set("bridge", f"{last_n:,} de {expected:,} JPEG  ·  {per:.1f} s/foto  ·  calidad 12")
+                live.set_eta(core.STEP_IMG, per * (expected - last_n))   # (lo que falta, con el ritmo real)
         per = (last_t - t0) / last_n if last_n else 0
         if time.time() - last_t > (max(120, per * 8) if last_n else 5 * 60):
             raise UIError(f"Bridge dejó de exportar ({last_n} de {expected}).")
