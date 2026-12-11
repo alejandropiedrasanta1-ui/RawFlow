@@ -38,7 +38,8 @@ jobs:
           MAC=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
                 --jq '[.assets[].name | select(test("Mac.*\\.zip$"))] | length')
           echo "Última versión: $TAG · instaladores del Mac: $MAC"
-          if [ "$MAC" = "0" ]; then echo "tag=$TAG" >> "$GITHUB_OUTPUT"; fi
+          # (11-dic-2026) una versión «-win» se publicó solo para Windows a propósito: no se le añade Mac
+          if [ "$MAC" = "0" ] && [[ "$TAG" != *-win ]]; then echo "tag=$TAG" >> "$GITHUB_OUTPUT"; fi
 
   mac:
     name: Mac (instalador de un clic) para la versión publicada

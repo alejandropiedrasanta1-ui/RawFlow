@@ -53,6 +53,8 @@ jobs:
   # 4-dic-2026 (4.60): el Mac vuelve a publicarse con cada versión (antes, desde el 1-dic, solo a mano).
   mac:
     name: Mac (instalador de un clic)
+    # (11-dic-2026, el usuario: «compila y publica solo para Windows») Etiqueta acabada en «-win» (v5.07-win): sin Mac
+    if: ${{ !endsWith(github.ref_name, '-win') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -98,7 +100,7 @@ jobs:
       - name: La etiqueta tiene que ser la versión del código
         run: |
           VER=$(python3 -c "import re; print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', open('rawflow/__init__.py').read()).group(1))")
-          if [ "v$VER" != "$GITHUB_REF_NAME" ]; then
+          if [ "v$VER" != "$GITHUB_REF_NAME" ] && [ "v$VER-win" != "$GITHUB_REF_NAME" ]; then
             echo "La etiqueta es $GITHUB_REF_NAME pero rawflow/__init__.py dice $VER: no se publica."; exit 1
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
@@ -112,7 +114,9 @@ jobs:
         run: |
           ls -la salida
           ls salida/*Windows*.exe >/dev/null
-          if [ "$MAC" = "success" ]; then
+          if [ "$MAC" = "skipped" ]; then
+            NOTAS="RawFlow $VER solo para Windows. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
+          elif [ "$MAC" = "success" ]; then
             NOTAS="RawFlow $VER para Windows y Mac. Si ya tienes RawFlow, se actualiza sola desde el botón «Actualizar» de su ventana."
           else
             echo "::warning::El Mac no salió ($MAC): se publica solo Windows."

@@ -5155,5 +5155,189 @@ def p143():
     assert not L._menu_all(menu, lambda r: 1 / 0)                       # un fallo del OCR no lo da por bueno
 
 
+@prueba("(11-dic-2026, revisión) Un anuncio encima de Luminar se cierra con su botón de rechazar; nunca el de comprar "
+        "ni una ✕; sin botón de rechazar, o sin anuncio («Ahora no» de otra cosa), no se toca nada")
+def p144():
+    from rawflow import luminar_win as L
+
+    class S:
+        def __init__(self, boxes):
+            self.boxes, self.clicked = boxes, []
+
+        def ocr(self, scale=1, region=None):
+            return self.boxes
+
+        def click_box(self, b, after=0.0):
+            self.clicked.append(b["t"])
+    b = lambda t: {"t": t, "x": 100, "y": 100, "w": 50, "h": 18}   # noqa: E731
+    logs = []
+    s = S([b("Black Friday: 40 % de descuento en Luminar Ultimate"), b("Comprar ahora"), b("Quizá más tarde"), b("x")])
+    assert L._close_ads(s, logs.append) and s.clicked == ["Quizá más tarde"] and logs
+    s = S([b("Oferta especial"), b("Comprar ahora"), b("x")])            # sin rechazar: ni comprar ni ✕
+    assert not L._close_ads(s, logs.append) and s.clicked == []
+    s = S([b("¿Guardar los cambios?"), b("Ahora no")])                   # no es un anuncio
+    assert not L._close_ads(s, logs.append) and s.clicked == []
+    s = S([b("Novedades en el Mercado"), b("Cityscape Power Presets & Bonus"), b("Exportar")])   # la vista normal
+    assert not L._close_ads(s, logs.append) and s.clicked == []
+
+
+@prueba("(11-dic-2026, «Boda - 5 dic»: «8.43 GB → 8.41 GB (−0 %)») Si JPEGmini se reintenta, el resumen cuenta lo que "
+        "pesaban las fotos ANTES del primer intento, no lo ya aligerado; otra carpeta no se mezcla")
+def p145():
+    import types
+    from rawflow.pipeline import Pipeline
+    d = td.TMP / "p145" / "2 Fotos finales"
+    d.mkdir(parents=True, exist_ok=True)
+    for k in range(3):
+        (d / f"{k}.jpg").write_bytes(b"x" * 1000)
+    me = types.SimpleNamespace()
+    me._mini_note_in = types.MethodType(Pipeline._mini_note_in, me)
+    first = types.MethodType(Pipeline._mini_first_in, me)
+    me._mini_note_in(d)                                  # primer intento: 3.000 bytes
+    for k in range(3):
+        (d / f"{k}.jpg").write_bytes(b"x" * 300)          # JPEGmini las aligeró (y dejó una sin hacer)
+    me._mini_note_in(d)                                  # el reintento NO pisa lo del primero
+    r = first(d, {"n": 3, "bytes_in": 900, "bytes_out": 900})
+    assert r["bytes_in"] == 3000 and r["bytes_out"] == 900
+    otra = td.TMP / "p145" / "otra"
+    assert first(otra, {"bytes_in": 900})["bytes_in"] == 900          # otra carpeta: no se mezcla
+    assert types.MethodType(Pipeline._mini_first_in, types.SimpleNamespace())(d, {"bytes_in": 5})["bytes_in"] == 5
+
+
+@prueba("(11-dic-2026, «Boda - 5 dic»: JPEGmini dejó 1 de 1111 con «KEPT_METADATA_UNREADABLE» → reintento del paso, "
+        "8 min) Lo que JPEGmini deja por algo pasajero se repite al momento, solo eso; un enlace duro no se repite")
+def p146():
+    from rawflow import jpegmini_win as jm
+    calls, logs = [], []
+
+    def fake(codes_seq):
+        def once(folder, log, progress, should_stop, live_set):
+            calls.append(folder)
+            codes = codes_seq.pop(0)
+            if codes:
+                e = jm.JPEGminiError("JPEGmini dejó 1 de 3 fotos sin optimizar.")
+                e.left, e.codes, e.bytes_in = 1, codes, 3000
+                raise e
+            return {"n": 3, "optimized": 1, "already": 2, "bytes_in": 1200, "bytes_out": 1100, "seconds": 1.0}
+        return once
+    with _Parches() as p:
+        p.set(jm, "_run_once", fake([{"KEPT_METADATA_UNREADABLE": 1}, {}]))
+        r = jm.run(Path("."), logs.append)
+        assert len(calls) == 2 and r["bytes_in"] == 3000 and any("las repito ahora" in m for m in logs)
+        calls.clear()
+        p.set(jm, "_run_once", fake([{"FILE_HARD_LINK": 1}]))
+        try:
+            jm.run(Path("."), logs.append)
+            raise AssertionError("un enlace duro no debe repetirse")
+        except jm.JPEGminiError:
+            assert len(calls) == 1
+        calls.clear()
+        p.set(jm, "_run_once", fake([{"KEPT_METADATA_UNREADABLE": 1}, {"KEPT_METADATA_UNREADABLE": 1}]))
+        try:                                             # si vuelve a pasar, el error sube (el paso decide)
+            jm.run(Path("."), logs.append)
+            raise AssertionError("dos veces seguidas debe fallar")
+        except jm.JPEGminiError:
+            assert len(calls) == 2
+
+
+@prueba("(11-dic-2026, el usuario: «que pueda usar mi monitor derecho… que todo sea inmediato») En modo tranquilo un "
+        "clic de RawFlow es UNA llamada a SendInput: mover + pulsar + soltar + devolver el cursor (su ratón no se cuela "
+        "en medio); sin devolver (submenús) el cursor se queda; fuera del modo tranquilo, como siempre",
+        solo_win="SendInput de Windows")
+def p147():
+    from rawflow import winscreen as ws
+    calls = []
+    with _Parches() as p:
+        p.set(ws, "_send", lambda *i: calls.append([(x.type, x.u.mi.dwFlags) for x in i]))
+        p.set(ws, "cursor_pos", lambda: (3000, 50))
+        p.set(ws, "user_active", lambda ms=400: False)
+        p.set(ws, "_held", lambda: False)
+        p.set(ws, "_out_of_the_way", lambda x, y: [])
+        p.set(ws, "_set_cursor", lambda x, y: calls.append("set_cursor"))
+        old = (ws.QUIET[0], ws.WORK[0], ws._SAVED[0])
+        try:
+            ws.QUIET[0], ws.WORK[0], ws._SAVED[0] = True, (-1920, 461, 1920, 1080), None
+            ws.click(-500, 600)
+            assert len(calls) == 1, calls                      # una sola llamada
+            flags = [f for _, f in calls[0]]
+            assert flags[0] & 0x8001 == 0x8001 and flags[1] == 0x0002 and flags[2] == 0x0004 and flags[3] & 0x8001
+            assert len(flags) == 4 and ws._SAVED[0] is None
+            calls.clear()
+            ws.click(-500, 600, n=2)
+            assert len(calls) == 1 and [f for _, f in calls[0]][1:5] == [2, 4, 2, 4]
+            calls.clear()
+            ws.click(-500, 600, restore=False)                 # submenú: el cursor se queda; luego restore_cursor
+            assert len(calls) == 1 and len(calls[0]) == 3 and ws._SAVED[0] == (3000, 50)
+            ws.restore_cursor()
+            assert calls[-1] == "set_cursor" and ws._SAVED[0] is None
+            calls.clear()
+            ws.QUIET[0] = False                               # sin modo tranquilo: mover, pulsar y soltar por separado
+            ws.click(100, 100)
+            assert len(calls) == 3
+        finally:
+            ws.QUIET[0], ws.WORK[0], ws._SAVED[0] = old
+
+
+@prueba("(11-dic-2026: el OCR no leía «Elegir carpeta» y Imagen se reintentó 3 veces) El selector de carpetas se "
+        "acepta primero por mensajes de Windows (ruta + Aceptar), sin ratón ni OCR; si eso no lo cierra, el OCR de "
+        "siempre", solo_win="diálogos de Windows")
+def p148():
+    from rawflow import imagen_win as iw, winscreen as ws
+    seen = []
+
+    class S:
+        exe = "ImagenAI.exe"
+        log = staticmethod(lambda m: None)
+        should_stop = staticmethod(lambda: False)
+
+        def ocr(self, scale=1):
+            seen.append("ocr")
+            return []
+
+        def window(self):
+            return None
+
+    with _Parches() as p:
+        p.set(ws, "file_dialogs", lambda exe, words=(): [{"hwnd": 7, "title": "Seleccionar carpeta"}])
+        p.set(ws, "dialog_accept", lambda h, path, wait_s=6.0: seen.append(("acepta", h, path)) or True)
+        iw._pick_folder(S(), Path("C:/x/DNGs"))
+        assert seen == [("acepta", 7, str(Path("C:/x/DNGs")))], seen    # sin OCR ni clics
+        seen.clear()
+        p.set(ws, "dialog_accept", lambda h, path, wait_s=6.0: seen.append("acepta") or False)
+        p.set(iw.time, "time", iter([0, 0, 0, 0, 0, 99, 99, 99, 99]).__next__)
+        p.set(iw, "diag", lambda *a, **k: None)
+        try:
+            iw._pick_folder(S(), Path("C:/x/DNGs"))
+        except iw.UIError:
+            pass
+        assert seen.count("acepta") == 2 and "ocr" in seen, seen       # 2 intentos por mensaje, luego el OCR
+
+
+@prueba("(11-dic-2026) Luminar al abrirse dice «No se ha encontrado el catálogo» (se borró el último): se pulsa «Crear "
+        "nuevo catálogo» y se guarda uno de arranque; con otra cosa en pantalla no se pulsa nada")
+def p149():
+    import tempfile
+    from rawflow import luminar_win as L
+    done = []
+
+    class S:
+        def __init__(self, texts):
+            self.texts = texts
+
+        def ocr(self, scale=1):
+            return [{"t": t, "x": 0, "y": 20 * i, "w": 100, "h": 18} for i, t in enumerate(self.texts)]
+
+        def click_box(self, b, after=0):
+            done.append(("clic", b["t"]))
+
+    with _Parches() as p, tempfile.TemporaryDirectory() as d:
+        p.set(L, "catalog_dir", lambda: Path(d) / "Catálogos Luminar RawFlow")
+        p.set(L, "_save_as", lambda s, path: done.append(("guarda", path.name)))
+        assert not L._lost_catalog(S(["Cargando…"]), lambda m: None) and not done
+        ok = L._lost_catalog(S(["No se ha encontrado el catálogo Luminar", "Crear nuevo catálogo..",
+                                "Selecciona un Catálogo Diferente..."]), lambda m: None)
+        assert ok and done == [("clic", "Crear nuevo catálogo.."), ("guarda", "RawFlow arranque.luminarneo")], done
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -145,6 +145,24 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.07 (11-dic-2026): tu ratón libre, sin reintentos (solo Windows)
+
+- **El ratón, tuyo** («que pueda usar mi monitor derecho sin problemas»): cada clic de RawFlow es ahora UNA sola
+  orden a Windows: mover, pulsar, soltar y devolver el cursor a donde lo tenías. Tu ratón no se puede colar en medio
+  y el salto dura microsegundos. Antes esperaba 0,4 s a que estuvieras quieto y tardaba 60 ms en pulsar; ahora le
+  basta 0,12 s. Medido con Luminar real en el monitor izquierdo: 6 de 6 clics bien y el cursor de vuelta exacto.
+- **Sin ratón en el selector de carpetas de Imagen**: la ruta y «Elegir carpeta» se le dan directamente a Windows
+  (ni ratón, ni teclado, ni OCR). En la prueba el OCR no leía «Elegir carpeta» y Imagen se reintentaba 3 veces.
+  Ahora se elige en 0,1 s. (En el «Guardar como» de Luminar eso no vale, probado: sigue como siempre.)
+- **Luminar sin su último catálogo** (borrado): al abrirse salía «No se ha encontrado el catálogo» y se quedaba ahí
+  hasta «Luminar no llegó a abrirse» (2:30 × 3 intentos). Ahora pulsa «Crear nuevo catálogo» y sigue.
+- **Luminar**: si sale una oferta o anuncio (Ultimate, rebajas…), se cierra con su botón de rechazar; nunca compra.
+- **JPEGmini**: si deja alguna foto sin hacer por un fallo pasajero («no pudo leer sus metadatos»), la repite al
+  momento, solo esa. El resumen ya no sale «−0 %» al reintentar.
+- **Prueba completa con 5 fotos, los 8 pasos**: DxO 29 s · Selección 1 s · Imagen (con el arreglo, ~2:20) ·
+  Retouch4me 1:21 · Luminar 1:23 · CineSlide 11 s · JPEGmini 4 s → FIN OK.
+- Versión solo para Windows (etiqueta «-win»): el Mac no se compila.
+
 ## 5.06 (11-dic-2026): Luminar exporta aunque el OCR no lea el número de fotos
 
 - **Causa** («Boda - 5 dic», 1.111 fotos, 54 min reintentando): el OCR de Windows no lee «1111». La cabecera gris

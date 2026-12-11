@@ -414,6 +414,35 @@ def _wait_ui(s, log: Log) -> None:
                 said = True
 
 
+LOST_CATALOG = ("no se ha encontrado el catalogo", "catalog not found", "no se puede encontrar el catalogo")
+
+
+def _lost_catalog(s, log: Log) -> bool:
+    """(11-dic-2026, prueba de 5 fotos) Si se borró el último catálogo que usó Luminar, al abrirse NO sale su ventana:
+    sale un aviso pequeño «No se ha encontrado el catálogo Luminar… Crear nuevo catálogo… / Selecciona un Catálogo
+    Diferente…» y se quedaba ahí hasta «Luminar no llegó a abrirse» (2:30 por intento, los 3 intentos). Ahora se pulsa
+    «Crear nuevo catálogo» y se guarda uno de arranque en «Catálogos Luminar RawFlow» (el del evento se crea después,
+    como siempre). True = era ese aviso y se resolvió."""
+    from . import core
+    from . import imagen_win as iw
+    try:
+        boxes = s.ocr()
+    except Exception:  # noqa: BLE001
+        return False
+    text = " ".join(iw.norm(b["t"]) for b in boxes)
+    if not any(k in text for k in LOST_CATALOG):
+        return False
+    btn = [b for b in boxes if "crear nuevo catalogo" in iw.norm(b["t"]) or "create new catalog" in iw.norm(b["t"])]
+    if not btn:
+        return False
+    log("   (Luminar no encuentra su último catálogo —se borró—: creo uno nuevo para que arranque)")
+    s.click_box(btn[0], after=1.5)
+    catalog_dir().mkdir(parents=True, exist_ok=True)
+    start = core.unique_folder(catalog_dir() / "RawFlow arranque")
+    _save_as(s, start.parent / (start.name + ".luminarneo"))
+    return True
+
+
 def _open(s, log: Log) -> None:
     """Luminar cerrado y abierto otra vez (estado conocido), maximizado en la pantalla principal."""
     from . import imagen_win as iw
@@ -427,7 +456,7 @@ def _open(s, log: Log) -> None:
     log("Luminar: abriendo…")
     subprocess.Popen([str(exe)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
                      | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
-    t0 = time.time()
+    t0, lost_done = time.time(), False
     while True:
         if s.should_stop():
             raise iw.UIError("Cancelado.")
@@ -435,6 +464,8 @@ def _open(s, log: Log) -> None:
         big = [w for w in wins if w["rect"][2] > 900 or w["min"]]
         if big and not any(w["rect"][2] < 900 and not w["min"] for w in wins):   # ya no está la pantalla de carga
             break
+        if wins and time.time() - t0 > 8 and not lost_done:
+            lost_done = _lost_catalog(s, log)
         if time.time() - t0 > 150:
             st = _state()
             if st:
@@ -449,6 +480,9 @@ def _open(s, log: Log) -> None:
         time.sleep(1.5)
     ws.activate(w["hwnd"], maximize=True, primary=True)
     _wait_ui(s, log)                                  # la interfaz ya responde
+    for _ in range(3):                                # puede haber dos seguidos
+        if not _close_ads(s, log):
+            break
     _check_signed_in(s)
     # (y termina de cargar el catálogo anterior) 4.65: hasta que la ventana deja de cambiar (2-6 s; antes 6 fijos)
     ws.wait_stable(s.rect or w["rect"], min_s=2.0, max_s=6.0, settle=1.2, should_stop=s.should_stop)
@@ -485,6 +519,31 @@ def _signed_out(boxes) -> bool:
     from .imagen_win import norm
     t = norm(" ".join(b["t"] for b in boxes))
     return "continuar con email" in t or "introduce el correo" in t or "introdujiste al comprar" in t
+
+
+LUM_PROMO = ("luminar ultimate", "pasate a", "actualiza a", "hazte pro", "cyber monday", "rebajas", "% off",
+             "descuento", "precio especial", "solo hoy", "regalo")
+
+
+def _close_ads(s, log: Log, boxes=None) -> bool:
+    """(11-dic-2026, revisión) Un anuncio de Skylum encima de Luminar (oferta, «Upgrade», Black Friday…) taparía el
+    menú y el paso fallaría con «No encuentro…». Como en Imagen: si hay palabras de anuncio Y un botón de RECHAZAR
+    («Ahora no», «Más tarde», «No, gracias»…), se pulsa ese; NUNCA el de comprar, ni una ✕ a ciegas (la de la ventana
+    de Luminar está en la misma barra). Sin botón de rechazar no se toca nada. True si cerró uno."""
+    from . import imagen_win as iw
+    try:
+        boxes = s.ocr() if boxes is None else boxes
+    except Exception:  # noqa: BLE001
+        return False
+    t = iw.norm(" ".join(b["t"] for b in boxes))
+    if not any(k in t for k in iw.PROMO + LUM_PROMO):
+        return False
+    no = [b for b in boxes if any(k in iw.norm(b["t"]) for k in iw.PROMO_NO)]
+    if not no:
+        return False
+    log(f"   (Luminar: cierro un anuncio que tapaba la pantalla, con «{no[0]['t'].strip()[:40]}»)")
+    s.click_box(no[0], after=1.0)
+    return True
 
 
 def _check_signed_in(s) -> None:
@@ -718,6 +777,8 @@ def _save_as(s, path: Path) -> None:
     """Diálogo «Guardar como» de Windows: la ruta completa en «Nombre de archivo» y Guardar."""
     from . import imagen_win as iw
     from . import winscreen as ws
+    # (11-dic-2026, probado: aquí NO vale escribir la ruta por mensaje como en el selector de carpetas de Imagen
+    # —ws.dialog_accept—: el campo la mostraba, pero Luminar guardó con su nombre «Luminar Neo Catalog (1)»)
     t0 = time.time()
     while time.time() - t0 < 30:
         w = s.window()
@@ -1048,6 +1109,8 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
         log(f"Luminar: el menú Exportar muestra {k} de {n} seleccionadas («{seen}»"
             + ("" if menu else "; el menú no se abrió") + "); reintento…")
         s.esc()
+        if not menu:
+            _close_ads(s, log)                       # (un anuncio encima no deja abrir el menú)
         time.sleep(1)
     else:
         iw.diag(s, "luminar-exportar")

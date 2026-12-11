@@ -956,9 +956,19 @@ def _pick_folder(s: Screen, folder: Path) -> None:
                       if any(k in w["title"].lower() for k in ("carpeta", "folder", "abrir", "examinar"))]
     t0, k, again = time.time(), 0, False
     lab, btn, boxes = [], [], []
+    by_msg = 0
     while time.time() - t0 < 30:
         if s.should_stop():
             raise UIError("Cancelado.")
+        # (11-dic-2026) Primero, sin ratón ni OCR: la ruta y «Elegir/Seleccionar carpeta» por mensajes de Windows
+        # (ws.dialog_accept). Ese día el OCR no leía el botón y el paso 4 se reintentó 3 veces con el selector delante.
+        # Solo en Imagen (probado en vivo): en el «Guardar como» de Luminar el campo cambiaba pero se guardó con otro
+        # nombre; Bridge y Luminar siguen con lo de siempre hasta probarlo en ellos.
+        if by_msg < 2 and s.exe.lower() == EXE.lower():
+            for d in ws.file_dialogs(s.exe, ("carpeta", "folder", "examinar", "abrir")):
+                by_msg += 1
+                if ws.dialog_accept(d["hwnd"], str(folder)):
+                    return
         boxes = s.ocr(scale=2 if k % 2 else 1)           # (ampliada una vuelta sí y otra no: ver Screen.wait)
         k += 1
         w = s.window()

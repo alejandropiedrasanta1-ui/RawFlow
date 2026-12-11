@@ -1735,6 +1735,7 @@ class Pipeline(QThread):
                 return final
             for old in self.ev_dir.glob(".presentacion-fotos-*"):     # de un evento cortado de golpe
                 shutil.rmtree(old, ignore_errors=True)
+            self._mini_note_in(final)
             snap = self.ev_dir / f".presentacion-fotos-{int(time.time())}"
             snap.mkdir()
             t0 = time.monotonic()
@@ -1787,6 +1788,24 @@ class Pipeline(QThread):
         self._mini_bg = None
         return res["r"], res["e"], n, nb, (res["t1"] or time.monotonic()) - res["t0"]
 
+    def _mini_first_in(self, final: Path, r: dict) -> dict:
+        """(11-dic-2026, «Boda - 5 dic»: «8.43 GB → 8.41 GB (−0 %)») Si un intento de JPEGmini deja alguna sin hacer, el
+        reintento solo ve las ya aligeradas y el resumen decía −0 %. Lo de antes del PRIMER intento se recuerda (por
+        carpeta) y es lo que cuenta: «25 GB → 8,4 GB». Devuelve `r` con bytes_in corregido."""
+        first = getattr(self, "_mini_in0", None)
+        if first and first[0] == str(final) and first[1] > r.get("bytes_in", 0):
+            r = dict(r, bytes_in=first[1])
+        return r
+
+    def _mini_note_in(self, final: Path) -> None:
+        """Lo que pesan las fotos finales antes del primer intento de JPEGmini de este evento (ver _mini_first_in)."""
+        first = getattr(self, "_mini_in0", None)
+        if first and first[0] == str(final):
+            return
+        fotos = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
+                 and not p.name.startswith(".")] if final.is_dir() else []
+        self._mini_in0 = (str(final), _bytes(fotos))
+
     def _mini_busy(self) -> bool:
         bg = getattr(self, "_mini_bg", None)
         return bool(bg and bg[0].is_alive())
@@ -1806,6 +1825,7 @@ class Pipeline(QThread):
             if r and r.get("n"):
                 from .timing import record
                 record("mini", r["n"], r.get("bytes_in", 0), r.get("seconds", secs))   # lo que tardó JPEGmini (a la vez)
+                r = self._mini_first_in(deliver_dir(self.ev_dir, self.off), r)
                 self.summary["jpegmini"] = r
                 bi, bo = r["bytes_in"], r["bytes_out"]
                 if bi:
@@ -1843,11 +1863,13 @@ class Pipeline(QThread):
         self.work[STEP_MINI] = (len(todo), _bytes(todo))
         self.progress.emit(-1)
         self.status.emit(f"JPEGmini aligerando {len(todo):,} fotos finales…")
+        self._mini_note_in(final)
         try:
             r = jpegmini_win.run(final, self.detail.emit, progress=self.progress.emit, should_stop=self.stopped,
                                  live_set=lambda t: live.set("mini", t))
         finally:
             jpegmini_win.close()                       # terminado (o cortado): JPEGmini no se queda abierto
+        r = self._mini_first_in(final, r)
         self.summary["jpegmini"] = r
         bi, bo = r["bytes_in"], r["bytes_out"]
         if bi:

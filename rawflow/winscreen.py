@@ -785,7 +785,7 @@ def user_active(ms: int = IDLE_MS) -> bool:
         return False
 
 
-def wait_user_idle(max_s: float = 4.0, should_stop=None) -> None:
+def wait_user_idle(max_s: float = 4.0, should_stop=None, idle_ms: int = IDLE_MS) -> None:
     """Espera a que la persona deje quieto el ratón y el teclado un momento (como mucho `max_s`). Si tiene un botón o
     Mayús/Ctrl/Alt APRETADOS se espera lo que haga falta: un clic de RawFlow a mitad de un arrastre soltaría lo que
     arrastra en la otra pantalla, y un texto con Ctrl apretado serían atajos (revisión 26-nov-2026)."""
@@ -798,9 +798,9 @@ def wait_user_idle(max_s: float = 4.0, should_stop=None) -> None:
         if _held():
             time.sleep(0.05)
             continue
-        if not user_active() or time.monotonic() - t0 >= max_s:
+        if not user_active(idle_ms) or time.monotonic() - t0 >= max_s:
             return
-        time.sleep(0.05)
+        time.sleep(0.02)
 
 
 class _PT(ctypes.Structure):
@@ -1008,12 +1008,19 @@ def _mouse(flags: int, x: int = 0, y: int = 0, data: int = 0) -> _INPUT:
     return _INPUT(0, _U(mi=_MI(x, y, data & 0xFFFFFFFF, flags, 0, None)))
 
 
-def move(x: float, y: float) -> None:
+def _move_input(x: float, y: float) -> _INPUT:
     dpi_aware()
     vx, vy, vw, vh = virtual_rect()
     ax = int(round((x - vx) * 65535 / max(1, vw - 1)))
     ay = int(round((y - vy) * 65535 / max(1, vh - 1)))
-    _send(_mouse(0x0001 | 0x8000 | 0x4000, ax, ay))                 # MOVE | ABSOLUTE | VIRTUALDESK
+    return _mouse(0x0001 | 0x8000 | 0x4000, ax, ay)                 # MOVE | ABSOLUTE | VIRTUALDESK
+
+
+def move(x: float, y: float) -> None:
+    _send(_move_input(x, y))
+
+
+CLICK_IDLE_MS = 120          # quieto esto antes de un clic de RawFlow (el clic ya es atómico: ver click)
 
 
 AVOID: List[int] = []     # ventanas de RawFlow que reciben clics (botón «Parar»): se apartan si un clic cae encima
@@ -1043,21 +1050,37 @@ def _out_of_the_way(x: float, y: float) -> List[int]:
 def click(x: float, y: float, n: int = 1, right: bool = False, restore: bool = True) -> None:
     """`restore=False`: el cursor se queda (submenús que se abren al pasar por encima, como los de Luminar); quien
     llama lo devuelve al acabar con restore_cursor()."""
-    wait_user_idle()                                   # modo tranquilo: no a mitad de que la persona mueva el ratón
+    # (11-dic-2026, el usuario: «que si yo estoy usando el mouse… que todo sea inmediato… usar unos microsegundos»)
+    # Antes: esperar 0,4 s quieto (como mucho 4 s) → mover → 60 ms → pulsar → devolver el cursor: si la persona movía
+    # el ratón en esos 60 ms, el clic caía en otro sitio y veía el cursor saltar. Ahora, en modo tranquilo, mover +
+    # pulsar + soltar + devolver el cursor van en UNA llamada a SendInput, que Windows mete seguida en la cola de
+    # entrada (su ratón no se puede colar en medio) y el salto dura lo que tarda en procesarla. Basta con 0,12 s
+    # quieto (con un botón o Mayús/Ctrl APRETADOS se sigue esperando lo que haga falta: ver wait_user_idle).
+    wait_user_idle(max_s=2.0, idle_ms=CLICK_IDLE_MS)
     if QUIET[0] and _SAVED[0] is None:
         _SAVED[0] = cursor_pos()                       # …y el cursor vuelve a donde lo tenía
     back = _SAVED[0] if (QUIET[0] and restore) else None
     hidden = _out_of_the_way(x, y)
+    down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
     try:
-        move(x, y)
-        time.sleep(0.06)
-        down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
-        for i in range(max(1, n)):
-            _send(_mouse(down))
-            time.sleep(0.03)
-            _send(_mouse(up))
-            if i < n - 1:
-                time.sleep(0.08)
+        if QUIET[0]:
+            seq = [_move_input(x, y)]
+            for _ in range(max(1, n)):
+                seq += [_mouse(down), _mouse(up)]
+            if back is not None and not _inside(WORK[0], *back):
+                seq.append(_move_input(*back))           # de vuelta en la misma llamada
+                _SAVED[0] = None
+                back = None
+            _send(*seq)
+        else:
+            move(x, y)
+            time.sleep(0.06)
+            for i in range(max(1, n)):
+                _send(_mouse(down))
+                time.sleep(0.03)
+                _send(_mouse(up))
+                if i < n - 1:
+                    time.sleep(0.08)
     finally:
         if back is not None:
             restore_cursor()
@@ -1334,3 +1357,97 @@ def get_clipboard() -> Optional[str]:
             kernel32.GlobalUnlock(h)
     finally:
         user32.CloseClipboard()
+
+
+# ------------------------------------------------------------------ diálogos de Windows sin ratón (11-dic-2026)
+# El usuario: «si no puedes usar el mouse, verifica cómo de otra forma puedes darle clic al botón». Los selectores de
+# carpeta/archivo de Imagen, Bridge y Luminar son el diálogo estándar de Windows (clase #32770): su campo de texto y
+# su botón Aceptar son controles de verdad. Se les escribe la ruta (WM_SETTEXT) y se pulsa Aceptar (WM_COMMAND IDOK)
+# por mensaje: sin mover el cursor, sin teclado, sin OCR (el 11-dic el OCR no leía «Elegir carpeta» y el paso 4 se
+# reintentó 3 veces con el selector abierto delante).
+_DLG_EDITS = (0x480, 0x47C)          # «Carpeta:» (edt1) del selector de carpetas · «Nombre de archivo» (cmb13)
+
+
+def _dlg_edit(hwnd):
+    """El cuadro de texto de la ruta del diálogo `hwnd`, o None."""
+    user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetDlgItem.restype = wintypes.HWND
+    user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    e = user32.GetDlgItem(hwnd, 0x480)
+    if e:
+        return e
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _l):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(h, buf, 64)
+        if buf.value == "Edit":
+            par = user32.GetParent(h)
+            if user32.GetDlgCtrlID(h) == 0x3E9 or (par and user32.GetDlgCtrlID(par) == 0x47C):
+                found.append(h)
+                return False
+        return True
+    user32.EnumChildWindows(wintypes.HWND(hwnd), each, 0)
+    return found[0] if found else None
+
+
+def _msg(hwnd, msg: int, wp: int = 0, lp: int = 0, ms: int = 3000) -> Optional[int]:
+    """SendMessage con tiempo límite (un programa colgado no cuelga a RawFlow). None = no contestó."""
+    user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                           wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    r = ctypes.c_size_t()
+    ok = user32.SendMessageTimeoutW(hwnd, msg, wp, lp, 0x0002, ms, ctypes.byref(r))   # SMTO_ABORTIFHUNG
+    return int(r.value) if ok else None
+
+
+def dialog_text(edit) -> Optional[str]:
+    n = _msg(edit, 0x000E)                                          # WM_GETTEXTLENGTH
+    if n is None:
+        return None
+    buf = ctypes.create_unicode_buffer(n + 2)
+    if _msg(edit, 0x000D, len(buf), ctypes.cast(buf, ctypes.c_void_p).value) is None:   # WM_GETTEXT
+        return None
+    return buf.value
+
+
+def file_dialogs(exe: str, words=("carpeta", "folder", "guardar", "save", "abrir", "open", "examinar", "export")):
+    """Diálogos estándar de Windows (#32770) del programa `exe` cuyo título lleva alguna de `words`."""
+    out = []
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    for w in windows(exe=exe):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(w["hwnd"], buf, 64)
+        if buf.value == "#32770" and any(k in w["title"].lower() for k in words):
+            out.append(w)
+    return out
+
+
+def dialog_accept(hwnd, path: str, wait_s: float = 6.0) -> bool:
+    """Escribe `path` en el campo de la ruta del diálogo `hwnd` y pulsa su Aceptar («Elegir carpeta», «Seleccionar
+    carpeta», «Guardar»…), todo por mensajes. True = el diálogo se cerró (aceptó la ruta). False = no es un diálogo
+    así, la ruta no entró o siguió abierto (entonces, lo de siempre: clic con OCR)."""
+    try:
+        edit = _dlg_edit(hwnd)
+        if not edit:
+            return False
+        buf = ctypes.create_unicode_buffer(str(path))
+        _msg(edit, 0x000C, 0, ctypes.cast(buf, ctypes.c_void_p).value)                    # WM_SETTEXT
+        got = dialog_text(edit)
+        if got is None or got.strip().lower() != str(path).strip().lower():
+            return False
+        user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetDlgItem.restype = wintypes.HWND
+        ok = user32.GetDlgItem(hwnd, 1)                                                     # IDOK
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW(hwnd, 0x0111, 1, ctypes.cast(ok, ctypes.c_void_p).value or 0)   # WM_COMMAND IDOK
+        user32.IsWindow.argtypes = [wintypes.HWND]
+        t0 = time.monotonic()
+        while user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) and time.monotonic() - t0 < wait_s:
+            time.sleep(0.05)
+        return not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd))
+    except Exception:  # noqa: BLE001
+        return False

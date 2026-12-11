@@ -39,7 +39,8 @@ MARK = ".rawflow_jpegmini_{}.json"       # junto a la carpeta (la de entrega que
 START_TIMEOUT = 120.0                    # s hasta `session.started` (arrancar + licencia; el 4-dic: 3-6 s)
 STALL_TIMEOUT = 180.0                    # s sin ninguna línea nueva mientras optimiza = trabado
 FAILS = ("failed", "partial", "unsupported", "notStarted", "retryable")
-LEFT_WHY = {"FILE_HARD_LINK": "son enlaces duros: JPEGmini no toca un archivo que está en dos sitios"}
+LEFT_WHY = {"FILE_HARD_LINK": "son enlaces duros: JPEGmini no toca un archivo que está en dos sitios",
+            "KEPT_METADATA_UNREADABLE": "JPEGmini no pudo leer sus metadatos en ese momento"}
 
 Log = Callable[[str], None]
 
@@ -352,8 +353,32 @@ def strip_mark(p: Path) -> bool:
         return False
 
 
+# (11-dic-2026, «Boda - 5 dic»: «JPEGmini dejó 1 de 1111 fotos sin optimizar» → reintento del paso entero, 8 min)
+# JPEGmini dejó UNA tal cual con «KEPT_METADATA_UNREADABLE» y en el reintento salió bien: es pasajero. Las que deja
+# así por un motivo pasajero se repiten al momento, solo ellas (las ya hechas JPEGmini las salta), sin gastar un
+# reintento del paso. Los enlaces duros no: repetir no lo arregla.
+LEFT_FOR_GOOD = ("FILE_HARD_LINK",)
+
+
 def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: False,
         live_set=lambda text: None) -> dict:
+    """Optimiza con JPEGmini las fotos de `folder` (ver _run_once); lo que deje por algo pasajero, otra vez."""
+    try:
+        return _run_once(folder, log, progress, should_stop, live_set)
+    except JPEGminiError as e:
+        codes = getattr(e, "codes", None)
+        if not getattr(e, "left", 0) or not codes or any(k in LEFT_FOR_GOOD for k in codes) or should_stop():
+            raise
+        first_in = getattr(e, "bytes_in", 0)
+        log(f"   (JPEGmini dejó {e.left} sin hacer ({', '.join(sorted(codes))}): las repito ahora, solo esas)")
+        r = _run_once(folder, log, progress, should_stop, live_set)
+        if first_in > r.get("bytes_in", 0):
+            r = dict(r, bytes_in=first_in)
+        return r
+
+
+def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: False,
+              live_set=lambda text: None) -> dict:
     """Optimiza con JPEGmini las fotos de `folder`, en su sitio. → {"n", "optimized", "already", "bytes_in",
     "bytes_out", "seconds"}. Si algo sale mal, las fotos quedan como estaban (JPEGmini solo reemplaza la foto cuando
     la nueva está escrita y verificada)."""
@@ -402,6 +427,8 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
                     finished = e.get("params", {})
                 if ev == "file.failed" and e.get("code"):
                     codes[str(e["code"])] = codes.get(str(e["code"]), 0) + 1
+                if started and ev == "file.outcome" and e.get("code") == "fileKept" and e.get("reason"):
+                    codes[str(e["reason"])] = codes.get(str(e["reason"]), 0) + 1     # (dejada tal cual: por qué)
             if finished is not None:
                 break
             now = time.monotonic()
@@ -440,7 +467,9 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
         # (5-dic-2026) las dejó tal cual SIN decirlo como fallo: antes RawFlow daba el paso por bueno con 0 optimizadas.
         # Medido con fotos enlazadas (enlace duro): 0 de 20, motivo FILE_HARD_LINK. En eventos reales: nunca (0).
         why = ", ".join(f"{v} {LEFT_WHY.get(k, k)}" for k, v in sorted(codes.items(), key=lambda x: -x[1]))
-        raise JPEGminiError(f"JPEGmini dejó {left} de {n} fotos sin optimizar" + (f" ({why})" if why else "") + ".")
+        err = JPEGminiError(f"JPEGmini dejó {left} de {n} fotos sin optimizar" + (f" ({why})" if why else "") + ".")
+        err.left, err.codes, err.bytes_in = left, dict(codes), bytes_in
+        raise err
     bytes_out = sum(p.stat().st_size for p in after)
     mark = _read_mark(folder)
     for p in after:
