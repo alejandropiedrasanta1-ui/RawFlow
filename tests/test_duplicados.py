@@ -549,14 +549,15 @@ def cerrar_apps_windows():
     ws.windows, ws.close_window, psutil.Process = windows, close_window, P
     psutil.wait_procs = lambda procs, timeout=0: ([], [])
     barrido = []
-    pl.background_sweep = lambda log, keep, prot=(): barrido.append(1) or ["fondo"]
+    pl.background_sweep = lambda log, keep, protected=(): barrido.append(1) or ["fondo"]
     pl._own_tree = lambda: {1}
     try:
         r = pl.quit_other_apps_windows(lambda m: None, wait=1, keep_extra=["Protegida.exe"])
     finally:
         ws.windows, ws.close_window, psutil.Process, psutil.wait_procs, pl.background_sweep, pl._own_tree = orig
-    assert sorted(cerradas_x) == ["Editor.exe", "Resolve.exe", "spotify.exe"], cerradas_x   # ni explorer, ni protegida,
-    assert r == {"cerradas": ["Resolve.exe", "spotify.exe"], "forzadas": ["Editor.exe"], "fondo": ["fondo"]}, r
+    # (11-dic-2026) DaVinci Resolve se queda: lo usa Tráiler automático («deja Google, Claude y Tráiler Cinema»)
+    assert sorted(cerradas_x) == ["Editor.exe", "spotify.exe"], cerradas_x   # ni explorer, ni protegida, ni Resolve,
+    assert r == {"cerradas": ["spotify.exe"], "forzadas": ["Editor.exe"], "fondo": ["fondo"], "abiertas": []}, r
     assert barrido, "después, todo lo de segundo plano"                                     # ni FanControl
     assert sorted(terminados) == ["Editor.exe", "spotify.exe", "spotify.exe"], terminados    # forzada; Chrome + hijo
     assert 14 in vivos and 15 in vivos and 16 in vivos and 17 in vivos                      # Windows/protegida/ventiladores/Claude
@@ -1400,20 +1401,30 @@ def copia_de_seguridad_de_lo_que_se_entrega():
 @caso
 def modo_tranquilo_no_cierra_tus_programas():
     """26-nov-2026 (prueba de 5 fotos): con el modo tranquilo, RawFlow cerró DaVinci Resolve (a la fuerza: preguntaba
-    algo). La persona trabaja en el otro monitor: en modo tranquilo no se cierra nada suyo."""
+    algo). 11-dic-2026, el usuario: «cierra lo que solo quita rendimiento; deja Google, Claude y Tráiler Cinema»: con
+    el modo tranquilo SÍ se cierra, pero en modo suave (gentle): lo que pregunta «¿guardar?» no se fuerza, y Resolve,
+    Chrome, Claude y Tráiler se quedan (eso lo mira la prueba 151 de pruebas_rawflow)."""
     if sys.platform != "win32":
         return
+    import os
     from rawflow import pipeline as pl, winscreen as ws
-    llamadas, avisos = [], []
-    guardado = pl.quit_other_apps_windows
-    pl.quit_other_apps_windows = lambda *a, **k: llamadas.append(1) or {}
+    llamadas = []
+    guardado, env = pl.quit_other_apps_windows, os.environ.get("RAWFLOW_SIN_APPS")
+    pl.quit_other_apps_windows = lambda *a, **k: llamadas.append(k.get("gentle")) or {}
+    os.environ["RAWFLOW_SIN_APPS"] = "0"
     try:
         ws.set_work(ws.monitors()[0], quiet=True)
-        pl.quit_other_apps(avisos.append)
-        assert not llamadas and any("no cierra nada" in a for a in avisos), (llamadas, avisos)
+        pl.quit_other_apps(lambda m: None)
+        ws.set_work(ws.monitors()[0], quiet=False)
+        pl.quit_other_apps(lambda m: None)
+        assert llamadas == [True, False], llamadas
     finally:
         ws.set_work(None, quiet=False)
         pl.quit_other_apps_windows = guardado
+        if env is None:
+            os.environ.pop("RAWFLOW_SIN_APPS", None)
+        else:
+            os.environ["RAWFLOW_SIN_APPS"] = env
 
 
 @caso
@@ -1992,7 +2003,7 @@ def imagen_descarga_que_no_arranca():
             q.write_bytes(b"II*\x00" + b"0" * 64)
         iw._report_real(dngs, time.time() - 10, 0)
         lane = dict(live.lanes()).get("imagen", "")
-        assert "1 de 3 fotos" in lane and "quedan 0:20" in lane, lane
+        assert "1 de 3 fotos" in lane and "quedan 20 s" in lane, lane
     finally:
         (iw.LOGS, iw.START_CHECK, iw.NOSTART_GIVEUP, iw.time.sleep, iw.diag, iw._download_button,
          iw._open_download_dialog, iw._open_projects, iw._await_download) = orig

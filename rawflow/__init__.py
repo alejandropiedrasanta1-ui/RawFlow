@@ -1,2 +1,2 @@
 """RawFlow: importa RAW de memorias y los manda a DxO."""
-__version__ = "5.08"
+__version__ = "5.09"

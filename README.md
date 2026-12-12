@@ -145,7 +145,7 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
-## 5.08 (11-dic-2026): proyecto nuevo, horas AM/PM, tiempos reales y prioridad alta (solo Windows)
+## 5.09 (11-dic-2026): proyecto nuevo, horas AM/PM, tiempos reales y prioridad alta (solo Windows)
 
 - **«Proyecto nuevo»**, al lado de «Reintentar el paso»: empieza un evento limpio, con el nombre y el disco que tú
   elijas. Una carpeta arrastrada que ya tenía «1 Original» (copiada de otro equipo) se tomaba como un evento a medias
