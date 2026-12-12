@@ -145,6 +145,20 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.10 (11-dic-2026): la Selección IA con su propia IA, más repetidas y tomas al techo (solo Windows)
+
+- **IA propia de RawFlow** («no puedes usar Cinema Tráiler, las IAs de ellos»): la Selección ya no usa el Python ni los
+  modelos de Tráiler automático ni de CineCaptions. RawFlow instala los suyos desde ⚙ › **IA local** (ahora también en
+  Windows): un Python con PyTorch para la NVIDIA en `%LOCALAPPDATA%\RawFlow\IA local` (≈4,5 GB) y CLIP, SigLIP2,
+  SigLIP2 large y Gemma 4 en `%LOCALAPPDATA%\RawFlow\modelos` (≈21 GB). Si falta algo, el registro lo dice al empezar
+  la selección (antes seguía sin ello, callada: el 11-dic se vació la cache de Hugging Face y se perdieron SigLIP2 y Gemma).
+- **Repetidas con la huella de CLIP**: la misma toma se reconoce aunque el parecido de antes no la viera (besos, pastel,
+  bengalas, anillos…), hasta 30 s de separación y en series de hasta 13 fotos; una vertical y una horizontal nunca se
+  juntan. Se siguen quedando las 2 mejores de cada grupo de 3 o más. Calibrado con las 822 fotos finales de «6 PEPI» y
+  «Boda - 6 dic»: aparta 62 y 11 repetidas más, ninguna buena, y ninguna de las que recuperaste a mano.
+- **Tomas al techo o a la pared**: sin nadie y CLIP ve pared/techo, o la gente solo asoma por el borde de abajo.
+- **CLIP no puede faltar**: si al llegar a la selección hay fotos que CLIP no contestó, se le mandan otra vez.
+
 ## 5.09 (11-dic-2026): proyecto nuevo, horas AM/PM, tiempos reales y prioridad alta (solo Windows)
 
 - **«Proyecto nuevo»**, al lado de «Reintentar el paso»: empieza un evento limpio, con el nombre y el disco que tú

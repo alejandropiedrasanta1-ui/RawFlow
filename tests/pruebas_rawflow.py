@@ -4850,7 +4850,8 @@ def p137():
     import subprocess
     from rawflow import ia_mac
     rq = ia_mac.requisitos
-    assert "solo en el Mac" in rq(system="win32")
+    assert "NVIDIA" in rq(system="win32", nvidia=False) and rq(system="win32", nvidia=True) == ""
+    assert "solo en el Mac y en Windows" in rq(system="linux")
     assert "chip Apple" in rq(system="darwin", machine="x86_64", mac=(14, 5), ram=32)
     assert "macOS 14" in rq(system="darwin", machine="arm64", mac=(13, 6), ram=32)
     assert "16" in rq(system="darwin", machine="arm64", mac=(14, 5), ram=8)
@@ -5517,6 +5518,143 @@ def p153():
     for t_, n in [(47, 6), (53, 7), (59, 8)]:                              # el equipo va más lento: lo sigue
         p.add(n, t_)
     assert p.per() == 6.0, p.per()
+
+
+def _huella(v):
+    import base64
+    import numpy as np
+    v = np.asarray(v, np.float32)
+    return base64.b64encode((v / np.linalg.norm(v)).astype(np.float16).tobytes()).decode("ascii")
+
+
+def _cerca(base, d, k):
+    """Un vector a distancia (1 − coseno) ≈ d de `base` (unitario), girando hacia el eje k."""
+    import numpy as np
+    b = np.asarray(base, np.float64)
+    b /= np.linalg.norm(b)
+    e = np.zeros_like(b)
+    e[k] = 1.0
+    e -= (e @ b) * b
+    e /= np.linalg.norm(e)
+    a = np.arccos(1 - d)
+    return np.cos(a) * b + np.sin(a) * e
+
+
+@prueba("(11-dic-2026, «deja pasar tomas repetidas») Repetidas con la huella de CLIP: la misma toma a 11 s y a "
+        "0,03 se junta (antes, a más de 5 s, no); la misma escena en vertical nunca; a 0,07 es otra foto; una serie "
+        "larga se junta entera (antes, 5 como mucho); sin huella, como antes")
+def p154():
+    import numpy as np
+    from rawflow import seleccion as sel
+    rng = np.random.default_rng(7)
+    base = rng.normal(size=768)
+
+    def fila(n, t, v, ori="h"):
+        return {"foto": f"F{n}.jpg", "t": t, "ev": 0.0, "motor": "win", "ori": ori, "clip_emb": _huella(v),
+                "dists": [0.5, 0.5, 0.5, 0.5]}
+    a = [fila(1, 0, base), fila(2, 11, _cerca(base, 0.03, 1)), fila(3, 20, _cerca(base, 0.02, 2)),
+         fila(4, 22, _cerca(base, 0.02, 3), ori="v"),            # vertical: otra foto
+         fila(5, 60, rng.normal(size=768))]                       # otra escena
+    g = sel.repeat_groups(a, sel.DUP_DIST_WIN)
+    assert g == [[0, 1, 2]], g
+    b = [fila(1, 0, base), fila(2, 2, _cerca(base, 0.07, 1))]      # a 0,07: otra foto
+    assert sel.repeat_groups(b, sel.DUP_DIST_WIN) == [], sel.repeat_groups(b)
+    serie = [fila(k, 0.8 * k, _cerca(base, 0.01 * (k % 3), 1 + k)) for k in range(9)]
+    assert sel.repeat_groups(serie, sel.DUP_DIST_WIN) == [list(range(9))], sel.repeat_groups(serie)
+    d = sel.decide([dict(r) for r in serie])
+    assert len(d) == 7 and all(v.startswith("repetida") for v in d.values()), d     # se quedan 2 de 9
+    viejo = [{k: v for k, v in r.items() if k != "clip_emb" and not k.startswith("_")} for r in a]   # sin huella
+    assert sel.repeat_groups(viejo, sel.DUP_DIST_WIN) == []
+
+
+@prueba("(11-dic-2026, «tomas del suelo y techo») Al techo: sin nadie y CLIP ve pared/techo ≥ 0,60 (o suelo+techo "
+        "≥ 0,95), o la gente solo asoma por ABAJO y techo ≥ 0,10; una buena (techo 0,01) no")
+def p155():
+    from rawflow import seleccion as sel
+    sin = {"foto": "a.jpg", "caras": [], "personas": 0, "lum": 120, "negro": 2, "quemado": 1, "desv": 50}
+    assert "techo" in sel._accidental(dict(sin, clip_techo=0.7, clip_suelo=0.1))
+    assert "techo" in sel._accidental(dict(sin, clip_techo=0.5, clip_suelo=0.5))
+    assert sel._accidental(dict(sin, clip_techo=0.3, clip_suelo=0.2)) == ""
+    abajo = [{"x": 0.4, "y": 0.93, "w": 0.04, "h": 0.05}, {"x": 0.6, "y": 0.94, "w": 0.03, "h": 0.04}]
+    assert "techo" in sel._accidental({"foto": "b.jpg", "caras": abajo, "clip_techo": 0.2})
+    assert sel._accidental({"foto": "b.jpg", "caras": abajo, "clip_techo": 0.01}) == ""
+    medio = [{"x": 0.4, "y": 0.4, "w": 0.1, "h": 0.1}]
+    assert sel._accidental({"foto": "c.jpg", "caras": medio, "clip_techo": 0.9}) == ""
+    # «remember» no guarda la huella (2 KB por foto) ni lo interno
+    filas = [{"foto": "x.jpg", "clip_emb": "AAAA", "_emb": object(), "lum": 3}]
+    import json as _j
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    orig = sel._data_dir
+    sel._data_dir = lambda: d
+    try:
+        sel.remember(d, filas, {"x.jpg": "toma negra"})
+        r = _j.loads((d / sel.APARTADAS_FILE).read_text(encoding="utf-8").splitlines()[-1])
+    finally:
+        sel._data_dir = orig
+    assert r["fila"] == {"foto": "x.jpg", "lum": 3}, r
+
+
+@prueba("(11-dic-2026, «Boda - 6 dic»: ninguna foto con lo de CLIP) Las fotos que CLIP no contestó se le mandan a un "
+        "CLIP nuevo y vuelven con «suelo», «techo» y la huella; si faltan pocas (< 3), no")
+def p156():
+    import numpy as np
+    from rawflow import clip_win, seleccion_win as sw
+    mandadas = []
+
+    class FakeClip:
+        def add(self, i, rgb):
+            mandadas.append(i)
+
+        def finish(self):
+            return {i: {"borrosa": 0.1, "suelo": 0.2, "techo": 0.3, "emb": "QUJD"} for i in mandadas}
+
+        def cancel(self):
+            pass
+    rows = [{"foto": f"{k}.dng", "caras": []} for k in range(5)]
+    rows[1]["clip_suelo"] = 0.5                                          # esta ya la miró
+    rows[3]["error"] = "sin vista previa"
+    orig = (clip_win.Clip.start, sw.read_raw, sw._clip_ready)
+    clip_win.Clip.start = classmethod(lambda cls, log=None: FakeClip())
+    sw.read_raw = lambda p: (np.zeros((400, 600, 3), np.uint8), {})
+    sw._clip_ready = lambda: True
+    try:
+        dichos = []
+        n = sw._clip_redo(rows, [f"{k}.dng" for k in range(5)], dichos.append, {0: {"clip": None}})
+        poco = [{"foto": "a", "caras": []}, {"foto": "b", "caras": [], "clip_suelo": 0.1}]
+        n2 = sw._clip_redo(poco, ["a", "b"], dichos.append)
+    finally:
+        clip_win.Clip.start, sw.read_raw, sw._clip_ready = orig
+    assert n == 3 and sorted(mandadas) == [0, 2, 4], (n, mandadas)
+    assert rows[0]["clip_techo"] == 0.3 and rows[0]["clip_emb"] == "QUJD" and rows[1]["clip_suelo"] == 0.5
+    assert "clip_suelo" not in rows[3] and n2 == 0
+    assert any("no miró 3 fotos" in m for m in dichos), dichos
+
+
+@prueba("(11-dic-2026, la cache de Hugging Face se vació y la Selección siguió sin SigLIP2 ni Gemma, callada) Los "
+        "modelos se buscan primero en la carpeta propia de RawFlow, y lo que falte se dice")
+def p157():
+    import tempfile
+    from rawflow import clip_win
+    d = Path(tempfile.mkdtemp())
+    viejo = {k: os.environ.get(k) for k in ("LOCALAPPDATA", "HF_HUB_CACHE")}
+    os.environ["LOCALAPPDATA"] = str(d)
+    os.environ["HF_HUB_CACHE"] = str(d / "hf_vacia")
+    try:
+        assert clip_win._snapshot(clip_win.REPO_SIGLIP) is None
+        assert any("SigLIP2 (caras" in f for f in clip_win.faltan())
+        s = Path(clip_win.hub_propio()) / clip_win.REPO_SIGLIP / "snapshots" / "abc"
+        s.mkdir(parents=True)
+        for f in clip_win.ARCHIVOS:
+            (s / f).write_text("x")
+        assert clip_win._snapshot(clip_win.REPO_SIGLIP) == str(s)
+        assert not any("SigLIP2 (caras" in f for f in clip_win.faltan())
+    finally:
+        for k, v in viejo.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 if __name__ == "__main__":

@@ -1065,7 +1065,7 @@ class MainWindow(QMainWindow):
                                    "quieres, Gemma 4) para apartar mejor las fotos movidas o desenfocadas.")
         self.btn_ia_mac.clicked.connect(self._ia_mac)
         self.ia_mac_dialog = None
-        if core.SYSTEM != "Darwin":
+        if core.SYSTEM not in ("Darwin", "Windows"):     # (11-dic-2026) también en Windows: la IA es de RawFlow
             self.btn_ia_mac.hide()
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -14,6 +14,11 @@ ese Python): lee la misma vista previa que Windows, mide la nitidez como Windows
 vio Vision) y pasa las fotos a CLIP y Gemma con el MISMO código que en Windows (clip_win, gemma_win). Así las reglas
 de seleccion.py, calibradas en Windows con esas medidas, valen igual. Si algo falla, la selección sigue sin ellas.
 Este módulo no importa nada que no venga con Python: también lo usa la app del Mac, que no lleva numpy ni OpenCV.
+
+(11-dic-2026, el usuario: «NO PUEDES USAR CINEMA TRAILER, LAS IAS DE ELLOS») En Windows también: RawFlow instala su
+propio Python (PyTorch con CUDA, para la NVIDIA) en %LOCALAPPDATA%/RawFlow/IA local y sus modelos en
+%LOCALAPPDATA%/RawFlow/modelos (clip_win.hub_propio). Ya no usa el Python ni los modelos de Tráiler automático ni de
+CineCaptions: ese día la cache de Hugging Face que compartían se vació y la Selección se quedó sin SigLIP2 ni Gemma.
 """
 from __future__ import annotations
 
@@ -31,16 +36,24 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 UV_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz"
+WIN = sys.platform == "win32"
+# fijo: la 0.13.14 (10-dic-2026) no instala Python en Windows («Missing expected target directory for Python minor
+# version link»); la 0.9.5 sí (probado el 11-dic-2026 en el PC de RawFlow)
+UV_URL_WIN = "https://github.com/astral-sh/uv/releases/download/0.9.5/uv-x86_64-pc-windows-msvc.zip"
+# PyTorch con CUDA 12.8: el primero que trae las RTX 50 (Blackwell, sm_120); pide un controlador NVIDIA 570 o más nuevo
+TORCH_INDEX_WIN = "https://download.pytorch.org/whl/cu128"
 PY_VER = "3.14"            # (todo lo de PAQUETES tiene paquete hecho para 3.14 en el Mac)
 # Las de transformers y tokenizers, las del Python de CineCaptions con el que se midió todo en Windows
 PAQUETES = ["torch>=2.9", "transformers==5.24.1", "tokenizers==0.23.3", "safetensors", "numpy",
-            "opencv-python-headless", "huggingface_hub", "psutil"]
+            "opencv-python-headless", "huggingface_hub", "psutil",
+            "accelerate"]   # (11-dic-2026) sin él Gemma no carga en Windows («device_map requires accelerate»)
 # (repo, GB que se descargan, archivos): los mismos que busca clip_win._snapshot / gemma_win._modelo
 MODELOS = [("openai/clip-vit-large-patch14", 1.6, ["*.json", "*.txt", "model.safetensors"]),
            ("google/siglip2-base-patch16-224", 1.4, ["*.json", "model.safetensors", "tokenizer.model"]),
            ("google/siglip2-large-patch16-384", 3.3, ["*.json", "model.safetensors", "tokenizer.model"])]
 GEMMA = ("google/gemma-4-E4B-it", 14.9, ["*.json", "model.safetensors", "chat_template.jinja"])
 PYTHON_GB = 1.2               # lo que ocupa el Python con PyTorch y lo demás
+PYTHON_GB_WIN = 5.0           # en Windows, PyTorch con CUDA pesa mucho más (≈4,5 GB)
 MIN_RAM_GB = 16               # CLIP + los dos SigLIP ≈ 3,5 GB, con Vision y RawFlow al lado
 GEMMA_RAM_GB = 24             # Gemma ≈ 10 GB más (en Windows: 9,6 GB de pico)
 MARGEN_DISCO_GB = 5
@@ -50,10 +63,14 @@ SIN_NOTICIAS_S = 600.0        # en la selección: tanto sin ninguna respuesta de
 
 # ---------------------------------------------------------------------------------------------------- dónde
 def base() -> Path:
+    if WIN:
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "RawFlow" / "IA local"
     return Path.home() / "Library/Application Support/RawFlow/IA local"
 
 
 def _py_path() -> Path:
+    if WIN:
+        return base() / "python" / "Scripts" / "python.exe"
     return base() / "python" / "bin" / "python3"
 
 
@@ -64,6 +81,9 @@ def python() -> Optional[str]:
 
 
 def _hub() -> Path:
+    if WIN:                                      # (11-dic-2026) la suya, no la de Hugging Face que comparten otros
+        from . import clip_win
+        return Path(clip_win.hub_propio())
     h = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
     return Path(h)
@@ -113,14 +133,28 @@ def _mac_version() -> tuple:
         return (0, 0)
 
 
+def _nvidia() -> bool:
+    """¿Hay una tarjeta NVIDIA con su controlador (nvidia-smi contesta)?"""
+    try:
+        r = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=10,
+                           creationflags=0x08000000 if WIN else 0)
+        return r.returncode == 0 and "GPU" in r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def requisitos(gemma: bool = False, ram: Optional[float] = None, machine: Optional[str] = None,
-               mac: Optional[tuple] = None, system: Optional[str] = None) -> str:
-    """'' si este Mac puede con la IA local (con Gemma si gemma=True); si no, por qué no."""
+               mac: Optional[tuple] = None, system: Optional[str] = None, nvidia: Optional[bool] = None) -> str:
+    """'' si este equipo puede con la IA local (con Gemma si gemma=True); si no, por qué no."""
     if os.environ.get("RAWFLOW_IA_SIN_REQUISITOS") == "1" and system is None:   # solo la prueba en el Mac de GitHub
         return ""                                                               # (7 GB de memoria)
     system = system or sys.platform
+    if system == "win32":
+        if not (_nvidia() if nvidia is None else nvidia):
+            return "hace falta una tarjeta NVIDIA (la IA corre en ella)"
+        return ""
     if system != "darwin":
-        return "solo en el Mac (en Windows se usa la de CineCaptions)"
+        return "solo en el Mac y en Windows"
     if (machine or platform.machine()) != "arm64":
         return "hace falta un Mac con chip Apple (M1 o posterior): en uno con Intel iría demasiado lento"
     mac = mac or _mac_version()
@@ -160,7 +194,7 @@ def describe() -> str:
 
 def size_gb(gemma: bool) -> float:
     s = status()
-    gb = 0.0 if s["python"] else PYTHON_GB
+    gb = 0.0 if s["python"] else (PYTHON_GB_WIN if WIN else PYTHON_GB)
     for (repo, g, _), k in zip(MODELOS, ("clip", "siglip", "siglip_l")):
         gb += 0.0 if s[k] else g
     if gemma and not s["gemma"]:
@@ -206,15 +240,15 @@ def _dir_bytes(p: Path) -> int:
 
 
 def _get_uv(log, should_stop) -> Path:
-    uv = base() / "uv"
+    uv = base() / ("uv.exe" if WIN else "uv")
     if uv.is_file():
         return uv
     import urllib.request
     log("IA local: descargando uv (el instalador de Python, de astral.sh)…")
     tmp = Path(tempfile.mkdtemp(prefix="rawflow_uv_"))
     try:
-        tgz = tmp / "uv.tar.gz"
-        with urllib.request.urlopen(UV_URL, timeout=60) as r, open(tgz, "wb") as f:
+        tgz = tmp / ("uv.zip" if WIN else "uv.tar.gz")
+        with urllib.request.urlopen(UV_URL_WIN if WIN else UV_URL, timeout=60) as r, open(tgz, "wb") as f:
             while True:
                 if should_stop():
                     raise Cancelado("Cancelado.")
@@ -222,6 +256,16 @@ def _get_uv(log, should_stop) -> Path:
                 if not b:
                     break
                 f.write(b)
+        if WIN:
+            import zipfile
+            with zipfile.ZipFile(tgz) as z:
+                m = next((m for m in z.namelist() if Path(m).name == "uv.exe"), None)
+                if m is None:
+                    raise RuntimeError("el paquete de uv no trae «uv.exe»")
+                uv.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(m) as src, open(uv, "wb") as f:
+                    shutil.copyfileobj(src, f)
+            return uv
         with tarfile.open(tgz) as t:
             m = next((m for m in t.getmembers() if m.isfile() and Path(m.name).name == "uv"), None)
             if m is None:
@@ -257,17 +301,26 @@ def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float],
     if python() is None:
         uv = _get_uv(log, should_stop)
         env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(b / "pythons"), UV_CACHE_DIR=str(b / "cache"),
-                   UV_NO_PROGRESS="1")
+                   UV_NO_PROGRESS="1", UV_PYTHON_INSTALL_BIN="0", UV_PYTHON_INSTALL_REGISTRY="0")
         log(f"IA local: instalando Python {PY_VER}…")
         # su PROPIO Python (dentro de «IA local»): si el del sistema o el de Homebrew se actualiza, esto no se rompe
         _run([str(uv), "venv", "--clear", "--managed-python", "--python", PY_VER, str(b / "python")], log,
              should_stop, env)
-        log("IA local: instalando PyTorch, transformers y OpenCV (≈1 GB)…")
-        _run([str(uv), "pip", "install", "--python", str(_py_path()), *PAQUETES], log, should_stop, env)
+        if WIN:                                  # PyTorch con CUDA (el de PyPI, en Windows, solo usa el procesador)
+            log("IA local: instalando PyTorch para la tarjeta NVIDIA (≈3 GB)…")
+            _run([str(uv), "pip", "install", "--python", str(_py_path()), "torch>=2.9", "--index-url",
+                  TORCH_INDEX_WIN], log, should_stop, env)
+        log("IA local: instalando transformers y OpenCV…" if WIN else
+            "IA local: instalando PyTorch, transformers y OpenCV (≈1 GB)…")
+        _run([str(uv), "pip", "install", "--python", str(_py_path()),
+              *[p for p in PAQUETES if not (WIN and p.startswith("torch"))]], log, should_stop, env)
+        gpu = "torch.cuda.is_available()" if WIN else "torch.backends.mps.is_available()"
         r = _run([str(_py_path()), "-c", "import torch, transformers, cv2, numpy; "
-                  "print(torch.__version__, transformers.__version__, torch.backends.mps.is_available())"],
+                  f"print(torch.__version__, transformers.__version__, {gpu})"],
                  log, should_stop, env, timeout=300)
-        log(f"IA local: motor listo (torch, transformers, GPU del Mac): {r.strip()}")
+        if WIN and not r.strip().endswith("True"):
+            raise RuntimeError(f"PyTorch no ve la tarjeta NVIDIA ({r.strip()}): ¿controlador NVIDIA viejo?")
+        log(f"IA local: motor listo (torch, transformers, GPU): {r.strip()}")
         (b / "python" / ".listo").write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
         shutil.rmtree(b / "cache", ignore_errors=True)       # los paquetes descargados ya no hacen falta
         hecho[0] += PYTHON_GB
@@ -280,12 +333,13 @@ def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float],
         antes = _dir_bytes(d) if d.exists() else 0
         code = ("import sys; from huggingface_hub import snapshot_download; "
                 "snapshot_download(sys.argv[1], allow_patterns=sys.argv[2:])")
+        env_m = dict(os.environ, HF_HUB_CACHE=str(_hub()), HF_HUB_DISABLE_TELEMETRY="1")
         fin = threading.Event()
         err: List[BaseException] = []
 
         def bajar():
             try:
-                _run([str(_py_path()), "-c", code, repo, *pats], log, should_stop, timeout=4 * 3600)
+                _run([str(_py_path()), "-c", code, repo, *pats], log, should_stop, env=env_m, timeout=4 * 3600)
             except BaseException as e:  # noqa: BLE001
                 err.append(e)
             finally:

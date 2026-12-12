@@ -78,6 +78,19 @@ BACKUP_FROM = 3          # de un grupo de 3 o más casi iguales se quedan las 2 
 MOMENT_GAP = 10.0        # s entre dos tomas seguidas del MISMO momento (familia en la iglesia, brindis…): ningún
 #                          momento se queda sin foto; si todas salen malas, se queda la menos mala
 DUP_BACK = 4             # rfui da el parecido con las 4 tomas anteriores: un grupo abarca como mucho 5 seguidas
+# (11-dic-2026, el usuario: «la Selección IA deja pasar tomas repetidas») La huella de CLIP ViT-L/14 de cada foto (la
+# misma IA de la que salen «borrosa» y «suelo», rawflow/clip_run.py): distancia = 1 − coseno. Medido en las fotos
+# FINALES de «6 PEPI» (557, ya pasadas por la Selección) y «Boda - 6 dic» (265), mirando las parejas una a una: las
+# repetidas que se habían colado (el beso ×7, el pastel ×7, el traje colgado, las bengalas ×7…) dan 0,01-0,06 entre
+# seguidas, y el parecido de antes las veía a 0,22-0,40 («otra foto»), por eso pasaban. Lo que no es repetida y aun así
+# queda cerca: la MISMA escena en vertical y en horizontal (el fotógrafo las hace a propósito: nunca se juntan) y
+# encuadres o poses distintos, ≥ 0,06 casi siempre.
+CLIP_DUP = 0.045         # seguidas a esta distancia o menos (misma orientación): la misma toma otra vez…
+CLIP_DUP_NEAR = 0.06     # …o a esta si van a ≤ CLIP_NEAR_GAP s (una ráfaga)
+CLIP_NEAR_GAP = 10.0
+CLIP_DUP_GAP = 30.0      # s como mucho entre dos del grupo (los detalles —traje, anillos— se repiten cada 10-25 s)
+CLIP_DUP_ALL = 0.08      # y TODAS las del grupo, entre sí, a esta o menos (una serie larga que va cambiando se corta)
+CLIP_DUP_BACK = 12       # con la huella se compara con cualquiera de antes: un grupo abarca hasta 13 seguidas
 FAILED_AEST = -0.2       # sin ninguna cara y con nota de la IA por debajo de esto: toma fallida (medido: OSZ_0001
                          # negra -0,91, baile movido -0,50, disparo al techo -0,27; la peor buena, la banda, -0,04)
 FACE_BLOWN = 245         # luz media de las caras: blancas del todo
@@ -236,6 +249,11 @@ def _accidental(r: dict) -> str:
         ys = [float(c.get("y", 0)) + float(c.get("h", 0)) / 2 for c in caras]
         if max(ys) < FLOOR_TOP_Y and float(r.get("clip_suelo") or 0) >= FLOOR_TOP_CLIP:
             return "toma al piso (la gente solo asoma por el borde de arriba)"
+        # (11-dic-2026, el usuario: «deja pasar tomas del suelo y techo») Lo mismo hacia arriba: la cámara apunta al
+        # techo y la gente solo asoma por el borde de ABAJO, y CLIP ve pared o techo. En las 822 fotos finales de
+        # «6 PEPI» y «Boda - 6 dic» (todas buenas) «techo» no pasa de 0,011
+        if min(ys) > 1 - FLOOR_TOP_Y and float(r.get("clip_techo") or 0) >= FLOOR_TOP_CLIP:
+            return "toma al techo (la gente solo asoma por el borde de abajo)"
         # (7-dic-2026, «dejaste pasar fotos oscuras»: 1 (133).jpg) SOLO en JPG ya terminados (Modo selección): en un RAW
         # la cara oscura se arregla al revelar (en las fiestas de noche hay decenas así y son buenas)
         if str(r.get("foto", "")).lower().endswith((".jpg", ".jpeg")):
@@ -260,6 +278,9 @@ def _accidental(r: dict) -> str:
         return "toma al piso, al monte o a la pared (sin nadie: toda la foto es el mismo suelo)"
     if float(r.get("clip_suelo") or 0) >= CLIP_FLOOR:      # Windows con CLIP (Tráiler automático)
         return "toma al piso (sin nadie: la IA solo ve el suelo)"
+    if float(r.get("clip_techo") or 0) >= CLIP_CEIL or \
+            float(r.get("clip_suelo") or 0) + float(r.get("clip_techo") or 0) >= CLIP_FLOOR:
+        return "toma a la pared o al techo (sin nadie: la IA solo ve eso)"
     return ""
 
 
@@ -306,6 +327,8 @@ FLOOR_TOP_Y = 0.10       # (7-dic-2026) toma al piso con la gente solo arriba: c
 FLOOR_TOP_CLIP = 0.10    # …y CLIP ve algo de suelo (ver _accidental)
 DARK_FACE_JPG = 22       # (7-dic-2026) JPG terminado: luz mediana de las caras < 22 (de 255)… («28 NOV BODA»: la oscura
 DARK_BLACK_JPG = 25      # 1 (133) da 18 y 35 % negro; las del salón con luz cálida, 26-37 y ≤ 21 %)
+CLIP_CEIL = 0.60         # (11-dic-2026) sin nadie y CLIP ve «la pared o el techo» con ≥ 0,60 (o suelo + techo ≥ 0,95):
+#                          toma sin querer. Las 822 finales buenas de «6 PEPI» y «Boda - 6 dic» dan ≤ 0,011
 CLIP_FLOOR = 0.95        # sin nadie y CLIP ve «el suelo» con ≥ 0,95: toma al piso. Probado en 5 eventos (2509 fotos):
 #                          las dos al suelo de verdad dan 0,959 y 0,987 (ladrillos; piso verde con un zapato); las
 #                          buenas de la pista LED del XV «26 nov» llegan a 0,909 (con caras: nunca se apartan, pero el
@@ -626,6 +649,59 @@ def _twins(rows: List[dict], i: int, j: int, limit: float) -> Optional[float]:
     return d
 
 
+def _emb(r: dict):
+    """La huella de CLIP de una foto (vector unitario) o None. Se decodifica una vez y se guarda en la fila."""
+    e = r.get("_emb")
+    if e is None and r.get("clip_emb"):
+        try:
+            import base64
+            import numpy as np
+            v = np.frombuffer(base64.b64decode(r["clip_emb"]), np.float16).astype(np.float32)
+            n = float(np.linalg.norm(v))
+            e = v / n if n > 0 else False
+        except Exception:  # noqa: BLE001
+            e = False
+        r["_emb"] = e
+    return e if e is not None and e is not False else None
+
+
+def clip_dist(a: dict, b: dict) -> Optional[float]:
+    """1 − coseno entre las huellas de CLIP de dos fotos; None si a alguna le falta."""
+    x, y = _emb(a), _emb(b)
+    if x is None or y is None:
+        return None
+    return max(0.0, 1.0 - float(x @ y))
+
+
+def _clip_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optional[float]]]:
+    """(11-dic-2026) ¿Va la toma i al grupo g de repetidas, según la huella de CLIP? None = sin huella o sin
+    orientación en alguna (se decide como siempre); si no, la distancia con cada una del grupo (None en la que no
+    cuadra: otra orientación, demasiado lejos en el tiempo o en el parecido). Ver CLIP_DUP."""
+    r = rows[i]
+    if _emb(r) is None or not r.get("ori"):
+        return None
+    if any(_emb(rows[m]) is None or not rows[m].get("ori") for m in g):
+        return None
+    last = rows[g[-1]]
+    if i - g[0] > CLIP_DUP_BACK:
+        return [None]
+    gap = abs(float(r["t"]) - float(last["t"])) if "t" in r and "t" in last else None
+    if gap is not None and gap > CLIP_DUP_GAP:
+        return [None]
+    d_last = clip_dist(r, last)
+    lim = CLIP_DUP_NEAR if gap is not None and gap <= CLIP_NEAR_GAP else CLIP_DUP
+    if d_last is None or d_last > lim:
+        return [None]
+    if "ev" in r and "ev" in last and abs(float(r["ev"]) - float(last["ev"])) >= DUP_EV:
+        return [None]                                    # horquillado (HDR)
+    out: List[Optional[float]] = []
+    for m in g:
+        x = rows[m]
+        d = clip_dist(r, x)
+        out.append(d if d is not None and d <= CLIP_DUP_ALL and x.get("ori") == r.get("ori") else None)
+    return out
+
+
 def dup_limit(rows: List[dict]) -> float:
     """Parecido máximo de las repetidas para estas medidas: DUP_DIST_WIN si las midió el motor de Windows."""
     ok = [r for r in rows if not r.get("error")]
@@ -640,14 +716,16 @@ def repeat_groups(rows: List[dict], limit: float = DUP_DIST, skip=()) -> List[Li
         if r.get("error") or r.get("foto") in skip:
             continue
         best, bd = None, 9.0
-        for g in groups[-(DUP_BACK + 1):]:
-            if i - g[0] > DUP_BACK:
-                continue
-            last = rows[g[-1]]
-            if "t" in last and "t" in r and abs(float(r["t"]) - float(last["t"])) > DUP_GAP:
-                continue
-            ds = [_twins(rows, i, m, limit) for m in g]
-            if any(d is None for d in ds):
+        for g in groups[-(CLIP_DUP_BACK + 1):]:
+            ds = _clip_twins(rows, i, g)                 # (11-dic-2026) con la huella de CLIP, si la hay
+            if ds is None:                               # sin huella: como siempre
+                if i - g[0] > DUP_BACK:
+                    continue
+                last = rows[g[-1]]
+                if "t" in last and "t" in r and abs(float(r["t"]) - float(last["t"])) > DUP_GAP:
+                    continue
+                ds = [_twins(rows, i, m, limit) for m in g]
+            if not ds or any(d is None for d in ds):
                 continue
             if max(ds) < bd:
                 best, bd = g, max(ds)
@@ -1033,6 +1111,16 @@ def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
     for name, d in a.get("xcam", []) or []:             # la misma escena desde la otra cámara
         if float(d) <= BURST_DIST and name not in out:
             return True
+    if _emb(a) is not None and a.get("ori"):            # (11-dic-2026) o la misma toma según la huella de CLIP
+        for j in range(max(0, i - CLIP_DUP_BACK), min(len(rows), i + CLIP_DUP_BACK + 1)):
+            b = rows[j]
+            if j == i or b.get("error") or b["foto"] in out or b.get("ori") != a.get("ori"):
+                continue
+            if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > CLIP_DUP_GAP:
+                continue
+            d = clip_dist(a, b)
+            if d is not None and d <= CLIP_DUP:
+                return True
     return False
 
 
@@ -1345,7 +1433,9 @@ def remember(raw_dir: Path, rows: List[dict], decisions: Dict[str, str]) -> None
     """Apunta cada foto apartada con su motivo y sus medidas (fuera de la carpeta de fotos: junto a registro.log)."""
     by = {r.get("foto"): r for r in rows}
     t = time.strftime("%Y-%m-%d %H:%M")
-    _append(APARTADAS_FILE, [{"t": t, "carpeta": str(raw_dir), "foto": n, "motivo": why, "fila": by.get(n, {})}
+    def fila(n):                                         # sin la huella de CLIP (2 KB por foto) ni lo interno («_…»)
+        return {k: v for k, v in (by.get(n) or {}).items() if not k.startswith("_") and k != "clip_emb"}
+    _append(APARTADAS_FILE, [{"t": t, "carpeta": str(raw_dir), "foto": n, "motivo": why, "fila": fila(n)}
                              for n, why in decisions.items()])
 
 

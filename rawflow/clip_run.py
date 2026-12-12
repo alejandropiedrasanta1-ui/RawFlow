@@ -6,7 +6,9 @@
 Entrada (stdin, binario): por foto, 4 bytes (número, little-endian) + 224×224×3 bytes RGB (el recorte central que
 prepara RawFlow) + 1 byte (bit 1 = sigue la cara a 224; bit 2 = sigue la cara a 384) + [224×224×3 bytes RGB: la cara
 más nítida a tamaño real] + [384×384×3 bytes RGB: la misma cara, para SigLIP2 large].
-Salida (stdout): «LISTO» al cargar y luego una línea JSON por foto: {"i", "borrosa", "suelo"[, "cara"][, "ojos"]}
+Salida (stdout): «LISTO» al cargar y luego una línea JSON por foto: {"i", "borrosa", "suelo", "techo", "emb"[, "cara"]
+[, "ojos"]} («techo»: la frase de la pared o el techo; «emb»: la huella de CLIP de la foto, 768 números float16 en
+base64, para las repetidas: ver rawflow/seleccion.py, CLIP_DUP)
 (probabilidades 0-1 de las frases de abajo; «ojos» es una diferencia de notas, ver OJOS_*). Termina cuando RawFlow
 cierra la entrada. No lee ni escribe fotos.
 
@@ -26,6 +28,7 @@ juntos (0,941: 16 de 24 borrosas con 2 errores, validando con cada foto fuera), 
 foto (0,520), Gemma 4 E4B (0,769) y E2B (0,798). Ganan CLIP en la foto + SigLIP2 en la cara (rawflow/seleccion.py).
 """
 import argparse
+import base64
 import json
 import struct
 import sys
@@ -44,7 +47,7 @@ FRASES = [
     "an overexposed white photo", "a blurry photo with motion blur", "a photo of people seen from behind",
     "a photo with heads cut off by the frame",
 ]
-BORROSA, SUELO = 4, 5
+BORROSA, SUELO, TECHO = 4, 5, 6
 # (7-dic-2026) SigLIP2 en la cara: las 6 frases juntas, igual que en la calibración (no cambiar sin recalibrar)
 CARA_NITIDA = ["a sharp photo of a face", "a crisp, in-focus portrait photo", "a detailed close-up of a face, in focus"]
 CARA_BORROSA = ["a blurry photo of a face", "an out-of-focus portrait photo", "a motion-blurred photo of a person"]
@@ -117,6 +120,7 @@ def main():
             x = torch.from_numpy(np.stack(imgs)).to(disp).permute(0, 3, 1, 2).float() / 255
             e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
             p = (100 * e @ txt.T).softmax(dim=-1).cpu()
+            hue = [base64.b64encode(v.astype(np.float16).tobytes()).decode("ascii") for v in e.cpu().numpy()]
             pc = {}
             hay = [k for k, c in enumerate(caras) if c is not None]
             if sg is not None and hay:                   # SigLIP2: la cara a tamaño real, (x - 0,5) / 0,5
@@ -138,7 +142,8 @@ def main():
         if disp == "cuda":                               # (7-dic-2026) lo de los cálculos se devuelve: con todo
             torch.cuda.empty_cache()                     # reservado el proceso llegaba a 7,2 GB y Gemma no cabía
         for k, (i, v) in enumerate(zip(ids, p)):
-            d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4)}
+            d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4),
+                 "techo": round(float(v[TECHO]), 4), "emb": hue[k]}
             if k in pc:
                 d["cara"] = pc[k]
             if k in po:

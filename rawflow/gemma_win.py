@@ -1,7 +1,7 @@
 """Gemma 4 E4B para la Selección IA en Windows (7-dic-2026, el usuario: «pule más el análisis más profundo, agrega otra
 IA local para que analice más las tomas y mejore el análisis de descarte»). Una IA que VE la foto entera y la juzga
-como un fotógrafo: ¿se puede entregar o está movida/desenfocada? Corre con el Python y la Gemma 4 E4B de CineCaptions
-(rawflow/gemma_run.py), en la GPU. Si no está, la Selección IA hace lo mismo que antes.
+como un fotógrafo: ¿se puede entregar o está movida/desenfocada? Corre con el Python y la Gemma 4 E4B de la IA local
+de RawFlow (rawflow/ia_mac.py; rawflow/gemma_run.py), en la GPU. Si no está, la Selección IA hace lo mismo que antes.
 
     g = Gemma.start(log, clip)   # None si no hay Gemma en este equipo (o RAWFLOW_GEMMA=0)
     g.add(i, prep(foto_bgr))     # mientras se miden las fotos (no espera nunca)

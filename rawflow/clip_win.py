@@ -1,7 +1,7 @@
 """CLIP para la Selección IA en Windows (3-dic-2026, el usuario: «mejora el modelo de selección de fotos, aprovecha las
-IAs de Cinema Tráiler»). Usa el CLIP ViT-L/14 que ya tiene este equipo para Tráiler automático / CineCaptions, en la GPU
-y con el Python de CineCaptions (rawflow/clip_run.py): no va dentro de RawFlow ni se descarga nada. Si no está, la
-Selección IA hace lo mismo que antes.
+IAs de Cinema Tráiler»). Desde el 11-dic-2026 («NO PUEDES USAR CINEMA TRAILER, LAS IAS DE ELLOS») usa SOLO la IA
+local de RawFlow (rawflow/ia_mac.py, ⚙ › IA local): su Python con PyTorch y su CLIP ViT-L/14, en la GPU
+(rawflow/clip_run.py). Si no está, la Selección IA hace lo mismo que antes y lo dice en el registro.
 
 Le pregunta a cada foto dos cosas que OpenCV no ve bien (umbrales en rawflow/seleccion.py):
   · «borrosa»: ¿está desenfocada o movida? Solo cuenta junto con la nitidez medida (nitz): a 224 px CLIP no distingue
@@ -40,27 +40,17 @@ ESPERA_LISTO = 180.0     # s para cargar CLIP (frío, desde el disco); si no, se
 
 
 def _python() -> Optional[str]:
-    """El Python con PyTorch: RAWFLOW_CLIP_PYTHON, el propio de Tráiler automático o el de CineCaptions."""
+    """El Python con PyTorch: RAWFLOW_CLIP_PYTHON o la IA local que instala RawFlow (rawflow/ia_mac.py, ⚙ › IA local).
+    (11-dic-2026, el usuario: «NO PUEDES USAR CINEMA TRAILER, LAS IAS DE ELLOS») Ya no el de Tráiler ni CineCaptions."""
     env = os.environ.get("RAWFLOW_CLIP_PYTHON")
     if env:
         return env if os.path.isfile(env) else None
-    base = os.environ.get("LOCALAPPDATA", "")
-    if sys.platform == "darwin":                  # (Mac) la IA local que instala RawFlow (rawflow/ia_mac.py)
-        from . import ia_mac
-        return ia_mac.python()
-    for p in (os.path.join(base, "TrailerAutomatico", "ia", "motor", "python", "python.exe"),
-              os.path.join(base, "CineCaptions", "motor_qwen", "python", "python.exe")):
-        if os.path.isfile(p):
-            return p
-    return None
+    from . import ia_mac
+    return ia_mac.python()
 
 
 def _modelo() -> Optional[str]:
-    """La carpeta de CLIP L/14: la propia de Tráiler automático o la de la cache de Hugging Face (CineCaptions)."""
-    base = os.environ.get("LOCALAPPDATA", "")
-    propia = os.path.join(base, "TrailerAutomatico", "ia", "modelos", "clip")
-    if base and all(os.path.exists(os.path.join(propia, f)) for f in ARCHIVOS):
-        return propia
+    """La carpeta de CLIP L/14, la que descargó RawFlow (nunca la de Tráiler automático)."""
     return _snapshot(REPO)
 
 
@@ -89,15 +79,47 @@ def ojos_disponible() -> bool:
     return _OJOS
 
 
+def hub_propio() -> str:
+    """(11-dic-2026) La cache de modelos de RawFlow, aparte de la de Hugging Face: el 11-dic-2026 a la 1:31 PM algo
+    vació ~/.cache/huggingface y RawFlow se quedó sin SigLIP2 (caras y ojos) ni Gemma, sin avisar. Aquí no la toca
+    ningún otro programa. Misma forma que la de Hugging Face (models--x--y/snapshots/...)."""
+    return os.path.join(os.environ.get("LOCALAPPDATA", "") or os.path.expanduser("~"), "RawFlow", "modelos")
+
+
 def _snapshot(repo: str) -> Optional[str]:
     hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
-    snaps = os.path.join(hub, repo, "snapshots")
+    # en Windows, SOLO la propia (la de Hugging Face era la de CineCaptions); en el Mac la IA local baja a la de HF
+    for h in ((hub_propio(),) if sys.platform == "win32" else (hub_propio(), hub)):
+        snaps = os.path.join(h, repo, "snapshots")
+        try:
+            carpetas = sorted((os.path.join(snaps, d) for d in os.listdir(snaps)), key=os.path.getmtime, reverse=True)
+        except OSError:
+            continue
+        c = next((c for c in carpetas if all(os.path.exists(os.path.join(c, f)) for f in ARCHIVOS)), None)
+        if c:
+            return c
+    return None
+
+
+def faltan() -> list:
+    """(11-dic-2026) Lo que la Selección IA no tiene en este equipo, para decirlo (antes se seguía sin ello, callado)."""
+    out = []
+    if not _python():
+        out.append("el motor de IA")
+    if not _modelo():
+        out.append("CLIP (suelo, techo, movidas y repetidas)")
+    if not _snapshot(REPO_SIGLIP):
+        out.append("SigLIP2 (caras movidas)")
+    if not _snapshot(REPO_SIGLIP_L):
+        out.append("SigLIP2 large (ojos)")
     try:
-        carpetas = sorted((os.path.join(snaps, d) for d in os.listdir(snaps)), key=os.path.getmtime, reverse=True)
-    except OSError:
-        return None
-    return next((c for c in carpetas if all(os.path.exists(os.path.join(c, f)) for f in ARCHIVOS)), None)
+        from . import gemma_win
+        if not gemma_win._modelo():
+            out.append("Gemma (fotos sin intención)")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def _script() -> Optional[Path]:

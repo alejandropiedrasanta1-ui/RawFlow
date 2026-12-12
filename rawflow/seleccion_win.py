@@ -567,6 +567,7 @@ class Engine:
             return o, None
         o.update(info)
         H, W = big.shape[:2]
+        o["ori"] = "v" if H > W else "h"                    # (11-dic-2026) vertical u horizontal: ver seleccion.CLIP_DUP
         k = PREVIEW / max(H, W)
         img = cv2.resize(big, (max(1, int(W * k)), max(1, int(H * k))), interpolation=cv2.INTER_AREA) if k < 1 else big
         g = region_stats(_gray_resized(img, 768))
@@ -879,10 +880,61 @@ def _cache_ok(c: Optional[dict], clip, gemma) -> bool:
 
 def _set_clip(row: dict, d: dict) -> None:
     row["clip_borrosa"], row["clip_suelo"] = d.get("borrosa"), d.get("suelo")
+    if d.get("techo") is not None:                   # (11-dic-2026) «una foto sin querer a la pared o al techo»
+        row["clip_techo"] = d["techo"]
+    if d.get("emb"):                                 # (11-dic-2026) la huella de CLIP: las repetidas
+        row["clip_emb"] = d["emb"]
     if d.get("cara") is not None:                    # (7-dic-2026) SigLIP2 en la cara más nítida
         row["clip_cara"] = d["cara"]
     if d.get("ojos") is not None:                    # (7-dic-2026) SigLIP2 large: ¿los ojos borrosos?
         row["clip_ojos"] = d["ojos"]
+
+
+CLIP_REDO_MIN = 0.02    # si CLIP dejó sin mirar más del 2 % de las fotos (o 3+), se le mandan otra vez
+
+
+def _clip_redo(rows: List[dict], paths: List[str], log: Callable[[str], None], to_cache: Optional[dict] = None,
+               should_stop: Callable[[], bool] = lambda: False) -> int:
+    """(11-dic-2026, el usuario: «la Selección IA deja pasar tomas del suelo y repetidas») En «Boda - 6 dic 2026»
+    (memoria copiada: CLIP arranca al copiar y espera a que DxO acabe) ninguna foto apartada traía lo de CLIP, y en
+    «Boda - 5 dic» solo 15 de 95; en «6 PEPI» (carpeta arrastrada) todas. Sin CLIP no saltan «toma al piso», la huella
+    de las repetidas ni varias de las borrosas: un paje asomando arriba de una foto al suelo pasó. Ahora, las que no
+    tienen respuesta de CLIP se le mandan a un CLIP NUEVO (≈20 s para cargarlo + 4 ms por foto). Devuelve cuántas."""
+    falta = [i for i, r in enumerate(rows) if not r.get("error") and r.get("clip_suelo") is None and i < len(paths)]
+    if len(falta) < max(3, CLIP_REDO_MIN * len(rows)) or not _clip_ready() or should_stop():
+        return 0
+    import cv2
+    from . import clip_win
+    log(f"Selección IA: CLIP no miró {len(falta):,} fotos; se las mando otra vez")
+    c = clip_win.Clip.start(log)
+    if c is None:
+        return 0
+    ojos = clip_win.ojos_disponible()
+    for i in falta:
+        if should_stop():
+            c.cancel()
+            return 0
+        try:
+            big, _info = read_raw(paths[i])
+            if big is None:
+                continue
+            H, W = big.shape[:2]
+            k = PREVIEW / max(H, W)
+            img = cv2.resize(big, (max(1, int(W * k)), max(1, int(H * k))),
+                             interpolation=cv2.INTER_AREA) if k < 1 else big
+            caras = rows[i].get("caras") or []
+            c.add(i, (clip_win.crop(img), clip_win.crop_cara(big, caras),
+                      clip_win.crop_cara(big, caras, clip_win.LADO_L) if ojos else None))
+        except Exception:  # noqa: BLE001
+            continue
+    n = 0
+    for i, d in c.finish().items():
+        if 0 <= i < len(rows) and not rows[i].get("error"):
+            _set_clip(rows[i], d)
+            n += 1
+            if to_cache is not None and i in to_cache:
+                to_cache[i]["clip"] = d
+    return n
 
 
 def _set_gemma(row: dict, d: dict) -> bool:
@@ -937,6 +989,13 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     rows: List[dict] = []
     if not paths:
         return rows
+    try:                                             # (11-dic-2026) decir qué IA falta, no seguir callado
+        from . import clip_win
+        f = clip_win.faltan()
+        if f:
+            log("⚠ Selección IA: falta " + ", ".join(f) + " en este equipo: la IA ve menos (instálalo en ⚙ › IA local)")
+    except Exception:  # noqa: BLE001
+        pass
     import threading
     from concurrent.futures.thread import ThreadPoolExecutor   # (3.15: el de «concurrent.futures» llega perezoso)
     local = threading.local()
@@ -1134,6 +1193,10 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             pass
     if from_cache:
         log(f"Selección IA: {len(from_cache):,} de {len(paths):,} fotos ya analizadas antes (no se miran otra vez)")
+    try:
+        _clip_redo(rows, paths, log, to_cache, should_stop)
+    except Exception:  # noqa: BLE001  (nunca para la selección)
+        pass
     if cache is not None:
         try:
             cache.save([(t["p"], t["o"], t["cur"], t["clip"], t["gemma"]) for t in to_cache.values()])

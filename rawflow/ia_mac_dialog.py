@@ -45,9 +45,9 @@ class IAMacDialog(QDialog):
         lay.setContentsMargins(26, 24, 26, 22)
         lay.setSpacing(12)
         lay.addWidget(QLabel("IA LOCAL PARA LA SELECCIÓN", objectName="sectionTitle"))
-        intro = QLabel("Las mismas IAs que usa RawFlow en Windows para apartar las fotos movidas, desenfocadas o al "
+        intro = QLabel("Las IAs de RawFlow para apartar las fotos movidas, desenfocadas, repetidas o al "
                        "suelo: CLIP y SigLIP2 (≈7 GB) y, si quieres, Gemma 4, que mira cada foto entera como un "
-                       "fotógrafo («Análisis profundo», +15 GB). Corren en este Mac, sin internet, cuando ya están "
+                       "fotógrafo («Análisis profundo», +15 GB). Corren en este equipo, sin internet, cuando ya están "
                        "descargadas.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
@@ -94,7 +94,7 @@ class IAMacDialog(QDialog):
         gb = ia_mac.size_gb(self.chk_gemma.isChecked())
         txt = ia_mac.describe() + (f" · Mac con {ram:.0f} GB de memoria." if ram else "")
         if why:
-            txt += f"\nNo se puede en este Mac: {why}."
+            txt += f"\nNo se puede en este equipo: {why}."
         elif why_g and not s["gemma"]:
             txt += f"\nSin Gemma: {why_g}."
         self.state.setText(txt)
