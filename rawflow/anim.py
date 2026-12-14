@@ -4,10 +4,12 @@ from __future__ import annotations
 import math
 import sys
 import time
+from typing import Optional
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+                            QVariantAnimation)
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
-from PySide6.QtWidgets import QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
+from PySide6.QtWidgets import QBoxLayout, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
 
 from . import theme as T
 
@@ -101,7 +103,25 @@ def _hold(a):
         _drop(a)
 
 
+class _FirstPaint(QObject):
+    """Avisa (una vez) cuando la ventana ya pintó su primer fotograma."""
+
+    def __init__(self, w: QWidget, then):
+        super().__init__(w)
+        self.then = then
+        w.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if ev.type() == QEvent.Type.Paint:
+            obj.removeEventFilter(self)
+            QTimer.singleShot(0, self.then)       # (después de ESE pintado)
+        return False
+
+
 def fade_in_window(w: QWidget, ms: int = 380):
+    """La ventana aparece con un fundido. (14-dic-2026) Empieza cuando ya pintó su primer fotograma: antes empezaba al
+    enseñarla y, como ese primer pintado tarda (la ventana principal ≈50 ms, un diálogo ≈20 ms), se veía por primera
+    vez ya al 30-40 % y de golpe."""
     if T.reduce_motion():
         return
     w.setWindowOpacity(0.0)
@@ -110,7 +130,14 @@ def fade_in_window(w: QWidget, ms: int = 380):
     a.setStartValue(0.0)
     a.setEndValue(1.0)
     a.setEasingCurve(QEasingCurve.Type.OutCubic)
-    _hold(a)
+    started = [False]
+
+    def go():
+        if not started[0]:
+            started[0] = True
+            _hold(a)
+    _FirstPaint(w, go)
+    QTimer.singleShot(250, go)                    # (por si no llega ningún pintado: nunca se queda invisible)
 
 
 def slide_in(w: QWidget, ms: int = MOVE_MS):
@@ -241,19 +268,266 @@ def fade_in(w: QWidget, ms: int = ENTER_MS, start: float = 0.0, delay: int = 0):
         _hold(a)
 
 
+def _in_column(w: QWidget) -> bool:
+    """¿`w` va directamente en una columna (QVBoxLayout) de su padre? Ahí, al aparecer o irse, lo de debajo se mueve."""
+    try:
+        par = w.parentWidget()
+        lay = par.layout() if par is not None else None
+    except RuntimeError:
+        return False
+    if lay is None:
+        return False
+    stack = [lay]
+    while stack:                      # (también en una columna metida dentro de otra)
+        l = stack.pop()
+        if l.indexOf(w) >= 0:
+            return isinstance(l, QBoxLayout) and l.direction() in (QBoxLayout.Direction.TopToBottom,
+                                                                    QBoxLayout.Direction.BottomToTop)
+        for i in range(l.count()):
+            sub = l.itemAt(i).layout()
+            if sub is not None:
+                stack.append(sub)
+    return False
+
+
+def _natural_h(w: QWidget) -> int:
+    """El alto que el widget quiere (con texto que se parte en renglones, el de su ancho de ahora)."""
+    try:
+        if w.hasHeightForWidth() and w.width() > 0:
+            h = w.heightForWidth(w.width())
+            if h > 0:
+                return h
+        return max(w.sizeHint().height(), w.minimumSizeHint().height(), 0)
+    except RuntimeError:
+        return 0
+
+
+def _stop_height(w: QWidget) -> None:
+    """Para la animación de alto que lleve `w` (crecer o encoger) y le devuelve sus límites de siempre."""
+    a = getattr(w, "_rf_height", None)
+    if a is None:
+        return
+    w._rf_height = None
+    try:
+        a.stop()
+    except RuntimeError:
+        pass
+    _drop(a)
+    lim = getattr(a, "_rf_lim", None)
+    if lim is not None:
+        try:
+            w.setMinimumHeight(lim[0])
+            w.setMaximumHeight(lim[1])
+        except RuntimeError:
+            pass
+
+
+def _grow(w: QWidget, ms: int, start: Optional[int] = None) -> None:
+    """(14-dic-2026) El widget crece desde `start` (0) hasta su alto mientras aparece: lo de debajo baja suave en
+    vez de saltar. Al acabar recupera sus límites (y el alto lo vuelve a decidir su columna)."""
+    lim = getattr(getattr(w, "_rf_height", None), "_rf_lim", None) or (w.minimumHeight(), w.maximumHeight())
+    _stop_height(w)
+    h0 = 0 if start is None else start
+    # alto EXACTO en cada fotograma (mínimo = máximo): con solo el máximo, un widget centrado en su fila (el chip
+    # «2 eventos») se quedaba en su alto «ideal» (17 px) y al acabar saltaba a 30
+    w.setFixedHeight(h0)
+    # (OutQuad y no OutCubic: el alto frena igual al llegar, pero arranca sin el tirón del primer fotograma, 42 px al
+    # desplegar una sección del menú)
+    a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=dur(ms), easingCurve=QEasingCurve.Type.OutQuad)
+    a._rf_lim = lim
+
+    def step(v):
+        try:
+            target = min(max(_natural_h(w), lim[0]), lim[1])
+            w.setFixedHeight(int(round(h0 + (target - h0) * float(v))))
+        except RuntimeError:
+            a.stop()
+
+    def done():
+        if getattr(w, "_rf_height", None) is a:
+            _stop_height(w)
+    a.valueChanged.connect(step)
+    a.finished.connect(done)
+    w._rf_height = a
+    _hold(a)
+
+
 def reveal(w: QWidget, ms: int = ENTER_MS + 20) -> None:
     """Muestra `w`; si estaba oculto (y la ventana ya se ve), aparece con un fundido en vez de saltar (5-dic-2026:
-    «Reintentar», «Abrir carpeta», «Varios eventos» salían de golpe). Un widget con otro efecto (el brillo de
-    Empezar) solo se muestra: el fundido le quitaría el suyo."""
+    «Reintentar», «Abrir carpeta», «Varios eventos» salían de golpe). En una columna, además crece desde 0 de alto
+    (14-dic-2026: al soltar una carpeta, el nombre subía 20 px y «Empezar» bajaba 10 de golpe). Si se estaba yendo
+    (`conceal`), vuelve desde donde iba. Un widget con otro efecto (el brillo de Empezar) solo se muestra: el
+    fundido le quitaría el suyo."""
     try:
+        leaving = getattr(w, "_rf_leaving", None)
         was = w.isVisibleTo(w.parentWidget()) if w.parentWidget() else w.isVisible()
-        w.show()
-        if was or w.graphicsEffect() is not None:
+        if leaving is not None:           # se estaba encogiendo para irse: se queda, y vuelve a crecer desde ahí
+            w._rf_leaving = None
+            h = w.height()
+            _stop_height(w)
+            w.show()
+            if not T.reduce_motion() and w.window() is not None and w.window().isVisible():
+                if _in_column(w):
+                    _grow(w, ms, start=h)
+                fade_in(w, ms, start=_opacity(w))
+            else:
+                _clear_effect(w)
             return
         win = w.window()
-        if win is not None and win.isVisible():
+        animate = (not was and w.graphicsEffect() is None and win is not None and win.isVisible()
+                   and not T.reduce_motion())
+        if animate and _in_column(w):
+            # el alto a 0 ANTES de enseñarlo: al enseñar un hijo, Qt recoloca la columna en ese mismo momento con su
+            # alto entero, y hasta el siguiente pintado todo quedaba 7 px movido (un temblor al soltar una carpeta)
+            _grow(w, ms)
+        w.show()
+        if animate:
             fade_in(w, ms)
     except RuntimeError:              # (el widget ya no existe)
+        pass
+
+
+def _opacity(w: QWidget) -> float:
+    try:
+        e = w.graphicsEffect()
+        return e.opacity() if isinstance(e, QGraphicsOpacityEffect) else 1.0
+    except RuntimeError:
+        return 1.0
+
+
+def _clear_effect(w: QWidget) -> None:
+    try:
+        if isinstance(w.graphicsEffect(), QGraphicsOpacityEffect):
+            w.setGraphicsEffect(None)
+    except RuntimeError:
+        pass
+
+
+def conceal(w: QWidget, ms: int = EXIT_MS + 60) -> None:
+    """(14-dic-2026) Lo contrario de `reveal`: se desvanece (y en una columna se encoge hasta 0) y entonces se oculta,
+    sin que lo de alrededor salte. Si ya estaba oculto, o la ventana no se ve, se oculta sin más. Un `reveal`
+    a medias lo cancela. Mientras se va, `isVisible()` sigue diciendo True: `leaving(w)` dice si se está yendo."""
+    try:
+        if not w.isVisible() or getattr(w, "_rf_leaving", None) is not None:
+            if not w.isVisible():
+                w.hide()
+            return
+        win = w.window()
+        if T.reduce_motion() or win is None or not win.isVisible() or (
+                w.graphicsEffect() is not None and not isinstance(w.graphicsEffect(), QGraphicsOpacityEffect)):
+            _stop_height(w)
+            w.hide()
+            return
+        old = getattr(w, "_rf_fade", None)
+        if old is not None:               # aún entrando: sale desde donde iba
+            try:
+                old.stop()
+            except RuntimeError:
+                pass
+            _drop(old)
+            w._rf_fade = None
+        col = _in_column(w)
+        lim = getattr(getattr(w, "_rf_height", None), "_rf_lim", None) or (w.minimumHeight(), w.maximumHeight())
+        _stop_height(w)
+        h0 = max(1, w.height())
+        op0 = _opacity(w)
+        eff = QGraphicsOpacityEffect(w)
+        eff.setOpacity(op0)
+        w.setGraphicsEffect(eff)
+        if col:
+            w.setFixedHeight(h0)
+        a = QVariantAnimation(w, startValue=0.0, endValue=1.0, duration=dur(ms))   # (lineal: cada curva, abajo)
+        a._rf_lim = lim
+    except RuntimeError:
+        return
+    # el fundido acelera (se va); el alto, en cambio, arranca y frena suave: con la misma curva que el fundido lo de
+    # debajo se quedaba quieto y al final subía de un tirón (53 px en un fotograma al plegar una sección del menú)
+    op_c, h_c = QEasingCurve(EASE_EXIT), QEasingCurve(QEasingCurve.Type.InOutQuad)
+
+    def step(v):
+        v = float(v)
+        try:
+            eff.setOpacity(op0 * (1.0 - op_c.valueForProgress(v)))
+            if col:
+                w.setFixedHeight(int(round(h0 * (1.0 - h_c.valueForProgress(v)))))
+        except RuntimeError:
+            a.stop()
+
+    def done():
+        try:
+            if getattr(w, "_rf_leaving", None) is not a:
+                return                    # (un reveal lo canceló)
+            w._rf_leaving = None
+            w.hide()
+            if getattr(w, "_rf_height", None) is a:
+                _stop_height(w)
+            if w.graphicsEffect() is eff:
+                w.setGraphicsEffect(None)
+        except RuntimeError:
+            pass
+    a.valueChanged.connect(step)
+    a.finished.connect(done)
+    w._rf_leaving = a
+    w._rf_height = a
+    _hold(a)
+
+
+def leaving(w: QWidget) -> bool:
+    """¿Se está yendo (`conceal` a medias)?"""
+    return getattr(w, "_rf_leaving", None) is not None
+
+
+class _Snapshot(QWidget):
+    """Una foto de cómo estaba esa parte de la ventana, encima de todo, que se desvanece (ver `crossfade`)."""
+
+    def __init__(self, host: QWidget, pm, rect, ms: int):
+        super().__init__(host)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.pm, self.op = pm, 1.0
+        self.setGeometry(rect)
+        self.a = QVariantAnimation(self, startValue=1.0, endValue=0.0, duration=dur(ms),
+                                   easingCurve=QEasingCurve.Type.InOutQuad)
+        self.a.valueChanged.connect(self._step)
+        self.a.finished.connect(self.deleteLater)
+        self.show()
+        self.raise_()
+        _hold(self.a)
+
+    def _step(self, v):
+        self.op = float(v)
+        self.update()
+
+    def paintEvent(self, _):  # noqa: N802
+        p = QPainter(self)
+        p.setOpacity(self.op)
+        p.drawPixmap(0, 0, self.pm)
+
+
+def crossfade(host: QWidget, rect=None, ms: int = ENTER_MS + 40) -> None:
+    """(14-dic-2026) Fundido entre la escena de antes y la de después en `rect` de `host` (todo `host` si no se da).
+    Se llama JUSTO ANTES de un cambio grande (Modo selección, «Empezar» que pasa a «Reintentar»…): lo de antes queda
+    en una foto encima que se desvanece en ≈0,26 s mientras debajo ya está lo nuevo. Antes todo saltaba de sitio en
+    un fotograma. Si ya hay uno en marcha no se apila otro (el primero ya tapa el cambio)."""
+    try:
+        if T.reduce_motion() or not host.isVisible() or host.window() is None or host.window().isMinimized():
+            return
+        old = getattr(host, "_rf_xfade", None)
+        if old is not None:
+            try:
+                if old.isVisible() and old.op > 0.5:
+                    return
+            except RuntimeError:
+                pass
+        r = (rect if rect is not None else host.rect()).intersected(host.rect())
+        if r.isEmpty():
+            return
+        if old is not None:               # (un fundido viejo ya casi acabado: fuera, que no salga en la foto)
+            try:
+                old.hide()
+            except RuntimeError:
+                pass
+        host._rf_xfade = _Snapshot(host, host.grab(r), r, ms)
+    except RuntimeError:
         pass
 
 def bounce_icon(b, base: int = 16, peak: int = 21, ms: int = 320) -> None:

@@ -207,14 +207,47 @@ class Toast(QWidget):
         live = [t for t in Toast._live if t.host is self.host]
         return live.index(self) if self in live else 0
 
+    def _target_y(self) -> int:
+        return self.host.height() - 70 - self.height() - self._slot() * (self.height() + 10)
+
     def _place(self):
         try:
             h = self.host
-            y0 = h.height() - 70 - self.height() - self._slot() * (self.height() + 10)
+            by = getattr(self, "_by", None)
+            y0 = int(round(by)) if by is not None else self._target_y()
             dy = int(16 * (1.0 - self.k))
             self.move(QPoint((h.width() - self.width()) // 2, y0 + dy))
         except RuntimeError:
             pass
+
+    def _glide(self) -> None:
+        """(14-dic-2026) Se fue el aviso de debajo: este baja a su sitio deslizándose (antes, de golpe)."""
+        try:
+            to = self._target_y()
+            fr = self.y() - int(16 * (1.0 - self.k))
+        except RuntimeError:
+            return
+        old = getattr(self, "_glide_a", None)
+        if old is not None:
+            old.stop()
+        if abs(to - fr) < 2 or T.reduce_motion() or not self.isVisible():
+            self._by = None
+            self._place()
+            return
+        a = QVariantAnimation(self, startValue=float(fr), endValue=float(to), duration=anim.dur(anim.MOVE_MS - 80),
+                              easingCurve=anim.EASE_MOVE)
+
+        def step(v):
+            self._by = float(v)
+            self._place()
+
+        def done():
+            self._by = None
+            self._place()
+        a.valueChanged.connect(step)
+        a.finished.connect(done)
+        self._glide_a = a
+        a.start()
 
     def _step(self, v):
         self.k = float(v)
@@ -234,7 +267,7 @@ class Toast(QWidget):
                 Toast._live.remove(self)
             for t in list(Toast._live):
                 try:
-                    t._place()
+                    t._glide()
                 except RuntimeError:
                     pass
             self.deleteLater()

@@ -3138,6 +3138,7 @@ def ventana_481():
         assert not corte, corte
         print(f"      captura final 1280×720: {_captura('final_1280x720', w.grab().toImage())}")
         w._hide_result()
+        pump(0.6)                              # (14-dic-2026) se van encogiéndose (≈0,3 s), no de golpe
         assert not st.isVisibleTo(w) and not w.after_row.isVisibleTo(w)
         w.resize(1536, 864)
         pump(0.4)

@@ -145,6 +145,38 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.11 (14-dic-2026): la interfaz sin saltos ni parpadeos
+
+- **Pedido**: «sigue puliendo errores y trabones de la interfaz, bugs con las animaciones y mejóralas más». Medido fuera
+  de pantalla (offscreen, 1920×1040) con un vigilante del bucle de la interfaz y la posición de cada widget en cada
+  fotograma.
+- **Al soltar una carpeta el lobby ya no salta**: «2 eventos» y la línea del destino aparecían enteros en un fotograma
+  (el nombre subía 20 px y Empezar bajaba 10 de golpe). Ahora crecen desde 0 alto mientras aparecen (`anim.reveal` en
+  una columna) y se encogen al irse (`anim.conceal`, nuevo). Dos fallos por el camino: el chip, centrado en su fila, se
+  quedaba en 17 px y saltaba a 30 al final (ahora alto exacto en cada fotograma), y enseñar un widget hace que Qt
+  recoloque la columna en ese momento con su alto entero (un temblor de 7 px): ahora el alto va a 0 antes de enseñarlo.
+- **El cristal del lobby sigue al contenido** (`muro.py`): cambia de tamaño suave (≈0,2 s) en vez de golpe, y con el
+  muro quieto (RawFlow detrás, «Reducir movimiento») ya no se queda con el tamaño de antes.
+- **Cambios de escena con fundido** (`anim.crossfade`): Modo selección encendido/apagado, empezar a analizar una
+  carpeta y Empezar ↔ Reintentar/Abrir carpeta se funden en ≈0,26 s (antes todo cambiaba de sitio en un fotograma).
+  Solo el panel: el muro de fuera sigue moviéndose.
+- **La línea de estado ya no parpadea**: con avisos seguidos («Selección IA: 3 de 120…», «4 de 120…») el fundido volvía
+  a empezar en cada uno (41 fundidos en 40 avisos). Ahora un número que avanza no es un mensaje nuevo, y en una racha
+  solo entra con fundido el primero. Lo mismo en los tiempos del panel de pasos.
+- **Avisos apilados**: al irse el de abajo, los demás bajan deslizándose (antes, de golpe).
+- **Menú ⚙, secciones que se pliegan**: el contenido se iba de golpe y el menú cambiaba ~300 px en un fotograma. Ahora
+  la sección se encoge o crece (0,3 s) y el menú la sigue fotograma a fotograma: el mayor paso es de 22-34 px. Por el camino, las
+  curvas del alto: al encoger (`conceal`) el alto ya no usa la curva del fundido, que acelera hasta el final y daba
+  un tirón de 53 px en el último fotograma; ahora arranca y frena suave. Al crecer (`reveal`) arranca sin el tirón del
+  primer fotograma (61 px).
+- **La tira de fotos finales** (168 px, al terminar un evento): entra creciendo y, con «Nuevo evento», se va
+  encogiéndose con sus fotos puestas. Antes aparecía y se iba de golpe y todo el lobby saltaba.
+- **Ventanas que entran con fundido** (la principal, el menú ⚙, el calendario, los diálogos): el fundido empieza al
+  pintarse el primer fotograma; antes empezaba al enseñarla y se veía por primera vez ya al 30-40 %.
+- Medido y bien, sin cambios: la pantalla de proceso (60 fps, ningún fotograma de más de 39 ms), la vista del Modo
+  selección (≈1 ms por fotograma), lo que se mira cada 15 s (programas instalados, ≈1 ms).
+- Pruebas 158-163.
+
 ## 5.10 (11-dic-2026): la Selección IA con su propia IA, más repetidas y tomas al techo (solo Windows)
 
 - **IA propia de RawFlow** («no puedes usar Cinema Tráiler, las IAs de ellos»): la Selección ya no usa el Python ni los

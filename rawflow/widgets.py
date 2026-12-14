@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import re
+import time
 from typing import List
 
 from PySide6.QtCore import (QEasingCurve, QPointF, QRectF, Qt, QTimer,
@@ -148,6 +150,14 @@ class ElidedLabel(QLabel):
         self.setToolTip(self._full if shown != self._full else "")
 
 
+_NUM = re.compile(r"\d[\d.,:]*")
+
+
+def _shape(t: str) -> str:
+    """El mensaje sin sus números: «Selección IA: 3 de 120» y «… 4 de 120» son el mismo mensaje que avanza."""
+    return _NUM.sub("#", t or "")
+
+
 class StatusLabel(ElidedLabel):
     """La línea de estado: verde si algo terminó bien («✓ Listo…»), roja si se detuvo o falló, gris lo demás.
     Así el resultado se ve de un vistazo, sin leerlo."""
@@ -159,12 +169,22 @@ class StatusLabel(ElidedLabel):
 
     def setText(self, text: str) -> None:  # noqa: N802
         old = self.full()                    # (el texto entero: text() puede venir recortado «…»)
-        super().setText(text)
-        # 5-dic-2026: un mensaje NUEVO entra con un fundido corto (antes saltaba). Una cuenta atrás o un número que
-        # avanza («se instala sola en 9 s… 8 s…») empieza igual: ese no parpadea cada segundo.
-        if old and text and old[:16] != text[:16] and self.isVisible():
-            from . import anim
-            anim.fade_in(self, 220, start=0.3)
+        fc, self.fade_changes = self.fade_changes, False     # el fundido lo decide AQUÍ, una sola vez
+        try:
+            super().setText(text)
+        finally:
+            self.fade_changes = fc
+        # 5-dic-2026: un mensaje NUEVO entra con un fundido corto (antes saltaba). (14-dic-2026) Antes se miraban los
+        # 16 primeros caracteres: «Selección IA: 3 de 120…», «… 4 de 120…» eran «nuevos» cada vez y el fundido volvía a
+        # empezar desde el 30 % en cada aviso (41 fundidos en 40 avisos seguidos: la línea parpadeaba sin parar). Ahora
+        # un número que avanza no cuenta como mensaje nuevo, y en una racha de avisos solo entra fundido el primero.
+        if text and text != old and self.isVisible() and not T.reduce_motion():
+            now = time.monotonic()
+            quiet = now - getattr(self, "_last_change", 0.0) > 0.7
+            self._last_change = now
+            if quiet and _shape(old) != _shape(text):
+                from . import anim
+                anim.fade_in(self, 220, start=0.3)
         s = (text or "").lstrip()
         tone = "ok" if s.startswith(("✓", "✔")) else "bad" if s.startswith(self.BAD) else ""
         if tone != getattr(self, "_tone", None):

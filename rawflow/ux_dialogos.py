@@ -536,8 +536,16 @@ class ResultStrip(QWidget):
         return QSize(1040, 168)            # (centrada en su fila: sin esto la fila le daba 0 px de ancho)
 
     def set_folder(self, folder: Optional[Path]):
-        """Las 12 primeras fotos finales de `folder` (None = se esconde)."""
+        """Las 12 primeras fotos finales de `folder` (None = se esconde). (14-dic-2026) Entra creciendo y se va
+        encogiéndose (`anim.reveal` / `conceal`): antes sus 168 px aparecían y se iban de golpe y el lobby saltaba."""
         self._gen += 1
+        if folder is None:                             # se va con sus fotos puestas (se encoge); las de antes se
+            self.cycle.stop()                          # olvidan al recibir otra carpeta
+            if self.isVisible():
+                anim.conceal(self)
+            else:
+                self.hide()
+            return
         self.imgs.clear()
         self.fade.clear()
         self.paths = []
@@ -569,8 +577,10 @@ class ResultStrip(QWidget):
         self.cur, self.k = 0, 1.0
         import time
         self._t_end = time.monotonic() + 10.0          # (42) la grande pasa sola 10 s; luego se queda quieta
-        self.show()
-        anim.fade_in(self, 300)
+        if self.isVisible() and not anim.leaving(self):
+            anim.fade_in(self, 300)                    # (otra carpeta con la tira ya puesta: solo el fundido)
+        else:
+            anim.reveal(self, 300)
         if not T.reduce_motion():
             self.cycle.start()
 

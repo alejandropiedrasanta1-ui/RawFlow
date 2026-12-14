@@ -55,6 +55,7 @@ CALM_SPEED = 0.35                 # (mejora 10) mientras se escribe el nombre de
 CALM_DIM = 0.15                   # …y un 15 % más oscuro,
 CALM_S = 0.4                      # entrando y saliendo en 0,4 s
 TILE_FADE = 0.35                  # (mejora 92) fundido de cada foto al llegar del otro hilo
+GLASS_TAU = 0.055                 # (14-dic-2026) el cristal sigue al contenido en ≈0,2 s (antes cambiaba de golpe)
 
 
 def photo_dir() -> Optional[Path]:
@@ -202,6 +203,11 @@ class Muro(QWidget):
         self._todo = 0                    # fotos del muro de ahora que aún no han llegado
         self._next = None                 # [columnas, cover, escala, ratio, faltan]: muro nuevo (otro tamaño) a medias
         self._fade_end = 0.0
+        # (14-dic-2026) el cristal: el que se ve (_gl) va hacia el del contenido (_gl_to) suave. Antes se leía solo al
+        # pintar el muro: con el muro quieto (RawFlow detrás, «Reducir movimiento») el cristal se quedaba con el tamaño
+        # de antes mientras el contenido crecía, y moviéndose cambiaba de golpe en un fotograma.
+        self._gl: Optional[QRectF] = None
+        self._gl_to: Optional[QRectF] = None
         gen = self._gen
         self.destroyed.connect(lambda *_: gen.__setitem__(0, gen[0] + 1))     # (el hilo lo deja si se cierra)
         self.budget = anim.FrameBudget(9.0)   # (4.65) si pintar sale caro (Mac Retina) o va con batería: menos fps
@@ -368,6 +374,43 @@ class Muro(QWidget):
         if self.timer.isActive() and self.timer.interval() > FRAME_MS:
             self.timer.setInterval(FRAME_MS)
 
+    def _glass_target(self) -> Optional[QRectF]:
+        try:
+            g = self.content()
+        except RuntimeError:              # (la ventana se está cerrando)
+            return None
+        return QRectF(g) if g is not None and g.isValid() and g.width() > 40 else None
+
+    def _glass_check(self) -> None:
+        """¿Cambió el contenido? Entonces el muro se repinta y el cristal va hacia el nuevo (lo llama cada pintado:
+        cuando el contenido cambia, Qt repinta el muro de detrás aunque esté quieto)."""
+        to = self._glass_target()
+        if to != self._gl_to:
+            self._gl_to = to
+            self._dirty = True
+            self._wake()
+
+    def _glass_step(self, dt: float, instant: bool) -> bool:
+        """Mueve el cristal hacia el del contenido. True mientras aún se mueve."""
+        to = self._gl_to
+        if to is None or self._gl is None or instant:
+            moved = self._gl != to
+            self._gl = QRectF(to) if to is not None else None
+            if moved:
+                self._dirty = True
+            return False
+        g = self._gl
+        d = (to.x() - g.x(), to.y() - g.y(), to.width() - g.width(), to.height() - g.height())
+        if max(abs(v) for v in d) < 0.5:
+            if g != to:
+                self._gl = QRectF(to)
+                self._dirty = True
+            return False
+        k = 1.0 - math.exp(-dt / GLASS_TAU) if dt > 0 else 0.0
+        self._gl = QRectF(g.x() + d[0] * k, g.y() + d[1] * k, g.width() + d[2] * k, g.height() + d[3] * k)
+        self._dirty = True
+        return True
+
     # ------------------------------------------------------------ cada fotograma
     def moving(self) -> bool:
         win = self.window()
@@ -410,6 +453,8 @@ class Muro(QWidget):
             self.moved += dt * speed
             self._dirty = True
         drift = False     # (8-dic-2026, el usuario: «no me gusta que el fondo se mueva con el mouse»): sin paralaje
+        self._glass_check()
+        drift = self._glass_step(dt, still or not shown)     # (14-dic-2026) el cristal, mientras sigue al contenido
         fading = now < self._fade_end
         if fading:
             self._dirty = True
@@ -426,8 +471,10 @@ class Muro(QWidget):
         t0 = time.perf_counter()
         now = time.monotonic()
         w, h = self.width(), self.height()
-        g = self.content()
-        glass = QRectF(g) if g is not None and g.isValid() and g.width() > 40 and self.sbuf is not None else None
+        if self._gl is None:              # (el primero: ya en su sitio, sin venir de ninguna parte)
+            self._gl_to = self._glass_target()
+            self._gl = QRectF(self._gl_to) if self._gl_to is not None else None
+        glass = QRectF(self._gl) if self._gl is not None and self.sbuf is not None else None
         # lo que el cristal tapa ENTERO (sin sus esquinas redondas): ahí el muro grande no hace falta
         hidden = glass.adjusted(GLASS_R, GLASS_R, -GLASS_R, -GLASS_R) if glass is not None else None
         p = QPainter(self.buf)
@@ -559,6 +606,7 @@ class Muro(QWidget):
             p.fillRect(self.rect(), QColor(T.BG))
             return
         self._take()
+        self._glass_check()
         if self._dirty:
             self._render()
         p.drawImage(QPointF(0, 0), self.buf)

@@ -5657,5 +5657,277 @@ def p157():
                 os.environ[k] = v
 
 
+def _qt_app():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def _girar(app, seg: float, cada=None):
+    """Deja correr la interfaz `seg` segundos; `cada()` después de cada vuelta (para ir midiendo)."""
+    fin = time.perf_counter() + seg
+    while time.perf_counter() < fin:
+        app.processEvents()
+        if cada:
+            cada()
+        time.sleep(0.003)
+
+
+@prueba("(14-dic-2026, «sigue puliendo… bugs con las animaciones») Al soltar una carpeta, «2 eventos» y la línea del "
+        "destino CRECEN desde 0 (lo de debajo baja suave; antes el nombre subía 20 px y Empezar bajaba 10 de golpe, y "
+        "el chip centrado se quedaba en 17 px y saltaba a 30); al irse se ENCOGEN; y si vuelven a mitad, desde ahí")
+def p158():
+    app = _qt_app()
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+    from rawflow import anim
+    win = QWidget()
+    lay = QVBoxLayout(win)
+    lay.setSpacing(0)
+    lay.addStretch(3)
+    arriba, abajo = QLabel("¿Cómo se llama el evento?"), QLabel("Empezar")
+    chip = QPushButton("2 eventos")
+    chip.setFixedHeight(30)
+    chip.setStyleSheet("padding: 0 12px;")        # (su alto «ideal» queda por debajo de 30, como en RawFlow)
+    chip.hide()
+    lay.addWidget(arriba)
+    lay.addWidget(chip, 0, Qt.AlignmentFlag.AlignHCenter)
+    lay.addWidget(abajo)
+    lay.addStretch(4)
+    win.resize(600, 400)
+    win.show()
+    _girar(app, 0.2)
+    y0 = abajo.y()
+    vistos = []
+    anim.reveal(chip)
+    _girar(app, 0.6, lambda: vistos.append((chip.height(), abajo.y())))
+    altos = [h for h, _ in vistos]
+    assert altos[-1] == 30 and chip.minimumHeight() == chip.maximumHeight() == 30, (altos[-5:], chip.maximumHeight())
+    assert all(b >= a for a, b in zip(altos, altos[1:])), f"el alto no crece siempre: {altos}"
+    assert max(b - a for a, b in zip(altos, altos[1:])) <= 16, f"crece a saltos: {altos}"
+    ys = [y0] + [y for _, y in vistos]
+    assert max(abs(b - a) for a, b in zip(ys, ys[1:])) <= 10, f"lo de debajo salta: {ys}"
+    assert len(set(altos)) >= 4, f"no se vio crecer: {altos}"
+    # se va: se encoge (sigue «visible» mientras tanto) y al final se oculta, con su alto de siempre
+    anim.conceal(chip)
+    assert chip.isVisible() and anim.leaving(chip)
+    _girar(app, 0.14)
+    medio = chip.height()
+    assert 0 < medio < 30, medio
+    anim.reveal(chip)                              # vuelve a mitad: no se oculta, crece desde donde iba
+    assert not anim.leaving(chip)
+    hs = []
+    _girar(app, 0.6, lambda: hs.append(chip.height()))
+    assert chip.isVisible() and chip.height() == 30, (chip.isVisible(), chip.height())
+    assert hs[0] >= medio - 2, (medio, hs[:4])
+    anim.conceal(chip)
+    _girar(app, 0.6)
+    assert not chip.isVisible() and not anim.leaving(chip)
+    assert chip.minimumHeight() == chip.maximumHeight() == 30
+    win.close()
+
+
+@prueba("(14-dic-2026) La línea de estado no parpadea: 40 avisos seguidos («Selección IA: 3 de 120…», «4 de 120…») "
+        "entran con UN fundido (antes 41: cada número nuevo volvía a empezar desde el 30 %); un mensaje distinto tras "
+        "una pausa, con el suyo")
+def p159():
+    app = _qt_app()
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from rawflow import anim, widgets
+    cuenta = [0]
+    orig = anim.fade_in
+    anim.fade_in = lambda *a, **k: (cuenta.__setitem__(0, cuenta[0] + 1), orig(*a, **k))[1]
+    try:
+        win = QWidget()
+        s = widgets.StatusLabel("")
+        s.fade_changes = True
+        QVBoxLayout(win).addWidget(s)
+        win.resize(700, 80)
+        win.show()
+        s.setText("Mirando la memoria…")
+        _girar(app, 0.8)
+        c0 = cuenta[0]
+        for i in range(1, 41):
+            s.setText(f"Selección IA: {i} de 120 fotos · {i * 3} s")
+            _girar(app, 0.03)
+        assert cuenta[0] - c0 == 1, cuenta[0] - c0
+        _girar(app, 0.8)
+        c0 = cuenta[0]
+        s.setText("✓ Selección IA: 100 buenas · 20 en «Descartadas»")
+        assert cuenta[0] - c0 == 1, cuenta[0] - c0
+        assert widgets._shape("faltan 5 h 40 min") == widgets._shape("faltan 4 h 2 min")
+        assert widgets._shape("Copiando 1.234 fotos") != widgets._shape("Revelando 1.234 fotos")
+        win.close()
+    finally:
+        anim.fade_in = orig
+
+
+@prueba("(14-dic-2026) El cristal del lobby sigue al contenido SUAVE (antes cambiaba de tamaño de golpe) y no se queda "
+        "con el tamaño viejo cuando el muro está quieto; un cambio grande del lobby (Modo selección, Empezar ↔ "
+        "Reintentar) se funde en vez de saltar, sin apilar fundidos")
+def p160():
+    app = _qt_app()
+    from PySide6.QtCore import QRect, QRectF
+    from PySide6.QtWidgets import QLabel, QWidget
+    from rawflow import anim, muro
+    caja = [QRect(100, 100, 600, 300)]
+    host = QWidget()
+    host.resize(900, 600)
+    m = muro.Muro(host, content=lambda: caja[0])
+    m._glass_check()
+    assert m._gl_to == QRectF(caja[0]) and m._dirty
+    m._glass_step(0.016, instant=False)            # el primero: ya en su sitio
+    assert m._gl == QRectF(caja[0])
+    caja[0] = QRect(100, 80, 600, 360)             # el contenido crece (llegó «2 eventos»)
+    m._dirty = False
+    m._glass_check()                               # (lo llama cada pintado: el muro se repinta aunque esté quieto)
+    assert m._dirty, "el muro quieto debía repintarse con el cristal nuevo"
+    altos = []
+    for _ in range(40):
+        m._glass_step(0.016, instant=False)
+        altos.append(m._gl.height())
+    assert 300 < altos[0] < 360, altos[:3]
+    assert all(b >= a for a, b in zip(altos, altos[1:])) and altos[-1] == 360, altos
+    assert max(b - a for a, b in zip([300] + altos, altos)) < 30, altos[:5]
+    assert m._glass_step(0.016, instant=True) is False and m._gl == QRectF(caja[0])
+    # fundido de escena
+    QLabel("antes", host).move(200, 200)
+    host.show()
+    _girar(app, 0.1)
+    anim.crossfade(host, QRect(50, 50, 700, 400))
+    f1 = host._rf_xfade
+    assert f1.isVisible() and f1.op == 1.0 and f1.geometry() == QRect(50, 50, 700, 400)
+    anim.crossfade(host)                           # otro cambio enseguida: no se apila otro fundido
+    assert host._rf_xfade is f1
+    _girar(app, 0.6)
+    try:
+        quedo = f1.isVisible()
+    except RuntimeError:                           # (ya se borró: bien)
+        quedo = False
+    assert not quedo, "el fundido debía acabar e irse"
+    host.close()
+
+
+@prueba("(14-dic-2026) Avisos apilados: cuando se va el de abajo, los demás bajan deslizándose (antes, de golpe)")
+def p161():
+    app = _qt_app()
+    from PySide6.QtWidgets import QWidget
+    from rawflow import ux
+    host = QWidget()
+    host.resize(1000, 700)
+    host.show()
+    a = ux.toast(host, "Primero", "info", 60000)
+    _girar(app, 0.05)
+    b = ux.toast(host, "Segundo", "ok", 60000)
+    _girar(app, 0.6)
+    yb, ya = b.y(), a.y()
+    a.close_now()
+    pos = []
+    _girar(app, 0.9, lambda: pos.append(b.y()))
+    assert pos[-1] == ya, (pos[-1], ya)            # acabó en el sitio del que se fue
+    pasos = [abs(q - p) for p, q in zip([yb] + pos, pos)]
+    assert max(pasos) <= 16 and sum(1 for x in pasos if x) >= 4, pasos
+    host.close()
+
+
+@prueba("(14-dic-2026, «sigue puliendo») Menú ⚙: una sección se pliega y despliega con su alto y el menú la SIGUE "
+        "fotograma a fotograma (antes el contenido se iba de golpe y el menú cambiaba ~300 px en un fotograma; luego, "
+        "con la curva del fundido, aún daba tirones de 53-61 px); acaba en el alto justo")
+def p162():
+    app = _qt_app()
+    from rawflow import app as ra
+    w = ra.MainWindow()
+    w.btn_auto.blockSignals(True)
+    w.btn_auto.setChecked(False)
+    w.btn_auto.blockSignals(False)
+    w._log = lambda m: None
+    try:
+        w.setGeometry(0, 0, 1600, 1000)
+        w.show()
+        _girar(app, 0.3)
+        w._open_menu()
+        _girar(app, 0.6)
+        head, body = w.menu_sections["pasos"]
+        if not head.isChecked():
+            head.click()
+            _girar(app, 0.8)
+        alto0 = w.menu.height()
+        for paso in ("plegar", "desplegar"):
+            head.click()
+            if paso == "plegar":
+                assert body.isVisible() and ra.anim.leaving(body), "debía irse encogiéndose, no de golpe"
+            # la animación se lleva a mano, fotograma a fotograma de 60 Hz (16 ms): con el reloj, en la batería
+            # entera (decenas de ventanas de otras pruebas) un fotograma tardaba 30-100 ms y no se veía casi nada
+            a = body._rf_height
+            assert a is not None, f"{paso}: sin animación de alto"
+            a.pause()
+            hs = [w.menu.height()]
+            for t in range(16, a.duration(), 16):
+                a.setCurrentTime(t)
+                hs.append(w.menu.height())
+            a.resume()
+            _girar(app, 0.5)
+            hs.append(w.menu.height())
+            saltos = [abs(b - x) for x, b in zip(hs, hs[1:])]
+            assert len(set(hs)) >= 10, f"{paso}: no se vio moverse ({hs})"
+            assert max(saltos) <= 45, f"{paso}: tirón de {max(saltos)} px en un fotograma ({hs})"
+            if paso == "plegar":
+                assert not body.isVisible() and hs[-1] < alto0 - 100, (body.isVisible(), hs[-1], alto0)
+            else:
+                assert body.isVisible() and abs(hs[-1] - alto0) <= 2, (hs[-1], alto0)
+                assert body.minimumHeight() == 0 and body.maximumHeight() >= 16777215, \
+                    "la sección debía recuperar sus límites"
+        w.menu.hide()
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@prueba("(14-dic-2026, «sigue puliendo») La tira de fotos finales (168 px) entra creciendo desde 0 y se va "
+        "encogiéndose con sus fotos puestas (antes aparecía y se iba de golpe y todo el lobby saltaba)")
+def p163():
+    app = _qt_app()
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+    from rawflow.ux_dialogos import ResultStrip
+    carpeta = td.fresh("p163")
+    for i in range(1, 6):
+        im = QImage(300, 200, QImage.Format.Format_RGB32)
+        im.fill(QColor(40 * i, 90, 120))
+        im.save(str(carpeta / f"{i}.jpg"))
+    win = QWidget()
+    lay = QVBoxLayout(win)
+    lay.setSpacing(0)
+    lay.addStretch(1)
+    tira = ResultStrip()
+    abajo = QLabel("Empezar")
+    lay.addWidget(tira, 0, Qt.AlignmentFlag.AlignHCenter)
+    lay.addWidget(abajo)
+    lay.addStretch(1)
+    win.resize(1200, 700)
+    win.show()
+    _girar(app, 0.2)
+    hs, ys = [], [abajo.y()]
+    tira.set_folder(carpeta)
+    _girar(app, 0.7, lambda: (hs.append(tira.height()), ys.append(abajo.y())))
+    assert tira.isVisible() and hs[-1] == 168, hs[-3:]
+    assert hs[0] < 60 and len(set(hs)) >= 6, f"no creció desde 0: {hs[:6]}"
+    assert max(abs(b - a) for a, b in zip(ys, ys[1:])) <= 30, f"lo de debajo saltó: {ys}"
+    assert tira.minimumHeight() == tira.maximumHeight() == 168
+    _girar(app, 0.4)
+    n_fotos = len(tira.imgs)
+    hs = []
+    tira.set_folder(None)
+    assert tira.isVisible(), "debía irse encogiéndose, no de golpe"
+    _girar(app, 0.6, lambda: hs.append(tira.height()))
+    assert not tira.isVisible() and len(set(hs)) >= 6, (tira.isVisible(), hs[:6])
+    assert len(tira.imgs) == n_fotos, "se va con sus fotos puestas (no en blanco)"
+    assert tira.minimumHeight() == tira.maximumHeight() == 168
+    win.close()
+
+
 if __name__ == "__main__":
     sys.exit(main())

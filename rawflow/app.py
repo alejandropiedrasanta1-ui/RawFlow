@@ -685,10 +685,14 @@ class TimePanel(QFrame):
 
     @staticmethod
     def _put(lbl: QLabel, text: str):
-        """Cambia un valor con un fundido corto (no salta de golpe); si no cambió, nada."""
-        if lbl.text() != text:
+        """Cambia un valor con un fundido corto (no salta de golpe); si no cambió, nada. (14-dic-2026) Un reloj que
+        avanza («0:02», «0:03»…) cambia sin fundido: antes volvía a fundirse desde el 20 % cada segundo."""
+        old = lbl.text()
+        if old != text:
             lbl.setText(text)
-            anim.fade_in(lbl, 260, start=0.2)
+            from .widgets import _shape
+            if _shape(old) != _shape(text):
+                anim.fade_in(lbl, 260, start=0.2)
 
     def _style(self, i: int, state: str):
         name, val = self.rows[i]
@@ -1472,6 +1476,16 @@ class MainWindow(QMainWindow):
             return None
         return QRect(wide.left() - 48, top - 34, wide.width() + 96, bottom - top + 34 + 28)
 
+    def _scene_fade(self) -> None:
+        """(14-dic-2026) Antes de un cambio grande del lobby (Modo selección, «Empezar» ↔ «Reintentar»/«Abrir
+        carpeta», empezar a analizar): lo de antes se desvanece encima de lo nuevo en vez de saltar todo de sitio.
+        Solo el panel (el cristal): el muro de fuera sigue moviéndose sin quedarse congelado en la foto."""
+        root = self.centralWidget()
+        if root is None or not self.isVisible():
+            return
+        r = self._lobby_rect()
+        anim.crossfade(root, r.adjusted(-4, -4, 4, 4) if r is not None else None)
+
     KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple"}
     LOBBY_TITLE = "¿Cómo se llama el evento?"
     LOBBY_SUB = "Así se llamará la carpeta"
@@ -1486,9 +1500,12 @@ class MainWindow(QMainWindow):
         if self.pipe is not None and self.pipe.isRunning():
             return                                  # durante el proceso manda la pantalla de proceso
         if self.sel_mode():                         # (7-dic-2026) Modo selección: solo «arrastra tu carpeta»
+            cv = self.cullview
+            if (any(w.isVisible() for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn,
+                                            self.bad_btn)) or cv.isVisibleTo(self) != bool(cv.phase)):
+                self._scene_fade()                  # (14-dic-2026) cambia la escena: fundido, no salto
             for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.bad_btn):
                 w.setVisible(False)
-            cv = self.cullview
             cv.setVisible(bool(cv.phase))
             self.lobby_title.setText(f"Analizando «{cv.label}»" if cv.phase == "scan" else
                                      f"«{cv.label}»" if cv.phase == "result" else self.SEL_TITLE)
@@ -1502,6 +1519,8 @@ class MainWindow(QMainWindow):
                 self.open_btn if self.open_btn.isVisibleTo(self) else None)
         scanning = any(self.cards[k].selected for k in getattr(self, "scanners", {}) if k in self.cards)
         ev_mode = prim is not None and not self.go.isEnabled() and not scanning   # (leyendo una memoria: sin parpadeo)
+        if self.go.isVisibleTo(self) == ev_mode or self.lobby_bar.isVisibleTo(self) == ev_mode:
+            self._scene_fade()                      # (14-dic-2026) Empezar ↔ Reintentar/Abrir carpeta: fundido
         self.go.setVisible(not ev_mode)
         self.lobby_bar.setVisible(not ev_mode)
         icons = {self.retry: "ph.arrow-counter-clockwise", self.new_btn: "ph.plus", self.open_btn: "ph.folder-open",
@@ -1695,14 +1714,21 @@ class MainWindow(QMainWindow):
     def _toggle_section(self, key: str, on: bool):
         head, body = self.menu_sections[key]
         set_button_icon(head, "ph.caret-down" if on else "ph.caret-right", T.MUTED, 12)
+        # (14-dic-2026) la sección se pliega/despliega con su alto y el menú la sigue fotograma a fotograma (antes el
+        # contenido desaparecía de golpe y el menú cambiaba de alto en un fotograma)
+        ms = anim.MOVE_MS                       # (una sección mide 230-320 px: con 0,22 s eran saltos de 60 px)
         if on:
-            anim.reveal(body)
+            anim.reveal(body, ms)
         else:
-            body.hide()
+            anim.conceal(body, ms - 60)
         folded = [k for k, (h, _) in self.menu_sections.items() if not h.isChecked()]
         self.settings.setValue("menu_plegado", ",".join(folded))
         if self.menu.isVisible():
             self._fit_menu(keep_pos=True)
+            a = getattr(body, "_rf_height", None)
+            if a is not None:
+                a.valueChanged.connect(lambda _v: self._fit_menu(keep_pos=True))
+                a.finished.connect(lambda: self._fit_menu(keep_pos=True))
 
     def _fit_menu(self, keep_pos: bool = False) -> None:
         """Alto del menú: lo que ocupa, sin pasar de la pantalla (entonces se desplaza)."""
@@ -2228,7 +2254,7 @@ class MainWindow(QMainWindow):
         if lbl is None:
             return
         if not need or self._busy():
-            lbl.hide()
+            anim.conceal(lbl)                      # (14-dic-2026) se encoge y se va: lo de alrededor no salta
             return
         probe = self._dest()
         while not probe.exists() and probe.parent != probe:
@@ -2238,7 +2264,7 @@ class MainWindow(QMainWindow):
         except OSError:
             lbl.setText(f"⚠ No encuentro el disco de destino ({self.base_dir}): conéctalo o cámbialo en ⚙ › Carpeta")
             lbl.setStyleSheet(f"color:{T.DANGER}; font-size:{T.FS['base']}px; font-weight:600; background:transparent;")
-            lbl.show()
+            anim.reveal(lbl)
             return
         want = need * SPACE_FACTOR + SPACE_MARGIN
         drive = str(probe.anchor or probe).rstrip("\\/") or str(probe)
@@ -2248,7 +2274,7 @@ class MainWindow(QMainWindow):
             txt += f"  ·  faltan ~{core.human_size(want - free)}"
         lbl.setText(txt)
         lbl.setStyleSheet(f"color:{col}; font-size:{T.FS['base']}px; font-weight:600; background:transparent;")
-        if not lbl.isVisible():
+        if not lbl.isVisible() or anim.leaving(lbl):
             anim.reveal(lbl)
 
     @staticmethod
@@ -2309,7 +2335,7 @@ class MainWindow(QMainWindow):
     def _hide_result(self):
         if hasattr(self, "result_strip"):
             self.result_strip.set_folder(None)
-            self.after_row.hide()
+            anim.conceal(self.after_row)           # (14-dic-2026) se encoge y se va, sin saltos
         self._open_target = None
         if hasattr(self, "open_btn") and self.open_btn.text() == "Fotos finales":
             self.open_btn.setText("Abrir carpeta")
@@ -3025,7 +3051,7 @@ class MainWindow(QMainWindow):
             if show:
                 self._event_groups(files)
                 self._paint_events_button()
-            anim.reveal(self.btn_events) if show else self.btn_events.hide()
+            anim.reveal(self.btn_events) if show else anim.conceal(self.btn_events)   # (14-dic-2026: sin saltos)
         updating = self._updating()
         self.go.setEnabled(bool(files) and not scanning and not updating)
         en = self.go.isEnabled()                   # (4.81, mejora 3) al quedar listo, un brillo cruza Empezar
@@ -3173,6 +3199,7 @@ class MainWindow(QMainWindow):
         """(7-dic-2026) Modo selección: el centro dice «Arrastra tu carpeta»; al soltarla se analiza en su sitio."""
         self.settings.setValue("modo_seleccion", bool(on))
         self._log(f"Modo selección: {'encendido' if on else 'apagado'}")
+        self._scene_fade()                         # (14-dic-2026) el lobby cambia entero: fundido, no salto
         if on:
             self._stop_countdown()
             self.status.setText("Modo selección: arrastra una carpeta de fotos y se separan en buenas y malas ahí mismo.")
@@ -3888,6 +3915,7 @@ class MainWindow(QMainWindow):
             self.status.setText("No hay fotos (RAW o JPG) en lo arrastrado.")
             return
         self._log(f"=== SOLO SELECCIÓN IA en el sitio ({n} fotos): " + " · ".join(sel)[:300])
+        self._scene_fade()                         # (14-dic-2026) del lobby al análisis: fundido, no salto
         self.cull = descartar.CullWorker(sel, self)
         self.cull.status.connect(self.status.setText)
         self.cull.status.connect(self._log_status)
