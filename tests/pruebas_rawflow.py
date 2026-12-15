@@ -5692,6 +5692,11 @@ def _qt_app():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     _bounded_events(app)
+    # (15-dic-2026) el Windows de GitHub tiene apagados los «Efectos de animación» y RawFlow lo respeta (sin
+    # animaciones): las 13 pruebas de animaciones fallaban allí (en la 5.11, colgadas). Aquí se prueban las animaciones
+    # como en un PC normal; lo que hace RawFlow con el sistema sin animaciones lo prueban las suyas.
+    from rawflow import theme as _T
+    _T._REDUCE_MOTION[:] = [False]
     return app
 
 

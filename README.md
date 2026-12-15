@@ -151,6 +151,14 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.15 (15-dic-2026): la 5.14 publicada (GitHub no pasaba las pruebas de animaciones)
+
+- La 5.14 no salió en GitHub: 13 pruebas de animaciones fallaban porque su Windows tiene apagados los «Efectos de
+  animación» y RawFlow lo respeta (no anima). En la 5.11 esas mismas pruebas se quedaban colgadas 6 h. Ahora las
+  pruebas comprueban las animaciones como en un PC normal; simulado aquí: todas bien.
+- La app es la misma que la 5.14 (instalada en el PC el 15-dic); las novedades que se enseñan al actualizar resumen
+  todo lo nuevo desde la 5.10, la última publicada.
+
 ## 5.14 (15-dic-2026): dos tandas de las «1000 mejoras»
 
 - **Pedido**: «Aplica todo» (sobre `PROPUESTAS/1000 MEJORAS RawFlow.md`). Primera tanda, con su prueba cada una:

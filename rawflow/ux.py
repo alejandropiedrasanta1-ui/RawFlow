@@ -609,6 +609,10 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.15": ["Selección IA: ve muchas más repetidas y «Fotos malas» nueva, con teclado y la que se quedó al pasar el ratón.",
+             "Editar con RawFlow más cerca de Imagen AI y 8 veces más rápido; con Imagen, aprende a la sombra.",
+             "Si Bridge u otro programa se cae, RawFlow lo cierra al momento y lo reintenta limpio.",
+             "Ninguna foto ni video cortado a medias pasa de un paso al siguiente."],
     "5.14": ["«Fotos malas» con el teclado (flechas, Espacio, R, Intro) y, al pasar el ratón, la foto que se quedó.",
              "Si un programa se cae con «dejó de funcionar», RawFlow lo cierra al momento y lo reintenta limpio.",
              "Con Imagen AI, RawFlow calcula a la vez sus propios ajustes y guarda la diferencia para seguir aprendiendo."],
