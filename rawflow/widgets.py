@@ -257,6 +257,31 @@ class SwitchButton(QPushButton):
         self._a = QVariantAnimation(self, duration=180, easingCurve=QEasingCurve.Type.OutCubic)
         self._a.valueChanged.connect(self._step)
         self.toggled.connect(self._animate)
+        # (14-dic-2026, «microanimaciones») El paso del ratón se FUNDE (antes el borde, la palanca y el texto cambiaban
+        # de color de golpe) y, mientras se mantiene pulsado, la palanca se estira un poco hacia donde va a ir
+        # (se nota que el clic «entró» antes de soltarlo).
+        self._h, self._p = 0.0, 0.0
+        self._ha = QVariantAnimation(self, duration=140, easingCurve=QEasingCurve.Type.OutCubic)
+        self._ha.valueChanged.connect(lambda v: self._set("_h", v))
+        self._pa = QVariantAnimation(self, duration=120, easingCurve=QEasingCurve.Type.OutCubic)
+        self._pa.valueChanged.connect(lambda v: self._set("_p", v))
+        self.pressed.connect(lambda: self._ease(self._pa, "_p", 1.0, 110))
+        self.released.connect(lambda: self._ease(self._pa, "_p", 0.0, 200))
+
+    def _set(self, name: str, v) -> None:
+        setattr(self, name, float(v))
+        self.update()
+
+    def _ease(self, a: QVariantAnimation, name: str, to: float, ms: int) -> None:
+        a.stop()
+        if T.reduce_motion() or not self.isVisible():
+            self._set(name, to)
+            return
+        from .anim import dur
+        a.setDuration(dur(ms))
+        a.setStartValue(getattr(self, name))
+        a.setEndValue(to)
+        a.start()
 
     def _step(self, v) -> None:
         self._k = float(v)
@@ -290,12 +315,12 @@ class SwitchButton(QPushButton):
 
     def enterEvent(self, e):  # noqa: N802
         self._hov = True
-        self.update()
+        self._ease(self._ha, "_h", 1.0, 140)
         super().enterEvent(e)
 
     def leaveEvent(self, e):  # noqa: N802
         self._hov = False
-        self.update()
+        self._ease(self._ha, "_h", 0.0, 200)
         super().leaveEvent(e)
 
     def paintEvent(self, _):  # noqa: N802
@@ -303,6 +328,7 @@ class SwitchButton(QPushButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         kp = self._k                                     # (con el rebote pasa un poco de 0..1: solo la palanca)
         k = 0.0 if kp < 0 else 1.0 if kp > 1 else kp
+        h = self._h                                      # 0..1: el ratón encima (fundido)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         lime = T.ACCENT_DIM if self.soft else T.ACCENT
         off_bg = QColor(T.SURFACE_2)
@@ -311,7 +337,7 @@ class SwitchButton(QPushButton):
         on_bg.setAlpha(22)
         on_border = QColor(lime)
         on_border.setAlpha(115)
-        p.setPen(QPen(mix(QColor(T.BORDER_HI if self._hov else T.BORDER), on_border, k), 1))
+        p.setPen(QPen(mix(mix(QColor(T.BORDER), QColor(T.BORDER_HI), h), on_border, k), 1))
         p.setBrush(mix(off_bg, on_bg, k))
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         tw, th = 28.0, 16.0                                           # la palanca
@@ -320,9 +346,13 @@ class SwitchButton(QPushButton):
         p.setBrush(mix(QColor(T.BORDER_HI), QColor(lime), k))
         p.drawRoundedRect(tr, th / 2, th / 2)
         d = th - 4
-        p.setBrush(mix(QColor(T.MUTED if not self._hov else T.TEXT), QColor(T.ACCENT_INK), k))
-        p.drawEllipse(QRectF(tr.left() + 2 + (tw - d - 4) * kp, tr.top() + 2, d, d))
-        p.setPen(mix(QColor(T.TEXT if self._hov else T.MUTED), QColor(lime), k))
+        dw = d + 5.0 * self._p                           # pulsado: la bola se estira (hasta 5 px) hacia su destino
+        # apagada (a la izquierda) crece hacia la derecha; encendida, hacia la izquierda; a medio camino, a medias
+        # (con `k` y no con isChecked(): al soltar cambia de golpe y la bola daba un saltito de 5 px)
+        x = tr.left() + 2 + (tw - d - 4) * kp - (dw - d) * k     # (sin límites: el rebote de la palanca se ve)
+        p.setBrush(mix(mix(QColor(T.MUTED), QColor(T.TEXT), h), QColor(T.ACCENT_INK), k))
+        p.drawRoundedRect(QRectF(x, tr.top() + 2, dw, d), d / 2, d / 2)
+        p.setPen(mix(mix(QColor(T.MUTED), QColor(T.TEXT), h), QColor(lime), k))
         p.setFont(self.font())
         p.drawText(QRectF(tr.right() + 9, r.top(), r.right() - tr.right() - 9, r.height()),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
@@ -360,11 +390,35 @@ class SlimProgress(QWidget):
             self._timer.stop()
         self.update()
 
+    def _set_flash(self, v):
+        self._flash = float(v)
+        self.update()
+
     def setValue(self, v: float, animate=True):  # noqa: N802
         v = max(0.0, min(1.0, v))
         if animate and self.isVisible() and not T.reduce_motion():
             if abs(v - float(self._anim.endValue() or 0.0)) < 1e-6 and self._anim.state() == QVariantAnimation.State.Running:
                 return                    # ya iba hacia ahí: no se vuelve a empezar (el avance llega muchas veces seguidas)
+            going = float(self._anim.endValue() or 0.0) if self._anim.state() == QVariantAnimation.State.Running \
+                else self._value
+            if v < going - 0.02:
+                # (14-dic-2026) Vuelve a empezar (paso nuevo): antes la barra se deslizaba HACIA ATRÁS 350 ms, como si
+                # se deshiciera lo hecho. Ahora se vacía ya y lo nuevo crece desde ahí.
+                self._anim.stop()
+                self._set_raw(v)
+                return
+            if v >= 0.999 > going:
+                # (14-dic-2026, «microanimaciones») Al llegar al 100 %: un destello que la recorre y se apaga
+                fl = getattr(self, "_fl", None)
+                if fl is None:
+                    fl = self._fl = QVariantAnimation(self, startValue=0.0, endValue=1.0,
+                                                      easingCurve=QEasingCurve.Type.OutQuad)
+                    fl.valueChanged.connect(self._set_flash)
+                    fl.finished.connect(lambda: self._set_flash(0.0))
+                from .anim import dur
+                fl.stop()
+                fl.setDuration(dur(900))
+                QTimer.singleShot(dur(300), self, fl.start)    # (cuando la barra ya casi llegó; si se borra, nada)
             self._anim.stop()
             self._anim.setStartValue(self._value)
             self._anim.setEndValue(v)
@@ -415,6 +469,18 @@ class SlimProgress(QWidget):
             g.setColorAt(1, QColor(T.ACCENT))
             p.setBrush(g)
             p.drawRoundedRect(fill, rad, rad)
+            fk = getattr(self, "_flash", 0.0)
+            if 0.0 < fk < 1.0:                      # el destello del 100 %: una luz que cruza y se apaga al final
+                x = -r.width() * 0.25 + r.width() * 1.5 * fk
+                fw = r.width() * 0.25
+                g2 = QLinearGradient(x - fw, 0, x + fw, 0)
+                c = QColor(255, 255, 255, int(150 * (1.0 - fk) ** 0.6))
+                c0 = QColor(255, 255, 255, 0)
+                g2.setColorAt(0, c0)
+                g2.setColorAt(0.5, c)
+                g2.setColorAt(1, c0)
+                p.setBrush(g2)
+                p.drawRoundedRect(fill, rad, rad)
         if ind > 0.0:
             # el avance sale del RELOJ (no de contar vueltas del temporizador): el brillo cruza siempre a la misma
             # velocidad, arrancando y frenando suave, aunque la ventana esté ocupada con otra cosa
@@ -458,12 +524,34 @@ def icon_pixmap_named(name: str, color: str, size: int = 16, dpr: float = 2.0):
     return _ICONS[key]
 
 
-def set_button_icon(btn, name: str, color: str, size: int = 15) -> None:
-    pm = icon_pixmap_named(name, color, size)
+def boxed_icon(name: str, color: str, size: float, box: int, dpr: float = 2.0):
+    """El icono a `size` px, centrado en un hueco fijo de `box` px (transparente alrededor). None si no hay icono."""
+    pm = icon_pixmap_named(name, color, size, dpr)
+    if pm is None:
+        return None
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QPixmap
+    canvas = QPixmap(int(round(box * dpr)), int(round(box * dpr)))
+    canvas.fill(Qt.GlobalColor.transparent)
+    canvas.setDevicePixelRatio(dpr)
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    off = (box - size) / 2
+    p.drawPixmap(QRectF(off, off, size, size), pm, QRectF(pm.rect()))
+    p.end()
+    return canvas
+
+
+def set_button_icon(btn, name: str, color: str, size: int = 15, box: int = 0) -> None:
+    """Pone el icono a un botón. Con `box` (> size), el icono va en un hueco fijo de `box` px: así puede crecer
+    (anim.bounce_icon) sin que el botón cambie de tamaño ni el texto de al lado se mueva."""
+    box = max(box, size)
+    pm = boxed_icon(name, color, size, box) if box > size else icon_pixmap_named(name, color, size)
     if pm is not None:
         from PySide6.QtCore import QSize
         btn.setIcon(QIcon(pm))
-        btn.setIconSize(QSize(size, size))
+        btn.setIconSize(QSize(box, box))
+        btn._rf_icon = (name, color, size, box)
 
 
 class SegmentSlider(QWidget):
@@ -573,6 +661,16 @@ class RippleButton(QPushButton):
             self._a.stop()
             self._a.start()
         super().mousePressEvent(e)
+
+    def keyPressEvent(self, e):  # noqa: N802
+        # (14-dic-2026, «microanimaciones») Con el teclado (Espacio, Intro) la onda sale del centro: antes solo con el
+        # ratón, y al pulsar con Tab + Espacio no se notaba nada hasta que cambiaba la pantalla.
+        if e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter) and not e.isAutoRepeat() \
+                and self.isEnabled() and not T.reduce_motion():
+            self._pos = QPointF(self.width() / 2, self.height() / 2)
+            self._a.stop()
+            self._a.start()
+        super().keyPressEvent(e)
 
     def paintEvent(self, e):  # noqa: N802
         super().paintEvent(e)
@@ -1161,6 +1259,10 @@ class EmptyDrives(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         pen = QPen(QColor(T.BORDER_HI), 1.3, Qt.PenStyle.DashLine)
         pen.setDashPattern([4, 4])
+        # (14-dic-2026, «microanimaciones») el borde punteado avanza despacio (6 px/s, con el reloj): el hueco «espera»
+        # algo; con «Reducir movimiento» o sin la ventana delante, quieto (no se repinta)
+        if T.decorative():
+            pen.setDashOffset(-((self._now() - self._t0) * 6.0 / 1.3) % 8.0)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(r, 14, 14)
@@ -1177,7 +1279,9 @@ class EmptyDrives(QWidget):
             p.drawEllipse(QPointF(c.x(), c.y() - 22), rad, rad)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(T.ACCENT))
-        p.drawEllipse(QPointF(c.x(), c.y() - 22), 6 + math.sin(self._phase * 6.283) * 0.8, 6)
+        # el punto respira entero con la onda (antes solo a lo ancho: se veía como un óvalo que se aplastaba)
+        dot = 6 + math.sin(self._phase * 6.283) * 0.8
+        p.drawEllipse(QPointF(c.x(), c.y() - 22), dot, dot)
         tr = QRectF(r.left() + 18, c.y() + 18, r.width() - 36, 60)        # el texto se ajusta al ancho: nunca se corta
         wrap = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
         p.setPen(QColor(T.TEXT))

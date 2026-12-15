@@ -216,6 +216,18 @@ def _exif_time(ex: dict) -> Optional[float]:
     return t
 
 
+def shot_time(path) -> Optional[float]:
+    """(14-dic-2026) Hora de la toma (con centésimas) leída solo de la cabecera del RAW o del JPG; None si no la trae.
+    Para ordenar las fotos: la fecha del ARCHIVO no sirve cuando se copiaron con otro programa (en «BODA 27» todas
+    tenían las 04:18 y el orden salía revuelto: 50 saltos atrás de 427, y las repetidas no quedaban seguidas)."""
+    try:
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            t = _jpeg_exif(m) if bytes(m[0:2]) == b"\xff\xd8" else _tiff(m)
+            return _exif_time(t["exif"]) if t else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def read_raw(path) -> Tuple[Optional["object"], dict]:
     """(vista previa GRANDE del RAW como imagen BGR ya derecha, {"t": hora de la toma, "ev": exposición a ISO 100}).
     La imagen es None si el archivo no trae ninguna vista previa que se pueda leer."""

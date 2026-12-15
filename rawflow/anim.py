@@ -8,7 +8,7 @@ from typing import Optional
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
                             QVariantAnimation)
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtGui import QIcon, QColor, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import QBoxLayout, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QWidget
 
 from . import theme as T
@@ -530,22 +530,78 @@ def crossfade(host: QWidget, rect=None, ms: int = ENTER_MS + 40) -> None:
     except RuntimeError:
         pass
 
+def tint(lbl: QWidget, color: str, ms: int = 260, extra: str = "") -> None:
+    """(14-dic-2026, «sigue puliendo») El color del texto pasa al nuevo con un fundido (antes el QSS saltaba: un paso
+    que empieza, de gris a lima de golpe). `extra`: más QSS que se mantiene (p. ej. «font-weight:600;»). Sin ver la
+    ventana o con «Reducir movimiento», se pone ya."""
+    new = QColor(color)
+    old = getattr(lbl, "_rf_tint", None)
+    a0 = getattr(lbl, "_rf_tint_a", None)
+    if a0 is not None:
+        try:
+            a0.stop()
+        except RuntimeError:
+            pass
+        _drop(a0)
+        lbl._rf_tint_a = None
+
+    def put(c: QColor):
+        lbl._rf_tint = QColor(c)
+        try:
+            lbl.setStyleSheet(f"color:{c.name(QColor.NameFormat.HexArgb)};{extra}")
+        except RuntimeError:
+            pass
+    if old is None or T.reduce_motion() or not lbl.isVisible() or old.rgba() == new.rgba():
+        put(new)
+        return
+    a = QVariantAnimation(lbl, startValue=0.0, endValue=1.0, duration=dur(ms), easingCurve=EASE_MOVE)
+
+    def step(v):
+        v = float(v)
+        put(QColor.fromRgbF(old.redF() + (new.redF() - old.redF()) * v, old.greenF() + (new.greenF() - old.greenF()) * v,
+                            old.blueF() + (new.blueF() - old.blueF()) * v, old.alphaF() + (new.alphaF() - old.alphaF()) * v))
+    a.valueChanged.connect(step)
+    a.finished.connect(lambda: put(new))
+    lbl._rf_tint_a = a
+    _hold(a)
+
+
 def bounce_icon(b, base: int = 16, peak: int = 21, ms: int = 320) -> None:
-    """(4.81, mejora 6) El icono de un botón da un saltito (crece y vuelve) al elegirlo."""
+    """(4.81, mejora 6) El icono de un botón da un saltito (crece y vuelve) al elegirlo.
+    (14-dic-2026, «hay botones que tiemblan») Antes cambiaba el tamaño del icono del BOTÓN (setIconSize 16→21→16):
+    el botón pedía otro tamaño y el texto de al lado se corría 2-3 px y volvía (y el icono, ampliado de 16 px, se veía
+    borroso). Ahora el botón reserva un hueco fijo (`set_button_icon(..., box=peak)`) y lo que crece es el dibujo
+    dentro, nítido a cada tamaño: el botón y su texto no se mueven."""
     if not T.decorative():
         return
+    info = getattr(b, "_rf_icon", None)
+    if not info or info[3] < peak:
+        return                                    # sin hueco fijo: mejor sin saltito que con temblor
+    from .widgets import boxed_icon
+    old = getattr(b, "_rf_bounce", None)
+    if old is not None:
+        try:
+            old.stop()
+        except RuntimeError:
+            pass
     a = QVariantAnimation(b, duration=dur(ms))
     a.setStartValue(float(base))
     a.setKeyValueAt(0.45, float(peak))
     a.setEndValue(float(base))
     a.setEasingCurve(QEasingCurve.Type.OutQuad)
+    b._rf_bounce = a
 
     def step(v):
         try:
-            b.setIconSize(QSize(int(round(float(v))), int(round(float(v)))))
+            name, color, size, box = b._rf_icon   # el color del momento (al pulsar, la tecla se pone lima)
+            s = round(float(v) * 2) / 2           # en medios píxeles: nítido y sin rehacer el mismo dibujo
+            pm = boxed_icon(name, color, size if s <= size else min(s, box), box)
+            if pm is not None:
+                b.setIcon(QIcon(pm))
         except RuntimeError:
             a.stop()
     a.valueChanged.connect(step)
+    a.finished.connect(lambda: step(float(base)))
     _hold(a)
 
 
@@ -593,12 +649,20 @@ def sheen(w: QWidget, radius: float = 14.0, ms: int = 760) -> None:
 class Glow:
     """Brillo lima que «respira» alrededor de un botón mientras está activo (llama a pulsar Empezar)."""
 
+    RADIUS = 32
+
     def __init__(self, button: QWidget):
         self.b = button
         self.eff = QGraphicsDropShadowEffect(button)
         self.eff.setOffset(0, 0)
-        self.eff.setColor(QColor(T.ACCENT))
-        self.eff.setBlurRadius(0)
+        c = QColor(T.ACCENT)
+        c.setAlpha(0)
+        self.eff.setColor(c)
+        # (14-dic-2026, «hay botones que tiemblan… el botón de Empezar») El radio va FIJO. Antes respiraba de 14 a 36:
+        # cada cambio de radio cambia el tamaño de lo que el efecto pinta y, con el escalado de Windows (125 %, 150 %,
+        # 175 %), Qt redondea el botón a otro píxel: el texto saltaba 1 px arriba-abajo 30 veces por segundo (medido
+        # fotograma a fotograma; a 100 % y 200 % no se movía). Ahora respira solo la intensidad: el botón no se mueve.
+        self.eff.setBlurRadius(self.RADIUS)
         button.setGraphicsEffect(self.eff)
         self.t = 0.0
         self.level = 0.0                                 # 0 = apagado, 1 = brillo entero (sube y baja suave)
@@ -615,8 +679,10 @@ class Glow:
         dt = min(0.1, now - self._last) if self._last else 0.033     # con el reloj: respira al mismo ritmo aunque un
         self._last = now                                             # fotograma llegue tarde (antes contaba vueltas)
         if not on and self.level <= 0.0:
-            if self.eff.blurRadius():
-                self.eff.setBlurRadius(0)
+            if self.eff.color().alpha():
+                c = QColor(T.ACCENT)
+                c.setAlpha(0)
+                self.eff.setColor(c)
             if self.timer.interval() != 300:      # apagado (ventana al fondo, botón oculto durante el evento): solo
                 self.timer.setInterval(300)       # mira de vez en cuando, no 30 veces por segundo durante horas
             return
@@ -626,6 +692,6 @@ class Glow:
         self.t += dt
         k = 0.5 + 0.5 * math.sin(self.t * 2.4)
         c = QColor(T.ACCENT)
-        c.setAlphaF((0.35 + 0.35 * k) * self.level)
-        self.eff.setColor(c)
-        self.eff.setBlurRadius((14 + 22 * k) * self.level)
+        c.setAlphaF((0.28 + 0.5 * k) * self.level)      # (radio fijo: respira la intensidad, el botón no se mueve)
+        if c != self.eff.color():
+            self.eff.setColor(c)

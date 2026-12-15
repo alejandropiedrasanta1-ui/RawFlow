@@ -3,23 +3,29 @@
 Conectas la memoria (o arrastras una carpeta) → escribes el evento → pulsas **Empezar**. RawFlow hace
 siempre la misma secuencia (en ⚙ › Pasos de este evento se apaga un paso):
 
-1. **Mover** los RAW de la memoria (o de una carpeta arrastrada) a `1 Original` (copia nativa, verifica y borra de la
+1. **Mover** los RAW de la memoria (o de una carpeta arrastrada) a `Original` (copia nativa, verifica y borra de la
    memoria; varias memorias a la vez; al final las expulsa).
-2. **Selección IA** aparta las malas (desenfocadas, ojos cerrados, repetidas) en `1 Original/Fotos malas`, con su motivo.
-3. **DxO PureRAW** con el preajuste CINEMA → `1 Original/DNGs`.
-4. **Imagen AI** edita los DNG; Bridge exporta JPEG calidad máxima → `1 Original/Imagen AI` (comprobadas foto a foto).
-5. **Retouch4me** (preajuste CINEMA, motor directo) → `1 Original/Retouch4me`.
-6. **Luminar Neo** («CINEMA») → **`2 Fotos finales`** (1.jpg, 2.jpg… en el orden en que se tomaron).
-7. **CineSlide** (tema 4 · Montón de fotos) → **`3 Presentación de fotos`**: `Presentación horizontal.mp4` y `vertical`.
-8. **JPEGmini** aligera las de `2 Fotos finales` y **las reemplaza en su sitio** (mismos nombres y fechas, −60/−77 %).
+2. **Selección IA** aparta las malas (desenfocadas, ojos cerrados, repetidas) en `Original/Fotos malas`, con su motivo.
+3. **DxO PureRAW** con el preajuste CINEMA → `Original/DNGs`.
+4. **Imagen AI** edita los DNG; Bridge exporta JPEG calidad máxima → `Original/Imagen AI` (comprobadas foto a foto).
+5. **Retouch4me** (preajuste CINEMA, motor directo) → `Original/Retouch4me`.
+6. **Luminar Neo** («CINEMA») → **`Fotos finales`** (1.jpg, 2.jpg… en el orden en que se tomaron).
+7. **CineSlide** (tema 4 · Montón de fotos) → **`Presentación de fotos`**: `Presentación horizontal.mp4` y `vertical`.
+8. **JPEGmini** aligera las de `Fotos finales` y **las reemplaza en su sitio** (mismos nombres y fechas, −60/−77 %).
 
-**Desde el 4-dic-2026 (pedido) el evento tiene SOLO 3 carpetas** — todo lo intermedio va dentro de `1 Original`, y ya
-no se hace álbum:
+**Desde el 4-dic-2026 (pedido) el evento tiene SOLO 3 carpetas** — todo lo intermedio va dentro de `Original`, y ya
+no se hace álbum. **Desde el 14-dic-2026 (pedido), sin números delante** (los eventos de antes,
+con «1 Original»…, se renombran solos al seguirlos o revisarlos):
 
     Escritorio/Boda Ana y Luis/
-        1 Original/              ← los RAW + Fotos buenas · Fotos malas · DNGs · Imagen AI · Retouch4me
-        2 Fotos finales/         ← lo que se entrega: pasadas por todo, Luminar y al final JPEGmini
-        3 Presentación de fotos/ ← los dos videos de CineSlide
+        Original/                ← los RAW + Fotos buenas · Fotos malas · DNGs · Imagen AI · Retouch4me
+        Fotos finales/           ← lo que se entrega: pasadas por todo, Luminar y al final JPEGmini
+        Presentación de fotos/   ← los dos videos de CineSlide
+
+**Al terminar (14-dic-2026, pedido)** en `Original` quedan solo los DNG de DxO, sueltos y con el nombre del evento:
+`Boda Ana y Luis -1.dng`, `-2.dng`… — el número es el de SU foto final (`7.jpg` ↔ `-7.dng`, por los metadatos de la
+final); su `.xmp` va con él y la carpeta `DNGs` desaparece (`core.rename_dngs`). Solo se renombra: nada se copia ni
+se borra, y nunca se pisa un nombre que ya exista. Un evento terminado antes se ordena así al volver a abrirlo.
 
 Si un paso falla, **Reintentar desde el paso N** sigue desde ahí con la misma carpeta (RawFlow lo recuerda
 aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
@@ -144,6 +150,80 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## 5.14 (15-dic-2026): dos tandas de las «1000 mejoras»
+
+- **Pedido**: «Aplica todo» (sobre `PROPUESTAS/1000 MEJORAS RawFlow.md`). Primera tanda, con su prueba cada una:
+- **562** «Fotos malas» con el teclado: flechas, Espacio elige o quita, R recupera las elegidas, Intro la ve grande.
+  Intro ya no pulsa «Seguir con el evento» por sorpresa.
+- **478** Las novedades que salen al actualizar vuelven a estar al día (se dejaron de llenar en la 4.86); una prueba
+  obliga a que cada versión traiga las suyas.
+- **13** «Editar con RawFlow» dice en el registro qué cámaras del evento aún no tiene aprendidas (van con el modelo
+  general).
+- **911** La prueba de los avisos apilados ya no falla cuando el equipo va cargado (una muestra que llega tarde no
+  cuenta como salto de la animación).
+- Ya estaban hechas: **811** (registro.log se guarda aparte al pasar de 3 MB) y lo básico de **261-262** (la
+  Selección lee en varios hilos y mide con OpenCV). Medido en 160 fotos: lo que más tarda es cargar Gemma, que en un
+  evento real se carga mientras se copia la tarjeta.
+- Pruebas pa19-pa21.
+- **Tanda 2** («Si»):
+  - **86** Modo «sombra»: con Imagen editando, RawFlow calcula lo que habría puesto en cada DNG (sin tocarlo) y lo
+    guarda junto a lo de Imagen en `%APPDATA%\RawFlow\sombra\<evento>.jsonl`, para seguir aprendiendo. En «14 NOV
+    REU» (480 fotos, 6 s): RawFlow a 0,14 pasos de Imagen y 122 K de color.
+  - **611** Un vigía por evento mira cada 8 s si el programa del paso (DxO, Imagen, Bridge, Retouch4me, Luminar,
+    JPEGmini) se cayó con su ventana de error («dejó de funcionar» de Windows o su «informe de errores»): cierra el
+    aviso y el programa y el reintento lo abre limpio, sin esperar al tiempo sin avance.
+  - **612** Luminar colgado se cierra a la fuerza al reintentar (como Bridge).
+  - **561** «Fotos malas»: con el ratón quieto sobre una repetida, al lado sale la foto que se quedó.
+  - **691** sin hacer: la copia de seguridad ya existe (la de lo que se entrega) y su sección de ⚙ se quitó a pedido
+    el 9-dic; hacer otra para los RAW necesita volver a elegir el disco.
+  - Pruebas pa22-pa24.
+- **La 5.11 no llegó a publicarse**: en GitHub se colgó 6 h en la prueba 158 (animaciones) hasta que GitHub la paró.
+  Ahora las pruebas esperan a la interfaz con tope (50 ms por vuelta), una prueba que pase de 10 min falla diciendo
+  dónde estaba cada hilo, y la compilación de Windows en GitHub tiene un límite de 60 min (lo normal son ~5). Prueba pa25.
+- Esta versión publica también lo de la 5.12 y la 5.13, que no se habían subido.
+
+## 5.13 (14-dic-2026): Selección IA que ve las repetidas, «Fotos malas» nueva y «Editar con RawFlow» afinado
+
+- **Selección IA (Windows)**: «de 1000 fotos solo me descartas 5 o 10… tienes que ver fotos repetidas». Las fotos se
+  ordenan por la hora de la toma (no por la del archivo, que podía venir revuelta), los umbrales de CLIP dependen de
+  los segundos entre tomas (ráfaga ≤2 s, cerca ≤10 s), una repetida ya no se rescata como «la única de su momento»,
+  «se le ve la cara» no salva una repetida si las mismas personas están en la otra, y una «cara» desenfocada de
+  fondo en una foto nítida ya no la aparta. BODA 27: 47 → 76 apartadas (13 → 42 repetidas); ZONA 11: 70 → 111.
+- **Ventana «Fotos malas»**: tarjetas con la miniatura que aparece con un fundido, el motivo en color y, en las
+  repetidas, cuál se queda; recuperar ya no vacía la lista ni la sube arriba; columnas a todo el ancho; «Recuperar N»
+  entero; cuenta atrás sin bailar.
+- **Editar con RawFlow (sin Imagen AI)**: medido contra Imagen en 1.776 DNG de 5 bodas y en 80 fotos exportadas por
+  Bridge de las dos formas: exposición a 0,12 pasos de media de Imagen. La exposición +0,07 (Imagen deja ahora las
+  fotos algo más claras), la Sony FX30 aprendida (temperatura 208 → 140 K), y nivelar ≈8 veces más rápido (79 → 10 ms
+  por foto: numpy y 4 hilos, ajustes idénticos). Un Bridge colgado («se ha producido un error») se cierra a la fuerza
+  y se abre otra vez al momento.
+- Registro: NVIDIA Overlay ya no se cierra (12 s de espera), «Imagen: Subiendo fotos» sin repetirse, «1 app».
+- Pruebas pa13-pa18.
+
+## 5.12 (14-dic-2026): ninguna foto ni video cortado pasa de un paso a otro
+
+- **Pedido**: «previene errores o reintentos, verifica cada paso». La comprobación de cada paso (panel COMPROBADO)
+  contaba fotos, pero no miraba si cada JPEG estaba entero: Bridge y JPEGmini sí lo hacían; Imagen en el Mac,
+  Retouch4me y Luminar no.
+- **Al acabar Imagen/Bridge, Retouch4me y Luminar** se abre cada JPEG que dejó por el final (`core.jpeg_cut`: vacío, o
+  empieza como JPEG y le falta su marca de fin). Una cortada a medias (el programa se cerró o se paró escribiéndola)
+  se borra y el paso se repite UNA vez al momento, que rehace solo esa (Retouch4me, con su mismo número). Si vuelve a
+  salir cortada, el evento se para en ese paso y la borra (ninguna rota llega a las fotos finales ni a la
+  presentación). Antes seguía y tropezaba más tarde: JPEGmini, CineSlide o una foto rota entregada. El panel lo dice:
+  «… · enteras (ninguna cortada)». Los JPEG que no son de un programa del evento (de la cámara) ni se juzgan ni se borran.
+- **Luminar espera a que estén enteras**: con todas en la carpeta, bastaba con que las 4 más nuevas no crecieran en
+  3 s; una que Luminar aún escribía (100 % de calidad, a un disco lento) pasaba cortada. Ahora espera a que cada una
+  tenga su final (hasta 60 s, y lo deja dicho en el registro). Y la comparación «¿se aplicó CINEMA?» ya no deja pasar
+  una que no se puede abrir como «casi no cambia: se deja así».
+- **La presentación, igual** (`core.mp4_cut`): un video que CineSlide dejó cortado a medias o vacío (le falta moov o
+  mdat, o una caja acaba más allá del final del archivo) no se entrega: el paso se repite. Tampoco cuenta como «ya
+  estaba hecha» al reintentar (antes bastaba con que existieran los dos archivos y fueran más nuevos que las fotos),
+  y el panel dice «video cortado» en vez de «videos al día». Comprobado con los 7 videos reales de 360-508 MB que hay
+  en este PC: enteros los 7.
+- Mover y DxO ya lo verificaban: Mover copia a «.part», lo sincroniza al disco y compara el tamaño antes de borrar
+  de la memoria; DxO mira que cada DNG llegue hasta su último byte de imagen.
+- Pruebas 164-167.
 
 ## 5.11 (14-dic-2026): la interfaz sin saltos ni parpadeos
 

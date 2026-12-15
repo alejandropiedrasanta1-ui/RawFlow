@@ -10,6 +10,7 @@ import datetime as dt
 import glob
 import os
 import platform
+import re
 import shutil
 import string
 import subprocess
@@ -322,6 +323,9 @@ def is_event_dir(name: str) -> bool:
     """¿Es una de las carpetas de un evento ya hecho («1 Original», «2 Fotos finales»…)?"""
     import unicodedata
     n = unicodedata.normalize("NFC", name).lower()
+    # (14-dic-2026) las de ahora, sin número: el nombre EXACTO (con «original» al principio entraría «Originales»)
+    if n in ("original", "fotos finales", "presentación de fotos"):
+        return True
     return any(n.startswith(e) for e in EVENT_DIRS)
 
 
@@ -1154,18 +1158,23 @@ DEFAULT_PRESET = "CINEMA"
 STEP_MOVE, STEP_DXO, STEP_SEL, STEP_IMG, STEP_RET, STEP_LUM, STEP_PRES, STEP_MINI = range(8)   # (4-dic-2026: JPEGmini)
 STEP_FINAL = 8                               # la revisión final (panel COMPROBADO), después del último paso
 
-RAW_SUBFOLDER = "1 Original"                 # 1 Mover: los RAW
+# (14-dic-2026, el usuario: «quita los números en las carpetas que me entregas») Sin número delante: «Original»,
+# «Fotos finales», «Presentación de fotos». Hasta la 5.11, «1 Original», «2 Fotos finales», «3 Presentación de fotos»:
+# `migrate_event_layout` los renombra solos (sin copiar ni borrar nada) al seguir o revisar un evento de antes.
+NUMBERED_DIRS = (("1 Original", "Original"), ("2 Fotos finales", "Fotos finales"),
+                 ("3 Presentación de fotos", "Presentación de fotos"))
+RAW_SUBFOLDER = "Original"                   # 1 Mover: los RAW
 GOOD_SUBFOLDER = "Fotos buenas"              # 2 Selección IA: dentro de «1 Original», las que siguen el proceso
 BAD_SUBFOLDER = "Fotos malas"                #   … y las apartadas (con su motivo en «motivos.txt»; desde 4.78 se borran al acabar bien)
 # 4-dic-2026 (4.59, orden pedido): en el evento SOLO 1 Original · 2 Fotos finales · 3 Presentación de fotos. Todo lo
 # intermedio (DNG de DxO, Imagen y Retouch4me) va DENTRO de «1 Original», junto a «Fotos buenas» y «Fotos malas».
 # (27-nov-2026, 4.38-4.58: 1 Original · 2 DNGs · 3 Fotos finales · 4 Presentación de fotos; se migra solo)
-OUTPUT_SUBFOLDER = "1 Original/DNGs"         # DxO
-IMAGEN_SUBFOLDER = "1 Original/Imagen AI"    # Imagen + Bridge: JPEG con las ediciones de Imagen
-JPEG_SIN_SUBFOLDER = "1 Original/JPEG sin Imagen"   # si Imagen está desactivado (doble clic): Bridge tal cual
-FINAL_SUBFOLDER = "1 Original/Retouch4me"    # Retouch4me retoca las de Imagen (con Luminar desactivado: «2 Fotos finales»)
-LUMINAR_SUBFOLDER = "2 Fotos finales"        # Luminar Neo: «CINEMA» a las de Retouch4me; luego JPEGmini, en su sitio → se entregan
-PRES_SUBFOLDER = "3 Presentación de fotos"   # CineSlide (4.38-4.58: «4 …»; 4.23-4.37: «6 …»; hasta 4.22: «5 …»; se migran)
+OUTPUT_SUBFOLDER = "Original/DNGs"           # DxO
+IMAGEN_SUBFOLDER = "Original/Imagen AI"      # Imagen + Bridge: JPEG con las ediciones de Imagen
+JPEG_SIN_SUBFOLDER = "Original/JPEG sin Imagen"     # si Imagen está desactivado (doble clic): Bridge tal cual
+FINAL_SUBFOLDER = "Original/Retouch4me"      # Retouch4me retoca las de Imagen (con Luminar desactivado: «2 Fotos finales»)
+LUMINAR_SUBFOLDER = "Fotos finales"          # Luminar Neo: «CINEMA» a las de Retouch4me; luego JPEGmini, en su sitio → se entregan
+PRES_SUBFOLDER = "Presentación de fotos"     # CineSlide (4.38-4.58: «4 …»; 4.23-4.37: «6 …»; hasta 4.22: «5 …»; se migran)
 ALBUM_SUBFOLDER = "5 Álbum de fotos"         # (1-dic → 4-dic-2026) el álbum de CineSlide: ya NO se hace (pedido); la carpeta
 #                                              de un evento viejo se deja como está
 
@@ -1181,12 +1190,28 @@ def event_of_dngs(dngs) -> Path:
     return d
 
 
+def _rename_retry(old: Path, new: Path, tries: int = 6) -> None:
+    """os.rename con unos reintentos (≈1,5 s): en Windows el Explorador (miniaturas) o el antivirus pueden tener la
+    carpeta ocupada un instante. Si no se puede, el error sale (y la carpeta vieja se queda como estaba)."""
+    import time
+    for i in range(tries):
+        try:
+            os.rename(old, new)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.25)
+
+
 def migrate_event_layout(ev) -> List[str]:
     """Eventos de versiones anteriores → el orden de 4.59 (1 Original · 2 Fotos finales · 3 Presentación de fotos;
     DNG, Imagen y Retouch4me dentro de «1 Original»). Solo cambia carpetas de sitio (renombrar: instantáneo): no
     copia ni borra ninguna foto. Si ya existen las dos, junta lo que falte en la nueva. Devuelve lo que movió."""
     ev = Path(ev)
-    moves = [(ev / "2 DNGs" / "Imagen AI", ev / IMAGEN_SUBFOLDER),           # antes de 4.15
+    # (14-dic-2026) primero, sin número: «1 Original» → «Original»… (lo de más abajo ya cae en el sitio nuevo)
+    moves = [(ev / old, ev / new) for old, new in NUMBERED_DIRS]
+    moves += [(ev / "2 DNGs" / "Imagen AI", ev / IMAGEN_SUBFOLDER),          # antes de 4.15
              (ev / "2 DNGs" / "JPEG sin Imagen", ev / JPEG_SIN_SUBFOLDER),
              (ev / "2 DNGs", ev / OUTPUT_SUBFOLDER),                         # 4.38-4.58 → dentro de «1 Original»
              (ev / "6 Presentación de fotos", ev / PRES_SUBFOLDER),          # 4.23-4.37
@@ -1204,7 +1229,7 @@ def migrate_event_layout(ev) -> List[str]:
                 continue
             new.parent.mkdir(parents=True, exist_ok=True)
             if not new.exists():
-                os.rename(old, new)
+                _rename_retry(old, new)
             else:
                 for p in list(old.iterdir()):
                     if p.name == ".DS_Store":
@@ -1221,8 +1246,22 @@ def migrate_event_layout(ev) -> List[str]:
     # (4-dic-2026) la marca de JPEGmini («.rawflow_jpegmini_<carpeta>.json») iba suelta en el evento: pasa dentro de
     # «1 Original» y, si su carpeta cambió de nombre («3 Fotos finales» → «2 Fotos finales»), con el nombre nuevo; si
     # no, JPEGmini volvería a pasar las fotos ya aligeradas
-    nuevo = {"3 Fotos finales": LUMINAR_SUBFOLDER, "5 Fotos finales Luminar": LUMINAR_SUBFOLDER}
+    nuevo = {"3 Fotos finales": LUMINAR_SUBFOLDER, "5 Fotos finales Luminar": LUMINAR_SUBFOLDER,
+             "2 Fotos finales": LUMINAR_SUBFOLDER}
     if (ev / RAW_SUBFOLDER).is_dir():
+        # (14-dic-2026) la marca ya dentro de «Original» con el nombre viejo («…_2 Fotos finales.json»): con el nuevo
+        for f in (ev / RAW_SUBFOLDER).glob(".rawflow_jpegmini_*.json"):
+            carpeta = f.name[len(".rawflow_jpegmini_"):-len(".json")]
+            if carpeta in nuevo:
+                dest = f.with_name(f".rawflow_jpegmini_{nuevo[carpeta]}.json")
+                try:
+                    if dest.exists():
+                        f.unlink()
+                    else:
+                        os.rename(f, dest)
+                    done.append(f"«{f.name}» → «{dest.name}»")
+                except OSError:
+                    pass
         for f in ev.glob(".rawflow_jpegmini_*.json"):
             carpeta = f.name[len(".rawflow_jpegmini_"):-len(".json")]
             dest = ev / RAW_SUBFOLDER / f".rawflow_jpegmini_{nuevo.get(carpeta, carpeta)}.json"
@@ -1278,6 +1317,12 @@ def list_pureraw_presets(app_path: str = "") -> List[str]:
 # (7-dic-2026) DNG siempre comprimido: 1 = JPEG XL (10 MB por foto de 24 MP); 0 = JPEG sin pérdida (86 MB).
 # Medido con un CR2 de 6000×4000: la vista previa interna sigue igual y los programas de después lo leen bien.
 DNG_COMPRESSION = 1
+# (14-dic-2026, el usuario: «verifica que estás escogiendo en DxO DeepPRIME XD3 comprimido para que pesen menos los
+# DNGs») El método de ruido va fijo, igual que la compresión: 5 = DeepPRIME XD3 (el valor del preajuste de fábrica
+# «DeepPRIME XD3 - DNG»; «DeepPRIME 3 - DNG» trae 3). Medido en los eventos reales: «Boda - 6 dic 2026» (A7 III,
+# 24 MP) 266 DNG XD3 + JPEG XL, 10,4 MB de media; «Boda - 5 dic 2026» (26 MP) 310, 18,5 MB.
+DXO_XD3 = 5
+DNG_JPEG_XL = 52546                 # etiqueta TIFF 259 (Compression) de la imagen principal; 7 = JPEG sin pérdida
 
 
 def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
@@ -1302,6 +1347,7 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
             "CustomDestinationFolderValue": str(destination),
             "DngOutputFormat": True,
             "DngCompressionTypeSavedValue": DNG_COMPRESSION,
+            "ProcessingTypedValue": DXO_XD3,
         }
     else:
         wanted = {
@@ -1310,6 +1356,7 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
             "CustomDestinationFolderActivatedValue": False,
             "DngOutputFormat": True,
             "DngCompressionTypeSavedValue": DNG_COMPRESSION,
+            "ProcessingTypedValue": DXO_XD3,
         }
     changed = data[0] is not match or any(match.get(k) != v for k, v in wanted.items())
     if changed:
@@ -1350,7 +1397,130 @@ def start_pureraw_batch(app_path: str, raw_paths: List[str]) -> Path:
     return batch
 
 
+def jpeg_cut(path) -> bool:
+    """(14-dic-2026) ¿JPEG cortado a medias? Vacío, o empieza como JPEG (FF D8) y su marca de fin (FF D9) no está en
+    sus últimos 4 KB (detrás puede haber relleno o MPF): el programa se cerró o se paró escribiéndolo. Lo que no
+    empieza como JPEG no se juzga (no es de un programa del evento). Como `imagen_win._jpeg_complete` y
+    `jpegmini_win._is_jpeg`, que ya lo miraban en Bridge y en JPEGmini."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2)
+            if not head:
+                return True
+            if head != b"\xff\xd8":
+                return False
+            f.seek(0, 2)
+            n = f.tell()
+            f.seek(max(0, n - 4096))
+            return b"\xff\xd9" not in f.read()
+    except OSError:
+        return False                          # (sin poder leerlo no se decide nada: ni se borra)
+
+
+def mp4_cut(path) -> bool:
+    """(14-dic-2026) ¿Video MP4 cortado a medias? Vacío, o empieza como MP4 («ftyp») y sus cajas de primer nivel (que
+    se recorren solo por sus cabeceras) no llegan enteras: falta moov o mdat, o una acaba más allá del final del
+    archivo (CineSlide se cerró o se paró escribiéndolo). Lo que no empieza como MP4 no se juzga. Comprobado con los
+    7 videos de 360-508 MB de «Boda - 6 dic», «6 diciembre», «14 NOV REU» y «27 NOV BODA YO»: enteros los 7."""
+    try:
+        size = os.path.getsize(path)
+        if size == 0:
+            return True
+        with open(path, "rb") as f:
+            head = f.read(8)
+        if head[4:8] != b"ftyp":
+            return False
+    except OSError:
+        return False                          # (sin poder leerlo no se decide nada)
+    return not _mp4_boxes_ok(path, size)
+
+
+def _mp4_boxes_ok(path, size: int) -> bool:
+    import struct
+    try:
+        seen, pos = [], 0
+        with open(path, "rb") as f:
+            while pos + 8 <= size:
+                f.seek(pos)
+                n, kind = struct.unpack(">I4s", f.read(8))
+                head = 8
+                if n == 1:                               # tamaño de 64 bits
+                    n = struct.unpack(">Q", f.read(8))[0]
+                    head = 16
+                elif n == 0:                             # hasta el final del archivo
+                    n = size - pos
+                if n < head or pos + n > size:
+                    return False                         # cortado: la caja no cabe en lo que hay
+                seen.append(kind)
+                pos += n
+        return bool(seen) and seen[0] == b"ftyp" and b"moov" in seen and b"mdat" in seen and size - pos < 8
+    except (OSError, struct.error):
+        return False
+
+
 _DNG_OK: dict = {}
+
+
+def dng_compression(path) -> Optional[int]:
+    """La compresión (etiqueta TIFF 259) de la imagen PRINCIPAL de un DNG (no de sus vistas previas): 52546 = JPEG
+    XL, 7 = JPEG sin pérdida, 1 = sin comprimir. None si el archivo no lo dice (o no se puede leer)."""
+    import struct
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(8)
+            e = "<" if head[:2] == b"II" else ">" if head[:2] == b"MM" else ""
+            if not e:
+                return None
+            todo, seen = [struct.unpack(e + "I", head[4:8])[0]], set()
+            while todo and len(seen) < 32:
+                off = todo.pop(0)
+                if not off or off in seen or off + 2 > size:
+                    continue
+                seen.add(off)
+                f.seek(off)
+                n = struct.unpack(e + "H", f.read(2))[0]
+                ents = f.read(12 * n)
+                tags = {}
+                for i in range(len(ents) // 12):
+                    tag, typ, cnt = struct.unpack(e + "HHI", ents[12 * i:12 * i + 8])
+                    raw = ents[12 * i + 8:12 * i + 12]
+                    if typ == 3 and cnt == 1:
+                        tags[tag] = [struct.unpack(e + "H", raw[:2])[0]]
+                    elif typ in (4, 13) and cnt == 1:
+                        tags[tag] = [struct.unpack(e + "I", raw)[0]]
+                    elif typ in (4, 13) and 1 < cnt <= 64:
+                        here = f.tell()
+                        f.seek(struct.unpack(e + "I", raw)[0])
+                        tags[tag] = list(struct.unpack(e + "%dI" % cnt, f.read(4 * cnt)))
+                        f.seek(here)
+                nxt = f.read(4)
+                if (tags.get(254) or [1])[0] == 0 and tags.get(259):          # NewSubfileType 0: la imagen
+                    return tags[259][0]
+                todo += tags.get(330) or []                                     # SubIFDs
+                if len(nxt) == 4:
+                    todo.append(struct.unpack(e + "I", nxt)[0])
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def dng_quality(dngs, sample: int = 6) -> Tuple[List[str], float]:
+    """(problemas, MB de media) de los DNG de DxO: que sean DeepPRIME XD3 (lo dice su nombre, «…-DxO_DeepPRIME
+    XD3.dng») y que la imagen vaya en JPEG XL. Se miran unos pocos repartidos (la cabecera, no la foto entera)."""
+    dngs = [Path(q) for q in dngs]
+    if not dngs:
+        return [], 0.0
+    mb = sum(q.stat().st_size for q in dngs if q.exists()) / len(dngs) / 1e6
+    malas = []
+    otro = sorted({q.stem.split("-DxO_", 1)[1] for q in dngs if "-DxO_" in q.stem} - {"DeepPRIME XD3"})
+    if otro:
+        malas.append(f"no son DeepPRIME XD3 ({', '.join(otro[:2])})")
+    paso = max(1, len(dngs) // sample)
+    comp = {dng_compression(q) for q in dngs[::paso][:sample]} - {None}
+    if comp - {DNG_JPEG_XL}:
+        malas.append("sin comprimir en JPEG XL (pesan varias veces más)")
+    return malas, mb
 
 
 def dng_complete(path) -> bool:
@@ -1772,7 +1942,8 @@ def good_raws(event_dir: Path, exts: Optional[set] = None) -> List[Path]:
             # RESULTADO de una foto, no otra foto: contado como RAW, uno a medias (DxO cortado) se mandaba a revelar
             # como si fuera nuevo y el paso nunca terminaba.
             out += [p for p in todos if p.suffix.lower() in exts
-                    and not (p.suffix.lower() == ".dng" and "-DxO" in p.stem and dng_base(p) in fuentes)]
+                    and not (p.suffix.lower() == ".dng" and "-DxO" in p.stem and dng_base(p) in fuentes)
+                    and not is_named_dng(p)]       # (14-dic-2026) los DNG ya renombrados al acabar: no son fotos nuevas
     return sorted(out, key=lambda p: p.name)
 
 
@@ -1914,6 +2085,107 @@ def clean_original(event_dir: Path, final: Path) -> Tuple[int, int]:
         if q.is_file():
             q.unlink(missing_ok=True)
     return n, size
+
+
+# (14-dic-2026, el usuario: «en la carpeta Original saca los DNGs de la carpeta y solo déjalos afuera dentro de la
+# carpeta Original renombrados así: Boda - 5 dic 2026 -1, -2, -3…») Al final, los DNG de DxO van sueltos en «Original»
+# con el nombre del evento y el número de SU foto final («7.jpg» ↔ «Boda - 5 dic 2026 -7.dng»). Así se reconocen:
+# son DNG (también una extensión de RAW), pero son el RESULTADO de DxO, no fotos por procesar.
+_NAMED_DNG = re.compile(r" -\d+$")
+
+
+def is_named_dng(p) -> bool:
+    """¿Un DNG ya renombrado al acabar («Boda - 5 dic 2026 -7.dng»)?"""
+    p = Path(p)
+    return p.suffix.lower() == ".dng" and bool(_NAMED_DNG.search(p.stem))
+
+
+def named_dngs(event_dir) -> List[Path]:
+    """Los DNG renombrados sueltos en «Original» (evento terminado), por su número."""
+    raw = Path(event_dir) / RAW_SUBFOLDER
+    if not raw.is_dir():
+        return []
+    out = [q for q in raw.iterdir() if q.is_file() and not q.name.startswith(".") and is_named_dng(q)]
+    return sorted(out, key=lambda q: int(_NAMED_DNG.search(q.stem).group(0)[2:]))
+
+
+def rename_dngs(event_dir, final) -> Tuple[int, List[str]]:
+    """Saca los DNG de «Original/DNGs» a «Original» como «<evento> -N.dng», N = el número de su foto final (lo dicen
+    los metadatos de la final, `source_stem`); los que no tengan final van detrás, en orden de nombre. Su .xmp (las
+    ediciones de Imagen) se lleva el mismo nombre. Nunca pisa nada: si el nombre ya existe, ese DNG se queda donde
+    estaba. Las «Tanda N» (enlaces a los mismos DNG) se quitan solo si de verdad son el mismo archivo. Si «DNGs»
+    queda vacía (o solo con marcas de RawFlow), se quita. Solo renombra: no copia ni borra ninguna foto.
+    Devuelve (DNG movidos, avisos)."""
+    ev = Path(event_dir)
+    src = ev / OUTPUT_SUBFOLDER
+    raw = ev / RAW_SUBFOLDER
+    avisos: List[str] = []
+    if not src.is_dir() or not raw.is_dir():
+        return 0, avisos
+    dngs = sorted((q for q in src.iterdir() if q.is_file() and q.suffix.lower() == ".dng"
+                   and not q.name.startswith(".")), key=lambda q: q.name.lower())
+    if not dngs:
+        return 0, avisos
+    numero: Dict[str, int] = {}                          # «dsc1000» → 7 (su final es «7.jpg»)
+    fin = Path(final) if final else None
+    if fin is not None and fin.is_dir():
+        for j in fin.iterdir():
+            if j.suffix.lower() in (".jpg", ".jpeg") and j.stem.isdigit() and not j.name.startswith("."):
+                s = source_stem(j) or ""
+                if s and s not in numero:
+                    numero[s] = int(j.stem)
+    usados = {int(_NAMED_DNG.search(q.stem).group(0)[2:]) for q in named_dngs(ev)}
+    siguiente = max(list(numero.values()) + list(usados) + [0]) + 1
+    plan = []
+    for q in dngs:
+        n = numero.get(dng_base(q))
+        if n is None or n in usados:
+            n = siguiente
+            siguiente += 1
+        usados.add(n)
+        plan.append((q, raw / f"{ev.name} -{n}.dng"))
+    movidos = 0
+    inodos = set()
+    for q, dest in plan:
+        if dest.exists():
+            avisos.append(f"«{dest.name}» ya existía: «{q.name}» se queda en «{OUTPUT_SUBFOLDER}»")
+            continue
+        try:
+            ino = os.stat(q).st_ino
+            _rename_retry(q, dest)
+        except OSError as e:
+            avisos.append(f"No pude mover «{q.name}» ({str(e).splitlines()[0][:60]})")
+            continue
+        movidos += 1
+        inodos.add(ino)
+        for x in (q.with_suffix(".xmp"), q.with_suffix(".XMP")):    # sus ediciones de Imagen, con el mismo nombre
+            if x.is_file():
+                try:
+                    if not dest.with_suffix(".xmp").exists():
+                        _rename_retry(x, dest.with_suffix(".xmp"))
+                except OSError:
+                    pass
+                break
+    for t in [d for d in src.iterdir() if d.is_dir() and d.name.startswith("Tanda ")]:
+        for f in list(t.iterdir()):
+            try:
+                if f.is_file() and os.stat(f).st_ino in inodos:   # el mismo archivo (enlace): fuera
+                    f.unlink()
+            except OSError:
+                pass
+        try:
+            t.rmdir()
+        except OSError:
+            pass
+    resto = [q for q in src.iterdir() if not (q.is_file() and q.name.startswith(".rawflow"))]
+    if not resto:
+        for q in list(src.iterdir()):
+            q.unlink(missing_ok=True)
+        try:
+            src.rmdir()
+        except OSError:
+            pass
+    return movidos, avisos
 
 
 def pending_raws(event_dir: Path, subfolder: str = OUTPUT_SUBFOLDER, exts: Optional[set] = None) -> List[str]:

@@ -47,6 +47,9 @@ NOSTART_GIVEUP = 25   # sin diálogo y sin descarga a estos segundos: el clic se
 NOSTART_EXTRA = 3     # reaperturas por «no arrancó» que no gastan intentos (no se ha descargado ni cobrado nada)
 
 
+_UP_LEFT: dict = {}                # (14-dic-2026) el «quedan» de cada subida a Imagen, suavizado
+
+
 def dxo_modules_dialog(should_stop=lambda: False) -> Optional[str]:
     """(7-dic-2026, prueba general con 5 fotos: «DxO no empezó (0 de 5)», 3 intentos y el evento parado) En Windows
     PureRAW por lotes va MINIMIZADO; con un equipo nuevo (cámara + objetivo: Canon EOS 600D + EF-S 18-55) abre dentro
@@ -949,12 +952,20 @@ def _picker_parts(boxes, rect) -> Tuple[list, list]:
     return lab, btn
 
 
+def _app_hung(exe: str) -> bool:
+    """¿Alguna ventana del programa está colgada («No responde»: Windows lo dice tras 5 s sin atender)?"""
+    try:
+        return any(ws.user32.IsHungAppWindow(w["hwnd"]) for w in ws.windows(exe=exe))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _pick_folder(s: Screen, folder: Path) -> None:
     """Selector de carpetas de Windows: se escribe la ruta en «Carpeta:» y se pulsa su botón («Elegir carpeta» en
     Imagen, «Seleccionar carpeta» en Bridge)."""
     picker = lambda: [w for w in ws.windows(exe=s.exe)                                  # noqa: E731
                       if any(k in w["title"].lower() for k in ("carpeta", "folder", "abrir", "examinar"))]
-    t0, k, again = time.time(), 0, False
+    t0, k, again, hung_said = time.time(), 0, False, False
     lab, btn, boxes = [], [], []
     by_msg = 0
     while time.time() - t0 < 30:
@@ -976,6 +987,18 @@ def _pick_folder(s: Screen, folder: Path) -> None:
         if lab and btn:
             break
         if not again and time.time() - t0 > 10 and not picker():   # el clic en «Explorar» no llegó: otra vez
+            if _app_hung(s.exe):
+                # A un programa colgado («No responde») el clic le llega TARDE, cuando ya hay otra cosa en ese sitio:
+                # se espera sin pulsar (si no vuelve, el reintento del paso lo abre de nuevo).
+                if not hung_said:
+                    s.log("   (el selector de carpetas no se abrió y el programa no responde: espero, sin pulsar)")
+                    hung_said = True
+                time.sleep(0.4)
+                continue
+            # 10-dic-2026 («Boda - 5 dic 2026»): Bridge no abrió el selector, se pulsó «Explorar» otra vez y a los
+            # 50 s se cerró de golpe (eligiendo algo de un desplegable). La única captura se hizo con Bridge ya
+            # cerrado: ahora se guarda lo que había en pantalla ANTES del segundo clic, para ver qué se pulsó.
+            diag(s, "selector-no-abre", boxes)
             ex = [b for b in boxes if "explorar" in norm(b["t"])]
             if ex:
                 s.log("   (el selector de carpetas no se abrió: pulso «Explorar» otra vez)")
@@ -1161,7 +1184,7 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
     n_dng = len(dngs)
     total = sum(p.stat().st_size for p in dngs) or 1
     up0 = edit_t0 = None
-    t0, last, lost = time.time(), "", 0
+    t0, last, lost, said = time.time(), "", 0, ""
     scale = 1
     while True:
         if s.should_stop():
@@ -1202,6 +1225,11 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
             dt, dp = now - up0[0], pct - up0[1]
             speed = dp * total / dt if dt > 0.5 and dp > 0 else 0
             left = (1 - pct) * total / speed if speed else 0
+            # (14-dic-2026, «pule los datos reales») Imagen da el % entero: entre uno y otro la velocidad calculada
+            # bajaba y al saltar subía («quedan 3:11 · 3:18 · 3:13 · 3:03 · 3:09»): ahora baja parejo
+            if left:
+                from .timing import Countdown
+                left = _UP_LEFT.setdefault(up0[0], Countdown()).update(left, now) or left
             _prog(0.02 + 0.30 * pct)
             log(f"Subiendo a Imagen: {int(pct * 100)}%  ·  {speed / 1e6:.1f} MB/s"
                 + (f"  ·  quedan {_mmss(left)}" if left else ""))
@@ -1224,7 +1252,12 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
             live.set("imagen", f"editando en la nube  ·  {_mmss(el)}"
                      + (f"  ·  suele tardar {_mmss(expect)}" if el < expect else "  ·  tarda más de lo normal"))
         elif st != last:
-            log(f"   Imagen: {st.strip(' •') or '…'}")
+            # (14-dic-2026, evento real: «Imagen: Subiendo fotos» 12 veces, unas con «S» y otras con «s») lo leído
+            # cambia en cosas que no dicen nada (mayúsculas, espacios, un % que a veces se lee): solo si dice OTRA cosa
+            dice = re.sub(r"\d+\s*%|[\s•.]+", "", norm(st))
+            if dice != said:
+                log(f"   Imagen: {st.strip(' •') or '…'}")
+                said = dice
         last = st
         if any(k in nst for k in ("fallid", "error", "failed")):      # Imagen no pudo con el proyecto: no esperar
             (dng_dir / ".rawflow_imagen_proyecto").unlink(missing_ok=True)
@@ -1666,6 +1699,9 @@ def _open_bridge(s: Screen, dng_dir: Path) -> None:
     exe = bridge_path()
     if not exe:
         raise UIError("No encuentro Adobe Bridge en esta PC.")
+    if bridge_crashed():                              # (14-dic-2026) uno colgado de antes no abriría la carpeta
+        s.log("   (había un Bridge colgado, con su ventana de error: lo cierro antes de abrirlo)")
+        force_close(BRIDGE_EXE)
     def launch():
         subprocess.Popen([str(exe), str(dng_dir)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
                          | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
@@ -1699,6 +1735,29 @@ def _close_extra(s: Screen) -> bool:
     if closed:
         time.sleep(0.8)
     return closed
+
+
+# (14-dic-2026, prueba A/B de «Editar con RawFlow»: Bridge se colgó al abrir «Exportar a» y dejó su ventana «Informe de
+# errores de “Bridge” · Lo sentimos, se ha producido un error… debe cerrarse») Ese Bridge ya no hace nada: el menú se
+# reintentaba 3 veces en vano y el reintento del paso lo cerraba «por las buenas», que un Bridge así no atiende.
+_CRASH_TITLES = ("informe de errores", "error report", "crash report", "rapport d'erreur", "fehlerbericht")
+
+
+def bridge_crashed() -> bool:
+    """¿Está la ventana de «se ha producido un error y debe cerrarse» de Bridge?"""
+    try:
+        return any(any(t in norm(w["title"]) for t in _CRASH_TITLES) for w in ws.windows(exe=BRIDGE_EXE))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _bridge_alive(s: Screen) -> None:
+    """Si Bridge se colgó (su ventana de error): se cierra a la fuerza y UIError, para que el paso lo abra de nuevo
+    al momento (sin esperar a que se agoten los intentos de pulsar ni el vigilante de la exportación)."""
+    if bridge_crashed():
+        diag(s, "bridge-se-colgo")
+        force_close(BRIDGE_EXE)
+        raise UIError("Adobe Bridge se colgó («se ha producido un error»): lo cierro y lo abro otra vez.")
 
 
 _OCR_FOLD = str.maketrans("i10", "llo")
@@ -1771,6 +1830,48 @@ def _bridge_export_button(s: Screen, tries: int = 4) -> Optional[dict]:
 
 
 MISSING_DIR = "RawFlow faltan en Bridge"     # (dentro de «2 DNGs») enlaces a los DNG que aún no tienen su JPEG
+
+_HIDDEN = 0x2                                # FILE_ATTRIBUTE_HIDDEN
+
+
+def _attrs(p: Path) -> Optional[int]:
+    if os.name != "nt":
+        return None
+    import ctypes
+    get = ctypes.windll.kernel32.GetFileAttributesW
+    get.restype = ctypes.c_uint32
+    a = get(str(p))
+    return None if a == 0xFFFFFFFF else a
+
+
+def _set_attrs(p: Path, a: int) -> bool:
+    import ctypes
+    return bool(ctypes.windll.kernel32.SetFileAttributesW(str(p), ctypes.c_uint32(a)))
+
+
+def _hide_markers(folder: Path) -> List[Path]:
+    """Oculta (atributo «oculto» de Windows) las marcas internas «.rawflow_*» de la carpeta que Bridge va a exportar.
+    10-dic-2026 («Boda - 5 dic 2026»): Ctrl+A en Bridge las seleccionaba junto a los DNG y se mandaban a exportar
+    (1113 archivos para 1111 fotos; «.rawflow_imagen_ok» y «.rawflow_imagen_proyecto» fallaban). Bridge no muestra
+    los ocultos. Devuelve las que se ocultaron, para mostrarlas al acabar: Python no puede reescribir un archivo
+    oculto («w» da PermissionError), y el reintento de Imagen reescribe esas marcas."""
+    done = []
+    for p in folder.glob(".rawflow*"):
+        a = _attrs(p)
+        if a is None or a & _HIDDEN or not p.is_file():
+            continue
+        if _set_attrs(p, a | _HIDDEN):
+            done.append(p)
+    return done
+
+
+def _show_markers(folder: Path, only: Optional[List[Path]] = None) -> None:
+    """Quita el «oculto» a las marcas «.rawflow_*» (las de `only`, o todas las de `folder`: las que dejó ocultas un
+    RawFlow cerrado a la fuerza en plena exportación)."""
+    for p in (only if only is not None else folder.glob(".rawflow*")):
+        a = _attrs(p)
+        if a is not None and a & _HIDDEN:
+            _set_attrs(p, a & ~_HIDDEN)
 
 
 def _jpeg_complete(p: Path) -> bool:
@@ -1945,6 +2046,15 @@ def _bridge_quality(s: Screen, reads: int = 4):
 
 
 def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progress=lambda f: None) -> int:
+    """_bridge_export_dir_ con las marcas «.rawflow_*» ocultas mientras Bridge exporta (ver _hide_markers)."""
+    hidden = _hide_markers(dng_dir)
+    try:
+        return _bridge_export_dir_(s, dng_dir, out_dir, expected, progress)
+    finally:
+        _show_markers(dng_dir, hidden)
+
+
+def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progress=lambda f: None) -> int:
     """Bridge abre la carpeta de DNG, selecciona todo y exporta JPEG (calidad 12) a `out_dir` con
     Archivo → Exportar a → Exportación personalizada. Devuelve cuántos JPEG hay en `out_dir`."""
     log = s.log
@@ -1959,6 +2069,7 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
     while True:                                       # las miniaturas tardan unos segundos (en frío, ~25 s)
         if s.should_stop():
             raise UIError("Cancelado.")
+        _bridge_alive(s)
         _close_extra(s)                               # «Progreso de la exportación» de otra vez, avisos…
         boxes = s.ocr()
         here = _bridge_here(boxes, dng_dir.name)
@@ -2021,6 +2132,7 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
             s.wait("Opciones de guardado", "Formato de imagen", timeout=10)
             break
         except UIError:
+            _bridge_alive(s)                            # (colgado: reintentar el menú no sirve)
             diag(s, f"bridge-exportar-{k + 1}")
             if k == 2:
                 raise UIError("No se abrió «Exportación personalizada» en Bridge.")
@@ -2094,8 +2206,10 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
         s.click_box(go, after=0.8)
     t0 = last_t = time.time()
     last_n = 0
-    from .timing import Pace
+    from .timing import Countdown, Pace
     pace = Pace(40)                              # (11-dic-2026) ritmo real de las últimas 40, sin el arranque de Bridge
+    cuenta = Countdown()                         # (14-dic-2026) el «quedan» baja parejo, sin bailar con cada foto
+    checked = 0.0
     while True:                                  # vigilante: sin JPEG nuevo mucho más de lo normal → reintento
         new = [p for p in out_dir.glob("*.jpg") if p.name not in before]
         if len(new) >= expected and core.files_settled(new, 0.5):
@@ -2108,12 +2222,15 @@ def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, p
             el = last_t - t0
             pace.add(last_n, last_t)
             per = pace.per() or (el / last_n if last_n else 0)
-            log(f"Bridge: {last_n} de {expected} JPEG" + (f"  ·  quedan {_mmss(per * (expected - last_n))}"
-                                                           if last_n and pace.per() else ""))
+            falta = cuenta.update(per * (expected - last_n), time.monotonic()) if pace.per() else None
+            log(f"Bridge: {last_n} de {expected} JPEG" + (f"  ·  quedan {_mmss(falta)}" if last_n and falta else ""))
             if last_n:
                 live.set("bridge", f"{last_n:,} de {expected:,} JPEG  ·  {per:.1f} s/foto  ·  calidad 12")
-                live.set_eta(core.STEP_IMG, per * (expected - last_n))   # (lo que falta, con el ritmo real)
+                live.set_eta(core.STEP_IMG, falta if falta is not None else per * (expected - last_n))
         per = (last_t - t0) / last_n if last_n else 0
+        if time.time() - last_t > 5 and time.time() - checked > 5:   # (sin JPEG nuevo hace rato: ¿se colgó?)
+            checked = time.time()
+            _bridge_alive(s)
         if time.time() - last_t > (max(120, per * 8) if last_n else 5 * 60):
             raise UIError(f"Bridge dejó de exportar ({last_n} de {expected}).")
         time.sleep(0.5)
@@ -2201,6 +2318,7 @@ def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False
     dng_dir = event_dir / dng_subfolder
     out = Path(out_dir) if out_dir else event_dir / core.IMAGEN_SUBFOLDER
     dngs = sorted(dng_dir.glob("*.dng"))
+    _show_markers(dng_dir)                       # (marcas que dejó ocultas un RawFlow cerrado en plena exportación)
     from .timing import record                   # (4.26) en Windows no se anotaban: Imagen se estimaba 1 h 13, tardó 14 min
     nbytes = sum(p.stat().st_size for p in dngs)
     fresh = not (dng_dir / ".rawflow_imagen_ok").exists() and not (dng_dir / ".rawflow_imagen_proyecto").exists()

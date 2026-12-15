@@ -25,7 +25,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QThread, Signal
 
 from . import core, live
-from .timing import Pace, left_str
+from .timing import Countdown, Pace, left_str
 
 
 class LaneFailed(RuntimeError):
@@ -166,6 +166,8 @@ def presentation_current(out: Path, final: Path) -> bool:
     names = {v.name.lower() for v in vids}
     if not {"presentación horizontal.mp4", "presentación vertical.mp4"} <= names:   # faltan los dos formatos
         return False
+    if any(core.mp4_cut(v) for v in vids):        # (14-dic-2026) uno cortado a medias no vale: se rehace
+        return False
     newest = max((p.stat().st_mtime for p in final.glob("*.jp*g")), default=0.0) if final.is_dir() else 0.0
     return min(v.stat().st_mtime for v in vids) >= newest - 60
 
@@ -181,9 +183,12 @@ def album_current(alb: Path, final: Path) -> bool:
 def event_root(path: Path) -> "Path | None":
     """Si una carpeta arrastrada es un evento de RawFlow (o una de sus carpetas), el evento; si no, None."""
     path = Path(path)
-    if (path / RAW_DIR).is_dir():
+    # (14-dic-2026) también los de antes, con número («1 Original»): al seguir o revisar se renombran solos
+    raws = (RAW_DIR,) + tuple(old for old, new in core.NUMBERED_DIRS if new == RAW_DIR)
+    if any((path / r).is_dir() for r in raws):
         return path
-    if core.is_event_dir(path.name) and ((path.parent / RAW_DIR).is_dir() or (path.parent / DNG_DIR).is_dir()):
+    if core.is_event_dir(path.name) and (any((path.parent / r).is_dir() for r in raws)
+                                         or (path.parent / DNG_DIR).is_dir()):
         return path.parent
     return None
 
@@ -194,13 +199,19 @@ def event_raws(ev: Path) -> List[Path]:
     de macOS («._…», «.DS_Store»)."""
     raw = Path(ev) / RAW_DIR
     dng = (Path(ev) / DNG_DIR).resolve()
+    if not raw.is_dir():                   # (14-dic-2026) evento de antes, aún con «1 Original»: se lee igual
+        for old, new in core.NUMBERED_DIRS:
+            if new == RAW_DIR and (Path(ev) / old).is_dir():
+                raw = Path(ev) / old
+                dng = (raw / Path(DNG_DIR).name).resolve()
     out: List[Path] = []
     if not raw.is_dir():
         return out
     for q in sorted(raw.rglob("*")):
         try:
             if (not q.is_file() or q.name.startswith(".") or q.suffix.lower() not in core.RAW_EXTENSIONS
-                    or "-DxO" in q.stem or dng in q.resolve().parents):
+                    or "-DxO" in q.stem or dng in q.resolve().parents
+                    or (q.parent == raw and core.is_named_dng(q))):   # (14-dic-2026) DNG de DxO ya renombrados
                 continue
         except OSError:
             continue
@@ -218,9 +229,11 @@ def event_cleaned(ev: Path, off=()) -> bool:
     if not raw.is_dir() or (ev / IMAGEN_DIR).is_dir() or (ev / JPEG_SIN_DIR).is_dir():
         return False
     if any(q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS and "-DxO" not in q.stem
-           and not q.name.startswith(".") for q in raw.rglob("*")):
+           and not q.name.startswith(".") and not (q.parent == raw and core.is_named_dng(q))
+           for q in raw.rglob("*")):
         return False
-    if not core.processed_stems(ev / DNG_DIR):
+    # (14-dic-2026) los DNG van sueltos en «Original» con el nombre del evento («… -7.dng»): también es terminado
+    if not core.processed_stems(ev / DNG_DIR) and not core.named_dngs(ev):
         return False
     fin = deliver_dir(ev, off)
     return fin.is_dir() and any(not q.name.startswith(".") for q in fin.glob("*.jp*g"))
@@ -334,7 +347,7 @@ def quit_other_apps(log=lambda s: None, wait: float = 12.0):
     if not names:
         kill_orphan_helpers()
         return
-    log(f"Cerrando {len(names)} apps: {', '.join(names)}")
+    log(f"Cerrando {len(names)} {'app' if len(names) == 1 else 'apps'}: {', '.join(names)}")
 
     try:
         from . import vm_programas as _vp
@@ -385,7 +398,11 @@ _KEEP_BG_WORDS = ("fancontrol", "fan control", "speedfan", "argus", "icue", "nzx
                   # 11-dic-2026, pedido del usuario: «deja Google, Claude y Tráiler Cinema». Tráiler arma los tráilers
                   # en DaVinci Resolve: Resolve y sus ayudantes (Blackmagic) también se quedan.
                   "trailerautomatico", "trailer automatico", "tráiler", "davinci", "resolve", "blackmagic",
-                  "cineslide")       # (es de RawFlow: su paso 7 la usa)
+                  "cineslide",       # (es de RawFlow: su paso 7 la usa)
+                  # (14-dic-2026, evento real «Boda - 6 dic 2026 2») la capa del controlador de NVIDIA: ventana
+                  # invisible a pantalla completa que no se cierra con su X; RawFlow esperaba 12 s para nada y luego
+                  # decía «siguen abiertas (preguntaban algo)». No es un programa tuyo ni gasta: se queda.
+                  "nvidia overlay")
 
 
 # Lo del escritorio de Windows (no son «programas tuyos» que protejan a sus hijos en background_sweep)
@@ -499,7 +516,8 @@ def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=N
     if not apps:                                     # ninguna con ventana: igualmente, todo lo de segundo plano
         return {"cerradas": [], "forzadas": [], "fondo": background_sweep(log, keep_extra)}
     names = sorted({exe[:-4] if exe.lower().endswith(".exe") else exe for exe, _ in apps.values()}, key=str.lower)
-    log(f"Cerrando {len(names)} apps para que RawFlow tenga el equipo libre: {', '.join(names)}")
+    log(f"Cerrando {len(names)} {'app' if len(names) == 1 else 'apps'} para que RawFlow tenga el equipo libre: "
+        f"{', '.join(names)}")
     procs = {}
     for pid in apps:
         try:
@@ -534,7 +552,8 @@ def quit_other_apps_windows(log=lambda s: None, wait: float = 12.0, keep_extra=N
         log(f"Cerradas a la fuerza (preguntaban algo, p. ej. si guardar; lo no guardado se pierde): "
             f"{', '.join(sorted(forzadas))}")
     if abiertas:
-        log(f"Siguen abiertas (preguntaban algo, p. ej. si guardar; no se fuerzan): {', '.join(sorted(abiertas))}")
+        log(f"Siguen abiertas (no se cerraron con su X; en modo tranquilo no se fuerzan, por si tenían algo sin "
+            f"guardar): {', '.join(sorted(abiertas))}")
     fondo = background_sweep(log, keep_extra, protected=_pids_of(abiertas))
     return {"cerradas": sorted(cerradas - forzadas), "forzadas": sorted(forzadas), "fondo": fondo,
             "abiertas": sorted(abiertas)}
@@ -549,7 +568,7 @@ def _pids_of(exes) -> set:
     out = set()
     for p in psutil.process_iter(["pid", "name"]):
         try:
-            if (p.info["name"] or "").lower() in low:
+            if (p.info.get("name") or "").lower() in low:
                 out.add(p.pid)
                 out |= {c.pid for c in p.children(recursive=True)}
         except psutil.Error:
@@ -612,8 +631,10 @@ def background_sweep(log=lambda s: None, keep_extra=(), protected=(), filtro=Non
     targets = []
     for p in procs:
         try:
-            name, exe = (p.info["name"] or ""), (p.info["exe"] or "")
-            if (p.info["username"] != me or not exe or exe.lower().startswith(sysroot) or p.pid in protected
+            # (14-dic-2026, fallos.log del evento real «Boda - 6 dic 2026 2»: KeyError: 'exe') un proceso que se cierra
+            # mientras se listan llega sin esos datos: se salta (antes rompía el barrido entero y no cerraba nada)
+            name, exe = (p.info.get("name") or ""), (p.info.get("exe") or "")
+            if (p.info.get("username") != me or not exe or exe.lower().startswith(sysroot) or p.pid in protected
                     or kept(p.info) or under_kept(p.pid)):
                 continue
             if filtro is not None and not filtro(p):
@@ -766,6 +787,77 @@ def _pureraw_started(since: float) -> bool:
 DXO_IDLE_AFTER = 90.0        # s sin el primer DNG antes de mirar si DxO está parado
 DXO_OPEN_MAX = 150.0         # s que se espera a que PureRAW aparezca abierto la primera vez (macOS lo revisa)
 DXO_IDLE_WINDOW = 45.0       # s seguidos sin procesador ni disco = parado
+
+
+# (15-dic-2026, mejora 611) Programas que se caen con su ventana de error. Un programa caído con el aviso de Windows
+# («… dejó de funcionar», el WerFault) o con su propio «informe de errores» sigue vivo y congelado hasta que alguien
+# cierra el aviso: el paso esperaba a que venciera su tiempo sin avance (minutos) antes de reintentar. Ahora el vigía
+# del evento lo ve en segundos, cierra el aviso y el programa, y el reintento lo abre limpio. Solo los del paso activo.
+CRASH_WATCH = {STEP_DXO: ("pureraw",), STEP_IMG: ("imagenai", "bridge"), STEP_RET: ("retouch4me",),
+               STEP_LUM: ("luminar neo",), STEP_MINI: ("jpegmini",)}
+CRASH_TITLES = ("informe de errores", "error report", "crash report", "rapport d'erreur", "fehlerbericht",
+                "dejó de funcionar", "dejo de funcionar", "has stopped working", "ha dejado de funcionar")
+CRASH_EVERY = 8.0                                  # s entre vistazos
+
+
+def crashed_programs(procs, wer_cmdlines, wins, keys) -> List[tuple]:
+    """Los programas del paso que se cayeron: [(pid, nombre, por qué)]. `procs` = [(pid, nombre)], `wer_cmdlines` =
+    líneas de comando de los WerFault.exe (el aviso de Windows lleva «-p <pid>» del caído), `wins` = [(pid, título)]
+    de las ventanas visibles. Función pura (se prueba sin programas)."""
+    import re
+    mine = {pid: name for pid, name in procs if any(k in (name or "").lower() for k in keys)}
+    out, seen = [], set()
+    for cl in wer_cmdlines:
+        m = re.search(r"(?:^|\s)-p\s+(\d+)", cl or "")
+        if m and int(m.group(1)) in mine and int(m.group(1)) not in seen:
+            pid = int(m.group(1))
+            seen.add(pid)
+            out.append((pid, mine[pid], "aviso de Windows: dejó de funcionar"))
+    for pid, title in wins:
+        t = (title or "").lower()
+        if pid in mine and pid not in seen and any(k in t for k in CRASH_TITLES):
+            seen.add(pid)
+            out.append((pid, mine[pid], f"su ventana «{title.strip()[:60]}»"))
+    return out
+
+
+def _crash_scan(keys) -> List[tuple]:
+    """Vistazo de verdad (Windows): procesos, avisos de WerFault y ventanas visibles."""
+    import psutil
+    procs, wer = [], []
+    for p in psutil.process_iter(["pid", "name"]):
+        n = (p.info.get("name") or "")
+        if n.lower() == "werfault.exe":
+            try:
+                wer.append(" ".join(p.cmdline()))
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            procs.append((p.info["pid"], n))
+    wins = []
+    if any(any(k in (n or "").lower() for k in keys) for _, n in procs):
+        try:
+            from . import winscreen as ws
+            wins = [(w["pid"], w["title"]) for w in ws.windows()]
+        except Exception:  # noqa: BLE001
+            wins = []
+    return crashed_programs(procs, wer, wins, keys)
+
+
+def _crash_kill(pid: int, wer_too: bool = True) -> None:
+    """Cierra el programa caído y su aviso de Windows."""
+    import psutil
+    if wer_too:
+        for p in psutil.process_iter(["name"]):
+            try:
+                if (p.info.get("name") or "").lower() == "werfault.exe" and f"-p {pid}" in " ".join(p.cmdline()):
+                    p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        psutil.Process(pid).kill()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _dxo_usage() -> Optional[float]:
@@ -1245,8 +1337,9 @@ class Pipeline(QThread):
                 # (7-dic-2026) ya terminado y limpio (solo DNG en «1 Original»): no se rehace nada
                 for k in range(len(steps)):
                     self.step.emit(k, "done")
-                self.detail.emit("Este evento ya terminó: en «1 Original» quedan solo los DNG y las fotos finales "
+                self.detail.emit("Este evento ya terminó: en «Original» quedan solo los DNG y las fotos finales "
                                  "están entregadas. No hay nada que rehacer.")
+                self._rename_dngs()             # (14-dic-2026) uno terminado antes: sus DNG también, sueltos y renombrados
                 live.reset()
                 self.finished_all.emit(str(self.ev_dir), "")
                 return
@@ -1271,8 +1364,11 @@ class Pipeline(QThread):
                     continue
                 self.step.emit(i, "run")
                 self.progress.emit(0.0)
+                self._watch_step = i                 # (15-dic-2026, mejora 611) el vigía de caídas mira este paso
+                Pipeline._crash_watch_start(self)   # (así también con los pipelines simulados de las pruebas)
                 try:
                     state = self._with_retries(i, steps[i])
+                    state = self._mend_cut(i, steps[i], state)   # (14-dic-2026) ninguna foto cortada al paso siguiente
                 except LaneFailed as e:          # faltan fotos de un paso anterior: volver a él SOLO, sin parar
                     j = getattr(e, "step", i)
                     if j >= i or j in rewound or self._stop:
@@ -1287,6 +1383,7 @@ class Pipeline(QThread):
                 self._verify_step(i, state)
                 i += 1
             live.reset()
+            self._watch_step = None             # el vigía de caídas termina
             self._join_archiver()
             if STEP_DXO not in getattr(self, "off", ()):   # (7-dic-2026) sin DxO el evento acaba en la Selección: nada que revisar
                 self._audit_imagen()            # nada se entrega sin Imagen: si falta, vuelve al paso 3
@@ -1294,11 +1391,13 @@ class Pipeline(QThread):
                 self._delete_originals()        # (7-dic-2026) todo salió bien: quedan solo los DNG de DxO
             self._close_apps()
             self._clean_traces()
+            self._rename_dngs()                 # (14-dic-2026, pedido) los DNG, sueltos en «Original» y renombrados
             restore_stage_manager()
             Pipeline._cpu_note(self)
             self.finished_all.emit(str(self.ev_dir), "")
         except Exception as e:  # noqa: BLE001
             live.reset()
+            self._watch_step = None
             try:                                # (4.65) JPEGmini a la vez: con «Parar» se corta solo; se le espera
                 self._mini_alongside_wait(timeout=40)
             except Exception:  # noqa: BLE001
@@ -1324,6 +1423,32 @@ class Pipeline(QThread):
             self.step.emit(min(i, last), "error")
             self.summary["failed_step"] = max(0, min(int(getattr(e, "step", i)), last))   # p. ej. faltan fotos de DxO
             self.finished_all.emit(str(self.ev_dir), str(e))
+
+    def _crash_watch_start(self) -> None:
+        """(15-dic-2026, mejora 611) Un hilo por evento: cada CRASH_EVERY s mira si el programa del paso activo se cayó
+        con su ventana de error; si es así, la cierra con el programa y lo apunta. Nunca en las pruebas."""
+        if getattr(self, "_crash_thread", None) is not None or core.SYSTEM != "Windows" or not _real_apps():
+            return
+        import threading
+
+        def loop():
+            done = set()
+            while not self._stop and getattr(self, "_watch_step", None) is not None:
+                keys = CRASH_WATCH.get(self._watch_step)
+                if keys:
+                    try:
+                        for pid, name, why in _crash_scan(keys):
+                            if pid in done:
+                                continue
+                            done.add(pid)
+                            self.detail.emit(f"   {name[:-4] if name.lower().endswith('.exe') else name} se cayó "
+                                             f"({why}): lo cierro para que el reintento lo abra limpio.")
+                            _crash_kill(pid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                time.sleep(CRASH_EVERY)
+        self._crash_thread = threading.Thread(target=loop, name="vigia-caidas", daemon=True)
+        self._crash_thread.start()
 
     # ---- reparación automática
     RETRIES = {STEP_DXO: 3, STEP_IMG: 4, STEP_RET: 4, STEP_LUM: 3, STEP_PRES: 3, STEP_MINI: 2}   # manejan otras apps: se reintentan
@@ -1362,6 +1487,48 @@ class Pipeline(QThread):
                 self.retried.add(i)
                 self.detail.emit(f"Se trabó ({str(e).splitlines()[0][:80]}). Reparando… intento {k + 1} de {tries}")
                 self._reset_app(i)
+
+    def _out_jpegs(self, i: int) -> List[Path]:
+        """Los JPEG que deja el paso `i` (Imagen/Bridge, Retouch4me o Luminar). De Imagen, solo los que vienen de un DNG
+        del evento: un JPEG de la cámara que esté ahí ni se mira ni se toca."""
+        _, dngs, img, final = self._f()
+        if i == STEP_IMG:
+            want = {core.dng_base(q).lower() for q in dngs.glob("*.dng")} if dngs.is_dir() else set()
+            return [p for p in img.glob("*.jp*g") if p.stem.lower() in want] if img.is_dir() else []
+        folder = final if i == STEP_RET else self.ev_dir / LUM_DIR if i == STEP_LUM else None
+        if folder is None or not folder.is_dir():
+            return []
+        return [p for p in folder.glob("*.jp*g") if not p.name.startswith(".")]
+
+    def _mend_cut(self, i: int, fn, state: str) -> str:
+        """(14-dic-2026, «previene errores o reintentos, verifica cada paso») Al acabar Imagen, Retouch4me o Luminar se
+        abre cada JPEG que dejó por el final: uno cortado a medias (el programa se cerró o se paró escribiéndolo) no
+        pasa al paso siguiente. Antes seguía: llegaba a las fotos finales y a la presentación, o hacía tropezar a
+        JPEGmini. Se borra y el paso se repite UNA vez, al momento (rehace solo las que faltan); si vuelve a salir
+        cortada, el evento se para en ese paso (ningún paso se da por hecho si no está bien)."""
+        if state != "done" or i not in (STEP_IMG, STEP_RET, STEP_LUM):
+            return state
+        files = self._out_jpegs(i)
+        cut = [p for p in files if core.jpeg_cut(p)]
+        self.summary.setdefault("enteras", {})[i] = len(files) - len(cut)
+        if not cut:
+            return state
+        names = ", ".join(p.name for p in cut[:5]) + ("…" if len(cut) > 5 else "")
+        self.detail.emit(f"⚠ {len(cut)} foto(s) salieron cortadas a medias ({names}): las borro y las rehago…")
+        for p in cut:
+            p.unlink(missing_ok=True)
+        self.retried.add(i)
+        state = self._with_retries(i, fn)
+        files = self._out_jpegs(i)
+        again = [p for p in files if core.jpeg_cut(p)]
+        self.summary["enteras"][i] = len(files) - len(again)
+        if again:
+            for p in again:                     # tampoco se quedan: «Reintentar» las rehace y ninguna rota se entrega
+                p.unlink(missing_ok=True)
+            raise RuntimeError(f"{len(again)} foto(s) siguen saliendo cortadas a medias "
+                               f"({', '.join(p.name for p in again[:5])}). «Reintentar» desde este paso las rehace.")
+        self.detail.emit(f"   ✓ rehechas: {len(cut)} foto(s), ahora enteras")
+        return state
 
     def _warn(self, text: str):
         """Algo no salió perfecto pero el evento sigue: se avisa en pantalla, en el registro y al final."""
@@ -1457,6 +1624,7 @@ class Pipeline(QThread):
                     from . import imagen_win
                     if not imagen_win.no_apps():     # (en pruebas no se toca ninguna app de verdad)
                         imagen_win.close_app(imagen_win.BRIDGE_EXE)
+                        imagen_win.force_close(imagen_win.BRIDGE_EXE)   # (14-dic-2026) colgado, la X no lo cierra
                         imagen_win.close_app(imagen_win.EXE)
                 except Exception:  # noqa: BLE001
                     pass
@@ -1472,6 +1640,7 @@ class Pipeline(QThread):
                     from . import imagen_win, luminar_win
                     if not imagen_win.no_apps():
                         imagen_win.close_app(luminar_win.EXE, wait=20)
+                        imagen_win.force_close(luminar_win.EXE)   # (15-dic-2026, mejora 612) colgado: la X no basta
                 except Exception:  # noqa: BLE001
                     pass
             return
@@ -1599,6 +1768,10 @@ class Pipeline(QThread):
                 shutil.rmtree(src, ignore_errors=True)  # la copia solo la leía CineSlide
             if not ok:                                  # CineSlide falló o se paró: JPEGmini acaba lo suyo antes de
                 self._mini_alongside_wait()             # reintentar (así el reintento va solo, como siempre)
+        rotos = [v.name for v in made if core.mp4_cut(v)]
+        if rotos:                                       # (14-dic-2026) un video a medias no se entrega: el paso se
+            shutil.rmtree(tmp, ignore_errors=True)      # repite (los de antes, si había, siguen en su sitio)
+            raise RuntimeError(f"CineSlide dejó el video a medias ({', '.join(rotos)}).")
         if made:
             out.mkdir(parents=True, exist_ok=True)
             for old in out.glob("*.mp4"):             # los videos de antes (de otras fotos finales) sobran
@@ -2068,6 +2241,18 @@ class Pipeline(QThread):
         self.summary[key] = len(core.jpg_stems(img))
         return ret
 
+    def _shadow(self, dngs: Path) -> None:
+        """(15-dic-2026, mejora 86) «Modo sombra»: Imagen ya editó; RawFlow mide qué habría puesto él en cada DNG y lo
+        guarda junto a lo de Imagen (datos para aprender). Solo lee; si algo falla, el paso sigue igual."""
+        try:
+            from . import nivelar, seleccion
+            res = nivelar.shadow(sorted(dngs.glob("*.dng")), self.ev_dir.name, seleccion._data_dir() / "sombra",
+                                 self.stopped)
+            if res:
+                self.detail.emit("   " + nivelar.shadow_text(res))
+        except Exception as e:  # noqa: BLE001
+            self.detail.emit(f"   (modo sombra: no se pudo medir: {type(e).__name__})")
+
     def _rawflow_edit(self):
         """(8-dic-2026) «Editar con RawFlow» en vez de Imagen: RawFlow pone en cada DNG los ajustes de Camera Raw que
         pondría Imagen (su perfil fijo, y la exposición, las altas luces y los blancos de cada foto: NIVELA las tomas;
@@ -2086,10 +2271,14 @@ class Pipeline(QThread):
             self.status.emit(f"RawFlow nivelando la exposición de {len(todo):,} fotos…")
             self.progress.emit(0.0)
             t0 = time.monotonic()
-            n = nivelar.edit_files(todo, self.detail.emit, self.progress.emit, self.stopped)
+            cams: dict = {}
+            n = nivelar.edit_files(todo, self.detail.emit, self.progress.emit, self.stopped, cams)
             if self.stopped():
                 raise RuntimeError("Cancelado.")
             self.detail.emit(f"RawFlow: {n:,} fotos niveladas en {time.monotonic() - t0:.0f} s.")
+            nota = nivelar.camera_note(cams)
+            if nota:
+                self.detail.emit("   " + nota)
         malos = self._drop_jpgs_without_imagen(img)       # JPEG exportados ANTES de los ajustes: se rehacen
         if malos:
             self.detail.emit(f"   {len(malos)} JPEG eran de antes de los ajustes: se exportan otra vez.")
@@ -2177,9 +2366,15 @@ class Pipeline(QThread):
                                  "con su motivo)", f"{len(goods):,} buenas · {n_bad:,} malas")
             elif i == STEP_DXO:
                 n, want = len(core.processed_stems(dngs)), max(0, len(goods) - len(aparte))
-                res = ("ok" if n >= want else "warn",
-                       f"{n:,} de {want:,} DNG completos" + (f" · {len(aparte)} apartada(s)" if aparte else ""),
-                       f"{n:,} DNG" if n >= want else f"{n:,} de {want:,} DNG")
+                # (14-dic-2026) y que sean los pedidos: DeepPRIME XD3, comprimidos en JPEG XL (los que menos pesan)
+                todos = [q for q in dngs.glob("*.dng") if not q.name.startswith(".")] if dngs.is_dir() else []
+                malas, mb = core.dng_quality(todos or core.named_dngs(self.ev_dir))
+                que = (" · " + " · ".join(malas)) if malas else (f" · DeepPRIME XD3 comprimidos, {mb:.0f} MB de media"
+                                                                  if mb >= 1 else "")
+                res = ("ok" if n >= want and not malas else "warn",
+                       f"{n:,} de {want:,} DNG completos" + (f" · {len(aparte)} apartada(s)" if aparte else "") + que,
+                       f"{n:,} DNG" if n >= want and not malas else
+                       f"{n:,} de {want:,} DNG" if n < want else f"{n:,} DNG sin XD3 comprimido")
             elif i == STEP_IMG:
                 if STEP_IMG in self.off:
                     res = ("off", f"desactivado · {len(jpgs):,} JPEG sin Imagen", "sin Imagen")
@@ -2230,6 +2425,10 @@ class Pipeline(QThread):
                            "videos al día")
                 elif state == "skip" and not fin:
                     res = ("off", "omitido en este equipo", "omitido")
+                elif any(core.mp4_cut(v) for v in vids):   # (14-dic-2026) uno cortado a medias
+                    rotos = ", ".join(v.name for v in vids if core.mp4_cut(v))
+                    res = ("warn", f"video cortado a medias ({rotos}): «Reintentar» desde CineSlide lo rehace",
+                           "video cortado")
                 elif vids:                             # (4-dic-2026) hay videos, pero de ANTES de las fotos finales
                     res = ("warn", "la presentación es de antes de las fotos finales: «Reintentar» desde CineSlide la "
                                    "rehace", "video viejo")
@@ -2257,6 +2456,8 @@ class Pipeline(QThread):
                     res = ("ok", txt, short) if not falta else ("warn", f"faltan {falta} por JPEGmini", f"faltan {falta}")
             else:
                 return
+            if res[0] == "ok" and (self.summary.get("enteras") or {}).get(i):   # (14-dic-2026) abiertas por el final
+                res = (res[0], res[1] + " · enteras (ninguna cortada)", res[2])
             self._emit_check(i, *res)
         except Exception:  # noqa: BLE001
             pass
@@ -2323,6 +2524,25 @@ class Pipeline(QThread):
             self.summary["limpieza_original"] = k
             self.detail.emit(f"«{RAW_DIR}»: fuera Imagen AI, Retouch4me y Fotos malas ({k:,} archivos, "
                              f"{core.human_size(size)}) · quedan solo los DNG")
+
+    def _rename_dngs(self):
+        """(14-dic-2026, pedido: «saca los DNGs de la carpeta y déjalos dentro de Original renombrados así: Boda - 5 dic
+        2026 -1, -2, -3…») Solo con el evento entregado, revisado y limpio (sin RAW ni JPEG de paso): cada DNG con el
+        número de su foto final. Si algo falla, avisa y no para el evento."""
+        off = getattr(self, "off", ())
+        if STEP_DXO in off or not event_cleaned(self.ev_dir, off):
+            return
+        try:
+            n, avisos = core.rename_dngs(self.ev_dir, deliver_dir(self.ev_dir, off))
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"No pude renombrar los DNG ({str(e).splitlines()[0][:80]}): siguen en «{DNG_DIR}».")
+            return
+        if n:
+            self.summary["dng_renombrados"] = n
+            self.detail.emit(f"«{RAW_DIR}»: {n:,} DNG sueltos con el nombre del evento («{self.ev_dir.name} -1.dng»…, "
+                             "el número de su foto final)")
+        for a in avisos[:3]:
+            self.detail.emit(a)
 
     def _clean_traces(self):
         """Evento terminado bien: no deja rastro de trabajo (marcas internas, carpetas temporales, copias
@@ -2405,7 +2625,8 @@ class Pipeline(QThread):
             speed = done / el
             eta = int((total - done) / speed) if speed else 0
             self.progress.emit(done / total)
-            self.detail.emit(f"{name}  ·  {core.human_size(speed)}/s  ·  quedan {left_str(eta)}")
+            # (14-dic-2026) con la copia rápida (1,6 GB/s) salía «quedan 0 s» en cada foto: sin eso, solo si dice algo
+            self.detail.emit(f"{name}  ·  {core.human_size(speed)}/s" + (f"  ·  quedan {left_str(eta)}" if eta >= 1 else ""))
             live.set("mover", f"{core.human_size(speed)}/s  ·  {core.human_size(done)} de {core.human_size(total)}")
             live.set_eta(STEP_MOVE, eta)
 
@@ -2714,7 +2935,8 @@ class Pipeline(QThread):
                         eta = "  ·  calculando el ritmo…"
                     elif done and per is not None:
                         # (ritmo de las últimas 30 fotos: sigue los cambios de velocidad, sin el arranque)
-                        r = int(per * (total - done))
+                        # (14-dic-2026) el «quedan» baja parejo (timing.Countdown): antes bailaba con cada foto
+                        r = int(clk.setdefault("left", Countdown()).update(per * (total - done), now))
                         eta = f"  ·  {per:.1f} s por foto" + (f"  ·  quedan {left_str(r)}" if r else "")
                         live.set("dxo", f"{done:,} de {total:,} DNG  ·  {per:.1f} s/foto  ·  DeepPRIME XD3")
                         live.set_eta(STEP_DXO, r)
@@ -3048,6 +3270,7 @@ class Pipeline(QThread):
             raise RuntimeError(f"Bridge dejó {len(malos)} JPEG sin las ediciones de Imagen ({', '.join(malos[:3])}): "
                                "se rehacen.")
         self.summary["imagen"] = len(core.jpg_stems(img))
+        self._shadow(dngs)                                    # (15-dic-2026, mejora 86) RawFlow a la sombra de Imagen
         left = self._pending_dngs(dngs, img)                  # ¿Bridge se dejó alguna? → reintento solo con esas
         if left:
             raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")

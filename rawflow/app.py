@@ -411,6 +411,14 @@ class StepPill(QFrame):
         import time as _time
         self._clock = _time.monotonic
         self._sweep = anim.frame_timer(self, 33, self.update)   # (de precisión en Windows: sin tironcitos)
+        # (14-dic-2026, «sigue puliendo») El ratón encima se funde (antes el borde saltaba) y el brillo del paso en
+        # marcha ENTRA y SE VA con un fundido (antes aparecía y desaparecía de golpe al empezar y al acabar el paso)
+        self._h, self._g = 0.0, 0.0
+        self._ha = QVariantAnimation(self, duration=140, easingCurve=QEasingCurve.Type.OutCubic)
+        self._ha.valueChanged.connect(lambda v: (setattr(self, "_h", float(v)), self.update()))
+        self._ga = QVariantAnimation(self, duration=360, easingCurve=QEasingCurve.Type.InOutQuad)
+        self._ga.valueChanged.connect(lambda v: setattr(self, "_g", float(v)))
+        self._ga.finished.connect(self._glow_done)
         if self.toggleable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.setToolTip("Doble clic: activar o desactivar este paso")
@@ -422,14 +430,48 @@ class StepPill(QFrame):
         self._k = float(v)
         self.update()
 
+    def _hover_to(self, on: bool) -> None:
+        self._ha.stop()
+        if T.reduce_motion() or not self.isVisible():
+            self._h = 1.0 if on else 0.0
+            self.update()
+            return
+        self._ha.setDuration(anim.dur(140 if on else 220))
+        self._ha.setStartValue(self._h)
+        self._ha.setEndValue(1.0 if on else 0.0)
+        self._ha.start()
+
+    def _glow_to(self, on: bool) -> None:
+        """El brillo del paso en marcha: entra (on) o se va (off) con un fundido; quieto, ni se pinta ni gira."""
+        to = 1.0 if on else 0.0
+        self._ga.stop()
+        if T.reduce_motion() or not self.isVisible():
+            self._g = 0.0 if T.reduce_motion() else to
+            self._glow_done()
+            return
+        if abs(self._g - to) < 1e-6:
+            self._glow_done()
+            return
+        self._sweep.start()                    # (también mientras se va: el brillo se apaga girando)
+        self._ga.setDuration(anim.dur(360 if on else 520))
+        self._ga.setStartValue(self._g)
+        self._ga.setEndValue(to)
+        self._ga.start()
+
+    def _glow_done(self) -> None:
+        if self._g <= 0.0 or self.state != "run" or T.reduce_motion() or not self.isVisible():
+            if self._ga.state() != QVariantAnimation.State.Running:
+                self._sweep.stop()
+        self.update()
+
     def enterEvent(self, e):  # noqa: N802
         self._hover = True
-        self.update()
+        self._hover_to(True)
         super().enterEvent(e)
 
     def leaveEvent(self, e):  # noqa: N802
         self._hover = False
-        self.update()
+        self._hover_to(False)
         super().leaveEvent(e)
 
     def mouseDoubleClickEvent(self, e):  # noqa: N802
@@ -467,29 +509,32 @@ class StepPill(QFrame):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         bg = _mix(self._from[0], self._to[0], self._k)
         border = _mix(self._from[1], self._to[1], self._k)
-        if self._hover and self.toggleable and self.state in ("wait", "done", "skip", "error"):
-            border = _mix(border, QColor(T.ACCENT if self.state == "wait" and not self.off else T.BORDER_HI), 0.55)
+        if self._h > 0.0 and self.toggleable and self.state in ("wait", "done", "skip", "error"):
+            border = _mix(border, QColor(T.ACCENT if self.state == "wait" and not self.off else T.BORDER_HI),
+                          0.55 * self._h)
         pen = QPen(border, 1.0, Qt.PenStyle.CustomDashLine if self._dash else Qt.PenStyle.SolidLine)
         if self._dash:
             pen.setDashPattern([4, 3])
         p.setPen(pen)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        running = self.state == "run" and self._sweep.isActive()
+        gl = self._g
+        running = gl > 0.0 and self._sweep.isActive()
         if running:                                # el fondo respira despacio
             t = self._clock()
             k = 0.5 + 0.5 * math.sin(t * 2.2)
-            bg = _mix(bg, QColor(215, 255, 79, 46), 0.35 * k)
+            bg = _mix(bg, QColor(215, 255, 79, 46), 0.35 * k * gl)
         p.setBrush(bg)
         p.drawRoundedRect(r, 12, 12)
-        if running:                                # brillo que recorre el borde
+        if running:                                # brillo que recorre el borde (con su fundido de entrada y salida)
             from PySide6.QtGui import QConicalGradient
             ang = (t * 140) % 360
             g = QConicalGradient(r.center(), -ang)
-            g.setColorAt(0.0, QColor(215, 255, 79, 255))
-            g.setColorAt(0.10, QColor(215, 255, 79, 40))
+            hi, lo = int(255 * gl), int(40 * gl)
+            g.setColorAt(0.0, QColor(215, 255, 79, hi))
+            g.setColorAt(0.10, QColor(215, 255, 79, lo))
             g.setColorAt(0.5, QColor(215, 255, 79, 0))
-            g.setColorAt(0.90, QColor(215, 255, 79, 40))
-            g.setColorAt(1.0, QColor(215, 255, 79, 255))
+            g.setColorAt(0.90, QColor(215, 255, 79, lo))
+            g.setColorAt(1.0, QColor(215, 255, 79, hi))
             p.setPen(QPen(g, 1.6))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 11.5, 11.5)
@@ -521,10 +566,13 @@ class StepPill(QFrame):
                 self._anim.start()
         self._dash = state == "off"
         mark = {"done": "✓", "skip": "✓", "error": "!", "off": "–"}.get(state)
+        old_num = self.num.text()
         if mark:
             self.num.setText(mark)
         elif self.num.text() in ("✓", "!", "–"):
             self.num.setText(str(self.property("n") or ""))
+        if self.num.text() != old_num and self.num.isVisible():
+            anim.fade_in(self.num, 240, start=0.15)     # (el «3» que pasa a «✓» se funde, no salta)
         note = {"ok": "✓ ", "warn": "! ", "off": "– "}.get(self.note_state, "") + self.note if self.note else ""
         self.sub.setText((self.unavail or "Desactivado") if state == "off" else (note or self._sub_display(self.sub_text)))
         self.num.setStyleSheet(f"background:{border if state not in ('wait', 'off') else T.BORDER}; color:"
@@ -541,19 +589,20 @@ class StepPill(QFrame):
         self.ico.setVisible(self.width() >= self.WIDE)
         # el brillo del borde solo se anima si la pastilla SE VE: durante el evento la ventana está oculta tras la
         # pantalla de proceso y el temporizador giraba 30 veces por segundo durante horas para nada (ver showEvent)
-        if state == "run" and not T.reduce_motion() and self.isVisible():
-            self._sweep.start()
-        else:
-            self._sweep.stop()
+        self._glow_to(state == "run" and not T.reduce_motion())
         self.update()
 
     def showEvent(self, e):  # noqa: N802
         super().showEvent(e)
         if self.state == "run" and not T.reduce_motion():
+            if self._ga.state() != QVariantAnimation.State.Running:
+                self._g = 1.0
             self._sweep.start()
 
     def hideEvent(self, e):  # noqa: N802
         super().hideEvent(e)
+        self._ga.stop()
+        self._g = 1.0 if self.state == "run" else 0.0      # (al volver a verse, como estaba; sin fundidos a medias)
         self._sweep.stop()
 
 
@@ -698,8 +747,8 @@ class TimePanel(QFrame):
         name, val = self.rows[i]
         col = {"wait": T.MUTED, "run": T.ACCENT, "done": T.OK, "error": T.DANGER, "off": T.FAINT}[state]
         # apagado: atenuado (antes salía en blanco, más visible que los pasos que sí se van a hacer)
-        name.setStyleSheet(f"color:{ {'wait': T.MUTED, 'off': T.FAINT}.get(state, T.TEXT) };")
-        val.setStyleSheet(f"color:{col};")
+        anim.tint(name, {'wait': T.MUTED, 'off': T.FAINT}.get(state, T.TEXT))     # (con fundido, no de golpe)
+        anim.tint(val, col)
 
     def show_estimate(self, est: List[float]):
         self.title.setText("TIEMPO ESTIMADO")
@@ -928,7 +977,7 @@ class MainWindow(QMainWindow):
         self.ready_timer.start()
         ev, desde = os.environ.get("RAWFLOW_PRUEBA_EVENTO"), os.environ.get("RAWFLOW_PRUEBA_DESDE")
         if ev and desde and Path(ev).is_dir():   # solo pruebas: reintentar un evento desde el paso N
-            QTimer.singleShot(1500, lambda: self._run(Path(ev), [], [], int(desde) - 1))
+            QTimer.singleShot(1500, self, lambda: self._run(Path(ev), [], [], int(desde) - 1))
         else:
             self._offer_pending()               # un evento que quedó a medias (aunque RawFlow se cerrara)
         self._update_summary()
@@ -1271,7 +1320,7 @@ class MainWindow(QMainWindow):
             b.setFixedHeight(62)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFont(font(15, QFont.Weight.DemiBold))
-            set_button_icon(b, self.KIND_ICONS[kind], KIND_KEY_INK, 16)
+            set_button_icon(b, self.KIND_ICONS[kind], KIND_KEY_INK, 16, box=21)   # hueco fijo: el saltito no mueve el texto
             b.setToolTip(f"Pone «{kind} - » delante del nombre (y de la carpeta del evento). "
                          "Otro clic lo quita.")
             b.clicked.connect(lambda _on, k=kind: self._kind_clicked(k))
@@ -1308,6 +1357,9 @@ class MainWindow(QMainWindow):
         self.go.setMinimumHeight(64)
         self.go.setMinimumWidth(380)
         self.go.setStyleSheet("font-size:17px; font-weight:700;")
+        # (14-dic-2026, «hay botones que tiemblan… Empezar») cifras de igual ancho: al leer la memoria el texto
+        # («Empezar · 1,111 fotos» → «1,184») va centrado y con cifras normales se corría de lado con cada número
+        self.go.setFont(font(17, QFont.Weight.Bold, tnum=True))
         self.go.clicked.connect(self._start)
         self.go_glow = anim.Glow(self.go)
         brow.addWidget(self.go)
@@ -1815,7 +1867,7 @@ class MainWindow(QMainWindow):
                  "No se pudo copiar el reporte.", "ok" if n else "error")
         if n:
             self.btn_copy_report.setText("✓ Reporte copiado")
-            QTimer.singleShot(5000, lambda: self.btn_copy_report.setText("Copiar reporte"))
+            QTimer.singleShot(5000, self.btn_copy_report, lambda: self.btn_copy_report.setText("Copiar reporte"))
 
     def _make_report(self):
         from .problemas import make_report
@@ -1824,7 +1876,7 @@ class MainWindow(QMainWindow):
         if p:
             ux.toast(self.centralWidget(), "Informe para soporte en el Escritorio.", "ok")
             self.btn_report.setText("✓ Informe en el Escritorio")
-            QTimer.singleShot(5000, lambda: self.btn_report.setText("Crear informe para soporte"))
+            QTimer.singleShot(5000, self.btn_report, lambda: self.btn_report.setText("Crear informe para soporte"))
 
     def _sync_menu(self):
         """Interruptores = pasos guardados; resumen en el menú y aviso junto al engranaje si hay alguno apagado."""
@@ -1877,7 +1929,9 @@ class MainWindow(QMainWindow):
             fm = self.steps_note.fontMetrics()      # junto al ⚙: nunca ensancha la barra de arriba
             self.steps_note.setText(fm.elidedText(note, Qt.TextElideMode.ElideRight, 320))
             self.steps_note.setToolTip(note)
-            self.steps_note.setVisible(bool(off))
+            if bool(off) != (self.steps_note.isVisibleTo(self) and not anim.leaving(self.steps_note)):
+                # (14-dic-2026, «sigue puliendo») junto al ⚙: entra y se va con un fundido (antes, de golpe)
+                anim.reveal(self.steps_note) if off else anim.conceal(self.steps_note)
         if hasattr(self, "menu_sum"):
             tot = getattr(self, "_lobby_total", 0.0)
             txt = (note or f"Los {len(STEPS)} pasos") + (f"  ·  {approx(tot)}" if tot else "")
@@ -1888,7 +1942,7 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, ev):  # noqa: N802
         if obj in (getattr(self, "retry", None), getattr(self, "open_btn", None)) and ev.type() in (QEvent.Type.Show, QEvent.Type.Hide):
-            QTimer.singleShot(0, self._sync_actions)
+            QTimer.singleShot(0, self, self._sync_actions)
         if obj is getattr(self, "name_edit", None) and ev.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             if ev.type() == QEvent.Type.FocusOut:
                 self._muro_calm(False)
@@ -3056,7 +3110,8 @@ class MainWindow(QMainWindow):
         self.go.setEnabled(bool(files) and not scanning and not updating)
         en = self.go.isEnabled()                   # (4.81, mejora 3) al quedar listo, un brillo cruza Empezar
         if en and not getattr(self, "_go_was", False):
-            QTimer.singleShot(160, lambda: self.go.isVisible() and anim.sheen(self.go, 14))
+            # (14-dic-2026) atado al botón: si Empezar ya no existe, no se dispara (antes «RippleButton already deleted»)
+            QTimer.singleShot(160, self.go, lambda: self.go.isVisible() and anim.sheen(self.go, 14))
         self._go_was = en
         self._space_text(res.total_bytes if files and not scanning else 0)
         if files and not scanning:
@@ -3073,7 +3128,7 @@ class MainWindow(QMainWindow):
             self._lobby_total = 0.0
             self._lobby_est = []
         self._sync_menu()
-        QTimer.singleShot(0, self._sync_actions)   # (Empezar se enciende/apaga más abajo)
+        QTimer.singleShot(0, self, self._sync_actions)   # (Empezar se enciende/apaga más abajo)
         if getattr(self, "showing_result", False) and not self.cards:
             self._left_mode("result")          # deja a la vista los tiempos del último evento
         else:
@@ -3137,7 +3192,10 @@ class MainWindow(QMainWindow):
                 r = tipo_evento.detect(paths)
             except Exception as e:  # noqa: BLE001
                 r = {"kind": "", "error": str(e)}
-            self.kind_found.emit(keys, r)
+            try:                                    # (14-dic-2026) la ventana pudo cerrarse mientras miraba
+                self.kind_found.emit(keys, r)
+            except RuntimeError:
+                pass
         threading.Thread(target=work, daemon=True, name="tipo-de-evento").start()
 
     def _on_kind_found(self, keys: tuple, r: dict) -> None:
@@ -3237,7 +3295,7 @@ class MainWindow(QMainWindow):
             return
         self.go.setText(f"Empieza solo en {self.countdown_left}…  ·  {len(n):,} fotos")
         self.status.setText("Autoejecutar: memoria con RAW detectada. Empieza sola.")
-        QTimer.singleShot(1000, lambda: self._countdown_next(cid))
+        QTimer.singleShot(1000, self, lambda: self._countdown_next(cid))
 
     def _countdown_next(self, cid: int = None):
         """Pasó un segundo entero: 3 → 2 → 1 → empieza (antes el «1» no llegaba a verse: empezaba a los 2 s)."""
@@ -3252,7 +3310,7 @@ class MainWindow(QMainWindow):
             self._kind_wait = getattr(self, "_kind_wait", 0) + 1
             self.countdown_left = 1
             self.go.setText("Mirando si es boda o XV…")
-            QTimer.singleShot(250, lambda: self._countdown_next(cid))
+            QTimer.singleShot(250, self, lambda: self._countdown_next(cid))
             return
         self._kind_wait = 0
         self.countdown_left = 0
@@ -3413,7 +3471,7 @@ class MainWindow(QMainWindow):
         b.setProperty("lit", lit)
         k = next((k for k, x in self.kind_btns.items() if x is b), "")
         if k:
-            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else KIND_KEY_INK, 16)
+            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else KIND_KEY_INK, 16, box=21)
 
     # ------------------------------------------------------------ copia de seguridad de lo que se entrega
     def _backup_dir(self) -> str:
@@ -3454,7 +3512,7 @@ class MainWindow(QMainWindow):
         if self.backups and waited < 4 * 3600:
             if waited == 0:
                 self._log(f"    «Apagar {self.monbtn.PC} al terminar»: espero a que acabe la copia de seguridad…")
-            QTimer.singleShot(5000, lambda: self._shutdown_when_idle(waited + 5))
+            QTimer.singleShot(5000, self, lambda: self._shutdown_when_idle(waited + 5))
             return
         if sys.platform not in ("win32", "darwin") or os.environ.get("RAWFLOW_SIN_APPS") == "1":
             return
@@ -3683,7 +3741,7 @@ class MainWindow(QMainWindow):
             self.failed_step = STEP_SEL
             self.retry.setText(f"Procesar {dlg.restored} recuperada{'s' if dlg.restored != 1 else ''}")
             anim.reveal(self.retry)
-            self.status.setText(f"{dlg.restored} foto(s) recuperada(s) en «1 Original/Fotos buenas». Pulsa «Procesar» "
+            self.status.setText(f"{dlg.restored} foto(s) recuperada(s) en «Original/Fotos buenas». Pulsa «Procesar» "
                                 "y pasan por DxO, Imagen y Retouch4me (solo esas); no se vuelven a apartar.")
             self._log(f"Fotos malas: {dlg.restored} recuperada(s) en «{self.last_event}»")
         self._sync_actions()                       # el botón grande y el título, con el texto nuevo
@@ -3716,7 +3774,7 @@ class MainWindow(QMainWindow):
                     # (7-dic-2026) pedido: «que DxO se pueda desactivar»
                     STEP_DXO: "DxO desactivado: sin DNG no se hacen Imagen, Retouch4me, Luminar, CineSlide ni JPEGmini. "
                               "Con la Selección IA encendida, una carpeta arrastrada se analiza en su sitio (las malas, a «Descartadas»).",
-                    STEP_IMG: "Imagen AI desactivado: Bridge exporta los JPEG sin Imagen (a «1 Original/JPEG sin Imagen»).",
+                    STEP_IMG: "Imagen AI desactivado: Bridge exporta los JPEG sin Imagen (a «Original/JPEG sin Imagen»).",
                     STEP_RET: "Retouch4me desactivado: las fotos finales salen de Imagen sin retocar.",
                     # (30-nov-2026) faltaba Luminar: su doble clic fallaba (KeyError: 5 en fallos.log) y el paso quedaba
                     # apagado en la memoria pero encendido en pantalla y sin guardarse
@@ -4179,7 +4237,21 @@ class MainWindow(QMainWindow):
         # lobby va solo. Durante y después del evento, los tiempos los da la pantalla de proceso.
         if hasattr(self, "left_panel"):
             off_card = any(not c.selected for c in self.cards.values())
-            self.left_panel.setVisible(cards and (n > 1 or off_card))
+            want = cards and (n > 1 or off_card)
+            if want != self.left_panel.isVisibleTo(self) and self.isVisible():
+                # (14-dic-2026, «sigue puliendo») La columna de memorias entra o se va con la 2.ª memoria y el lobby se
+                # mueve de lado: antes todo saltaba en un fotograma; ahora lo de antes se desvanece encima (como
+                # `_scene_fade`, pero con la columna: del borde izquierdo al final del lobby)
+                root = self.centralWidget()
+                r = self._lobby_rect()
+                if root is not None:
+                    from PySide6.QtCore import QRect
+                    area = QRect(0, 0, root.width() if r is None else r.right() + 8, root.height())
+                    if self.left_panel.isVisibleTo(self):
+                        lp = self.left_panel
+                        area = area.united(QRect(lp.mapTo(root, lp.rect().topLeft()), lp.size()))
+                    anim.crossfade(root, area)
+            self.left_panel.setVisible(want)
 
     @Slot(str)
     def _eject_toast(self, data: str):
@@ -4254,7 +4326,7 @@ class MainWindow(QMainWindow):
             then()
             return
         self.status.setText("Terminando de copiar la memoria del siguiente evento…")
-        QTimer.singleShot(500, lambda: self._premove_wait(then))
+        QTimer.singleShot(500, self, lambda: self._premove_wait(then))
 
     def _premove_stop(self) -> None:
         pm = getattr(self, "_premove", None)
@@ -4662,7 +4734,7 @@ class MainWindow(QMainWindow):
             self.retry.setText(f"Reintentar desde el paso {self.failed_step + 1}")
             anim.reveal(self.retry)
             self.status.setText(f"Se detuvo en «{STEPS[self.failed_step][0]}»: {err.splitlines()[0]}")
-            QTimer.singleShot(400, lambda: self.retry.isVisible() and anim.sheen(self.retry, 14))   # (4.81, mejora 50)
+            QTimer.singleShot(400, self.retry, lambda: self.retry.isVisible() and anim.sheen(self.retry, 14))   # (4.81, mejora 50)
             if err != "Cancelado.":            # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
                 from .ux_dialogos import ask   # (4.81, mejora 51) qué pasó, qué hacer y su botón
                 if ask(self, f"Se detuvo en el paso {self.failed_step + 1}: {STEPS[self.failed_step][0]}",

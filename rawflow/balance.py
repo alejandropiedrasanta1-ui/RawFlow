@@ -240,6 +240,8 @@ def predict(f: List[float], tags: Optional[dict], model: Optional[dict]) -> Dict
         zc = _z(f, cam)
         t_k, tint = _from_shot(tags, _lin(cam["dR"], zc), _lin(cam["dB"], zc))
         mix.append((0.5 if g else 1.0, math.log(max(t_k, 1.0))))
+        if cam.get("tint") == "general" and g:          # (14-dic-2026) la Sony FX30: su modelo acierta la temperatura
+            tint = None                                 # (208 → 140 K) pero no el matiz (2,2 → 3,0): el del general
     if g:
         mix.append((0.25 if cam else (0.5 if rel else 1.0), _lin(g["logT"], zg)))
         if tint is None:

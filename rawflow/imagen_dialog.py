@@ -63,8 +63,8 @@ class ImagenDialog(QDialog):
                               "No recorta ni endereza.", objectName="muted")
         self.rf_note.setWordWrap(True)
         lay.addWidget(self.rf_note)
-        intro = QLabel("Con tu clave API, RawFlow sube los DNG de «1 Original/DNGs» a Imagen, los edita con tu perfil y guarda "
-                       "los JPEG en «1 Original/Imagen AI» (de ahí siguen a Retouch4me). También deja los .xmp junto a los DNG. "
+        intro = QLabel("Con tu clave API, RawFlow sube los DNG de «Original/DNGs» a Imagen, los edita con tu perfil y guarda "
+                       "los JPEG en «Original/Imagen AI» (de ahí siguen a Retouch4me). También deja los .xmp junto a los DNG. "
                        "Imagen trabaja en la nube: necesita internet y cobra por foto, como en su app. "
                        "La clave se guarda cifrada en este equipo; para quitarla, borra el campo y pulsa Guardar.",
                        objectName="muted")

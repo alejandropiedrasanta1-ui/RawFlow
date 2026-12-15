@@ -28,10 +28,13 @@ from . import core
 from .core import files_settled
 from typing import Callable, List, Optional
 
-FINAL_SUBFOLDER = "1 Original/Retouch4me"     # (= core.FINAL_SUBFOLDER; 4.38)
+FINAL_SUBFOLDER = "Original/Retouch4me"       # (= core.FINAL_SUBFOLDER; 4.38; sin número: 14-dic-2026)
 IMAGEN_APP = "ImagenAI"
 BRIDGE_ID = "com.adobe.bridge"
 Log = Callable[[str], None]
+
+
+_UP_LEFT: dict = {}                # (14-dic-2026) el «quedan» de cada subida a Imagen, suavizado
 
 
 class UIError(Exception):
@@ -714,6 +717,11 @@ def _wait_and_download(s: Screen, dng_dir: Path, project: str, charge_ok: bool, 
                 dt, dp = now - up0[0], pct - up0[1]
                 speed = dp * total / dt if dt > 0.5 and dp > 0 else 0
                 left = (1 - pct) * total / speed if speed else 0
+                # (14-dic-2026, «pule los datos reales») Imagen da el % entero: entre uno y otro la velocidad calculada
+                # bajaba y al saltar subía («quedan 3:11 · 3:18 · 3:13 · 3:03 · 3:09»): ahora baja parejo
+                if left:
+                    from .timing import Countdown
+                    left = _UP_LEFT.setdefault(up0[0], Countdown()).update(left, now) or left
                 _prog(0.02 + 0.30 * pct)
                 log(f"Subiendo a Imagen: {int(pct * 100)}%  ·  {speed / 1e6:.1f} MB/s  ·  "
                     f"{(pct * total) / 1e6:.0f} de {total / 1e6:.0f} MB" + (f"  ·  quedan {_mmss(left)}" if left else ""))

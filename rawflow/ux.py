@@ -196,7 +196,58 @@ class Toast(QWidget):
             self.a.start()
         self.timer = QTimer(self, singleShot=True, interval=ms, timeout=self.close_now)
         self.timer.start()
+        # (14-dic-2026, «microanimaciones») Una línea fina abajo enseña lo que le queda y, con el ratón encima, el aviso
+        # se queda quieto (para leerlo con calma; al salir, sigue con lo que le quedaba, al menos 1,2 s)
+        import time as _t
+        self._clock = _t.monotonic
+        self._ms, self._left = ms, ms / 1000.0
+        self._t_end = self._clock() + self._left
+        self._paused = False
+        self.bar = anim.frame_timer(self, 33, self.update)
+        if not T.reduce_motion():
+            self.bar.start()
         host.installEventFilter(self)
+
+    def remaining(self) -> float:
+        """Lo que le queda (0..1) antes de irse solo."""
+        left = self._left if self._paused else max(0.0, self._t_end - self._clock())
+        return max(0.0, min(1.0, left / max(0.001, self._ms / 1000.0)))
+
+    def enterEvent(self, e):  # noqa: N802
+        if not getattr(self, "_closing", False) and self.timer.isActive():
+            self._left = max(0.0, self._t_end - self._clock())
+            self._paused = True
+            self.timer.stop()
+            self.bar.stop()                       # (quieta: no hace falta repintar)
+            self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        if self._paused and not getattr(self, "_closing", False):
+            self._paused = False
+            self._left = max(1.2, self._left)
+            self._t_end = self._clock() + self._left
+            self.timer.start(int(self._left * 1000))
+            if not T.reduce_motion():
+                self.bar.start()
+        super().leaveEvent(e)
+
+    def paintEvent(self, e):  # noqa: N802
+        super().paintEvent(e)
+        if T.reduce_motion():
+            return
+        k = self.remaining()
+        if k <= 0.0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = QColor(self.COLORS.get(self.kind, T.TEXT))
+        c.setAlpha(110 if self._paused else 70)
+        inset = T.R_CARD
+        w = (self.width() - 2 * inset) * k
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawRoundedRect(QRectF(inset, self.height() - 3.5, w, 2), 1, 1)
 
     def eventFilter(self, obj, ev):  # noqa: N802
         if obj is self.host and ev.type() == QEvent.Type.Resize:
@@ -261,6 +312,10 @@ class Toast(QWidget):
         if getattr(self, "_closing", False):
             return
         self._closing = True
+        try:
+            self.bar.stop()
+        except (AttributeError, RuntimeError):
+            pass
 
         def gone():
             if self in Toast._live:
@@ -553,7 +608,18 @@ def import_settings(settings, path: Path) -> int:
 
 
 # ------------------------------------------------------------------ novedades (mejora 99)
-NOVEDADES = {
+NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.14": ["«Fotos malas» con el teclado (flechas, Espacio, R, Intro) y, al pasar el ratón, la foto que se quedó.",
+             "Si un programa se cae con «dejó de funcionar», RawFlow lo cierra al momento y lo reintenta limpio.",
+             "Con Imagen AI, RawFlow calcula a la vez sus propios ajustes y guarda la diferencia para seguir aprendiendo."],
+    "5.13": ["Selección IA: ve muchas más repetidas (BODA 27: de 13 a 42) y ordena por la hora de la toma.",
+             "«Fotos malas» nueva: tarjetas con el motivo y cuál se queda; recuperar ya no te sube arriba.",
+             "Editar con RawFlow: más cerca de Imagen AI, aprende la Sony FX30 y nivela 8 veces más rápido.",
+             "Si Adobe Bridge se cuelga, RawFlow lo cierra y lo abre otra vez al momento."],
+    "5.12": ["Ninguna foto ni video cortado a medias pasa de un paso al siguiente: se rehace al momento."],
+    "5.11": ["La interfaz sin saltos ni parpadeos: botones que no tiemblan y números que no bailan."],
+    "5.10": ["Selección IA con su propia IA (CLIP y Gemma en tu tarjeta gráfica): más repetidas y tomas al techo."],
+    "5.09": ["Proyecto nuevo en Imagen por evento, horas AM/PM y tiempos con el ritmo real."],
     "4.86": ["Windows: sin la barra de título de Windows; minimizar, maximizar y cerrar van dentro de RawFlow."],
     "4.85": ["Icono nuevo y botones Boda / XV años como teclas (otro clic en la elegida la quita).",
              "Calendario con Ayer, Sábado y Domingo arriba.",

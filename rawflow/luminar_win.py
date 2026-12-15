@@ -202,6 +202,12 @@ def _run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fa
             log(f"   («{PRESET}» no se pegó en {len(same)} de {n} fotos: vuelvo a aplicarlo y exportar, sin cerrar "
                 "Luminar)")
             shutil.rmtree(tmp, ignore_errors=True)
+        # (14-dic-2026) ninguna cortada a «2 Fotos finales»: la comparación de arriba no lo ve (una que no se puede
+        # abrir contaba como «casi no cambia» y se dejaba así; una a medias se abre con la parte de abajo gris)
+        from . import core
+        rotas = [p.name for p in _jpgs(tmp) if core.jpeg_cut(p)]
+        if rotas:
+            raise iw.UIError(f"Luminar dejó {len(rotas)} foto(s) cortadas a medias ({', '.join(rotas[:5])}).")
         if same:
             log(f"Luminar: {len(same)} foto(s) casi no cambian con «{PRESET}» ({', '.join(same[:5])}): se dejan así.")
         if out.exists():
@@ -1036,6 +1042,24 @@ def _settled(files: List[Path], most: float = 3.0) -> None:
         time.sleep(0.4)
 
 
+def _whole(files: List[Path], log: Log, should_stop=lambda: False, most: float = 60.0) -> List[Path]:
+    """(14-dic-2026, «previene errores o reintentos, verifica cada paso») Con todas ya en la carpeta, espera a que cada
+    JPEG esté ENTERO (su marca de fin), como mucho `most` s: antes bastaba con que las 4 más nuevas no crecieran en 3 s,
+    y una que Luminar aún escribía (100 % de calidad, a un disco lento) pasaba cortada a las fotos finales. Devuelve
+    las que siguen cortadas (las mira luego el paso entero)."""
+    from . import core
+    t0 = time.time()
+    bad = [p for p in files if core.jpeg_cut(p)]
+    while bad and time.time() - t0 < most and not should_stop():
+        time.sleep(0.5)
+        bad = [p for p in bad if core.jpeg_cut(p)]
+    waited = time.time() - t0
+    if waited >= 1.0:
+        log(f"Luminar: esperé {waited:.0f} s a que terminara de escribir las últimas"
+            + (f" ({len(bad)} siguen cortadas: {', '.join(p.name for p in bad[:5])})" if bad else ""))
+    return bad
+
+
 def _count(text: str, n: int) -> int:
     """Cuántas fotos dice «N seleccionadas». El OCR a veces parte el número («41 1») o se come una cifra repetida
     («411» → «41»): si lo leído es `n` con UNA cifra menos, cuenta como `n` (la exportación comprueba luego que
@@ -1157,6 +1181,7 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
                         pass
         if k >= n:
             _settled(fs)                             # la última termina de escribirse (antes 3 s fijos)
+            _whole(fs, log, should_stop)             # (14-dic-2026) y TODAS enteras, no solo quietas 3 s
             return len(_jpgs(out))
         if time.time() - last_t > max(180, 30 + n * 3):
             iw.diag(s, "luminar-exportando")

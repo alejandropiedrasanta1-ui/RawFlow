@@ -403,6 +403,15 @@ def find_pair(ev: Path, final_dir=None) -> Optional[tuple]:
     from . import core
     ev = Path(ev)
     dng_dir = ev / core.OUTPUT_SUBFOLDER
+    named = core.named_dngs(ev)
+    if named:
+        # (14-dic-2026) evento terminado: los DNG sueltos en «Original» con el número de su final («… -7.dng» ↔ «7.jpg»)
+        fin = Path(final_dir) if final_dir is not None else ev / core.LUMINAR_SUBFOLDER
+        por_n = {int(q.stem.rsplit(" -", 1)[1]): q for q in named}
+        ns = sorted(n for n in por_n if (fin / f"{n}.jpg").is_file())
+        if ns:
+            n = ns[len(ns) // 3] if len(ns) > 2 else ns[0]     # una del medio (no la primera: suele ser un detalle)
+            return por_n[n], fin / f"{n}.jpg"
     if not dng_dir.is_dir():
         return None
     dngs = {}
@@ -548,6 +557,7 @@ class ResultStrip(QWidget):
             return
         self.imgs.clear()
         self.fade.clear()
+        self._t_in = {}
         self.paths = []
         if folder is not None and Path(folder).is_dir():
             js = sorted((q for q in Path(folder).iterdir()
@@ -584,8 +594,17 @@ class ResultStrip(QWidget):
         if not T.reduce_motion():
             self.cycle.start()
 
+    # (14-dic-2026) Fundidos con el RELOJ (antes +0,09 y +0,05 por vuelta: con un fotograma tarde, iban a tirones y
+    # más lentos) y con curva. Las pequeñas entran escalonadas (una tras otra, no todas a la vez) y suben 6 px.
+    FADE_S, SWAP_S, STAGGER_S = 0.32, 0.62, 0.05
+
     def _got(self, i: int, img: QImage):
+        import time
         self.imgs[i] = QPixmap.fromImage(img)
+        now = time.monotonic()
+        self._t_in = getattr(self, "_t_in", {})
+        last = max(self._t_in.values(), default=0.0)
+        self._t_in[i] = max(now, last + self.STAGGER_S)          # (escalonadas aunque lleguen juntas)
         self.fade[i] = 0.0
         if not self.tick.isActive():
             self.tick.start()
@@ -599,26 +618,44 @@ class ResultStrip(QWidget):
         keys = sorted(self.imgs)
         self.prev = self.cur
         self.cur = keys[(keys.index(self.cur) + 1) % len(keys)] if self.cur in keys else keys[0]
-        self.k = 0.0
+        self._swap(self.cur)
+
+    def _swap(self, i: int) -> None:
+        """La grande pasa a la foto `i` con un fundido (de la que había)."""
+        import time
+        self.cur, self.k = i, 0.0
+        self._t_swap = time.monotonic()
+        if T.reduce_motion():
+            self.k = 1.0
         if not self.tick.isActive():
             self.tick.start()
+        self.update()
 
     def _tick(self):
+        import time
+        now = time.monotonic()
         busy = False
+        instant = T.reduce_motion()
+        t_in = getattr(self, "_t_in", {})
         for i in list(self.fade):
             if self.fade[i] < 1.0:
-                self.fade[i] = min(1.0, self.fade[i] + 0.09)
-                busy = True
+                x = 1.0 if instant else (now - t_in.get(i, now)) / anim.dur(int(self.FADE_S * 1000)) * 1000
+                self.fade[i] = max(0.0, min(1.0, x))
+                busy = busy or self.fade[i] < 1.0
         if self.k < 1.0:
-            self.k = min(1.0, self.k + 0.05)
-            busy = True
+            x = (now - getattr(self, "_t_swap", now)) / anim.dur(int(self.SWAP_S * 1000)) * 1000
+            self.k = max(0.0, min(1.0, x))
+            busy = busy or self.k < 1.0
         self.update()
         if not busy:
             self.tick.stop()
 
     def _layout(self):
+        # (14-dic-2026) Con el alto de SIEMPRE (168 menos el margen), no el de ahora: al entrar creciendo y al irse
+        # encogiéndose (`anim.reveal`/`conceal`), las fotos se aplastaban con la tira (y con 0 px de alto el
+        # dibujo dividía por cero, un error en el registro en cada fotograma). Ahora la tira las va destapando.
         cr = self.contentsRect()
-        H, y0 = cr.height(), cr.top()
+        H, y0 = max(1, 168 - self.contentsMargins().top() - self.contentsMargins().bottom()), cr.top()
         n_small = max(0, len(self.imgs) - 1)
         th = (H - 8) / 2
         tw = th * 1.5
@@ -643,9 +680,9 @@ class ResultStrip(QWidget):
         keys = [i for i in sorted(self.imgs) if i != self.cur]
         for r, i in zip(small, keys):
             if r.contains(pos):
-                self.cur, self.k = i, 0.0
+                self.prev = self.cur
                 self.cycle.stop()
-                self.tick.start()
+                self._swap(i)
                 return
 
     def paintEvent(self, _):  # noqa: N802
@@ -657,7 +694,7 @@ class ResultStrip(QWidget):
         big, small = self._layout()
 
         def draw(pm: QPixmap, r: QRectF, op: float):
-            if pm is None or op <= 0:
+            if pm is None or op <= 0 or r.width() <= 0 or r.height() <= 0 or pm.width() <= 0 or pm.height() <= 0:
                 return
             k = max(r.width() / pm.width(), r.height() / pm.height())
             sw, sh = r.width() / k, r.height() / k
@@ -673,11 +710,13 @@ class ResultStrip(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(r, 10, 10)
 
+        ease = anim.smooth
         prev = getattr(self, "prev", None)
-        if prev is not None and self.k < 1.0 and prev in self.imgs:
+        if prev is not None and self.k < 1.0 and prev in self.imgs and prev != self.cur:
             draw(self.imgs[prev], big, 1.0)
         if self.cur in self.imgs:
-            draw(self.imgs[self.cur], big, self.k * self.fade.get(self.cur, 1.0))
+            draw(self.imgs[self.cur], big, ease(self.k) * ease(self.fade.get(self.cur, 1.0)))
         keys = [i for i in sorted(self.imgs) if i != self.cur]
         for r, i in zip(small, keys):
-            draw(self.imgs[i], r, self.fade.get(i, 1.0) * 0.85)
+            f = ease(self.fade.get(i, 1.0))
+            draw(self.imgs[i], r.translated(0, 6.0 * (1.0 - f)), f * 0.85)   # entra subiendo 6 px mientras aparece

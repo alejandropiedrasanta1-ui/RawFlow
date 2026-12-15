@@ -168,7 +168,8 @@ zona14nov_394_win	_MG_0487.CR2	S
 zona14nov_394_win	_MG_0635.CR2	S
 zona14nov_394_win	_MG_0664.CR2	S
 zona14nov_394_win	_MG_9491.CR2	S
-zona14nov_394_win	_MG_9555.CR2	B
+# 14-dic-2026: _MG_9555 era S: la «cara» es un trozo del suelo desenfocado al fondo; los anillos, nítidos
+zona14nov_394_win	_MG_9555.CR2	S
 zona14nov_394_win	_MG_9556.CR2	B
 zona14nov_394_win	_MG_9567.CR2	S
 zona14nov_394_win	_MG_9593.CR2	S

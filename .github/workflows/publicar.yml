@@ -24,6 +24,8 @@ jobs:
   windows:
     name: Windows (instalador .exe)
     runs-on: windows-latest
+    # (15-dic-2026) la 5.11 se colgó en las pruebas y GitHub la paró a las 6 h; lo normal son ~5 min
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

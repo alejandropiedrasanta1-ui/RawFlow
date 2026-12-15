@@ -269,10 +269,10 @@ class Estimator:
             return [0.0 if i < start else e for i, e in enumerate(est)]
         try:
             from . import core
+            core.migrate_event_layout(ev)                      # (antes de contar: «1 Original» → «Original»)
             dngs = ev / core.OUTPUT_SUBFOLDER
             done_dng = len(core.processed_stems(dngs))
             pend_dng = max(0, n - done_dng)
-            core.migrate_event_layout(ev)
             imgs = ev / core.IMAGEN_SUBFOLDER
             n_img = len(list(imgs.glob("*.jp*g"))) if imgs.is_dir() else 0
             fin = ev / core.FINAL_SUBFOLDER
@@ -441,6 +441,11 @@ class Pace:
 
     def add(self, done: int, now: float = None) -> None:
         now = time.monotonic() if now is None else now
+        if done <= 0:
+            # (14-dic-2026) con 0 hechas no se mide: ese momento es cuando ARRANCA el programa, y su arranque (≈30 s en
+            # DxO) entraba en el ritmo hasta la foto 30. Con la boda de 310 fotos, en la foto 10 decía «quedan 27 min»
+            # y faltaban 14; el error medio del «quedan» bajó de 83 s a 38 s midiendo desde la 1.ª foto hecha.
+            return
         if not self.marks or done > self.marks[-1][1]:
             self.marks.append((now, done))
             while len(self.marks) > 2 and self.marks[-1][1] - self.marks[1][1] >= self.window:
@@ -455,6 +460,41 @@ class Pace:
     def left(self, total: int) -> Optional[float]:
         p = self.per()
         return None if p is None or not self.marks else p * max(0, total - self.marks[-1][1])
+
+
+class Countdown:
+    """(14-dic-2026, «pule más los datos reales») El «quedan …» que se ve. El ritmo de DxO sale a rachas (un DNG a
+    los 2 s, el siguiente a los 4 s) y el cálculo crudo bailaba con cada foto: «quedan 7:12 · 7:16 · 7:08 · 7:18 ·
+    7:07» (registro del evento real «Boda - 6 dic 2026 2»). Ahora lo que se muestra BAJA con el reloj y se acerca
+    poco a poco (k) al cálculo nuevo, hacia arriba o hacia abajo. Repetido con los tiempos reales de la boda de 310
+    fotos: sube 11 veces en vez de 62, el salto mayor es de 15 s (antes 51 s) y acierta igual (40 s de error medio,
+    38 s el crudo). Se probó también no dejarlo subir salvo si iba mucho más lento: acertaba peor (al final de un lote
+    DxO siempre tarda un poco más de lo que dice el ritmo)."""
+
+    def __init__(self, k: float = 0.25):
+        self.k = k
+        self.v: Optional[float] = None        # la estimación suavizada de la última vez
+        self.t = 0.0                          # cuándo
+        self.s: Optional[float] = None        # lo que se MOSTRÓ (no sube por una nadería)
+        self.ts = 0.0
+
+    def update(self, raw: Optional[float], now: float = None) -> Optional[float]:
+        now = time.monotonic() if now is None else now
+        if raw is None:
+            return None if self.v is None else max(0.0, self.v - (now - self.t))
+        raw = max(0.0, float(raw))
+        if self.v is None:
+            self.v, self.t = raw, now
+            return raw
+        cur = max(0.0, self.v - (now - self.t))           # lo de antes, contando lo que ya pasó
+        cur += self.k * (raw - cur)                        # y un poco hacia el cálculo nuevo
+        self.v, self.t = cur, now
+        # lo que se ve no SUBE por menos de 4 s (o del 4 %): «3:46 · 3:48 · 3:46» se leía como un fallo; por dentro
+        # la estimación sí se corrige, y si de verdad va más lento, sube
+        prev = None if self.s is None else max(0.0, self.s - (now - self.ts))
+        out = prev if prev is not None and prev < cur < prev + max(4.0, 0.04 * cur) else cur
+        self.s, self.ts = out, now
+        return out
 
 
 def end_phrase(left: float, now: float = None) -> str:

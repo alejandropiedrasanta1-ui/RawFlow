@@ -85,11 +85,22 @@ DUP_BACK = 4             # rfui da el parecido con las 4 tomas anteriores: un gr
 # seguidas, y el parecido de antes las veía a 0,22-0,40 («otra foto»), por eso pasaban. Lo que no es repetida y aun así
 # queda cerca: la MISMA escena en vertical y en horizontal (el fotógrafo las hace a propósito: nunca se juntan) y
 # encuadres o poses distintos, ≥ 0,06 casi siempre.
-CLIP_DUP = 0.045         # seguidas a esta distancia o menos (misma orientación): la misma toma otra vez…
-CLIP_DUP_NEAR = 0.06     # …o a esta si van a ≤ CLIP_NEAR_GAP s (una ráfaga)
+# (14-dic-2026, el usuario: «de 1000 fotos solo me descartas 5 o 10… tienes que ver fotos repetidas») Medido en
+# «BODA 27» (428 CR2) mirando las tomas una a una: con 0,045 / 0,06 se quedaban la pareja en el altar repetida a 13 s
+# (0,049), las letras E&K a 16 s, la decoración a 12 s (0,048), ráfagas del beso y del baile a 0,3 s (0,06-0,09). Con
+# los umbrales de ahora pasan más (y keep_one_per_moment ya no rescata repetidas: eran 8). Lo que pasa de
+# los de antes (CLIP_DUP_SURE / CLIP_DUP_NEAR_SURE) solo cuenta si además sale la MISMA gente en el mismo sitio
+# (_same_people), salvo en ráfaga: en la fila de saludos el fondo es igual y la gente cambia (0773/0774 a 0,071 y
+# 2,7 s). Resultado en «BODA 27»: de 13 repetidas apartadas a 34; en «ZONA 11», de 66 a 84.
+CLIP_DUP = 0.05          # seguidas a esta distancia o menos (misma orientación): la misma toma otra vez…
+CLIP_DUP_NEAR = 0.07     # …o a esta si van a ≤ CLIP_NEAR_GAP s (0,074: el anillo puesto y 4 s después, otro gesto)…
 CLIP_NEAR_GAP = 10.0
+CLIP_DUP_BURST = 0.09    # …o a esta si van a ≤ CLIP_BURST_GAP s: la cámara en ráfaga (la misma escena disparada 3-6
+CLIP_BURST_GAP = 2.0     # veces en menos de un segundo)
+CLIP_DUP_SURE = 0.045    # hasta aquí (o CLIP_DUP_NEAR_SURE a ≤ CLIP_NEAR_GAP s) es la misma toma sin mirar a nadie
+CLIP_DUP_NEAR_SURE = 0.06
 CLIP_DUP_GAP = 30.0      # s como mucho entre dos del grupo (los detalles —traje, anillos— se repiten cada 10-25 s)
-CLIP_DUP_ALL = 0.08      # y TODAS las del grupo, entre sí, a esta o menos (una serie larga que va cambiando se corta)
+CLIP_DUP_ALL = 0.10      # y TODAS las del grupo, entre sí, a esta o menos (una serie larga que va cambiando se corta)
 CLIP_DUP_BACK = 12       # con la huella se compara con cualquiera de antes: un grupo abarca hasta 13 seguidas
 FAILED_AEST = -0.2       # sin ninguna cara y con nota de la IA por debajo de esto: toma fallida (medido: OSZ_0001
                          # negra -0,91, baile movido -0,50, disparo al techo -0,27; la peor buena, la banda, -0,04)
@@ -426,6 +437,21 @@ def _hugging(fs: List[dict]) -> bool:
     return False
 
 
+FALSE_FACE_CONF = 0.75   # (14-dic-2026) «cara» dudosa: el detector duda (< 0,75) y no se le puede trazar la malla
+FALSE_FACE_MESH = 0.1    # (< 0,1)…
+FALSE_FACE_NITZ = 0.8    # …en una foto con una zona muy nítida (nitz ≥ 0,8): no es una cara movida, no es una cara.
+#                          «ZONA 11», _MG_9555: los anillos entre hojas, nítidos, apartados por «ninguna cara está
+#                          nítida» por una «cara» en las hojas (0,65 y malla 0,004). Las caras movidas de verdad con la
+#                          malla fallida están en fotos movidas enteras (nitz < 0,7 en los 25 casos de 6 eventos).
+
+
+def _false_faces(r: dict, fs: List[dict]) -> bool:
+    """¿Son dudosas TODAS las caras (ver FALSE_FACE_CONF) y la foto tiene algo muy nítido?"""
+    return bool(fs) and float(r.get("nitz", -1) or -1) >= FALSE_FACE_NITZ and all(
+        float(f.get("conf", 1) or 0) < FALSE_FACE_CONF and float(f.get("malla", 1) or 0) < FALSE_FACE_MESH
+        for f in fs if f.get("px", 0) >= BLUR_FACE_PX)
+
+
 def _defect(r: dict, face_med: float = 0.0) -> str:
     """Defecto claro aunque no haya otra toma igual con la que comparar (con tope: ver DEFECT_MAX_SHARE)."""
     q, lum = float(r.get("quemado", 0) or 0), float(r.get("lum", 0) or 0)
@@ -437,7 +463,7 @@ def _defect(r: dict, face_med: float = 0.0) -> str:
         if max(f.get("px", 0) for f in fs) >= BLUR_FACE_PX and 0 <= nit < BLUR_FACE_REL * face_med:
             return "movida o desenfocada: ninguna cara está nítida"
     big = [f.get("nitn", -1) for f in fs if f.get("px", 0) >= BLUR_FACE_PX]
-    if big and min(big) >= 0 and max(big) < BLUR_NORM:      # (solo Windows mide «nitn»)
+    if big and min(big) >= 0 and max(big) < BLUR_NORM and not _false_faces(r, fs):   # (solo Windows mide «nitn»)
         return "movida o desenfocada: ninguna cara está nítida"
     shut = [f for f in fs if _measurable(f) and f["ojoI"] < EYES_SHUT and f["ojoD"] < EYES_SHUT]
     if shut and not _hugging(fs):
@@ -689,8 +715,13 @@ def _clip_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optiona
     if gap is not None and gap > CLIP_DUP_GAP:
         return [None]
     d_last = clip_dist(r, last)
-    lim = CLIP_DUP_NEAR if gap is not None and gap <= CLIP_NEAR_GAP else CLIP_DUP
+    lim = CLIP_DUP_BURST if gap is not None and gap <= CLIP_BURST_GAP else \
+        CLIP_DUP_NEAR if gap is not None and gap <= CLIP_NEAR_GAP else CLIP_DUP
     if d_last is None or d_last > lim:
+        return [None]
+    sure = CLIP_DUP_NEAR_SURE if gap is not None and gap <= CLIP_NEAR_GAP else CLIP_DUP_SURE
+    burst = gap is not None and gap <= CLIP_BURST_GAP             # en ráfaga la gente se mueve (baile): no se mira
+    if d_last > sure and not burst and not _same_people(r, last):
         return [None]
     if "ev" in r and "ev" in last and abs(float(r["ev"]) - float(last["ev"])) >= DUP_EV:
         return [None]                                    # horquillado (HDR)
@@ -700,6 +731,20 @@ def _clip_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optiona
         d = clip_dist(r, x)
         out.append(d if d is not None and d <= CLIP_DUP_ALL and x.get("ori") == r.get("ori") else None)
     return out
+
+
+def _same_people(a: dict, b: dict) -> bool:
+    """(14-dic-2026) ¿Sale la misma gente en el mismo sitio? Al menos la mitad de las personas de la toma con menos
+    gente están en la otra (pair_faces: misma posición y tamaño, corrigiendo el movimiento de la cámara). Sin nadie en
+    ninguna de las dos (detalles, decoración): sí. Con gente en una y en la otra no: no."""
+    pa, pb = _people(a), _people(b)
+    if not pa and not pb:
+        return True
+    if not pa or not pb:
+        return False
+    ref, other = (pa, b) if len(pa) <= len(pb) else (pb, a)
+    found = sum(g is not None for g in pair_faces(ref, [f for f in other.get("caras", []) if _area(f) >= 0.0004]))
+    return 2 * found >= len(ref)
 
 
 def dup_limit(rows: List[dict]) -> float:
@@ -786,6 +831,19 @@ def _better(f: dict, g: Optional[dict], big: float) -> str:
     return ""
 
 
+def _seen_by_id(f: dict, others: List[dict]) -> bool:
+    """¿Sale esta persona (por la huella de su cara, «id») entre `others`? False si no hay huellas que comparar."""
+    v = f.get("id")
+    if not v:
+        return False
+    nv = sum(a * a for a in v) ** 0.5
+    for g in others:
+        w = g.get("id")
+        if w and sum(a * b for a, b in zip(v, w)) / (nv * sum(b * b for b in w) ** 0.5 + 1e-9) >= PROTA_MATCH:
+            return True
+    return False
+
+
 def better_in(x: dict, y: dict) -> str:
     """'' si la toma y es IGUAL O MEJOR que x para todas las personas de x (entonces x sobra); si no, qué tiene x mejor
     («ojos abiertos», «más nítida», «mejor cara», «se le ve la cara»). Así nunca se tira una toma que tiene algo
@@ -801,7 +859,14 @@ def better_in(x: dict, y: dict) -> str:
         return ""
     big = max(_area(f) for f in fx)
     others = [f for f in y.get("caras", []) if _area(f) >= 0.0004]
+    crowd = len(_people(y)) >= len(fx)
     for f, g in zip(fx, pair_faces(fx, others)):
+        # (14-dic-2026, el usuario: «tienes que ver fotos repetidas») «se le ve la cara» salvaba 35 repetidas en dos
+        # bodas (la novia peinándose ×7, el velo en el altar…): la cara SÍ salía en la otra toma, solo que se movió y
+        # no se pudo emparejar por su sitio. Si en la otra sale al menos la misma gente, o se la reconoce por su
+        # huella, no «desapareció».
+        if g is None and (crowd or _seen_by_id(f, others)):
+            continue
         why = _better(f, g, big)
         if why:
             return why
@@ -1131,7 +1196,7 @@ def keep_unique(rows: List[dict], out: Dict[str, str]) -> List[str]:
     igual (la misma escena); si no, se queda. De dos casi iguales malas sin ninguna buena, se queda la menos mala.
     Las tomas accidentales (negra, blanca, al piso, fallida sin nadie) no son un momento: esas sí se apartan."""
     idx = {r["foto"]: i for i, r in enumerate(rows) if not r.get("error")}
-    cands = [idx[k] for k, why in out.items() if k in idx and not why.startswith(NOT_A_MOMENT)]
+    cands = [idx[k] for k, why in out.items() if k in idx and not why.startswith(NOT_A_MOMENT + ("repetida",))]
     cands.sort(key=lambda i: _least_bad(rows[i], out[rows[i]["foto"]]), reverse=True)
     keep = []
     cur = dict(out)
@@ -1184,7 +1249,7 @@ def keep_one_per_moment(rows: List[dict], out: Dict[str, str]) -> List[str]:
         names = [rows[i]["foto"] for i in g]
         if any(n not in out for n in names):
             continue
-        cands = [i for i in g if not out[rows[i]["foto"]].startswith(NOT_A_MOMENT)]
+        cands = [i for i in g if not out[rows[i]["foto"]].startswith(NOT_A_MOMENT + ("repetida",))]
         if cands:
             keep.append(rows[max(cands, key=lambda i: _least_bad(rows[i], out[rows[i]["foto"]]))]["foto"])
     return keep
@@ -1574,12 +1639,16 @@ def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = 
     fotos = [q for q in raw_dir.iterdir() if q.is_file() and q.suffix.lower() in exts
              and not q.name.startswith(".") and q.stem.lower() not in done_stems and q.name not in keep
              and (only is None or q.name in only)]
-    fotos.sort(key=lambda q: (_camera(q.stem), q.stat().st_mtime, q.name))    # orden de la toma, cámara por cámara
     if not fotos:
         return {}
     win = None
     if not rfui:
         from . import seleccion_win as win
+    when = {}
+    for q in fotos:                                      # orden de la toma, cámara por cámara: con la hora de la cámara
+        t = win.shot_time(str(q)) if win is not None else None      # (14-dic-2026; la del archivo, si no la trae)
+        when[q] = t if t is not None else q.stat().st_mtime
+    fotos.sort(key=lambda q: (_camera(q.stem), when[q], q.name))
     rows = (analyze([str(q) for q in fotos], rfui, log, should_stop, progress) if rfui
             else win.analyze([str(q) for q in fotos], log, should_stop, progress))
     try:                                                 # sin esto, más prudente: si no se ve a alguien, se quedan las dos

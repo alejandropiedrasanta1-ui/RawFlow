@@ -73,7 +73,7 @@ TINT = {"Mover": "#8DA2C0", "DxO": "#2EC4B6", "Selección IA": "#A585FF", "Image
         "JPEGmini": T.OK}
 TINT_S = 0.8                          # s que tarda el color de un paso en dejar paso al del siguiente
 # (8-dic-2026, mejora 33) la última foto terminada: dónde se busca (en este orden), cada cuánto y a qué tamaño
-THUMB_DIRS = ("2 Fotos finales", "1 Original/Retouch4me", "1 Original/Imagen AI", "1 Original/JPEG sin Imagen")
+THUMB_DIRS = ("Fotos finales", "Original/Retouch4me", "Original/Imagen AI", "Original/JPEG sin Imagen")   # (sin número: 14-dic-2026)
 THUMB_EVERY, THUMB_FADE, THUMB_SIDE = 4.0, 0.4, 360
 # (8-dic-2026, mejora 56) la franja de avisos bajo la cabecera: su color según el tono
 BANNER_TONES = {"warn": T.WARN, "error": T.DANGER, "info": T.ACCENT}
@@ -183,6 +183,12 @@ def _decode_thumb(path: str, side: int) -> Optional[QImage]:
         r.setScaledSize(sz.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio))
     img = r.read()
     return None if img.isNull() else img
+
+
+def _shape(txt) -> str:
+    """El texto sin sus cifras: «102 / 249 DNG · quedan 6:25» y «103 / 249 DNG · quedan 6:22» tienen la misma forma."""
+    import re
+    return re.sub(r"\d+", "#", txt or "")
 
 
 class RunScreen(QWidget):
@@ -1169,11 +1175,12 @@ class RunScreen(QWidget):
         lines = []                                               # (texto, color, fuente)
         for k, txt in lanes:
             lines.append(("● " + NAMES.get(k, k), T.TEXT, self._f(14, QFont.Weight.DemiBold)))
-            lines.append(("    " + txt, T.MUTED, self._f(13)))
+            lines.append(("    " + txt, T.MUTED, self._f(13, tnum=True)))
         if m:
             if lines:
                 lines.append(("", T.FAINT, self._f(6)))
-            bold = self._f(13, QFont.Weight.DemiBold)
+            # (14-dic-2026) cifras de igual ancho: CPU, GPU, RAM y red cambian cada segundo y los «·» bailaban
+            bold = self._f(13, QFont.Weight.DemiBold, tnum=True)
             hot = lambda v: T.ACCENT if (v or 0) >= 90 else T.TEXT        # noqa: E731  (a tope: en lima)
             cpu = m.get("cpu", 0)
             lines.append((f"CPU  {cpu:.0f} %   ·   {m.get('ncpu', 1)} hilos", hot(cpu), bold))
@@ -1190,12 +1197,13 @@ class RunScreen(QWidget):
                 ram += f"   ·   {m['mem_pct']:.0f} %"
             lines.append((ram, T.TEXT, bold))
             lines.append((f"Red  ↑ {dec(m.get('up', 0))} MB/s    ↓ {dec(m.get('down', 0))} MB/s",
-                          T.MUTED, self._f(13)))
+                          T.MUTED, self._f(13, tnum=True)))
             ncpu = max(1, m.get("ncpu", 1))
             progs = [f"{k} {v / ncpu:.0f} %" for k, v in m.get("procs", [])[:3] if v / ncpu >= 1]
-            if progs:
-                lines.append((("Usan el Mac:  " if sys.platform == "darwin" else "Usan el equipo:  ")
-                              + "  ·  ".join(progs), T.MUTED, self._f(13)))
+            # (14-dic-2026) la línea va SIEMPRE: aparecía y desaparecía (según si algo pasaba del 1 %) y el panel
+            # entero cambiaba de alto, empujando lo de debajo arriba y abajo
+            lines.append((("Usan el Mac:  " if sys.platform == "darwin" else "Usan el equipo:  ")
+                          + ("  ·  ".join(progs) if progs else "—"), T.MUTED, self._f(13, tnum=True)))
         heights = [max(8.0, QFontMetrics(fn).height() + 4) for _, _, fn in lines]
         h = 44 + sum(heights) + 14
         r = QRectF(x0, top, w, h)
@@ -1578,13 +1586,16 @@ class RunScreen(QWidget):
     def _header(self, p: QPainter, W, H, now: float = 0.0):
         """Arriba: el evento al lado del logo y, a la derecha, cuánto falta y a qué hora termina."""
         x = 68 + QFontMetrics(self._f(24, QFont.Weight.ExtraBold, spacing=4)).horizontalAdvance("RAWFLOW") + 28
+        # (14-dic-2026, «hay cosas que tiemblan») cifras de igual ancho: este grupo va pegado a la derecha y cambia
+        # cada segundo; con cifras normales «llevas 11:07» → «11:14» medía hasta 8 px distinto y TODO el grupo (y el
+        # recorte del nombre del evento) se movía de lado sin parar
         right = [] if self.power or self.fin else [
-            (f"llevas {self.elapsed}" if self.elapsed else "", T.MUTED, self._f(15), ""),
-            (self.left, T.ACCENT, self._f(15, QFont.Weight.Bold), "left"),
-            (self.end, T.MUTED, self._f(15), "end")]
+            (f"llevas {self.elapsed}" if self.elapsed else "", T.MUTED, self._f(15, tnum=True), ""),
+            (self.left, T.ACCENT, self._f(15, QFont.Weight.Bold, tnum=True), "left"),
+            (self.end, T.MUTED, self._f(15, tnum=True), "end")]
         right = [r for r in right if r[0]]
         sep = "   ·   "
-        fsep = self._f(15)
+        fsep = self._f(15, tnum=True)
         wr = sum(QFontMetrics(fn).horizontalAdvance(t) for t, _, fn, _ in right) \
             + QFontMetrics(fsep).horizontalAdvance(sep) * max(0, len(right) - 1)
         xr = W - 40 - wr
@@ -1772,7 +1783,7 @@ class RunScreen(QWidget):
 
     def _detail(self, p: QPainter, W, H, now):
         L = self._lay(W, H)
-        f = self._f(max(15.0, H * 0.026), QFont.Weight.DemiBold)
+        f = self._f(max(15.0, H * 0.026), QFont.Weight.DemiBold, tnum=True)   # (los números del estado no bailan)
         p.setPen(QColor(T.TEXT))
         p.setFont(f)
         cur = self._cur()
@@ -1798,7 +1809,7 @@ class RunScreen(QWidget):
         ic = hgt * 0.36                                       # «»» (avance rápido) delante de la cifra
         pad = hgt * 0.45
         w = pad + ic + hgt * 0.28 + fm.horizontalAdvance(txt) + pad
-        fh = QFontMetrics(self._f(max(15.0, H * 0.026), QFont.Weight.DemiBold)).height()
+        fh = QFontMetrics(self._f(max(15.0, H * 0.026), QFont.Weight.DemiBold, tnum=True)).height()
         r = QRectF(L["gx"] + L["avail"] - w, H * 0.665 + (fh + 4 - hgt) / 2, w, hgt)
         p.setPen(QPen(_col(T.ACCENT, 0.32), 1))
         p.setBrush(_col(T.ACCENT, 0.08))
@@ -1825,9 +1836,12 @@ class RunScreen(QWidget):
         y, h = self._detail_y(H)
         f = _ease((now - self.detail_t) / 0.35)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        fn = self._f(max(13.0, H * 0.019))
+        fn = self._f(max(13.0, H * 0.019), tnum=True)       # («102 / 249 DNG · quedan 6:25»: cifras de igual ancho)
         p.setFont(fn)
-        for txt, a, dy in ((self.old_detail, 1 - f, -10 * f), (self.detail, f, 10 * (1 - f))):
+        # (14-dic-2026) si solo cambian las cifras («102 / 249 DNG» → «103 / 249 DNG», cada 2-3 s en DxO) no sube y
+        # baja todo el renglón: las cifras se funden en su sitio. Subir y entrar, solo cuando cambia el mensaje.
+        mueve = 0.0 if _shape(self.old_detail) == _shape(self.detail) else 10.0
+        for txt, a, dy in ((self.old_detail, 1 - f, -mueve * f), (self.detail, f, mueve * (1 - f))):
             if txt and a > 0.01:
                 p.setPen(_col(T.MUTED, a))
                 p.drawText(QRectF(L["gx"], y + dy, L["avail"], h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,

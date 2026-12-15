@@ -53,8 +53,8 @@ def raw(card: Path, name: str, seed: int, size: int = 4096) -> core.RawFile:
 
 
 def fin_dir(ev: Path, off=()) -> Path:
-    """Donde quedan las fotos de Retouch4me tras el evento: «1 Original/Retouch4me» si después va Luminar (Windows);
-    en el Mac (no hay Luminar) o con Luminar apagado, directamente «2 Fotos finales» (pipeline.retouch_dir)."""
+    """Donde quedan las fotos de Retouch4me tras el evento: «Original/Retouch4me» si después va Luminar (Windows);
+    en el Mac (no hay Luminar) o con Luminar apagado, directamente «Fotos finales» (pipeline.retouch_dir)."""
     from rawflow import pipeline
     return pipeline.retouch_dir(Path(ev), off)
 
@@ -382,7 +382,7 @@ def contar_fotos_del_proyecto():
 
 @caso
 def retouch_reanuda_sin_repetir():
-    """Retouch4me reintentado: las que ya están en «1 Original/Retouch4me» no se vuelven a retocar."""
+    """Retouch4me reintentado: las que ya están en «Original/Retouch4me» no se vuelven a retocar."""
     from rawflow import arams_ui
     if core.SYSTEM != "Darwin" or not arams_ui.APP_PATH.exists():
         return                                   # necesita Retouch4me Arams instalado (en GitHub no lo está)
@@ -609,8 +609,19 @@ def banco_descarte():
     # con el motor de la 4.67 (SigLIP2 incluido): 1 y 45 apartadas; ver borrosas_revisadas_a_mano
     # 7-dic-2026 (4.68): los 3 eventos vueltos a analizar con SigLIP2 large («clip_ojos»): 26 nov 1 → 9 (las 8 son
     # borrosas revisadas a mano; IMG_9851 se queda: otra cara a 0,49, ver CLIP_EYES_OTHER); 30 nov y zona 11 no cambian
-    ref = {"20nov_480": 44, "boda14nov_1604": 102, "jutiapa_597": 93, "xv15nov_376_win": 45, "xv8nov_516_win": 91,
-           "30nov_917_win": 201, "26nov_343_win": 9, "zona14nov_394_win": 45}
+    # 14-dic-2026 (el usuario: «de 1000 fotos solo me descartas 5 o 10… tienes que ver fotos repetidas»): una
+    # repetida ya no se «rescata» como la única de su momento (su gemela SIEMPRE se queda). 20nov 44 → 47 y jutiapa
+    # 93 → 99: las nuevas son pares casi idénticos a 0,2-1,3 s (OSZ_0066/0067, EDN_4941/4940…), mirados uno a uno.
+    # (Estos datos no traen la huella de CLIP: los umbrales nuevos de CLIP_DUP no cambian nada aquí; ver Prueba a13.)
+    # 14-dic-2026: una repetida ya no se salva por «se le ve la cara» cuando en la que se queda sale al menos la misma
+    # gente (la cara se movió y no se emparejó por su sitio; ver seleccion.better_in). En «ZONA 11» salvaba 26 (la
+    # novia peinándose ×7, el velo en el altar, las mesas…) y en «BODA 27» 8, miradas una a una con la que se queda:
+    # en todas la persona sale también. Aquí: boda14nov 102 → 104, jutiapa 99 → 101, xv15 45 → 46, xv8 91 → 93,
+    # 30nov 201 → 202, zona14nov 44 → 49.
+    ref = {"20nov_480": 47, "boda14nov_1604": 104, "jutiapa_597": 101, "xv15nov_376_win": 46, "xv8nov_516_win": 93,
+           "30nov_917_win": 202, "26nov_343_win": 9, "zona14nov_394_win": 49}
+    # (14-dic-2026: zona14nov 45 → 44, _MG_9555, los anillos entre hojas: una «cara» falsa en las hojas, ver
+    # seleccion.FALSE_FACE_CONF)
     vistas = {}
     for f in sorted(banco.DATOS.glob("*.jsonl")):
         e = banco.evaluar(banco.cargar(f))
@@ -679,7 +690,8 @@ def borrosas_revisadas_a_mano():
             atrapadas.setdefault(ev, [0, 0])[0 if borrosa else 1] += 1
     assert not nitidas, nitidas
     # (4.68) SigLIP2 large mirando los ojos: 26 nov 1 → 9 de 22; en total 22 → 30 de 48, y ninguna nítida
-    assert atrapadas == {"26nov_343_win": [9, 13], "30nov_917_win": [20, 4], "zona14nov_394_win": [1, 1]}, atrapadas
+    # (14-dic-2026) _MG_9555 pasa a S (ver el .tsv): zona14nov [1, 1] → [0, 1]
+    assert atrapadas == {"26nov_343_win": [9, 13], "30nov_917_win": [20, 4], "zona14nov_394_win": [0, 1]}, atrapadas
 
 
 @caso
@@ -1033,7 +1045,7 @@ def tandas_flujo_completo():
         p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     k = len(f.subidas)                                         # tandas de 30 exactas; la última, lo que quede
-    assert k >= 2 and [x[0] for x in f.subidas] == [f"1 Original/DNGs/Tanda {i}" for i in range(1, k + 1)], f.subidas
+    assert k >= 2 and [x[0] for x in f.subidas] == [f"Original/DNGs/Tanda {i}" for i in range(1, k + 1)], f.subidas
     assert [x[1] for x in f.subidas] == [f"Tanda {i} {ev.name}" for i in range(1, k + 1)], f.subidas
     assert all(x[2] == 30 for x in f.subidas[:-1]) and sum(x[2] for x in f.subidas) == 100, f.subidas
     assert f.subidas[0][3] < f.t["dxo_fin"], "la tanda 1 tenía que subir MIENTRAS DxO trabajaba"
@@ -1061,7 +1073,7 @@ def tandas_falla_imagen_y_se_retoma_sin_recobrar():
     with _Falsos(falla_edicion="Tanda 2") as f:
         p = _correr(ev, core.STEP_DXO)
     assert p.summary.get("failed_step") == 3, p.summary
-    assert [x[0] for x in f.ediciones] == ["1 Original/DNGs/Tanda 1"], f.ediciones
+    assert [x[0] for x in f.ediciones] == ["Original/DNGs/Tanda 1"], f.ediciones
     dngs = ev / core.OUTPUT_SUBFOLDER
     names = [x[0].split("/")[-1] for x in f.subidas]
     assert [t.name for t in Pipeline._tanda_dirs(dngs)] == names and len(names) >= 2, names
@@ -1121,7 +1133,7 @@ def tandas_reintento_con_dxo_a_medias():
         p = _correr(ev, core.STEP_DXO)
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [], f.subidas
-    assert [(x[0], x[1]) for x in f.ediciones] == [("1 Original/DNGs/Tanda 1", 14), ("1 Original/DNGs/Tanda 2", 36)], f.ediciones
+    assert [(x[0], x[1]) for x in f.ediciones] == [("Original/DNGs/Tanda 1", 14), ("Original/DNGs/Tanda 2", 36)], f.ediciones
     assert [(x[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 50)], f.bridges
     assert not Pipeline._tanda_dirs(dngs) and len(list(dngs.glob("*.dng"))) == 50
     assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 51))
@@ -1145,7 +1157,7 @@ def reintento_solo_bridge_con_parte_exportada():
         p = _correr(ev, 3)
     assert "failed_step" not in p.summary, p.summary
     assert f.ediciones == [] and f.subidas == [], (f.ediciones, f.subidas)
-    assert [(x[0], x[1]) for x in f.bridges] == [("1 Original/DNGs/Tanda 1", 28)], f.bridges
+    assert [(x[0], x[1]) for x in f.bridges] == [("Original/DNGs/Tanda 1", 28)], f.bridges
     assert not (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).exists() and not Pipeline._tanda_dirs(dngs)   # (7-dic-2026) borrados al acabar
     assert sorted(int(q.stem) for q in fin_dir(ev).glob("*.jpg")) == list(range(1, 41))
 
@@ -1679,7 +1691,7 @@ def selector_de_carpetas_con_la_ruta_ya_escrita():
     from rawflow import imagen_win as iw
     rect = (-1920, 461, 1920, 1080)
     sola = {"t": "Carpeta:", "x": -1782, "y": 1458, "w": 60, "h": 14}
-    pegada = {"t": r"Carpeta: C:\Users\aleja\Desktop\Boda - 9 dic 2026\1 Original\DNGs", "x": -1782, "y": 1458,
+    pegada = {"t": r"Carpeta: C:\Users\aleja\Desktop\Boda - 9 dic 2026\Original\DNGs", "x": -1782, "y": 1458,
               "w": 420, "h": 14}
     boton = {"t": "Elegir carpeta", "x": -244, "y": 1487, "w": 80, "h": 14}
     titulo = {"t": "Seleccionar carpeta", "x": -1909, "y": 472, "w": 120, "h": 14}
@@ -1946,7 +1958,7 @@ def imagen_descarga_que_no_arranca():
     from rawflow import imagen_win as iw
     from rawflow import live
     tmp = Path(tempfile.mkdtemp())
-    logs_dir, dng_dir = tmp / "logs", tmp / "XV" / "1 Original" / "DNGs"
+    logs_dir, dng_dir = tmp / "logs", tmp / "XV" / "Original" / "DNGs"
     logs_dir.mkdir(parents=True)
     dng_dir.mkdir(parents=True)
     dngs = []
@@ -2255,6 +2267,10 @@ def lobby_nombre_tipo_y_engranaje():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     from rawflow import app as ra
+    # (14-dic-2026) sin las memorias de verdad del equipo: con una tarjeta puesta (G:\, 118 GB) el lobby hace lo que
+    # toca con una memoria y esta prueba fallaba sin ningún fallo en RawFlow
+    lista = core.list_drives
+    core.list_drives = lambda *a, **k: []
     w = ra.MainWindow()
     w.resize(1280, 800)
     w.show()
@@ -2294,6 +2310,12 @@ def lobby_nombre_tipo_y_engranaje():
         assert w.menu.isVisible() and w.menu.height() >= w.menu.layout().totalHeightForWidth(w.MENU_W)
         w.menu.hide()
         w._menu_step(5, True)
+        # (14-dic-2026) la nota se va con un fundido (`anim.conceal`): se espera a que acabe (≈0,22 s)
+        import time as _t
+        _fin = _t.monotonic() + 1.5
+        while not w.steps_note.isHidden() and _t.monotonic() < _fin:
+            app.processEvents()
+            _t.sleep(0.005)
         assert 5 not in w.steps_off and w.steps_note.isHidden()
         assert w.progress.hide_idle and w.progress._value == 0         # (la pista vacía no se pinta)
         # evento de RawFlow delante: Revisar ocupa el sitio de Empezar y el título es el evento
@@ -2333,6 +2355,7 @@ def lobby_nombre_tipo_y_engranaje():
         for k in set(w.steps_off) ^ was_off:                          # lo guardado queda como estaba
             w._toggle_step(k)
         w.close()
+        core.list_drives = lista
 
 
 @caso
@@ -2397,40 +2420,40 @@ def nombre_de_proyecto_fallido_no_se_gasta():
 
 @caso
 def marca_de_jpegmini_dentro_de_original():
-    """Solo 3 carpetas en el evento (4-dic-2026): la marca de JPEGmini va dentro de «1 Original»; la de un evento
+    """Solo 3 carpetas en el evento (4-dic-2026): la marca de JPEGmini va dentro de «Original»; la de un evento
     4.58 (suelta, «3 Fotos finales») se pasa ahí con el nombre nuevo y sigue valiendo (nada se vuelve a aligerar)."""
     from rawflow import jpegmini_win as jm
     ev = fresh("marca-jpegmini")
     fin = ev / "3 Fotos finales"
     for i in (1, 2):
         write(fin / f"{i}.jpg", b"\xff\xd8" + bytes(100 * i) + b"\xff\xd9")
-    write(ev / "1 Original" / "A.ARW", b"x")
+    write(ev / "Original" / "A.ARW", b"x")
     vieja = ev / ".rawflow_jpegmini_3 Fotos finales.json"
     vieja.write_text(json.dumps({f"{i}.jpg": [(fin / f"{i}.jpg").stat().st_size, 0] for i in (1, 2)}), encoding="utf-8")
     assert jm.pending(fin) == []
     core.migrate_event_layout(ev)
     fin = ev / core.LUMINAR_SUBFOLDER
-    assert sorted(x.name for x in ev.iterdir()) == ["1 Original", "2 Fotos finales"], list(ev.iterdir())
-    assert (ev / "1 Original" / ".rawflow_jpegmini_2 Fotos finales.json").is_file()
-    assert jm.pending(fin) == [] and jm._mark_path(fin).parent.name == "1 Original"
+    assert sorted(x.name for x in ev.iterdir()) == ["Fotos finales", "Original"], list(ev.iterdir())
+    assert (ev / "Original" / ".rawflow_jpegmini_Fotos finales.json").is_file()
+    assert jm.pending(fin) == [] and jm._mark_path(fin).parent.name == "Original"
     write(fin / "3.jpg", b"\xff\xd8" + bytes(50) + b"\xff\xd9")        # una nueva: esa sí falta
     assert [p.name for p in jm.pending(fin)] == ["3.jpg"]
 
 
 @caso
 def mac_sin_luminar_entrega_en_fotos_finales():
-    """En el Mac no hay Luminar: Retouch4me deja las suyas directamente en «2 Fotos finales» (antes quedaban en
-    «1 Original/Retouch4me» y el evento de Mac no tenía «2 Fotos finales»). En Windows, como siempre."""
+    """En el Mac no hay Luminar: Retouch4me deja las suyas directamente en «Fotos finales» (antes quedaban en
+    «Original/Retouch4me» y el evento de Mac no tenía «Fotos finales»). En Windows, como siempre."""
     from rawflow import pipeline as pl
     ev = fresh("mac-sin-luminar")
     viejo = core.SYSTEM
     try:
         core.SYSTEM = "Darwin"
         assert not pl.luminar_on(())
-        assert pl.retouch_dir(ev).relative_to(ev).as_posix() == "2 Fotos finales"
-        assert pl.deliver_dir(ev).relative_to(ev).as_posix() == "2 Fotos finales"
+        assert pl.retouch_dir(ev).relative_to(ev).as_posix() == "Fotos finales"
+        assert pl.deliver_dir(ev).relative_to(ev).as_posix() == "Fotos finales"
         core.SYSTEM = "Windows"
-        assert pl.luminar_on(()) and pl.retouch_dir(ev).relative_to(ev).as_posix() == "1 Original/Retouch4me"
+        assert pl.luminar_on(()) and pl.retouch_dir(ev).relative_to(ev).as_posix() == "Original/Retouch4me"
         assert not pl.luminar_on({core.STEP_LUM})
     finally:
         core.SYSTEM = viejo
@@ -2445,8 +2468,8 @@ def informe_para_soporte():
     from rawflow import informe
     d = fresh("informe-datos")
     ev = fresh("informe-evento")
-    write(ev / "1 Original" / "A.ARW", b"x" * 100)
-    write(ev / "2 Fotos finales" / "1.jpg", b"j" * 50)
+    write(ev / "Original" / "A.ARW", b"x" * 100)
+    write(ev / "Fotos finales" / "1.jpg", b"j" * 50)
     write(d / "registro.log", f"2026-12-04 10:00:00  === EVENTO {ev}  (1 fotos, desde el paso 1)\n".encode())
     write(d / "problemas.log", "x Se trabó\n".encode())
     write(d / "diagnostico" / "20261204-1-fallo.png", b"PNG")
@@ -2463,7 +2486,7 @@ def informe_para_soporte():
                 "retouch4me/retouch4me-avisos.txt"} <= names, names
         leeme = z.read("LEEME.txt").decode("utf-8")
         assert "SECRETO-123" not in leeme and "imagen_api_key = (oculto)" in leeme and "pasos_apagados = 5" in leeme
-        assert "2 Fotos finales: 1 archivos" in leeme and "== Programas" in leeme, leeme
+        assert "Fotos finales: 1 archivos" in leeme and "== Programas" in leeme, leeme
         assert not any(n.endswith((".jpg", ".ARW")) for n in names), names     # ninguna foto
     finally:
         informe.data_dir = viejo
@@ -2724,7 +2747,7 @@ def estimacion_con_luminar_apagado():
 def luminar_en_el_mac():
     """5-dic-2026 («en Mac está instalado Luminar Neo y no lo detecta»): el Mac usa Luminar si lo tiene. Menús en
     español o inglés (con «…» y acentos), la orden de AppleScript, «N seleccionadas/selected», los preajustes de su
-    carpeta de datos y, sin Luminar, Retouch4me sigue entregando en «2 Fotos finales»."""
+    carpeta de datos y, sin Luminar, Retouch4me sigue entregando en «Fotos finales»."""
     from rawflow import imagen_win, luminar_mac as lm, pipeline
     es = [["Archivo", "Catálogo", "Abrir…"], ["Archivo", "Catálogo", "Nuevo…"],
           ["Archivo", "Añadir carpeta con imágenes…"], ["Imagen", "Ajustes", "Copiar ajustes"],
@@ -3121,7 +3144,7 @@ def ventana_481():
         assert w.pipe.keep_apps
         w.pipe = None
         # final del evento: tira de fotos y botones
-        fin = fresh("ui481-fin") / "2 Fotos finales"
+        fin = fresh("ui481-fin") / "Fotos finales"
         for i in range(14):
             im = QImage(300, 200, QImage.Format.Format_RGB32)
             im.fill(QColor.fromHsv(i * 25, 120, 200))

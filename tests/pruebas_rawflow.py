@@ -59,7 +59,7 @@ def prueba(titulo: str, solo_mac: str = "", solo_win: str = ""):
 
 
 def finales(ev: Path):
-    return sorted(int(q.stem) for q in td.fin_dir(ev).glob("*.jpg"))      # (en el Mac: «2 Fotos finales»)
+    return sorted(int(q.stem) for q in td.fin_dir(ev).glob("*.jpg"))      # (en el Mac: «Fotos finales»)
 
 
 def con_dng_y_jpg(ev: Path, n: int, jpg: bool = True):
@@ -128,8 +128,11 @@ def p01():
         p._run_steps()
     assert "failed_step" not in p.summary and not p.summary.get("avisos"), p.summary
     assert not list((card / "DCIM").glob("*.ARW")), "las fotos tenían que salir de la memoria"
-    # (7-dic-2026) al terminar, los RAW se borran y quedan solo sus 12 DNG de DxO
-    assert not core.good_raws(ev) and len(list((ev / core.OUTPUT_SUBFOLDER).glob("*.dng"))) == 12
+    # (7-dic-2026) al terminar, los RAW se borran y quedan solo sus 12 DNG de DxO; (14-dic-2026) sueltos en
+    # «Original» con el nombre del evento y el número de su foto final
+    nombres = [q.name for q in core.named_dngs(ev)]
+    assert not core.good_raws(ev) and nombres == [f"{ev.name} -{i}.dng" for i in range(1, 13)], nombres
+    assert not (ev / core.OUTPUT_SUBFOLDER).exists() and p.summary.get("dng_renombrados") == 12, p.summary
     assert p.summary.get("originales_borrados") == 12, p.summary
     assert finales(ev) == list(range(1, 13)), finales(ev)
 
@@ -189,7 +192,7 @@ def p06():
         f._set(imagen_ui, "run", bridge_sin_una)
         p = td._correr(ev, 3)
     assert p.summary.get("failed_step") == core.STEP_IMG, p.summary          # se para en Imagen
-    assert len(intentos) >= 2 and any(s.startswith("1 Original/DNGs/Tanda") for s in intentos[1:]), intentos  # reintenta la que falta
+    assert len(intentos) >= 2 and any(s.startswith("Original/DNGs/Tanda") for s in intentos[1:]), intentos  # reintenta la que falta
     assert not finales(ev), finales(ev)                                      # nada se entrega a medias
 
 
@@ -431,7 +434,7 @@ def p21():
     with td._Falsos() as f:
         p = td._correr(ev, 4)
     assert "failed_step" not in p.summary, p.summary
-    # Bridge va por esa sola foto (en su propia «Tanda N» dentro de «1 Original/DNGs»)
+    # Bridge va por esa sola foto (en su propia «Tanda N» dentro de «Original/DNGs»)
     assert [(x[0].rsplit("/" + core.TANDA_PREFIX, 1)[0], x[1]) for x in f.bridges] == [(core.OUTPUT_SUBFOLDER, 1)], \
         f.bridges
     assert finales(ev) == list(range(1, 7))
@@ -841,7 +844,7 @@ def p39():
     logs.mkdir(parents=True)
     log_f = logs / "renderer.2026-11-22.log"
     log_f.write_text("inicio\n", encoding="utf-8")
-    d = base / "Boda Ñandú" / "1 Original" / "DNGs" / "Tanda 1"            # con acentos: la ruta se compara bien
+    d = base / "Boda Ñandú" / "Original" / "DNGs" / "Tanda 1"            # con acentos: la ruta se compara bien
     for i in range(3):
         td.write(d / f"DSC{i}-DxO_DeepPRIME XD3.dng", dng_xmp(False))
 
@@ -901,7 +904,7 @@ def p39():
         p.set(iu, "dismiss_crash_dialogs", lambda: None)
         p.set(iu, "imagen_edit", lambda *a, **k: False)       # «terminó» pero no escribió nada
         try:
-            iu.edit_only(base / "Boda Ñandú", "1 Original/DNGs/Tanda 1", lambda m: None)
+            iu.edit_only(base / "Boda Ñandú", "Original/DNGs/Tanda 1", lambda m: None)
             raise AssertionError("dio por hecha una tanda sin ediciones")
         except iu.UIError:
             pass
@@ -909,7 +912,7 @@ def p39():
         (d / ".rawflow_imagen_ok").write_text("ok")          # una marca vieja que miente: se vuelve a pedir
         pedidas = []
         p.set(iu, "imagen_edit", lambda *a, **k: pedidas.append(1) or [q.write_bytes(dng_xmp(True)) for q in d.glob("*.dng")] and False)
-        iu.edit_only(base / "Boda Ñandú", "1 Original/DNGs/Tanda 1", lambda m: None)
+        iu.edit_only(base / "Boda Ñandú", "Original/DNGs/Tanda 1", lambda m: None)
         assert pedidas == [1] and (d / ".rawflow_imagen_ok").exists() and not core.without_imagen(d.glob("*.dng"))
 
 
@@ -971,7 +974,7 @@ def p41():
         p = td._correr(ev, 4)                                         # «Reintentar desde el paso 4»
     assert "failed_step" not in p.summary, p.summary
     assert vistos and all(v == [] for v in vistos), vistos
-    assert [(e[0], e[1]) for e in f.ediciones] == [("1 Original/DNGs/Tanda 1", 1)], f.ediciones   # solo esa, por Imagen
+    assert [(e[0], e[1]) for e in f.ediciones] == [("Original/DNGs/Tanda 1", 1)], f.ediciones   # solo esa, por Imagen
     fin = list(td.fin_dir(ev).glob("*.jpg"))
     assert finales(ev) == list(range(1, 7)) and not core.without_imagen(fin)
 
@@ -1010,7 +1013,7 @@ def p42():
         f._set(pl.Pipeline, "_present", present)
         p = td._correr(ev, 3)
     assert "failed_step" not in p.summary, p.summary
-    assert [(e[0], e[1]) for e in f.ediciones] == [("1 Original/DNGs/Tanda 1", 2)], f.ediciones
+    assert [(e[0], e[1]) for e in f.ediciones] == [("Original/DNGs/Tanda 1", 2)], f.ediciones
     assert [c[0] for c in f.ret_calls] == [2], f.ret_calls              # Retouch4me SOLO con esas 2
     assert finales(ev) == list(range(1, 9)), finales(ev)
     assert all((fin / f"{n}.jpg").read_bytes() == antes[n] for n in range(3, 9))   # las buenas, intactas
@@ -1034,7 +1037,7 @@ def p43():
     logs = d / "logs"
     logs.mkdir()
     f = logs / "renderer.2026-11-22.log"
-    carpeta = d / "Boda Ñandú" / "1 Original" / "DNGs" / "Tanda 1"
+    carpeta = d / "Boda Ñandú" / "Original" / "DNGs" / "Tanda 1"
     f.write_text("antes\n", encoding="utf-8")
     with _Parches() as p:
         p.set(iu, "IMAGEN_LOGS", logs)
@@ -1106,7 +1109,7 @@ def p45():
     assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
     assert exportadas == [(core.OUTPUT_SUBFOLDER, Path(core.JPEG_SIN_SUBFOLDER).name)], exportadas
     dngs = ev / core.OUTPUT_SUBFOLDER
-    # (7-dic-2026) al acabar bien, los JPEG de paso se borran: en «1 Original» quedan solo los DNG
+    # (7-dic-2026) al acabar bien, los JPEG de paso se borran: en «Original» quedan solo los DNG
     assert not (ev / core.IMAGEN_SUBFOLDER).exists() and not (ev / core.JPEG_SIN_SUBFOLDER).exists()
     assert (3, "off") in estados and [c[0] for c in f.ret_calls] == [40], (estados, f.ret_calls)
     assert finales(ev) == list(range(1, 41))
@@ -1212,7 +1215,7 @@ def p49():
     td.write(base / "Boda" / "Cámara 2" / "B.CR3", b"x" * 100)
     td.write(base / "Boda" / "nota.txt", b"no")
     td.write(base / "Boda" / "._A.NEF", b"basura de macOS")
-    td.write(base / "Boda" / "20 nov 2026" / "1 Original" / "C.NEF", b"x" * 100)     # evento ya hecho
+    td.write(base / "Boda" / "20 nov 2026" / "Original" / "C.NEF", b"x" * 100)     # evento ya hecho
     td.write(base / "Boda" / "20 nov 2026" / "2 DNGs" / "C-DxO_DeepPRIME XD3.dng", b"x" * 100)
     d = core.folder_drive(base / "Boda")
     assert d.key == str(base / "Boda") and d.fstype == "carpeta" and not d.removable
@@ -1241,7 +1244,7 @@ def p50():
     assert pl.eject == [] and pl.summary.get("moved") == 5, pl.summary
 
 
-@prueba("Arrastrar un evento de RawFlow (o su «1 Original»): se ofrece seguir desde el paso que le falta; si está "
+@prueba("Arrastrar un evento de RawFlow (o su «Original»): se ofrece seguir desde el paso que le falta; si está "
         "terminado, «Revisar» lo comprueba entero desde el paso 3 (Imagen foto a foto, finales y video)")
 def p51():
     from rawflow import pipeline as pl
@@ -1338,8 +1341,8 @@ def p53():
     assert finales(ev) == list(range(1, 7)) and core.source_stem(fin / "3.jpg") == "dsc1002"
 
 
-@prueba("Carpetas del evento (4.59, pedido 4-dic-2026): SOLO 1 Original · 2 Fotos finales · 3 Presentación de fotos; "
-        "DNG, Imagen AI y Retouch4me dentro de «1 Original»; un evento de antes (4.14, 4.22, 4.23-4.37, 4.38-4.58) se "
+@prueba("Carpetas del evento (4.59, pedido 4-dic-2026): SOLO Original · Fotos finales · Presentación de fotos; "
+        "DNG, Imagen AI y Retouch4me dentro de «Original»; un evento de antes (4.14, 4.22, 4.23-4.37, 4.38-4.58) se "
         "reordena solo (solo cambia carpetas de sitio: ni copia ni borra)")
 def p54():
     from rawflow import pipeline as pl
@@ -1347,10 +1350,10 @@ def p54():
     sale = lambda q: q.relative_to(ev).as_posix()                       # noqa: E731
     with td._Falsos() as f:
         f._set(core, "SYSTEM", "Windows")
-        assert [sale(x) for x in pl.folders(ev)] == ["1 Original", "1 Original/DNGs", "1 Original/Imagen AI",
-                                                     "1 Original/Retouch4me"]
-        assert sale(pl.folders(ev, True, {core.STEP_LUM})[3]) == "2 Fotos finales"     # sin Luminar: directo a las finales
-    assert pl.PRES_DIR == "3 Presentación de fotos" and pl.LUM_DIR == "2 Fotos finales" and sale(pl.folders(ev, False)[2]) == "1 Original/JPEG sin Imagen"
+        assert [sale(x) for x in pl.folders(ev)] == ["Original", "Original/DNGs", "Original/Imagen AI",
+                                                     "Original/Retouch4me"]
+        assert sale(pl.folders(ev, True, {core.STEP_LUM})[3]) == "Fotos finales"     # sin Luminar: directo a las finales
+    assert pl.PRES_DIR == "Presentación de fotos" and pl.LUM_DIR == "Fotos finales" and sale(pl.folders(ev, False)[2]) == "Original/JPEG sin Imagen"
     assert core.event_of_dngs(ev / core.OUTPUT_SUBFOLDER) == ev and core.event_of_dngs(ev / core.OUTPUT_SUBFOLDER / "Tanda 2") == ev
     dngs = ev / "2 DNGs"                                    # evento hecho con 4.14: «2 DNGs/Imagen AI»
     viejas = {}
@@ -1361,40 +1364,40 @@ def p54():
     inodos = {k: os.stat(q).st_ino for k, q in viejas.items()}
     core.migrate_event_layout(ev)
     nombres = sorted(x.name for x in ev.iterdir() if not x.name.startswith("."))
-    assert nombres == ["1 Original", "3 Presentación de fotos"], nombres
-    nuevos = {f"j{i}": ev / "1 Original" / "Imagen AI" / f"DSC{1000 + i}.jpg" for i in range(3)}
-    nuevos.update({f"d{i}": ev / "1 Original" / "DNGs" / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng" for i in range(3)})
-    nuevos["v"] = ev / "3 Presentación de fotos" / "Presentación.mp4"
+    assert nombres == ["Original", "Presentación de fotos"], nombres
+    nuevos = {f"j{i}": ev / "Original" / "Imagen AI" / f"DSC{1000 + i}.jpg" for i in range(3)}
+    nuevos.update({f"d{i}": ev / "Original" / "DNGs" / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng" for i in range(3)})
+    nuevos["v"] = ev / "Presentación de fotos" / "Presentación.mp4"
     assert all(os.stat(nuevos[k]).st_ino == inodos[k] for k in nuevos)  # los mismos archivos: nada copiado ni borrado
     assert core.migrate_event_layout(ev) == []                          # otra vez: nada que hacer
     td.write(dngs / "Imagen AI" / "DSC9999.jpg", JPG_IMAGEN)            # restos en el sitio viejo: se juntan
-    assert core.migrate_event_layout(ev) and (ev / "1 Original" / "Imagen AI" / "DSC9999.jpg").exists()
-    assert not dngs.exists() and len(list((ev / "1 Original" / "Imagen AI").glob("*.jpg"))) == 4
+    assert core.migrate_event_layout(ev) and (ev / "Original" / "Imagen AI" / "DSC9999.jpg").exists()
+    assert not dngs.exists() and len(list((ev / "Original" / "Imagen AI").glob("*.jpg"))) == 4
     # evento hecho con 4.23-4.37: 3 Imagen AI · 4 Fotos finales · 5 Fotos finales Luminar · 6 Presentación de fotos
     ev2 = td._evento_tandas(2)
-    old = {"3 Imagen AI/a.jpg": "1 Original/Imagen AI/a.jpg", "4 Fotos finales/1.jpg": "1 Original/Retouch4me/1.jpg",
-           "5 Fotos finales Luminar/1.jpg": "2 Fotos finales/1.jpg",
-           "6 Presentación de fotos/Presentación.mp4": "3 Presentación de fotos/Presentación.mp4"}
+    old = {"3 Imagen AI/a.jpg": "Original/Imagen AI/a.jpg", "4 Fotos finales/1.jpg": "Original/Retouch4me/1.jpg",
+           "5 Fotos finales Luminar/1.jpg": "Fotos finales/1.jpg",
+           "6 Presentación de fotos/Presentación.mp4": "Presentación de fotos/Presentación.mp4"}
     ino = {k: os.stat(td.write(ev2 / k, b"X" + k.encode())).st_ino for k in old}
     core.migrate_event_layout(ev2)
     assert all(os.stat(ev2 / v).st_ino == ino[k] for k, v in old.items())
     assert sorted(x.name for x in ev2.iterdir() if not x.name.startswith(".")) == [
-        "1 Original", "2 Fotos finales", "3 Presentación de fotos"]
+        "Fotos finales", "Original", "Presentación de fotos"]
     ev3 = td._evento_tandas(2)                                          # evento hecho con 4.22: «5 Presentación»
     v = td.write(ev3 / "5 Presentación de fotos" / "Presentación.mp4", b"MP4")
     ino = os.stat(v).st_ino
     core.migrate_event_layout(ev3)
-    assert os.stat(ev3 / "3 Presentación de fotos" / "Presentación.mp4").st_ino == ino and not (ev3 / "5 Presentación de fotos").exists()
+    assert os.stat(ev3 / "Presentación de fotos" / "Presentación.mp4").st_ino == ino and not (ev3 / "5 Presentación de fotos").exists()
     ev4 = td._evento_tandas(2)                                          # 4.38-4.58: 2 DNGs · 3 Fotos finales · 4 Presentación
-    old = {"2 DNGs/A-DxO_DeepPRIME XD3.dng": "1 Original/DNGs/A-DxO_DeepPRIME XD3.dng",
-           "2 DNGs/.rawflow_imagen_ok": "1 Original/DNGs/.rawflow_imagen_ok",
-           "3 Fotos finales/1.jpg": "2 Fotos finales/1.jpg",
-           "4 Presentación de fotos/Presentación horizontal.mp4": "3 Presentación de fotos/Presentación horizontal.mp4"}
+    old = {"2 DNGs/A-DxO_DeepPRIME XD3.dng": "Original/DNGs/A-DxO_DeepPRIME XD3.dng",
+           "2 DNGs/.rawflow_imagen_ok": "Original/DNGs/.rawflow_imagen_ok",
+           "3 Fotos finales/1.jpg": "Fotos finales/1.jpg",
+           "4 Presentación de fotos/Presentación horizontal.mp4": "Presentación de fotos/Presentación horizontal.mp4"}
     ino = {k: os.stat(td.write(ev4 / k, b"X" + k.encode())).st_ino for k in old}
     core.migrate_event_layout(ev4)
     assert all(os.stat(ev4 / v).st_ino == ino[k] for k, v in old.items())
     assert sorted(x.name for x in ev4.iterdir() if not x.name.startswith(".")) == [
-        "1 Original", "2 Fotos finales", "3 Presentación de fotos"]
+        "Fotos finales", "Original", "Presentación de fotos"]
 
 
 @prueba("Comprobado: al acabar cada paso se revisa SU carpeta (fotos, DNG completos, con Imagen una a una, retocadas) "
@@ -1692,7 +1695,7 @@ def p57():
 
 
 @prueba("Selección IA (paso 3, después de DxO): la toma mala va a «Fotos malas» (con su motivo) y las buenas a «Fotos "
-        "buenas»; Imagen y Retouch4me SOLO trabajan con las buenas; al final los RAW se borran y en «1 Original» quedan "
+        "buenas»; Imagen y Retouch4me SOLO trabajan con las buenas; al final los RAW se borran y en «Original» quedan "
         "solo los DNG (sin la mala, sin Imagen AI ni Retouch4me); si la IA falla, pasan todas")
 def p58():
     from rawflow import seleccion as S
@@ -1717,24 +1720,25 @@ def p58():
         assert "failed_step" not in p.summary, p.summary
         raw = ev / core.RAW_SUBFOLDER
         mala = raw / core.BAD_SUBFOLDER / "DSC1002-DxO_DeepPRIME XD3.dng"
-        dngs = {core.dng_base(q) for q in (ev / core.OUTPUT_SUBFOLDER).glob("*.dng")}
+        dngs = core.named_dngs(ev)                                 # (14-dic-2026) sueltos y renombrados
         assert not list(raw.rglob("*.ARW")), "(7-dic-2026) los RAW originales se borran: quedan solo sus DNG"
         assert p.summary.get("originales_borrados") == 5, p.summary
-        # (7-dic-2026, pedido) en «1 Original» queda solo «DNGs»: fuera Fotos malas, Imagen AI, Retouch4me y marcas
-        entrega = deliver_dir(ev)                                  # (sin Luminar se entrega «1 Original/Retouch4me»)
-        quedan = sorted(["DNGs"] + ([entrega.name] if entrega.parent == raw else []))
+        # (7-dic-2026, pedido) en «Original» quedan solo los DNG: fuera Fotos malas, Imagen AI, Retouch4me y marcas;
+        # (14-dic-2026) sueltos, «Evento -1.dng»…, sin la carpeta «DNGs»
+        entrega = deliver_dir(ev)                                  # (sin Luminar se entrega «Original/Retouch4me»)
+        quedan = sorted([q.name for q in dngs] + ([entrega.name] if entrega.parent == raw else []))
         assert sorted(q.name for q in raw.iterdir()) == quedan, sorted(q.name for q in raw.iterdir())
         assert p.summary.get("limpieza_original"), p.summary
         if falla:
             assert not mala.exists() and len(dngs) == 5 and finales(ev) == [1, 2, 3, 4, 5]
         else:
             assert not mala.exists() and not mala.parent.exists()
-            assert "dsc1002" not in dngs and len(dngs) == 4, dngs                      # Imagen ni la vio
+            assert len(dngs) == 4, dngs                                                  # Imagen ni vio la mala
             assert finales(ev) == [1, 2, 3, 4] and p.summary.get("descartadas") == 1, p.summary
             assert p.summary["checks"][core.STEP_SEL][1].startswith("4 buenas · 1 malas"), p.summary["checks"]
 
 
-@prueba("(7-dic-2026) Limpieza de «1 Original» al acabar: fuera Imagen AI, JPEG sin Imagen, Retouch4me, Fotos malas y "
+@prueba("(7-dic-2026) Limpieza de «Original» al acabar: fuera Imagen AI, JPEG sin Imagen, Retouch4me, Fotos malas y "
         "las marcas; nunca la carpeta que se entrega, ni un RAW sin DNG, ni nada si no hay fotos finales")
 def p127():
     base = td.fresh("p127")
@@ -1746,7 +1750,7 @@ def p127():
         td.write(base / core.FINAL_SUBFOLDER / "1.jpg", b"r" * 10)
         td.write(raw / core.BAD_SUBFOLDER / "B-DxO_DeepPRIME XD3.dng", b"b" * 10)
         td.write(raw / core.BAD_SUBFOLDER / "motivos.txt", b"m")
-        td.write(raw / ".rawflow_jpegmini_2 Fotos finales.json", b"{}")
+        td.write(raw / ".rawflow_jpegmini_Fotos finales.json", b"{}")
     armar()
     fin = base / core.LUMINAR_SUBFOLDER
     assert core.clean_original(base, fin) == (0, 0) and (base / core.IMAGEN_SUBFOLDER).is_dir()   # sin finales: nada
@@ -1754,7 +1758,7 @@ def p127():
     n, size = core.clean_original(base, fin)
     assert n == 4 and size == 31, (n, size)
     assert sorted(q.name for q in raw.iterdir()) == ["DNGs"] and (fin / "1.jpg").exists()
-    armar()                                                     # Luminar apagado: se entrega «1 Original/Retouch4me»
+    armar()                                                     # Luminar apagado: se entrega «Original/Retouch4me»
     core.clean_original(base, base / core.FINAL_SUBFOLDER)
     assert sorted(q.name for q in raw.iterdir()) == ["DNGs", "Retouch4me"]
     armar()                                                     # una mala sin DNG (única copia): «Fotos malas» se queda
@@ -1763,7 +1767,7 @@ def p127():
     assert sorted(q.name for q in raw.iterdir()) == ["DNGs", core.BAD_SUBFOLDER]
 
 
-@prueba("Selección IA: una foto apartada que tú devuelves a «1 Original» nunca se vuelve a apartar")
+@prueba("Selección IA: una foto apartada que tú devuelves a «Original» nunca se vuelve a apartar")
 def p59():
     from rawflow import seleccion as S
     raw = td.fresh("p59") / core.RAW_SUBFOLDER
@@ -2038,7 +2042,7 @@ def p70():
     espera = iw.NAME_STAY
     try:
         iw.NAME_STAY = 0.0
-        iw._type_name(s, caja("Nombra tu proyecto", 1146, 660, 144), Path("C:/eventos/25 nov 2026/1 Original/DNGs"), nombre)
+        iw._type_name(s, caja("Nombra tu proyecto", 1146, 660, 144), Path("C:/eventos/25 nov 2026/Original/DNGs"), nombre)
     finally:
         iw.NAME_STAY = espera
     assert hecho == [("clic en", "Por ejennplc: acdas 2024, Tonn", 695), ("teclas", "ctrl+a"), ("escribe", nombre),
@@ -2095,7 +2099,7 @@ def p71():
         b = iw._download_button(f, [q for q in dialogo if q["t"] not in ("Desca", "ar ediciones")])   # ni a trozos
         assert 1883 < b["x"] + b["w"] / 2 < 2087 and 835 < b["y"] + b["h"] / 2 < 869, b       # …por su sitio
         assert iw._download_button(f, [caja("Descargar ediciones", 1354, 578)]) is None        # sin diálogo: nada
-        res = iw._await_download(f, Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
+        res = iw._await_download(f, Path("C:/e/Original/DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
         assert res[0] == "SUCCESS" and hecho == [("Descargar ediciones", 847)] and time.time() - t0 < 10, (res, hecho)
 
         # 3) proyecto «Lista para reseña» y el botón rojo sin leer: se pulsa en la columna «Siguiente paso», en su fila
@@ -2116,7 +2120,7 @@ def p71():
                             click_box=lambda b, after=0: clics.append((round(b["x"] + b["w"] / 2), round(b["y"] + b["h"] / 2))))
         g.inside = lambda b, r: iw.Screen.inside(g, b, r)
         try:
-            iw._open_download_dialog(g, Path("C:/e/25 nov 2026/1 Original/DNGs"), "25 nov 2026 n2")
+            iw._open_download_dialog(g, Path("C:/e/25 nov 2026/Original/DNGs"), "25 nov 2026 n2")
         except Abierto:
             pass
         assert len(clics) == 1 and 3132 < clics[0][0] < 3352 and 215 < clics[0][1] < 245, clics   # dentro del botón
@@ -2308,7 +2312,7 @@ def p79():
     td.write(raiz / "DCIM" / "100MSDCF" / "._DSC0001.ARW", b"x")
     td.write(raiz / "DCIM" / "101MSDCF" / "DSC0002.ARW", b"R" * 20)
     td.write(raiz / "DCIM" / "101MSDCF" / "vacia.ARW", b"")
-    td.write(raiz / "25 nov 2026" / "1 Original" / "DSC9.ARW", b"R")           # evento ya hecho: ni se toca
+    td.write(raiz / "25 nov 2026" / "Original" / "DSC9.ARW", b"R")           # evento ya hecho: ni se toca
     td.write(raiz / "notas.txt", b"t")
     vistos = []
     fs = core.scan_drive(str(raiz), lambda v, f: vistos.append((v, f)), skip_events=True)
@@ -2349,6 +2353,12 @@ def p80():
     con = base / "SD_CAMARA"
     td.write(con / "DCIM" / "100CANON" / "IMG_0001.CR3", b"R" * 50)
     w = ra.MainWindow()
+    # (14-dic-2026) La SD de la prueba trae RAW: con «autoejecutar» encendido, su cuenta atrás (3 s) EMPEZABA UN EVENTO
+    # DE VERDAD si una prueba posterior dejaba correr la interfaz unos segundos (las de animaciones de la 5.11): una
+    # carpeta «14 dic 2026 N» en el Escritorio en cada pasada, el bloqueo de teclado y ratón, y al salir Python se caía
+    # (0xC0000409, «QThread destruido en marcha»), y en GitHub la compilación de la 5.11 se quedó colgada. Aquí solo se
+    # mira qué memorias se ven: la cuenta atrás no arranca, y la ventana se destruye al acabar.
+    w._begin_countdown = lambda *a, **k: None
     w.watcher.stop()
     w.watcher.wait(10_000)                     # (4-dic-2026) y lo que ya avisó de las memorias REALES del equipo, fuera
     app.processEvents()                        # ANTES: en el Mac de GitHub llegaba tarde y borraba las de la prueba
@@ -2367,11 +2377,17 @@ def p80():
         assert list(w.cards) == [str(con)] and str(sin) not in w.hidden
         w._drives_changed(drives[1:])                                       # quitas la USB: se olvida
         assert str(sin) not in w.no_raw
+        assert w.pipe is None or not w.pipe.isRunning(), "la prueba empezó un evento"
     finally:
         for s in list(w.scanners.values()):
             s.stop()
             s.wait(3000)
+        w._stop_countdown()
         w.close()
+        w.deleteLater()                        # (cerrada no basta: sus temporizadores seguían vivos)
+        from PySide6.QtCore import QEvent
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        app.processEvents()
 
 
 @prueba("Imagen (Windows), nombre del proyecto JUSTO antes de «Siguiente» (26-nov-2026, revisión del 25-nov): si "
@@ -2431,7 +2447,7 @@ def p82():
         # 1) «a» ya traía ediciones de antes (falta solo «b»): antes NUNCA se volvía a pulsar
         iw.core.without_imagen = lambda d: [Path("b.dng")] if Path("b.dng") in list(d) else []
         iw.download_result = lambda mark, d: ("SUCCESS", 2, 2, "") if hecho else None
-        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), dngs)
+        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/Original/DNGs"), (Path("x.log"), 0), dngs)
         assert res[0] == "SUCCESS" and len(hecho) == 1, (res, hecho)
         # 2) el botón solo se lee ampliado ×2: antes la escala no cambiaba si no se pulsaba
         hecho.clear()
@@ -2441,7 +2457,7 @@ def p82():
             escalas.append(scale)
             return list(dialogo) if scale == 2 else []
         t0 = time.time()
-        res = iw._await_download(falso(solo_x2), Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), dngs)
+        res = iw._await_download(falso(solo_x2), Path("C:/e/Original/DNGs"), (Path("x.log"), 0), dngs)
         assert res[0] == "SUCCESS" and len(hecho) == 1 and 2 in escalas and time.time() - t0 < 15, (res, hecho, escalas)
         # 3) nunca arranca: RETAP_MAX pulsaciones de más y se da por fallido AL MOMENTO (no los 5 min del límite),
         #    devolviendo el fallo para que _download_edits haga sus reintentos (revisión 26-nov-2026: con UIError se
@@ -2449,7 +2465,7 @@ def p82():
         hecho.clear()
         iw.download_result = lambda mark, d: None
         t0 = time.time()
-        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/1 Original/DNGs"), (Path("x.log"), 0), dngs)
+        res = iw._await_download(falso(lambda scale=1: list(dialogo)), Path("C:/e/Original/DNGs"), (Path("x.log"), 0), dngs)
         assert res and res[0] == "NO_ARRANCA" and "Descargar ediciones" in res[1], res
         assert len(hecho) == 2 and time.time() - t0 < 20, (hecho, time.time() - t0)
     finally:
@@ -3134,11 +3150,18 @@ def p95():
     assert (raw / S.GOOD_NAME / "M1.ARW").exists()
 
 
+PRUEBA_MAX_S = 600
+
+
 def main() -> int:
     ok = saltadas = 0
     print(f"PRUEBAS DE RAWFLOW ({len(PRUEBAS)} casos)\n", flush=True)
+    import faulthandler
     for n, (titulo, fn) in enumerate(PRUEBAS, 1):
         t0 = time.monotonic()
+        # (15-dic-2026) una prueba colgada ya no bloquea la compilación 6 h: a los 10 min se escribe dónde estaba
+        # cada hilo y se sale con error
+        faulthandler.dump_traceback_later(PRUEBA_MAX_S, exit=True)
         try:
             fn()
             print(f"  ✓ Prueba {n:>2}: {titulo}  ({time.monotonic() - t0:.1f} s)", flush=True)
@@ -3151,6 +3174,7 @@ def main() -> int:
             traceback.print_exc()
             sys.stderr.flush()
     shutil.rmtree(td.TMP, ignore_errors=True)
+    faulthandler.cancel_dump_traceback_later()
     fallos = len(PRUEBAS) - ok - saltadas
     print(f"\n{ok} de {len(PRUEBAS)} pruebas bien" + (f" · {saltadas} saltadas" if saltadas else "")
           + f" · {fallos} fallos")
@@ -3503,7 +3527,7 @@ def _present_con(cs: Path, ev: Path):
 
 
 @prueba("CineSlide por MCP (1-dic-2026; 4-dic-2026 sin álbum, pedido): con CineSlide 9.89+ RawFlow PIDE la presentación por "
-        "su servidor MCP (los dos videos en «3 Presentación de fotos») y NADA más: ni álbum ni otra carpeta en el evento; "
+        "su servidor MCP (los dos videos en «Presentación de fotos») y NADA más: ni álbum ni otra carpeta en el evento; "
         "con un CineSlide 9.86 se sigue usando cineslide_run.py")
 def p102():
     import shutil
@@ -3939,7 +3963,7 @@ def p111():
     p.eject = []
     assert p._move() == "done" and p.summary["moved"] == 12, (p.summary, dicho)
     assert STEP_MOVE in p.no_learn
-    assert any("12 fotos ya en «1 Original» (copiadas mientras se procesaba el evento anterior)" in d for d in dicho), dicho
+    assert any("12 fotos ya en «Original» (copiadas mientras se procesaba el evento anterior)" in d for d in dicho), dicho
     assert not soltadas
     # sin copia adelantada (un evento normal sin memoria delante): como siempre, «ya estaban»
     p2 = Pipeline(ev, [], DXO, "CINEMA", [], 0)
@@ -4078,7 +4102,9 @@ def p114():
         step=types.SimpleNamespace(emit=lambda *a: dicho.append(a)), finished_all=types.SimpleNamespace(emit=nada),
         detail=types.SimpleNamespace(emit=nada), progress=types.SimpleNamespace(emit=nada), _verify_step=nada,
         _emit_check=nada, _join_archiver=nada, _audit_imagen=marca("audit"), _final_check=marca("final"),
-        _close_apps=nada, _clean_traces=nada, _with_retries=lambda i, fn: fn(), _move=marca("mover"),
+        _close_apps=nada, _clean_traces=nada, _rename_dngs=nada, _with_retries=lambda i, fn: fn(),
+        _mend_cut=lambda i, fn, st: st,
+        _move=marca("mover"),
         _select=marca("sel"), _dxo=marca("dxo"), _imagen=marca("img"), _retouch=marca("ret"),
         _luminar=marca("lum"), _present=marca("pres"), _jpegmini=marca("mini"))
     pl.Pipeline._run_steps(falso)
@@ -4601,11 +4627,11 @@ def p128():
         assert "failed_step" not in p.summary, p.summary
         assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
         assert exportadas == [core.OUTPUT_SUBFOLDER], exportadas            # una sola exportación, a «Imagen AI»
-        dngs = sorted((ev / core.OUTPUT_SUBFOLDER).glob("*.dng"))
+        dngs = core.named_dngs(ev)                                         # (14-dic-2026) sueltos y renombrados
         assert len(dngs) == 12, len(dngs)
-        lev = [q.name[:7] for q in dngs if nivelar.is_leveled(q)]
-        assert len(lev) == 11 and "DSC1003" not in lev, lev                # la de Imagen, con lo suyo
-        x = b"".join(core._xmp_blocks(next(q for q in dngs if q.name.startswith("DSC1003"))))
+        lev = [q for q in dngs if nivelar.is_leveled(q)]
+        assert len(lev) == 11, [q.name for q in lev]                       # la de Imagen, con lo suyo
+        x = b"".join(core._xmp_blocks(next(q for q in dngs if q not in lev)))
         assert core.IMAGEN_MARK in x and core.NIVEL_MARK not in x, x[:200]
         assert finales(ev) == list(range(1, 13)), finales(ev)
         st4, txt4 = checks.get(core.STEP_IMG, ("", ""))
@@ -4706,9 +4732,11 @@ def p129():
         assert wb2["CameraProfile"] == "Adobe Standard v2" and wb2["Temperature"] == wb["Temperature"], wb2
     finally:
         balance._ADOBE_STD = orig_std
-    # y las cinco cámaras aprendidas llevan el perfil que usó Imagen con ellas
+    # y las cámaras aprendidas llevan el perfil que usó Imagen con ellas ((14-dic-2026) 6: + la Sony FX30, que no entra
+    # en el modelo general: ese sigue con las 5 de antes)
     cams = m["wb"]["cameras"]
-    assert len(cams) == 5 and len(m["wb"]["general"]["cams"]) == 5, cams.keys()
+    assert len(cams) == 6 and len(m["wb"]["general"]["cams"]) == 5, cams.keys()
+    assert cams["sony ilme-fx30"]["profile"] == "Adobe Standard", cams.keys()
     assert cams["canon canon eos rebel t7"]["profile"] == "Adobe Standard v2", cams.keys()
     for k in ("sony ilce-7m3", "canon canon eos rebel t7i", "nikon corporation nikon z 6_2", "nikon corporation nikon d7500"):
         assert cams[k]["profile"] == "Adobe Standard", k
@@ -5188,7 +5216,7 @@ def p144():
 def p145():
     import types
     from rawflow.pipeline import Pipeline
-    d = td.TMP / "p145" / "2 Fotos finales"
+    d = td.TMP / "p145" / "Fotos finales"
     d.mkdir(parents=True, exist_ok=True)
     for k in range(3):
         (d / f"{k}.jpg").write_bytes(b"x" * 1000)
@@ -5351,7 +5379,7 @@ def p150():
     app = QApplication.instance() or QApplication([])
     from rawflow import app as ra, pipeline
     base = td.fresh("p150") / "6 PEPI"
-    o = base / "1 Original"
+    o = base / "Original"
     for n in ("A.NEF", "B.NEF", "Fotos buenas/C.NEF", "Fotos malas/D.NEF"):
         td.write(o / n, b"x" * 50)
     for n in (".DS_Store", "._A.NEF", "DNGs/A.dng", "nota.txt"):
@@ -5415,8 +5443,10 @@ def p151():
         p.set(pl, "_own_tree", lambda: set())
         p.set(pl, "_under_claude", lambda pid: False)
         apps = pl.windows_apps_to_close()
-        assert sorted(e for e, _ in apps.values()) == ["Blip.exe", "NVIDIA Overlay.exe", "notepad.exe"], apps
-        # notepad sigue con su ventana (pregunta «¿guardar?»): con gentle no se fuerza; los otros dos sí salen
+        # (14-dic-2026) el NVIDIA Overlay (capa del controlador, no se cierra con su X) se queda: en el evento real
+        # RawFlow esperaba 12 s por él para nada
+        assert sorted(e for e, _ in apps.values()) == ["Blip.exe", "notepad.exe"], apps
+        # notepad sigue con su ventana (pregunta «¿guardar?»): con gentle no se fuerza; Blip sí sale
         p.set(ws, "close_window", lambda h: closed.append(h))
         p.set(psutil, "Process", P)
         p.set(pl, "_kill_tree", lambda q: killed.append(q.pid))
@@ -5557,7 +5587,7 @@ def p154():
          fila(5, 60, rng.normal(size=768))]                       # otra escena
     g = sel.repeat_groups(a, sel.DUP_DIST_WIN)
     assert g == [[0, 1, 2]], g
-    b = [fila(1, 0, base), fila(2, 2, _cerca(base, 0.07, 1))]      # a 0,07: otra foto
+    b = [fila(1, 0, base), fila(2, 5, _cerca(base, 0.08, 1))]      # a 0,08 y 5 s: otra foto (14-dic: 0,07 ya junta)
     assert sel.repeat_groups(b, sel.DUP_DIST_WIN) == [], sel.repeat_groups(b)
     serie = [fila(k, 0.8 * k, _cerca(base, 0.01 * (k % 3), 1 + k)) for k in range(9)]
     assert sel.repeat_groups(serie, sel.DUP_DIST_WIN) == [list(range(9))], sel.repeat_groups(serie)
@@ -5660,7 +5690,29 @@ def p157():
 def _qt_app():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    _bounded_events(app)
+    return app
+
+
+def _bounded_events(app) -> None:
+    """(15-dic-2026) La 5.11 se colgó 6 h en GitHub en la prueba 158: en su máquina lenta, con las ventanas de pruebas
+    anteriores animándose (temporizadores de 33 ms), `processEvents()` sin tope no volvía nunca (siempre había otro
+    fotograma pendiente) y `_girar` no llegaba a mirar el reloj. Con tope (50 ms por llamada) siempre vuelve."""
+    if getattr(type(app), "_rf_bounded", False):
+        return
+    from PySide6.QtCore import QEventLoop
+    orig = type(app).processEvents
+
+    def processEvents(*a):  # noqa: N802
+        if not a:
+            return orig(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+        return orig(*a)
+    try:
+        type(app).processEvents = staticmethod(processEvents)
+        type(app)._rf_bounded = True
+    except (TypeError, AttributeError):
+        pass
 
 
 def _girar(app, seg: float, cada=None):
@@ -5822,11 +5874,16 @@ def p161():
     _girar(app, 0.6)
     yb, ya = b.y(), a.y()
     a.close_now()
-    pos = []
-    _girar(app, 0.9, lambda: pos.append(b.y()))
+    pos, ts = [], []
+    _girar(app, 0.9, lambda: (pos.append(b.y()), ts.append(time.monotonic())))
     assert pos[-1] == ya, (pos[-1], ya)            # acabó en el sitio del que se fue
     pasos = [abs(q - p) for p, q in zip([yb] + pos, pos)]
-    assert max(pasos) <= 16 and sum(1 for x in pasos if x) >= 4, pasos
+    # (15-dic-2026, mejora 911) con el equipo cargado una muestra puede llegar 70 ms tarde y el aviso avanza lo de esos
+    # 70 ms (pasada completa del 14-dic: 23 px): eso no es un salto de la animación. Solo cuenta un salto de más de
+    # 16 px si llegó a su hora (≤ 25 ms desde la muestra anterior)
+    dts = [0.0] + [q - p for p, q in zip(ts, ts[1:])]
+    saltos = [(x, round(dt * 1000)) for x, dt in zip(pasos, dts) if x > 16 and dt <= 0.025]
+    assert not saltos and sum(1 for x in pasos if x) >= 4, (pasos, saltos)
     host.close()
 
 
@@ -5927,6 +5984,1121 @@ def p163():
     assert len(tira.imgs) == n_fotos, "se va con sus fotos puestas (no en blanco)"
     assert tira.minimumHeight() == tira.maximumHeight() == 168
     win.close()
+
+
+def _evento_retocado(n: int):
+    """Evento con n RAW, sus DNG con Imagen, sus JPEG de Imagen y las finales ya numeradas (1…n)."""
+    ev = td._evento_tandas(n)
+    t0 = time.time() - 7200
+    for i, q in enumerate(sorted((ev / core.RAW_SUBFOLDER).glob("*.ARW"))):
+        os.utime(q, (t0 + i * 60, t0 + i * 60))
+    dngs, fin = ev / core.OUTPUT_SUBFOLDER, ev / core.FINAL_SUBFOLDER
+    for i in range(n):
+        td.write(dngs / f"DSC{1000 + i}-DxO_DeepPRIME XD3.dng", DNG_IMAGEN)
+        td.write(core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER / f"DSC{1000 + i}.jpg",
+                 jpeg_xmp(f"DSC{1000 + i}.ARW", True))
+        td.write(fin / f"{i + 1}.jpg", jpeg_xmp(f"DSC{1000 + i}.ARW", True, extra=b"RETOCADA"))
+    return ev, fin
+
+
+@prueba("(14-dic-2026, «previene errores o reintentos, verifica cada paso») Una foto final que Retouch4me dejó cortada "
+        "a medias (se cerró escribiéndola): al acabar el paso se abre cada JPEG por el final, la cortada se borra y se "
+        "rehace SOLO esa, al momento y con su número, sin gastar un reintento del evento; antes pasaba así a Luminar, "
+        "a la presentación y a las fotos finales")
+def p164():
+    ev, fin = _evento_retocado(6)
+    entera = (fin / "4.jpg").read_bytes()
+    (fin / "4.jpg").write_bytes(entera[:-120])             # sin su marca de fin
+    assert core.jpeg_cut(fin / "4.jpg") and not core.jpeg_cut(fin / "3.jpg")
+    with td._Falsos() as f:
+        p = td._correr(ev, core.STEP_RET)
+    assert "failed_step" not in p.summary, p.summary
+    assert [c[0] for c in f.ret_calls] == [1], f.ret_calls  # solo la cortada
+    assert finales(ev) == list(range(1, 7)) and core.source_stem(fin / "4.jpg") == "dsc1003"
+    assert not any(core.jpeg_cut(q) for q in fin.glob("*.jpg"))
+    assert core.STEP_RET in p.retried and p.summary["enteras"][core.STEP_RET] == 6, p.summary.get("enteras")
+    st, txt = p.summary["checks"][core.STEP_RET]
+    assert st == "ok" and "enteras" in txt, (st, txt)
+
+
+@prueba("(14-dic-2026) Si Retouch4me vuelve a dejar la foto cortada, el evento SE PARA en Retouch4me con qué foto y "
+        "qué hacer (ninguna cortada se entrega); y un JPEG de la cámara raro (no empieza como JPEG, o con datos detrás "
+        "de su final) ni se juzga ni se borra")
+def p165():
+    from rawflow import retouch_engine as re_
+    ev, fin = _evento_retocado(4)
+    (fin / "2.jpg").unlink()
+    with td._Falsos() as f:
+        orig = re_.retouch
+
+        def corta(src, dest, *a, **k):
+            antes = set(Path(dest).glob("*.jpg"))
+            n = orig(src, dest, *a, **k)
+            for q in set(Path(dest).glob("*.jpg")) - antes:    # lo recién retocado sale cortado
+                q.write_bytes(q.read_bytes()[:-120])
+            return n
+        f._set(re_, "retouch", corta)
+        from rawflow.pipeline import Pipeline
+        p = Pipeline(ev, [], DXO, "CINEMA", [], core.STEP_RET, off=(core.STEP_SEL,))
+        fin_ = []
+        p.finished_all.connect(lambda e, err: fin_.append(err))
+        p._run_steps()
+    msg = fin_[-1] if fin_ else ""
+    assert p.summary.get("failed_step") == core.STEP_RET, p.summary
+    assert "cortadas a medias" in msg and "Reintentar" in msg, msg
+    assert not any(core.jpeg_cut(q) for q in fin.glob("*.jpg")), "una cortada se quedó en las finales"
+    assert [c[0] for c in f.ret_calls] == [1, 1], f.ret_calls      # una vez al momento, no más
+    # lo que no es de un programa del evento no se juzga
+    d = td.fresh("p165_jpeg_raros")
+    (d / "raro.jpg").write_bytes(b"RIFF" + b"x" * 5000)
+    (d / "relleno.jpg").write_bytes(b"\xff\xd8" + b"a" * 9000 + b"\xff\xd9" + b"\x00" * 3000)
+    (d / "vacio.jpg").write_bytes(b"")
+    assert not core.jpeg_cut(d / "raro.jpg") and not core.jpeg_cut(d / "relleno.jpg")
+    assert core.jpeg_cut(d / "vacio.jpg") and not core.jpeg_cut(d / "no_existe.jpg")
+
+
+@prueba("(14-dic-2026) Luminar: con todas ya en la carpeta, espera a que cada JPEG esté ENTERO (antes bastaban 3 s sin "
+        "crecer: una que aún escribía, a 100 % y a un disco lento, pasaba cortada); si alguna sigue cortada, lo dice")
+def p166():
+    import threading
+    from rawflow import luminar_win
+    d = td.fresh("p166_luminar")
+    fotos = []
+    for k in range(1, 4):
+        q = d / f"{k}.jpg"
+        q.write_bytes(b"\xff\xd8" + bytes([k]) * 4000 + (b"\xff\xd9" if k != 3 else b""))
+        fotos.append(q)
+    threading.Timer(0.8, lambda: (d / "3.jpg").write_bytes(b"\xff\xd8" + b"\x03" * 4000 + b"\xff\xd9")).start()
+    log = []
+    t0 = time.time()
+    assert luminar_win._whole(fotos, log.append, most=5) == []
+    assert 0.7 < time.time() - t0 < 3, time.time() - t0
+    (d / "2.jpg").write_bytes(b"\xff\xd8" + b"\x02" * 4000)          # esta no acaba nunca
+    t0 = time.time()
+    assert luminar_win._whole(fotos, log.append, most=1.2) == [d / "2.jpg"]
+    assert time.time() - t0 < 2.5 and "siguen cortadas: 2.jpg" in log[-1], log
+
+
+def _mp4(mdat: int = 5000, grande: bool = False, moov: bool = True) -> bytes:
+    """MP4 mínimo: ftyp + mdat (de 64 bits si `grande`) + moov (al final, como lo deja CineSlide)."""
+    import struct
+    ftyp = struct.pack(">I4s", 20, b"ftyp") + b"isom" + struct.pack(">I", 512) + b"isom"
+    datos = b"\x00" * mdat
+    md = (struct.pack(">I4sQ", 1, b"mdat", 16 + mdat) if grande else struct.pack(">I4s", 8 + mdat, b"mdat")) + datos
+    mv = struct.pack(">I4s", 108, b"moov") + b"\x00" * 100
+    return ftyp + md + (mv if moov else b"")
+
+
+@prueba("(14-dic-2026, «sigue puliendo», verificar cada paso) La presentación: un video que CineSlide dejó cortado a "
+        "medias (o vacío) no se entrega ni cuenta como «ya estaba hecha»; el paso lo rehace y el panel dice «video "
+        "cortado» (antes, «videos al día» con solo ver el archivo). Un video entero, con caja de 64 bits o no, sí vale")
+def p167():
+    from rawflow import pipeline as pl
+    d = td.fresh("p167_mp4")
+    casos = {"entero.mp4": (_mp4(), False), "grande.mp4": (_mp4(grande=True), False),
+             "cortado.mp4": (_mp4()[:-300], True), "sin_moov.mp4": (_mp4(moov=False), True),
+             "vacio.mp4": (b"", True), "falso.mp4": (b"MP4", False)}        # (lo que no es MP4 no se juzga)
+    for nombre, (datos, cortado) in casos.items():
+        (d / nombre).write_bytes(datos)
+        assert core.mp4_cut(d / nombre) == cortado, nombre
+    assert not core.mp4_cut(d / "no_existe.mp4")
+    # la presentación al día solo con los dos videos enteros
+    ev = td.fresh("p167_ev")
+    fin, out = ev / pl.LUM_DIR, ev / pl.PRES_DIR
+    td.write(fin / "1.jpg", b"\xff\xd8" + b"a" * 2000 + b"\xff\xd9")
+    time.sleep(0.05)
+    for k in ("horizontal", "vertical"):
+        td.write(out / f"Presentación {k}.mp4", _mp4())
+    assert pl.presentation_current(out, fin)
+    (out / "Presentación vertical.mp4").write_bytes(_mp4()[:-300])
+    assert not pl.presentation_current(out, fin), "un video cortado no es una presentación al día"
+    p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 0, off=(core.STEP_SEL,))
+    p._mini_busy = lambda: False
+    p._verify_step(core.STEP_PRES, "done")
+    st, txt = p.summary["checks"][core.STEP_PRES]
+    assert st == "warn" and "cortado" in txt and "vertical" in txt, (st, txt)
+
+
+@prueba("(14-dic-2026, «sigue mejorando las animaciones») La tira de fotos finales: al crecer y al encogerse, las fotos "
+        "no se aplastan (se dibujan con su alto de siempre y la tira las destapa) y no hay «división por cero» en "
+        "cada fotograma; las pequeñas entran una tras otra (escalonadas) y los fundidos van con el reloj")
+def pa1():
+    app = _qt_app()
+    import io
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+    from rawflow.ux_dialogos import ResultStrip
+    carpeta = td.fresh("pa1")
+    for i in range(1, 8):
+        im = QImage(300, 200, QImage.Format.Format_RGB32)
+        im.fill(QColor(30 * i, 90, 120))
+        im.save(str(carpeta / f"{i}.jpg"))
+    win = QWidget()
+    lay = QVBoxLayout(win)
+    lay.addStretch(1)
+    tira = ResultStrip()
+    lay.addWidget(tira, 0, Qt.AlignmentFlag.AlignHCenter)
+    lay.addWidget(QLabel("Empezar"))
+    lay.addStretch(1)
+    win.resize(1200, 700)
+    win.show()
+    _girar(app, 0.2)
+    err, old = io.StringIO(), sys.stderr
+    sys.stderr = err
+    altos_grande = []
+    try:
+        tira.set_folder(carpeta)
+        _girar(app, 0.8, lambda: altos_grande.append(tira._layout()[0].height()))
+        ent = sorted(tira._t_in.values())
+        assert len(ent) >= 5, ent
+        assert all(b - a >= ResultStrip.STAGGER_S - 1e-6 for a, b in zip(ent, ent[1:])), "no entran escalonadas"
+        _girar(app, 0.6)
+        assert all(f == 1.0 for f in tira.fade.values()), tira.fade
+        # fundido de la grande con el reloj: a mitad de tiempo, a mitad de camino (no según las vueltas)
+        tira._swap(2)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < ResultStrip.SWAP_S * 0.5:
+            app.processEvents()
+            time.sleep(0.003)
+        tira._tick()
+        assert 0.3 < tira.k < 0.75, tira.k
+        tira.set_folder(None)
+        _girar(app, 0.6, lambda: (altos_grande.append(tira._layout()[0].height()), tira.repaint()))
+    finally:
+        sys.stderr = old
+    assert set(altos_grande) == {150.0}, f"las fotos cambiaban de alto con la tira: {sorted(set(altos_grande))[:5]}"
+    assert "ZeroDivisionError" not in err.getvalue() and "Traceback" not in err.getvalue(), err.getvalue()[-600:]
+    assert not tira.isVisible()
+    win.close()
+
+
+@prueba("(14-dic-2026, «microanimaciones») Interruptor: el paso del ratón se funde (antes el color saltaba) y, "
+        "pulsado, la palanca se estira; al soltar vuelve; se dibuja sin fallos en todos los estados")
+def pa2():
+    app = _qt_app()
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QWidget, QVBoxLayout
+    from rawflow.widgets import SwitchButton
+    win = QWidget()
+    b = SwitchButton("Luminar", win)
+    QVBoxLayout(win).addWidget(b)
+    win.resize(300, 80)
+    win.show()
+    _girar(app, 0.1)
+    vals = []
+    app.sendEvent(b, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    _girar(app, 0.3, lambda: vals.append(b._h))
+    assert vals[-1] == 1.0 and any(0.05 < v < 0.95 for v in vals), vals[:8]
+    b.pressed.emit()
+    _girar(app, 0.2)
+    assert b._p == 1.0, b._p
+    b.grab()
+    b.released.emit()
+    b.setChecked(True)
+    _girar(app, 0.4)
+    assert b._p == 0.0 and b._k == 1.0, (b._p, b._k)
+    b.pressed.emit()
+    _girar(app, 0.2)
+    b.grab()
+    b.released.emit()
+    from PySide6.QtCore import QEvent
+    app.sendEvent(b, QEvent(QEvent.Type.Leave))
+    _girar(app, 0.4)
+    assert b._h == 0.0, b._h
+    win.close()
+
+
+@prueba("(14-dic-2026, «microanimaciones») Barra de progreso: si vuelve a empezar (paso nuevo) se vacía ya, no "
+        "se desliza HACIA ATRÁS como si se deshiciera; al llegar al 100 % la cruza un destello que se apaga")
+def pa3():
+    app = _qt_app()
+    from rawflow.widgets import SlimProgress
+    b = SlimProgress()
+    b.resize(400, 8)
+    b.show()
+    b.setValue(0.7)
+    _girar(app, 0.5)
+    assert abs(b._value - 0.7) < 1e-6, b._value
+    b.setValue(0.1)
+    assert abs(b._value - 0.1) < 1e-6, f"se deslizó hacia atrás: {b._value}"
+    fl = []
+    b.setValue(1.0)
+    _girar(app, 1.4, lambda: fl.append(getattr(b, "_flash", 0.0)))
+    assert any(0.1 < f < 0.9 for f in fl), fl[::6]
+    assert fl[-1] == 0.0 and abs(b._value - 1.0) < 1e-6, (fl[-1], b._value)
+    b.setValue(0.4)
+    _girar(app, 0.1)
+    b.setValue(1.0, animate=False)                 # sin animar (de golpe): sin destello
+    _girar(app, 0.5)
+    assert getattr(b, "_flash", 0.0) == 0.0
+    b.grab()
+    b.close()
+
+
+@prueba("(14-dic-2026, «microanimaciones») Avisos: una línea fina enseña lo que les queda; con el ratón encima se "
+        "quedan quietos (no se van mientras los lees) y al salir siguen, al menos 1,2 s")
+def pa4():
+    app = _qt_app()
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QWidget
+    from rawflow import ux
+    host = QWidget()
+    host.resize(1000, 700)
+    host.show()
+    t = ux.toast(host, "Copiando a la memoria", "info", 1500)
+    _girar(app, 0.4)
+    r0 = t.remaining()
+    assert 0.55 < r0 < 0.9, r0
+    t.grab()
+    app.sendEvent(t, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    r1 = t.remaining()
+    _girar(app, 1.6)
+    assert not getattr(t, "_closing", False), "se fue con el ratón encima"
+    assert abs(t.remaining() - r1) < 1e-6, (t.remaining(), r1)
+    app.sendEvent(t, QEvent(QEvent.Type.Leave))
+    _girar(app, 0.9)
+    assert not getattr(t, "_closing", False), "al salir debía quedarle al menos 1,2 s"
+    _girar(app, 0.8)
+    assert getattr(t, "_closing", False), "no se fue sola al salir el ratón"
+    host.close()
+
+
+@prueba("(14-dic-2026, «microanimaciones») Botón con onda: con el teclado (Espacio, Intro) la onda sale del centro "
+        "(antes solo con el ratón); repetida al mantener la tecla, no")
+def pa5():
+    app = _qt_app()
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtCore import QVariantAnimation
+    from rawflow.widgets import RippleButton
+    b = RippleButton("Empezar")
+    b.resize(200, 48)
+    b.show()
+    _girar(app, 0.05)
+    app.sendEvent(b, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
+    assert b._a.state() == QVariantAnimation.State.Running
+    assert (b._pos.x(), b._pos.y()) == (100.0, 24.0), b._pos
+    b.grab()
+    _girar(app, 0.6)
+    app.sendEvent(b, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "", True))
+    assert b._a.state() != QVariantAnimation.State.Running, "con la tecla mantenida no se repite"
+    b.close()
+
+
+@prueba("(14-dic-2026, «sigue puliendo») Pasos de la secuencia: el ratón encima se funde; el brillo del paso en "
+        "marcha entra y, al acabar, se apaga girando (antes aparecía y se iba de golpe) y luego deja de repintarse; "
+        "el número que pasa a «✓» se funde")
+def pa6():
+    app = _qt_app()
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QHBoxLayout, QWidget
+    from rawflow import app as ra
+    win = QWidget()
+    pill = ra.StepPill(3, "Imagen AI", "→ Imagen AI")
+    pill.setProperty("n", 3)
+    QHBoxLayout(win).addWidget(pill)
+    win.resize(260, 80)
+    win.show()
+    _girar(app, 0.1)
+    hs = []
+    app.sendEvent(pill, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    _girar(app, 0.3, lambda: hs.append(pill._h))
+    assert hs[-1] == 1.0 and any(0.05 < h < 0.95 for h in hs), hs[:8]
+    app.sendEvent(pill, QEvent(QEvent.Type.Leave))
+    _girar(app, 0.4)
+    assert pill._h == 0.0
+    gs = []
+    pill.set("run")
+    assert pill._sweep.isActive()
+    _girar(app, 0.6, lambda: gs.append(pill._g))
+    assert gs[-1] == 1.0 and any(0.05 < g < 0.95 for g in gs), gs[:8]
+    pill.grab()
+    gs = []
+    pill.set("done")
+    assert pill._sweep.isActive(), "el brillo debía apagarse girando, no cortarse"
+    _girar(app, 0.8, lambda: gs.append(pill._g))
+    assert gs[-1] == 0.0 and any(0.05 < g < 0.95 for g in gs), gs[:8]
+    assert not pill._sweep.isActive(), "quieto, no debe seguir repintándose"
+    assert pill.num.text() == "✓"
+    pill.grab()
+    pill.set("run")
+    win.hide()                                     # oculta: ni gira ni se queda a medias
+    assert not pill._sweep.isActive() and pill._g == 1.0
+    win.show()
+    _girar(app, 0.05)
+    assert pill._sweep.isActive()
+    win.close()
+
+
+@prueba("(14-dic-2026, «sigue puliendo») Color del texto con fundido (`anim.tint`): las filas de tiempos pasan de "
+        "gris a lima y a verde sin saltar; acaba en el color justo; sin verse la ventana, se pone ya")
+def pa7():
+    app = _qt_app()
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QLabel
+    from rawflow import anim
+    from rawflow import theme as T
+    lbl = QLabel("12 min")
+    anim.tint(lbl, T.MUTED)                        # (oculta: ya)
+    assert lbl._rf_tint.rgba() == QColor(T.MUTED).rgba()
+    lbl.show()
+    vistos = []
+    anim.tint(lbl, T.ACCENT)
+    _girar(app, 0.5, lambda: vistos.append(lbl._rf_tint.name()))
+    assert lbl._rf_tint.rgba() == QColor(T.ACCENT).rgba(), lbl._rf_tint.name()
+    assert len(set(vistos)) >= 4, f"saltó de golpe: {sorted(set(vistos))}"
+    assert QColor(T.ACCENT).name()[1:].upper() in lbl.styleSheet().upper()
+    anim.tint(lbl, T.OK, extra="font-weight:600;")
+    anim.tint(lbl, T.DANGER)                       # cambio a mitad: sigue desde donde iba, acaba en el último
+    _girar(app, 0.5)
+    assert lbl._rf_tint.rgba() == QColor(T.DANGER).rgba()
+    lbl.close()
+
+
+@prueba("(14-dic-2026, «quita los números en las carpetas que me entregas») El evento: «Original», «Fotos finales», "
+        "«Presentación de fotos», sin número. Uno de antes («1 Original», «2 Fotos finales», «3 Presentación de "
+        "fotos») se reconoce al arrastrarlo, se leen sus RAW y al seguirlo se renombra solo (las mismas fotos, nada "
+        "copiado ni borrado), con la marca de JPEGmini al día (si no, volvería a aligerar las ya aligeradas)")
+def pa8():
+    from rawflow import pipeline as pl
+    assert (core.RAW_SUBFOLDER, core.LUMINAR_SUBFOLDER, core.PRES_SUBFOLDER) == (
+        "Original", "Fotos finales", "Presentación de fotos")
+    assert all(not s.split("/")[0][0].isdigit() for s in (core.OUTPUT_SUBFOLDER, core.IMAGEN_SUBFOLDER,
+                                                           core.FINAL_SUBFOLDER, core.JPEG_SIN_SUBFOLDER))
+    ev = td.fresh("pa8") / "Boda - 5 dic 2026"
+    viejas = {"1 Original/Fotos buenas/A.ARW": b"R" * 40, "1 Original/Fotos malas/B.ARW": b"R" * 40,
+              "1 Original/DNGs/A-DxO_DeepPRIME XD3.dng": b"D" * 40, "1 Original/Retouch4me/1.jpg": b"J",
+              "2 Fotos finales/1.jpg": b"F", "3 Presentación de fotos/Presentación horizontal.mp4": b"V",
+              "1 Original/.rawflow_jpegmini_2 Fotos finales.json": b"{}"}
+    for k, v in viejas.items():
+        td.write(ev / k, v)
+    ino = {k: os.stat(ev / k).st_ino for k in viejas}
+    assert pl.event_root(ev) == ev and pl.event_root(ev / "2 Fotos finales") == ev       # se reconoce
+    assert sorted(q.name for q in pl.event_raws(ev)) == ["A.ARW", "B.ARW"]               # sin el DNG
+    hecho = core.migrate_event_layout(ev)
+    assert sorted(x.name for x in ev.iterdir()) == ["Fotos finales", "Original", "Presentación de fotos"], hecho
+    nuevo = {k: k.replace("1 Original", "Original").replace("2 Fotos finales", "Fotos finales")
+             .replace("3 Presentación de fotos", "Presentación de fotos") for k in viejas}
+    nuevo["1 Original/.rawflow_jpegmini_2 Fotos finales.json"] = "Original/.rawflow_jpegmini_Fotos finales.json"
+    assert all(os.stat(ev / nuevo[k]).st_ino == ino[k] for k in viejas), "no son los mismos archivos"
+    assert core.migrate_event_layout(ev) == []                                          # otra vez: nada
+    assert core.is_event_dir("Original") and core.is_event_dir("Fotos finales") and core.is_event_dir("1 Original")
+    assert not core.is_event_dir("Originales") and not core.is_event_dir("Fotos finales de Ana")
+
+
+@prueba("(14-dic-2026, «saca los DNGs de la carpeta y déjalos dentro de Original renombrados: Boda - 5 dic 2026 -1, "
+        "-2, -3…») Al acabar, cada DNG va suelto en «Original» con el número de SU foto final (lo dicen sus "
+        "metadatos), con su .xmp; el que no tiene final, detrás; nada se pisa ni se copia; las tandas (enlaces) y "
+        "«DNGs» se van; y el evento sigue contando como terminado (esos DNG no son fotos por procesar)")
+def pa9():
+    from rawflow import pipeline as pl
+    from rawflow.ux_dialogos import find_pair
+    ev = td.fresh("pa9") / "Boda - 5 dic 2026"
+    dngs = ev / core.OUTPUT_SUBFOLDER
+    nombre = lambda s: f"{s}-DxO_DeepPRIME XD3.dng"
+    for s in ("DSC1000", "DSC1001", "DSC1002", "DSC1003"):
+        td.write(dngs / nombre(s), td._mini_dng())
+    td.write(dngs / "DSC1001-DxO_DeepPRIME XD3.xmp", b"<x:xmpmeta>imagen</x:xmpmeta>")
+    td.write(dngs / core.APARTADAS, b"{}")
+    tanda = dngs / "Tanda 1"
+    tanda.mkdir()
+    os.link(dngs / nombre("DSC1000"), tanda / nombre("DSC1000"))        # enlace: el mismo archivo
+    fin = pl.deliver_dir(ev)
+    # las finales en el orden en que se tomaron, que NO es el de los nombres: 1 ← DSC1002, 2 ← DSC1000, 3 ← DSC1001
+    for n, s in ((1, "DSC1002"), (2, "DSC1000"), (3, "DSC1001")):
+        td.write(fin / f"{n}.jpg", jpeg_xmp(f"{s}.ARW", True))
+    ino = {s: os.stat(dngs / nombre(s)).st_ino for s in ("DSC1000", "DSC1001", "DSC1002", "DSC1003")}
+    assert pl.event_cleaned(ev), "el evento de la prueba debía contar como terminado"
+    n, avisos = core.rename_dngs(ev, fin)
+    raw = ev / core.RAW_SUBFOLDER
+    esperado = {"DSC1002": 1, "DSC1000": 2, "DSC1001": 3, "DSC1003": 4}                  # DSC1003, sin final: detrás
+    assert n == 4 and not avisos, (n, avisos)
+    for s, k in esperado.items():
+        q = raw / f"Boda - 5 dic 2026 -{k}.dng"
+        assert q.is_file() and os.stat(q).st_ino == ino[s], (s, k)                      # el mismo archivo, renombrado
+    assert (raw / "Boda - 5 dic 2026 -3.xmp").read_bytes().endswith(b"imagen</x:xmpmeta>")   # su .xmp, con él
+    assert not dngs.exists(), list(dngs.rglob("*")) if dngs.exists() else ""           # «DNGs» y su tanda, fuera
+    assert [q.name for q in core.named_dngs(ev)][:2] == ["Boda - 5 dic 2026 -1.dng", "Boda - 5 dic 2026 -2.dng"]
+    assert core.good_raws(ev) == [] and pl.event_raws(ev) == []                         # no son fotos por procesar
+    assert pl.event_cleaned(ev) and pl.resume_step(ev) is None                         # sigue terminado: nada que rehacer
+    par = find_pair(ev, fin)
+    assert par is not None and par[0].stem.rsplit(" -", 1)[1] == par[1].stem, par      # «-k.dng» ↔ «k.jpg»
+    assert core.rename_dngs(ev, fin) == (0, [])                                         # otra vez: nada
+    # un evento terminado ANTES (sus DNG aún en «DNGs»): al volver a abrirlo no se rehace nada, pero se ordenan
+    import types
+    ev3 = td.fresh("pa9c") / "Boda - 6 dic 2026"
+    td.write(ev3 / core.OUTPUT_SUBFOLDER / nombre("Z1"), td._mini_dng())
+    td.write(pl.deliver_dir(ev3) / "1.jpg", jpeg_xmp("Z1.ARW", True))
+    dicho, nada = [], (lambda *a, **k: None)                            # noqa: E731
+    falso = types.SimpleNamespace(start_at=0, ev_dir=ev3, files=[], off=(), summary={}, _warn=dicho.append,
+                                  step=types.SimpleNamespace(emit=nada), finished_all=types.SimpleNamespace(emit=nada),
+                                  detail=types.SimpleNamespace(emit=dicho.append))
+    falso._rename_dngs = lambda: pl.Pipeline._rename_dngs(falso)
+    for k in ("_move", "_dxo", "_select", "_imagen", "_retouch", "_luminar", "_present", "_jpegmini"):
+        setattr(falso, k, lambda k=k: (_ for _ in ()).throw(AssertionError(f"no debía rehacer {k}")))
+    pl.Pipeline._run_steps(falso)
+    assert [q.name for q in core.named_dngs(ev3)] == ["Boda - 6 dic 2026 -1.dng"], dicho
+    assert falso.summary.get("dng_renombrados") == 1 and not (ev3 / core.OUTPUT_SUBFOLDER).exists(), dicho
+    # un nombre ya ocupado no se pisa: ese DNG se queda donde estaba
+    ev2 = td.fresh("pa9b") / "XV años - 6 dic 2026"
+    td.write(ev2 / core.OUTPUT_SUBFOLDER / nombre("A1"), td._mini_dng())
+    td.write(ev2 / core.RAW_SUBFOLDER / "XV años - 6 dic 2026 -1.dng", b"OTRO")
+    n, avisos = core.rename_dngs(ev2, None)
+    assert n == 0 or (ev2 / core.RAW_SUBFOLDER / "XV años - 6 dic 2026 -2.dng").is_file(), (n, avisos)
+    assert (ev2 / core.RAW_SUBFOLDER / "XV años - 6 dic 2026 -1.dng").read_bytes() == b"OTRO"
+    # el aviso es el de un nombre que ya existía o el DNG fue al siguiente número libre: nunca se pierde nada
+    assert len(list((ev2 / core.RAW_SUBFOLDER).rglob("*.dng"))) == 2
+
+
+@prueba("(14-dic-2026, «verifica que estás escogiendo en DxO DeepPRIME XD3 comprimido para que pesen menos los "
+        "DNGs») El preajuste se deja SIEMPRE en DeepPRIME XD3 y DNG comprimido (aunque alguien lo cambie en PureRAW), "
+        "y al acabar DxO se comprueba en los DNG mismos: si no son XD3 o la imagen no va en JPEG XL, avisa")
+def pa10():
+    import json
+    import struct
+
+    def dng(comp, sub=True):                 # IFD0 = vista previa (JPEG); la imagen principal en una SubIFD
+        ent = lambda tag, typ, val: struct.pack("<HHI", tag, typ, 1) + (            # noqa: E731
+            struct.pack("<HH", val, 0) if typ == 3 else struct.pack("<I", val))
+        sub_off = 8 + 2 + 12 * 3 + 4
+        ifd0 = struct.pack("<H", 3) + ent(254, 4, 1) + ent(259, 3, 7) + ent(330, 4, sub_off) + struct.pack("<I", 0)
+        ifd1 = struct.pack("<H", 2) + ent(254, 4, 0) + ent(259, 3, comp) + struct.pack("<I", 0)
+        return b"II" + struct.pack("<HI", 42, 8) + ifd0 + ifd1 + bytes(2000)
+    d = td.fresh("pa10")
+    xl = td.write(d / "A-DxO_DeepPRIME XD3.dng", dng(core.DNG_JPEG_XL))
+    sin = td.write(d / "B-DxO_DeepPRIME XD3.dng", dng(7))
+    otro = td.write(d / "C-DxO_DeepPRIME 3.dng", dng(core.DNG_JPEG_XL))
+    assert core.dng_compression(xl) == core.DNG_JPEG_XL and core.dng_compression(sin) == 7   # la principal, no la vista
+    assert core.dng_compression(td.write(d / "mini.dng", td._mini_dng())) is None
+    assert core.dng_quality([xl])[0] == []
+    assert any("JPEG XL" in m for m in core.dng_quality([xl, sin])[0])
+    assert any("XD3" in m for m in core.dng_quality([xl, otro])[0])
+    # el preajuste: con otro método y sin comprimir, RawFlow lo deja en XD3 comprimido (en un archivo de prueba)
+    presets = d / "ProcessingPresets.json"
+    presets.write_text(json.dumps([{"name": "Otro", "ProcessingTypedValue": 3},
+                                   {"name": "CINEMA", "ProcessingTypedValue": 3, "DngCompressionTypeSavedValue": 0,
+                                    "LuminanceValue": 45}]), encoding="utf-8")
+    real = core.pureraw_presets_file
+    try:
+        core.pureraw_presets_file = lambda app_path="": presets
+        assert core.ensure_preset_first("", "CINEMA", destination=d / "DNGs") == "CINEMA"
+    finally:
+        core.pureraw_presets_file = real
+    c = json.loads(presets.read_text(encoding="utf-8"))[0]
+    assert c["name"] == "CINEMA" and c["ProcessingTypedValue"] == core.DXO_XD3 == 5, c
+    assert c["DngCompressionTypeSavedValue"] == core.DNG_COMPRESSION == 1 and c["DngOutputFormat"] is True, c
+    assert c["LuminanceValue"] == 45                                    # lo demás del preajuste, como estaba
+
+
+@prueba("(14-dic-2026, «hay botones que tiemblan… el botón de Empezar… y pule más los datos reales») El brillo de "
+        "Empezar respira sin cambiar de radio (con el escalado de Windows el texto saltaba 1 px); el saltito del "
+        "icono de Boda/XV va dentro de un hueco fijo (el texto no se corre); el barrido de programas no se rompe con un "
+        "proceso que se cierra a medias (KeyError: 'exe' del evento real); y el «quedan» no baila con cada foto")
+def pa11():
+    import types
+    from PySide6.QtWidgets import QPushButton, QWidget, QVBoxLayout
+    from rawflow import anim, timing as tm
+    from rawflow import pipeline as pl
+    from rawflow.widgets import RippleButton, set_button_icon
+    app = _qt_app()
+    host = QWidget()
+    lay = QVBoxLayout(host)
+    go = RippleButton("Empezar", objectName="primary")
+    kind = QPushButton("  Boda", objectName="kindPill")
+    lay.addWidget(go)
+    lay.addWidget(kind)
+    host.show()
+    g = anim.Glow(go)
+    g.b.window().isActiveWindow = lambda: True
+    radios, alfas = set(), set()
+    for _ in range(25):
+        g._last = 0
+        g._tick()
+        radios.add(g.eff.blurRadius())
+        alfas.add(g.eff.color().alpha())
+    assert radios == {anim.Glow.RADIUS}, radios                   # el radio no cambia: el botón no se mueve
+    assert len(alfas) > 5, alfas                                   # respira la intensidad
+    g.b.window().isActiveWindow = lambda: False
+    for _ in range(30):
+        g._last = 0
+        g._tick()
+    assert g.eff.color().alpha() == 0 and g.eff.blurRadius() == anim.Glow.RADIUS
+    # el icono crece dentro de su hueco: el botón pide siempre el mismo tamaño y el icono sí cambia
+    set_button_icon(kind, "ph.heart", "#DDDDDD", 16, box=21)
+    if getattr(kind, "_rf_icon", None):                            # (sin qtawesome no hay icono: nada que mirar)
+        antes, caja = kind.sizeHint(), kind.iconSize()
+        iconos, tams = set(), set()
+        anim.bounce_icon(kind, 16, 21, ms=200)
+        fin = time.monotonic() + 0.4
+        while time.monotonic() < fin:
+            app.processEvents()
+            iconos.add(kind.icon().cacheKey())
+            tams.add((kind.sizeHint().width(), kind.iconSize().width()))
+        assert tams == {(antes.width(), caja.width())}, (tams, antes, caja)
+        assert len(iconos) > 2, "el icono no dio el saltito"
+    host.close()
+    host.deleteLater()
+    # el barrido con un proceso que llega sin «exe» (se cerró mientras se listaban): sigue, no revienta
+    import psutil
+    real = psutil.process_iter
+    raro = types.SimpleNamespace(pid=999999, info={"pid": 999999, "name": "fantasma.exe"})
+    try:
+        psutil.process_iter = lambda attrs=None, **k: iter(list(real(attrs)) + [raro])
+        assert pl.background_sweep(filtro=lambda p: False) == []
+    finally:
+        psutil.process_iter = real
+    # el «quedan»: con DxO a rachas (2 s, 4 s, 2 s, 4 s…) baja parejo; sin contar el arranque (≈30 s)
+    p, c = tm.Pace(30), tm.Countdown()
+    p.add(0, 0.0)                                                  # arranca DxO: no se mide
+    t, crudo, visto = 30.0, [], []
+    for n in range(1, 201):
+        t += 2.0 if n % 2 else 4.0
+        p.add(n, t)
+        if p.per() is not None:
+            crudo.append(p.per() * (200 - n))
+            visto.append(int(c.update(crudo[-1], t)))
+    assert abs(p.per() - 3.0) < 0.05, p.per()                      # el ritmo de verdad, sin el arranque
+    sube = lambda xs: sum(1 for a, b in zip(xs, xs[1:]) if b > a + 1)   # noqa: E731
+    assert sube(visto) <= sube(crudo) // 3, (sube(visto), sube(crudo))
+    assert abs(visto[100] - (200 - 102) * 3.0) < 15, visto[100]   # y acierta (98 fotos × 3 s)
+
+
+@prueba("(14-dic-2026, «sigue puliendo las animaciones») En la pantalla de proceso, el renglón de detalle ya no sube y "
+        "baja entero cada vez que DxO cuenta una foto («102 / 249 DNG» → «103 / 249 DNG»): las cifras se funden en su "
+        "sitio; cuando cambia el MENSAJE sí entra subiendo. Y los números van con cifras de igual ancho (no bailan)")
+def pa12():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import types
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QFont, QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+    _qt_app()
+    from rawflow import runscreen
+    from rawflow.pipeline import STEPS
+    assert runscreen._shape("102 / 249 DNG  ·  quedan 6:25") == runscreen._shape("103 / 249 DNG  ·  quedan 6:22")
+    assert runscreen._shape("102 / 249 DNG") != runscreen._shape("Bridge: 3 de 249 JPEG")
+    reloj = [9000.0]
+    orig = runscreen.time
+    runscreen.time = types.SimpleNamespace(monotonic=lambda: reloj[0], perf_counter=time.perf_counter,
+                                           strftime=time.strftime, time=time.time)
+    W, H = 960, 540
+    rs = runscreen.RunScreen(STEPS)
+    try:
+        rs.open("Boda Ana y Luis", "249 fotos", 1)
+        rs.timer.stop()
+        rs.setGeometry(QRect(0, 0, W, H))
+        rs.set_step(1, "run")
+        img = QImage(W, H, QImage.Format.Format_RGB32)
+        y, h = rs._detail_y(H)
+        L = rs._lay(W, H)
+
+        def alto(texto, dt):
+            """Centro vertical de la tinta del renglón de detalle, `dt` s después de cambiarlo a `texto`."""
+            rs.set_detail(texto)
+            reloj[0] += dt
+            img.fill(0)
+            rs.render(img, QPoint(0, 0), QRegion(QRect(0, 0, W, H)), QWidget.RenderFlag(0))
+            sy = n = 0
+            for yy in range(int(y) - 14, int(y + h) + 14):
+                for xx in range(int(L["gx"]), int(L["gx"]) + 260):
+                    if img.pixelColor(xx, yy).lightness() > 70:
+                        sy, n = sy + yy, n + 1
+            return sy / n if n else None
+        rs.set_detail("101 / 249 DNG  ·  2.6 s por foto  ·  quedan 6:30")
+        reloj[0] += 2.0
+        quieto = alto("102 / 249 DNG  ·  2.6 s por foto  ·  quedan 6:25", 1.0)
+        reloj[0] += 2.0
+        medio = alto("103 / 249 DNG  ·  2.6 s por foto  ·  quedan 6:22", 0.12)       # a mitad del cambio
+        assert quieto is not None and medio is not None and abs(medio - quieto) < 1.0, (quieto, medio)
+        reloj[0] += 2.0
+        otro = alto("Bridge: 3 de 249 JPEG", 0.12)                                       # otro mensaje: entra subiendo
+        assert otro is not None and abs(otro - quieto) >= 1.0, (quieto, otro)
+        f = rs._f(15, tnum=True)
+        assert f.featureValue(QFont.Tag("tnum")) == 1 if hasattr(f, "featureValue") else True
+    finally:
+        runscreen.time = orig
+        rs.timer.stop()
+        rs.deleteLater()
+
+
+def _jpg_con_hora(fecha: str) -> bytes:
+    """Un JPEG pequeño con la hora de la toma (DateTimeOriginal) en su EXIF."""
+    import struct
+    import cv2
+    import numpy as np
+    ok, enc = cv2.imencode(".jpg", np.full((64, 64, 3), 128, np.uint8))
+    f = fecha.encode() + b"\x00"
+    tiff = (b"II*\x00" + struct.pack("<I", 8)
+            + struct.pack("<H", 1) + struct.pack("<HHII", 0x8769, 4, 1, 26) + struct.pack("<I", 0)
+            + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(f), 44) + struct.pack("<I", 0) + f)
+    app1 = b"\xff\xe1" + struct.pack(">H", 2 + 6 + len(tiff)) + b"Exif\x00\x00" + tiff
+    data = enc.tobytes()
+    return data[:2] + app1 + data[2:]
+
+
+@prueba("(14-dic-2026, «de 1000 fotos solo me descartas 5 o 10… tienes que ver fotos repetidas») Repetidas: la "
+        "misma toma a 16 s ya no se «rescata» como momento único; ráfaga a 0,3 s y 0,08 se junta; a 3 s y 0,065 con "
+        "OTRA gente en el sitio (fila de saludos) no; las fotos se ordenan por la hora de la cámara, no del archivo")
+def pa13():
+    import numpy as np
+    from rawflow import seleccion as sel, seleccion_win as win
+    rng = np.random.default_rng(11)
+    base = rng.normal(size=768)
+
+    def fila(n, t, v, caras=()):
+        return {"foto": f"G{n}.jpg", "t": t, "ev": 0.0, "motor": "win", "ori": "h", "clip_emb": _huella(v),
+                "caras": [dict(c) for c in caras], "nit": 100.0}
+    # 1) la misma decoración a 16 s (0,035): una sobra y NO vuelve por «momento único»
+    a = [fila(1, 0, base), fila(2, 16, _cerca(base, 0.035, 1)), fila(3, 200, rng.normal(size=768))]
+    d = sel.decide(a)
+    assert list(d) == ["G2.jpg"] and d["G2.jpg"].startswith("repetida"), d
+    # 2) ráfaga: 0,3 s a 0,08 → repetida (antes, a ≤ 10 s, solo hasta 0,06)
+    b = [fila(1, 0, base), fila(2, 0.3, _cerca(base, 0.08, 1))]
+    assert sel.repeat_groups(b, sel.DUP_DIST_WIN) == [[0, 1]]
+    # 3) a 3 s y 0,065: con la misma pareja en el mismo sitio, repetida; con otra gente (saludos), no
+    p1 = [{"x": 0.2, "y": 0.3, "w": 0.08, "h": 0.1}, {"x": 0.6, "y": 0.3, "w": 0.08, "h": 0.1}]
+    p2 = [{"x": 0.45, "y": 0.5, "w": 0.05, "h": 0.07}, {"x": 0.85, "y": 0.2, "w": 0.06, "h": 0.08}]
+    misma = [fila(1, 0, base, p1), fila(2, 3, _cerca(base, 0.065, 1), p1)]
+    otra = [fila(1, 0, base, p1), fila(2, 3, _cerca(base, 0.065, 1), p2)]
+    assert sel.repeat_groups(misma, sel.DUP_DIST_WIN) == [[0, 1]]
+    assert sel.repeat_groups(otra, sel.DUP_DIST_WIN) == []
+    # …y a 0,03 se junta siempre (como antes, sin mirar a nadie)
+    assert sel.repeat_groups([fila(1, 0, base, p1), fila(2, 3, _cerca(base, 0.03, 1), p2)], sel.DUP_DIST_WIN) == [[0, 1]]
+    # 4) orden de la toma: la hora de la cámara manda sobre la fecha del archivo
+    tmp = td.fresh("pa13")
+    for n, h in (("A1.jpg", "2026:12:14 10:00:05"), ("A2.jpg", "2026:12:14 10:00:01"), ("A3.jpg", "2026:12:14 10:00:09")):
+        (tmp / n).write_bytes(_jpg_con_hora(h))
+    assert win.shot_time(str(tmp / "A2.jpg")) < win.shot_time(str(tmp / "A1.jpg")) < win.shot_time(str(tmp / "A3.jpg"))
+    assert win.shot_time(str(tmp / "no.jpg")) is None
+
+
+@prueba("(14-dic-2026) Selección: una repetida no se salva por «se le ve la cara» si en la otra toma sale la misma "
+        "gente (solo se movió) o se la reconoce por su huella; sí si en la otra falta alguien. Y una «cara» dudosa "
+        "en una foto nítida (los anillos entre hojas) no la aparta como movida")
+def pa14():
+    from rawflow import seleccion as sel
+    novia = {"x": 0.40, "y": 0.30, "w": 0.10, "h": 0.14, "calidad": 0.7, "px": 400}
+    movida = dict(novia, x=0.58, y=0.36)                       # la misma persona, otro sitio: no se empareja
+    x = {"foto": "a.jpg", "caras": [novia]}
+    assert sel.better_in(x, {"foto": "b.jpg", "caras": [movida]}) == ""                       # sale igual
+    otro = {"x": 0.1, "y": 0.1, "w": 0.02, "h": 0.03, "calidad": 0.5, "px": 60}            # alguien lejos al fondo
+    dos = {"foto": "c.jpg", "caras": [novia, dict(novia, x=0.7)]}
+    assert sel.better_in(dos, {"foto": "d.jpg", "caras": [dict(novia, x=0.2, y=0.6)]}) == "se le ve la cara"
+    # con huella: la reconoce aunque en la otra salga menos gente
+    v = [0.1 * k for k in range(1, 9)]
+    dos_id = {"foto": "e.jpg", "caras": [dict(novia, id=v), dict(novia, x=0.7, id=[-a for a in v])]}
+    y_id = {"foto": "f.jpg", "caras": [dict(novia, x=0.05, y=0.6, id=list(v)), otro]}
+    assert sel._seen_by_id(dos_id["caras"][0], y_id["caras"]) and not sel._seen_by_id(dos_id["caras"][1], y_id["caras"])
+    # cara falsa: dudosa (0,65, sin malla) en una foto con algo muy nítido → no «ninguna cara está nítida»
+    falsa = {"x": 0.6, "y": 0.07, "w": 0.05, "h": 0.08, "px": 297, "nit": 2.7, "nitn": 0.019, "conf": 0.651,
+             "malla": 0.004, "calidad": 0.18, "ojoI": 0.3, "ojoD": 0.3}
+    anillos = {"foto": "g.jpg", "caras": [falsa], "nitz": 1.07, "lum": 110, "quemado": 1}
+    assert "ninguna cara" not in sel._defect(anillos), sel._defect(anillos)
+    assert "ninguna cara" in sel._defect(dict(anillos, nitz=0.2))                    # todo movido: sí
+    assert "ninguna cara" in sel._defect(dict(anillos, caras=[dict(falsa, conf=0.9, malla=0.9)]))   # cara de verdad
+
+
+@prueba("(14-dic-2026, «sigue mejorando las animaciones y la interfaz») Ventana «Fotos malas»: al recuperar, la lista "
+        "NO se rehace (las demás conservan su miniatura y no se vuelven a leer), los contadores se ponen al día, cada "
+        "repetida dice cuál se queda, las miniaturas aparecen con un fundido y las columnas llenan el ancho")
+def pa15():
+    import cv2
+    import numpy as np
+    app = _qt_app()
+    from rawflow import descartar, malas_dialog as md, seleccion as sel
+    base = td.fresh("pa15")
+    for k in range(5):
+        cv2.imwrite(str(base / f"F{k}.jpg"), np.full((200, 300, 3), 40 * k, np.uint8))
+    datos = base / "_datos"
+    datos.mkdir()
+    orig = sel._data_dir
+    sel._data_dir = lambda: datos
+    try:
+        sel.apply(base, {"F1.jpg": "repetida: se queda F0 (la mejor de las dos: casi idénticas)",
+                         "F2.jpg": "repetida: se quedan F0 y F3 (las 2 mejores de las 3: una de respaldo)",
+                         "F4.jpg": "toma negra (tapa puesta, sin flash o disparo sin querer)"}, descartar.DIR_NAME)
+        assert md._kept_of("repetida: se queda F0 (la mejor de las dos: casi idénticas)") == "queda F0"
+        assert md._kept_of("repetida: se quedan F0 y F3 (las 2 mejores de las 3: una de respaldo)") == "quedan F0 y F3"
+        d = md.MalasDialog(None, folder=base)
+        d.resize(1100, 700)
+        d.show()
+        t0 = time.monotonic()
+        while d.worker.isRunning() and time.monotonic() - t0 < 20:
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
+        assert d.grid.count() == 3 and all(d.items[n].data(md.R_PIX) is not None for n in d.items), d.items
+        assert d.fade.isActive() or all(it.data(md.R_T) is None for it in d.items.values())
+        cols = (d.grid.viewport().width() - 2) // d.grid.gridSize().width()
+        assert d.grid.gridSize().width() >= md.CELL_W and cols >= 1
+        assert (d.grid.viewport().width() - 2) - cols * d.grid.gridSize().width() < cols, "sobra hueco a la derecha"
+        worker = d.worker
+        pix = d.items["F4.jpg"].data(md.R_PIX).cacheKey()
+        d.items["F1.jpg"].setSelected(True)
+        assert d.back.text() == "Recuperar 1"
+        d._restore()
+        app.processEvents()
+        assert (base / "F1.jpg").exists() and d.grid.count() == 2 and "F1.jpg" not in d.items
+        assert d.worker is worker, "se volvió a leer todo"
+        assert d.items["F4.jpg"].data(md.R_PIX).cacheKey() == pix, "perdió su miniatura"
+        assert d.intro.text().startswith("2 fotos"), d.intro.text()
+        d.grab()                                                  # se pinta sin errores (tarjetas, marca, etiquetas)
+        d.done(0)
+    finally:
+        sel._data_dir = orig
+
+
+@prueba("(14-dic-2026, «activa el reemplazo de Imagen AI… que la IA local nivele las exposiciones») El modelo de "
+        "«Editar con RawFlow» conoce la Sony FX30 (su temperatura; el matiz, del general, que lo acierta mejor) y lleva "
+        "la exposición +0,07 de las bodas de diciembre; las demás cámaras siguen igual")
+def pa16():
+    from rawflow import balance, nivelar
+    m = nivelar._model()
+    wb = m["wb"]
+    fx = wb["cameras"].get("sony ilme-fx30")
+    assert fx and fx["tint"] == "general" and fx["profile"] == "Adobe Standard" and len(fx["mean"]) == 45, fx
+    assert abs(m["targets"]["Exposure2012"].get("ajuste_dic", 0) - 0.07) < 1e-9
+    tags = {"model": "ILME-FX30", "make": "SONY", "neutral": [0.45, 1.0, 0.62], "ab": [1.0, 1.0, 1.0],
+            "cm1": [0.8664, -0.4056, 0.0403, -0.4565, 1.2378, 0.2453, -0.0301, 0.0889, 0.7157],
+            "cm2": [0.7374, -0.2389, -0.0551, -0.5435, 1.3162, 0.2519, -0.1006, 0.1795, 0.6552], "ill1": 17, "ill2": 21}
+    f = list(fx["mean"])                                     # una foto «media» de la FX30
+    p = balance.predict(f, tags, wb)
+    nueva = balance.predict(f, dict(tags, model="OTRA"), wb)  # la misma, como cámara que no aprendió
+    assert p["Tint"] == nueva["Tint"], (p, nueva)             # matiz del general
+    assert p["Temperature"] != nueva["Temperature"] and 2000 <= p["Temperature"] <= 50000, (p, nueva)
+    assert p["CameraProfile"] == "Adobe Standard"
+    sony = dict(tags, model="ILCE-7M3")                       # una cámara de antes: su matiz sigue siendo el suyo
+    solo = balance.predict(f, sony, {"cameras": wb["cameras"]})
+    assert balance.predict(f, sony, wb)["Tint"] == solo["Tint"]
+
+
+@prueba("(14-dic-2026, prueba A/B de «Editar con RawFlow»: Bridge se colgó con «se ha producido un error y debe "
+        "cerrarse») Su ventana de error se reconoce: Bridge se cierra a la fuerza y el paso lo abre otra vez al momento "
+        "(antes se reintentaba el menú en vano y el reintento del paso lo cerraba «por las buenas», que no lo cierra); "
+        "con sus ventanas normales no se toca nada")
+def pa17():
+    from rawflow import imagen_win as iw
+    from rawflow.imagen_ui import UIError
+    orig = (iw.ws.windows, iw.force_close, iw.diag)
+    wins, cerrados = [], []
+    try:
+        iw.ws.windows = lambda title_part="", exe="": [w for w in wins if not exe or w["exe"] == exe]
+        iw.force_close = lambda exe, wait=15: cerrados.append(exe) or True
+        iw.diag = lambda s, label, boxes=None: None
+        wins[:] = [{"title": "DNGs - Adobe Bridge", "exe": iw.BRIDGE_EXE},
+                   {"title": "Progreso de la exportación", "exe": iw.BRIDGE_EXE}]
+        assert not iw.bridge_crashed()
+        iw._bridge_alive(None)                                    # sin error: sigue, nada cerrado
+        assert cerrados == []
+        for t in ("Informe de errores de “Bridge”", "Adobe Bridge Error Report", "Bridge Crash Report"):
+            wins[:] = [{"title": t, "exe": iw.BRIDGE_EXE}, {"title": "DNGs - Adobe Bridge", "exe": iw.BRIDGE_EXE}]
+            assert iw.bridge_crashed(), t
+            cerrados.clear()
+            try:
+                iw._bridge_alive(None)
+                raise AssertionError("no paró")
+            except UIError as e:
+                assert "se colgó" in str(e) and cerrados == [iw.BRIDGE_EXE], (e, cerrados)
+        wins[:] = [{"title": "Informe de errores", "exe": "OtroPrograma.exe"}]   # el de OTRO programa: no es Bridge
+        assert not iw.bridge_crashed()
+    finally:
+        iw.ws.windows, iw.force_close, iw.diag = orig
+    # y el reintento del paso de Imagen cierra Bridge a la fuerza si la X no basta
+    src = Path(sys.modules["rawflow.pipeline"].__file__).read_text(encoding="utf-8") if "rawflow.pipeline" in sys.modules \
+        else (Path(__file__).resolve().parents[1] / "rawflow" / "pipeline.py").read_text(encoding="utf-8")
+    assert "imagen_win.force_close(imagen_win.BRIDGE_EXE)" in src
+
+
+@prueba("(14-dic-2026, «sigue puliendo») «Editar con RawFlow» mide las vistas previas con numpy y en 4 hilos (≈79 → ≈10 ms "
+        "por foto): las medidas son las mismas que en Python puro (ruido, piel, quemadas, negras, tamaños impares) y dan "
+        "los mismos ajustes; sin numpy (Mac) se usa la versión de siempre; el orden y el «parar» se respetan")
+def pa18():
+    import builtins
+    import random
+    from rawflow import nivelar
+    rnd = random.Random(5)
+    casos = []
+    for w, h in ((256, 171), (171, 256), (97, 33), (16, 16)):
+        casos.append((w, h, bytes(rnd.randrange(256) if i % 4 != 3 else 255 for i in range(w * h * 4))))
+    piel = bytes([120, 150, 205, 255]) * (200 * 120)                          # BGRA de un tono de piel
+    casos.append((200, 120, piel))
+    casos.append((64, 64, bytes([255, 255, 255, 255]) * 4096))                # quemada entera
+    casos.append((64, 64, bytes([0, 0, 0, 255]) * 4096))                      # negra entera
+    m = nivelar._model()
+    for w, h, raw in casos:
+        a, b = nivelar._measure(w, h, raw), nivelar._measure_np(w, h, raw)
+        assert len(a) == len(b) == 45, (w, h)
+        assert all(abs(x - y) <= 1e-9 * max(1.0, abs(x)) for x, y in zip(a, b)), (w, h, [(x, y) for x, y in zip(a, b) if x != y][:3])
+        assert nivelar.predict(a, m) == nivelar.predict(b, m), (w, h)
+    # sin numpy (como en el Mac): features usa la versión en Python puro
+    d = td.fresh("pa18")
+    import cv2
+    import numpy as np
+    img = np.full((300, 450, 3), (110, 140, 190), np.uint8)
+    cv2.rectangle(img, (150, 80), (300, 220), (60, 60, 60), -1)
+    cv2.imwrite(str(d / "a.jpg"), img)
+    con = nivelar.features(d / "a.jpg")
+    real_import = builtins.__import__
+
+    def sin_numpy(name, *a, **k):
+        if name == "numpy" or name.startswith("numpy."):
+            raise ImportError("sin numpy")
+        return real_import(name, *a, **k)
+    builtins.__import__ = sin_numpy
+    try:
+        sin = nivelar.features(d / "a.jpg")
+    finally:
+        builtins.__import__ = real_import
+    assert con is not None and sin is not None and all(abs(x - y) <= 1e-9 * max(1.0, abs(x)) for x, y in zip(con, sin))
+    # en hilos: el orden de las fotos se respeta y «parar» deja solo las hechas
+    for k in range(6):
+        cv2.imwrite(str(d / f"f{k}.jpg"), np.full((120, 180, 3), 30 + 35 * k, np.uint8))
+    fotos = [d / f"f{k}.jpg" for k in range(6)]
+    orden, prog = [], []
+    orig = nivelar._write_retry
+    nivelar._write_retry = lambda q, xmp, tries=5, wait=1.0: orden.append((q.name, xmp))
+    try:
+        n = nivelar.edit_files(fotos, lambda s: None, prog.append)
+        assert n == 6 and [q for q, _ in orden] == [f"f{k}.jpg" for k in range(6)] and prog[-1] == 1.0, (n, orden)
+        solas = [nivelar.build_xmp(dict(nivelar.predict(nivelar.features(q), m), Exposure2012=nivelar.predict(
+            nivelar.features(q), m)["Exposure2012"]), m) for q in fotos]       # (un JPG no trae color de cámara)
+        assert [x for _, x in orden] == solas, "cada foto lleva lo que le toca calculada sola"
+        orden.clear()
+        n = nivelar.edit_files(fotos, lambda s: None, should_stop=lambda: len(orden) >= 2)
+        assert n == 2 and len(orden) == 2, (n, orden)
+    finally:
+        nivelar._write_retry = orig
+
+
+@prueba("(15-dic-2026, mejora 562) «Fotos malas» con el teclado: Espacio elige o quita la foto actual, R recupera las "
+        "elegidas, Intro la abre grande (y ya no pulsa «Seguir con el evento» por sorpresa); con Ctrl no se toca nada")
+def pa19():
+    import cv2
+    import numpy as np
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    app = _qt_app()
+    from rawflow import descartar, malas_dialog as md, seleccion as sel
+    base = td.fresh("pa19")
+    for k in range(3):
+        cv2.imwrite(str(base / f"G{k}.jpg"), np.full((200, 300, 3), 50 * k, np.uint8))
+    datos = base / "_datos"
+    datos.mkdir()
+    orig = sel._data_dir
+    sel._data_dir = lambda: datos
+    try:
+        sel.apply(base, {f"G{k}.jpg": "toma negra (tapa puesta, sin flash o disparo sin querer)" for k in range(3)},
+                  descartar.DIR_NAME)
+        d = md.MalasDialog(None, folder=base)
+        d.show()
+        app.processEvents()
+        grandes, hechos = [], []
+        d._big = lambda it: grandes.append(it.data(md.R_NAME))
+        d.done = lambda r: hechos.append(r)
+
+        def tecla(k, mods=Qt.KeyboardModifier.NoModifier):
+            QApplication = type(app)
+            QApplication.sendEvent(d.grid, QKeyEvent(QEvent.Type.KeyPress, k, mods))
+            app.processEvents()
+        it = d.grid.item(0)
+        d.grid.setCurrentItem(it)
+        d.grid.clearSelection()
+        tecla(Qt.Key.Key_Space)
+        assert it.isSelected() and d.back.text() == "Recuperar 1", d.back.text()
+        tecla(Qt.Key.Key_Space)
+        assert not it.isSelected()
+        tecla(Qt.Key.Key_Return)
+        assert grandes == [it.data(md.R_NAME)] and hechos == [], (grandes, hechos)
+        tecla(Qt.Key.Key_R)                                    # nada elegido: no pasa nada
+        assert d.grid.count() == 3
+        tecla(Qt.Key.Key_R, Qt.KeyboardModifier.ControlModifier)
+        assert d.grid.count() == 3
+        name = it.data(md.R_NAME)
+        tecla(Qt.Key.Key_Space)
+        tecla(Qt.Key.Key_R)
+        assert d.grid.count() == 2 and name not in d.items and (base / name).exists(), d.items
+        assert "Espacio elige" in d.intro.text()
+        QDialog_done = type(d).__mro__[1].done
+        QDialog_done(d, 0)
+    finally:
+        sel._data_dir = orig
+
+
+@prueba("(15-dic-2026, mejora 478) Las novedades que se enseñan al actualizar están al día: la versión actual trae las "
+        "suyas (se dejaron de llenar en la 4.86 y la pregunta «¿Actualizar?» salía sin novedades) y cada una es corta")
+def pa20():
+    import rawflow
+    from rawflow import ux
+    v = rawflow.__version__
+    assert ux.news_for(v), f"faltan las novedades de la {v} en ux.NOVEDADES"
+    for ver, items in ux.NOVEDADES.items():
+        assert items and all(isinstance(t, str) and 10 <= len(t) <= 130 for t in items), (ver, items)
+    assert ux.news_for("0.0") == []
+
+
+@prueba("(15-dic-2026, mejora 13) «Editar con RawFlow» dice en el registro qué cámaras del evento no tiene aprendidas "
+        "(van con el modelo general); con todas aprendidas no dice nada")
+def pa21():
+    from rawflow import nivelar
+    assert nivelar.camera_note({"sony ilce-7m3": 300, "sony ilme-fx30": 20}) == ""
+    t = nivelar.camera_note({"canon canon eos r6": 120, "sony ilce-7m3": 5})
+    assert "Canon Canon Eos R6 (120 fotos)" in t and "aún no aprendida:" in t and "Ilce" not in t, t
+    t2 = nivelar.camera_note({"canon canon eos r6": 1, "fujifilm x-t5": 3})
+    assert t2.index("Fujifilm") < t2.index("Canon") and "aprendidas" in t2 and "(1 foto)" in t2, t2
+    assert nivelar.camera_note({}) == "" and nivelar.camera_note({"": 4}) == ""
+
+
+@prueba("(15-dic-2026, mejora 86) Modo «sombra»: con Imagen editando, RawFlow calcula lo que habría puesto en cada DNG "
+        "(sin tocarlo) y lo guarda junto a lo de Imagen en «sombra/<evento>.jsonl»; salta las que no traen Imagen o "
+        "las niveló RawFlow, una foto que falla no para nada, y el paso de Imagen lo llama tras el candado")
+def pa22():
+    import json
+    import struct
+    from rawflow import nivelar, balance
+    d = td.fresh("pa22")
+
+    def dng(name, xmp: bytes):
+        ifd = struct.pack("<H", 1) + struct.pack("<HHII", 700, 1, len(xmp), 8 + 2 + 12 + 4) + struct.pack("<I", 0)
+        (d / name).write_bytes(b"II*\x00" + struct.pack("<I", 8) + ifd + xmp + b"\x00" * 100)
+        return d / name
+    img = b'<x:xmpmeta><rdf:Description crs:Exposure2012="+0.40" crs:Highlights2012="-12" crs:Whites2012="8" ' \
+          b'crs:Temperature="5400" crs:Tint="+6"/></x:xmpmeta>'
+    a = dng("A.dng", img)
+    b = dng("B.dng", img.replace(b"+0.40", b"-0.20"))
+    rf = dng("RF.dng", img.replace(b"<rdf:Description", b'<rdf:Description ' + nivelar.MARK.encode() + b'="1"'))
+    sin = dng("SIN.dng", b'<x:xmpmeta><rdf:Description crs:Version="17.0"/></x:xmpmeta>')
+    raro = dng("RARO.dng", img)
+    assert nivelar.imagen_values(a) == {"Exposure2012": 0.4, "Highlights2012": -12.0, "Whites2012": 8.0,
+                                        "Temperature": 5400.0, "Tint": 6.0}, nivelar.imagen_values(a)
+    assert nivelar.imagen_values(rf) is None and nivelar.imagen_values(sin) is None
+    of, ot, op = nivelar.features, balance.dng_tags, balance.predict
+    f0 = list(nivelar._model()["mean"])
+
+    def feats(q):
+        if Path(q).name == "RARO.dng":
+            raise ValueError("vista previa rara")
+        return f0
+    nivelar.features = feats
+    balance.dng_tags = lambda q: {"make": "Sony", "model": "ILCE-7M3"}
+    balance.predict = lambda f, tags, wb: {"Temperature": 5500.0, "Tint": 4.0}
+    try:
+        res = nivelar.shadow([a, b, rf, sin, raro], "Boda de prueba", d / "sombra")
+    finally:
+        nivelar.features, balance.dng_tags, balance.predict = of, ot, op
+    rows = [json.loads(x) for x in (d / "sombra" / "Boda de prueba.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["foto"] for r in rows] == ["A.dng", "B.dng"] and res["n"] == 2, (rows, res)
+    p = nivelar.predict(f0)["Exposure2012"]
+    assert abs(res["exp"] - (abs(p - 0.4) + abs(p + 0.2)) / 2) < 0.002 and res["temp"] == 100, res
+    assert rows[0]["cam"] == "sony ilce-7m3" and rows[0]["y"]["Exposure2012"] == 0.4 and len(rows[0]["f"]) == 45
+    assert a.read_bytes().count(b"+0.40") == 1 and nivelar.MARK.encode() not in a.read_bytes()   # no se tocó
+    t = nivelar.shadow_text(res)
+    assert t.startswith("Modo sombra: en 2 fotos") and " pasos de Imagen (color: 100 K)" in t and "," in t, t
+    assert nivelar.shadow([sin, rf], "Vacío", d / "sombra") is None and not (d / "sombra" / "Vacío.jsonl").exists()
+    src = (Path(__file__).resolve().parent.parent / "rawflow" / "pipeline.py").read_text(encoding="utf-8")
+    i = src.index("self._finish_imagen(dngs)                             # archivar y cerrar")
+    assert "self._shadow(dngs)" in src[i:i + 700], "el paso de Imagen no llama al modo sombra"
+
+
+@prueba("(15-dic-2026, mejoras 611-612) Un programa del paso que se cae con su ventana de error («dejó de funcionar» "
+        "de Windows o su «informe de errores») se reconoce por su número de proceso; los demás programas y las "
+        "ventanas normales no se tocan; en las pruebas el vigía no arranca; y Luminar colgado se cierra a la fuerza")
+def pa23():
+    from rawflow import pipeline as pl
+    procs = [(10, "Luminar Neo.exe"), (11, "Luminar Neo.exe"), (20, "PureRAW5.exe"), (30, "chrome.exe"),
+             (40, "Adobe Bridge.exe")]
+    wer = [r"C:\Windows\system32\WerFault.exe -u -p 11 -s 2284", r"WerFault.exe -u -p 30 -s 99", ""]
+    wins = [(10, "Luminar Neo"), (40, "Informe de errores de \u201cBridge\u201d"), (30, "Chrome dejó de funcionar")]
+    lum = pl.crashed_programs(procs, wer, wins, pl.CRASH_WATCH[pl.STEP_LUM])
+    assert lum == [(11, "Luminar Neo.exe", "aviso de Windows: dejó de funcionar")], lum
+    img = pl.crashed_programs(procs, wer, wins, pl.CRASH_WATCH[pl.STEP_IMG])
+    assert [(p, n) for p, n, _ in img] == [(40, "Adobe Bridge.exe")] and "Informe de errores" in img[0][2], img
+    assert pl.crashed_programs(procs, wer, wins, pl.CRASH_WATCH[pl.STEP_DXO]) == []      # chrome no es de DxO
+    assert pl.crashed_programs(procs, [r"WerFault.exe -u -p 10 -s 1"], [(10, "Luminar Neo dejó de funcionar")],
+                               ("luminar neo",)) == [(10, "Luminar Neo.exe", "aviso de Windows: dejó de funcionar")]
+    assert all(k in pl.CRASH_WATCH for k in (pl.STEP_DXO, pl.STEP_IMG, pl.STEP_RET, pl.STEP_LUM, pl.STEP_MINI))
+    p = pl.Pipeline.__new__(pl.Pipeline)
+    p._stop = False
+    p._watch_step = pl.STEP_LUM
+    p._crash_watch_start()                                            # RAWFLOW_SIN_APPS=1: no arranca
+    assert getattr(p, "_crash_thread", None) is None
+    src = (Path(__file__).resolve().parent.parent / "rawflow" / "pipeline.py").read_text(encoding="utf-8")
+    i = src.index("# Luminar: cerrarlo para reintentar limpio")
+    assert "imagen_win.force_close(luminar_win.EXE)" in src[i:i + 500]
+
+
+@prueba("(15-dic-2026, mejora 561) «Fotos malas»: con el ratón quieto sobre una repetida aparece al lado la foto que se "
+        "quedó (sin abrir nada); en una que no es repetida no sale nada; al salir de la lista o hacer clic se va")
+def pa24():
+    import cv2
+    import numpy as np
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    app = _qt_app()
+    from rawflow import descartar, malas_dialog as md, seleccion as sel
+    base = td.fresh("pa24")
+    for k in range(3):
+        cv2.imwrite(str(base / f"H{k}.jpg"), np.full((200, 300, 3), 60 * k, np.uint8))
+    datos = base / "_datos"
+    datos.mkdir()
+    orig = sel._data_dir
+    sel._data_dir = lambda: datos
+    try:
+        sel.apply(base, {"H1.jpg": "repetida: se queda H0 (la mejor de las dos: casi idénticas)",
+                         "H2.jpg": "toma negra (tapa puesta, sin flash o disparo sin querer)"}, descartar.DIR_NAME)
+        d = md.MalasDialog(None, folder=base)
+        d.resize(1100, 700)
+        d.show()
+        app.processEvents()
+        vp = d.grid.viewport()
+
+        def mover(name):
+            c = QPointF(d.grid.visualItemRect(d.items[name]).center())
+            app.sendEvent(vp, QMouseEvent(QEvent.Type.MouseMove, c, vp.mapToGlobal(c), Qt.MouseButton.NoButton,
+                                          Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+            _girar(app, md.PEEK_MS / 1000 + 0.25)
+        mover("H1.jpg")
+        assert d.peek.isVisible() and d.peek.title.text() == "Se quedó · H0", d.peek.title.text()
+        assert d.peek.pic.pixmap() is not None and not d.peek.pic.pixmap().isNull()
+        r = d.grid.visualItemRect(d.items["H1.jpg"])
+        g = vp.mapToGlobal(r.topLeft())
+        assert d.peek.x() >= g.x() + r.width() or d.peek.x() + d.peek.width() <= g.x(), "tapa su tarjeta"
+        mover("H2.jpg")
+        assert not d.peek.isVisible()
+        mover("H1.jpg")
+        assert d.peek.isVisible()
+        app.sendEvent(vp, QEvent(QEvent.Type.Leave))
+        assert not d.peek.isVisible()
+        type(d).__mro__[1].done(d, 0)
+    finally:
+        sel._data_dir = orig
+
+
+@prueba("(15-dic-2026, la 5.11 colgada 6 h en GitHub) `processEvents()` de las pruebas vuelve aunque siempre haya "
+        "otro fotograma pendiente (temporizadores a 0 ms que tardan más que su intervalo), y cada prueba tiene su tope")
+def pa25():
+    from PySide6.QtCore import QTimer
+    app = _qt_app()
+    n = [0]
+
+    def lento():
+        n[0] += 1
+        time.sleep(0.002)
+    ts = [QTimer(interval=0, timeout=lento) for _ in range(30)]
+    for t in ts:
+        t.start()
+    try:
+        t0 = time.monotonic()
+        _girar(app, 0.3)
+        assert time.monotonic() - t0 < 2.0, time.monotonic() - t0
+        assert n[0] > 30, n[0]
+    finally:
+        for t in ts:
+            t.stop()
+    assert 60 <= PRUEBA_MAX_S <= 1800
 
 
 if __name__ == "__main__":
