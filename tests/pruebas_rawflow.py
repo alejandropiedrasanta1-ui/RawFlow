@@ -2110,6 +2110,21 @@ def p71():
         assert iw._download_button(f, [caja("Descargar ediciones", 1354, 578)]) is None        # sin diálogo: nada
         res = iw._await_download(f, Path("C:/e/Original/DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
         assert res[0] == "SUCCESS" and hecho == [("Descargar ediciones", 847)] and time.time() - t0 < 10, (res, hecho)
+        # 15-dic-2026 (boda de 282 fotos): Imagen dijo SUCCESS y, al mirar si preguntaba dónde revisar, Windows no la
+        # dejó delante. Ya descargado: se sigue (antes, UIError y el paso 4 en error con todo bajado)
+        def sin_delante(*a, **k):
+            raise iw.UIError("No consigo poner ImagenAI delante (otra ventana no la deja): no pulso a ciegas.")
+        g = SimpleNamespace(**vars(f))
+        g.find = sin_delante
+        res = iw._await_download(g, Path("C:/e/Original/DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
+        assert res and res[0] == "SUCCESS", res
+        iw.download_result = lambda mark, d: None                            # SIN descargar: el error sigue subiendo
+        try:
+            iw._await_download(g, Path("C:/e/Original/DNGs"), (Path("x.log"), 0), [Path("a.dng"), Path("b.dng")])
+            raise AssertionError("sin descarga no debe seguir a ciegas")
+        except iw.UIError:
+            pass
+        iw.download_result = lambda mark, d: ("SUCCESS", 2, 2, "") if hecho else None
 
         # 3) proyecto «Lista para reseña» y el botón rojo sin leer: se pulsa en la columna «Siguiente paso», en su fila
         lista = [caja("Nombre del proyecto", 228, 160, 160), caja("Perfil", 805, 159, 40), caja("Estado", 1379, 160, 50),

@@ -151,6 +151,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.17 (15-dic-2026): Imagen AI no se para con todo ya descargado
+
+- Boda de 282 fotos, con la 5.16: Imagen bajó las ediciones a los 282 DNG («SUCCESS», 282 de 282) y, al mirar si
+  preguntaba dónde revisar, Windows no la dejó delante: el paso 4 acabó en error con todo descargado. Ahora, si la
+  descarga ya salió bien, RawFlow sigue (el candado de después comprueba las ediciones foto a foto); sin descarga,
+  el error sale como antes.
+- Imagen cambió el botón de la fila: «Revisa en Adobe» en vez de «Revisar Ediciones» (abre lo mismo, el diálogo de
+  descarga). Se lee por su texto; antes se pulsaba por su sitio.
+
 ## 5.16 (15-dic-2026): Imagen AI con su barra lateral nueva
 
 - Boda de 282 fotos parada en el paso 4 («Imagen no muestra su pantalla principal», 4 intentos): Imagen cambió su

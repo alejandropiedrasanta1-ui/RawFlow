@@ -1373,7 +1373,8 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
             if not row:
                 continue
         _st, _n, buttons = _row_parts(s, row, boxes)
-        rev = [b for b in buttons if "revisar" in norm(b["t"]) or "ediciones" in norm(b["t"])]   # a veces «evisar…»
+        rev = [b for b in buttons if "revisa" in norm(b["t"]) or "ediciones" in norm(b["t"])]   # a veces «evisar…»;
+        # (dic-2026 el botón dice «Revisa en Adobe» y abre lo mismo: el diálogo de descarga)
         if rev:
             break
     if not rev and row:
@@ -1495,7 +1496,16 @@ def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
                 s.log(f"   (el botón «Descargar ediciones» sigue ahí: lo pulso otra vez, {taps} de {RETAP_MAX})")
                 s.click_box(btn, after=1)
         if not asked:
-            b = s.find("Bridge (Adobe Camera Raw)") or s.find("Adobe Camera Raw")
+            try:
+                b = s.find("Bridge (Adobe Camera Raw)") or s.find("Adobe Camera Raw")
+            except UIError as e:
+                # 15-dic-2026 (boda de 282 fotos): Imagen ya había dicho SUCCESS (282 de 282 en los DNG) y, al mirar si
+                # preguntaba dónde revisar, Windows no la dejó delante: el paso 4 acabó en error con todo descargado.
+                # Descargado ya: se sigue (el CANDADO de después mira las ediciones foto a foto).
+                if "Cancelado" in str(e) or not ((res and res[0].upper() == "SUCCESS") or not core.without_imagen(dngs)):
+                    raise
+                s.log("   (Imagen ya bajó las ediciones; no la dejo delante para mirar si pregunta: sigo)")
+                return res
             if b:
                 s.click_box(b[0], after=1)
                 asked = True
