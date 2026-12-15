@@ -151,6 +151,14 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.16 (15-dic-2026): Imagen AI con su barra lateral nueva
+
+- Boda de 282 fotos parada en el paso 4 («Imagen no muestra su pantalla principal», 4 intentos): Imagen cambió su
+  barra lateral (Inicio · Perfiles de IA · Proyectos · Tienda de perfiles; ya no hay «Social Spotlight») y el OCR de
+  Windows no lee «Proyectos» ni ampliado ×3. Ahora el botón se calcula por su sitio: tan por debajo de «Perfiles de
+  IA» como este de «Inicio» (los botones van a distancias iguales), o entre «Perfiles de IA» y «Tienda de perfiles».
+  Comprobado con lo que el OCR lee de verdad en las 3 capturas del fallo: el clic cae dentro del botón en las 3.
+
 ## 5.15 (15-dic-2026): la 5.14 publicada (GitHub no pasaba las pruebas de animaciones)
 
 - La 5.14 no salió en GitHub: 13 pruebas de animaciones fallaban porque su Windows tiene apagados los «Efectos de

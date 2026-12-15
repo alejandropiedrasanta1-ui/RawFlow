@@ -2009,6 +2009,15 @@ def p69():
              caja("Proyectos activos (14)", 1071, 703, 195), caja("Crear proyecto", 1148, 907, 110)]
     b = iw._sidebar(s, leido)
     assert b is not None and 250 + 290 < b["y"] + b["h"] / 2 < 250 + 350 and 940 < b["x"] < 1000, b   # su botón: 277-357
+    # 15-dic-2026: ya no hay «Social Spotlight» (Inicio · Perfiles de IA · Proyectos · Tienda de perfiles) y el OCR no
+    # lee «Proyectos». Lo leído de verdad (franja ×3) en las capturas del fallo; botón «Proyectos» medido en ellas.
+    s.rect = (-1931, 450, 1942, 1102)                                                    # ventana grande: botón 682-746
+    leido = [caja("Inicio", -1883, 561, 30, 8), caja("Perfiles de", -1896, 636, 40, 9), caja("Tienda de", -1894, 798, 40, 9),
+             caja("Proyectos activos (45)", -1800, 824, 160)]
+    b = iw._sidebar(s, leido)
+    assert b is not None and 690 < b["y"] + b["h"] / 2 < 740, b
+    b = iw._sidebar(s, [x for x in leido if x["t"] != "Inicio"])                         # sin «Inicio»: hasta «Tienda»
+    assert b is not None and 690 < b["y"] + b["h"] / 2 < 740, b
 
 
 @prueba("Imagen (Windows), nombre del proyecto: Imagen recoloca el diálogo y PISA lo escrito con su propuesta «2 DNGs "

@@ -609,6 +609,7 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.16": ["Imagen AI: RawFlow vuelve a encontrar «Proyectos» con la barra lateral nueva de Imagen (Tienda de perfiles)."],
     "5.15": ["Selección IA: ve muchas más repetidas y «Fotos malas» nueva, con teclado y la que se quedó al pasar el ratón.",
              "Editar con RawFlow más cerca de Imagen AI y 8 veces más rápido; con Imagen, aprende a la sombra.",
              "Si Bridge u otro programa se cae, RawFlow lo cierra al momento y lo reintenta limpio.",

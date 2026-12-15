@@ -596,12 +596,24 @@ def _sidebar(s: Screen, boxes) -> Optional[dict]:
     # «Perfiles de IA» y «Social Spotlight»: se toma ese hueco.
     reg = (0, 0.1, 0.08, 0.75)
     perf = [b for b in boxes if norm(b["t"]).strip().startswith("perfiles de") and s.inside(b, reg)]
+    # 15-dic-2026 (boda de 282 fotos parada en el paso 4, 4 intentos): Imagen quitó «Social Spotlight»; la barra es
+    # ahora Inicio · Perfiles de IA · Proyectos · Tienda de perfiles, y el OCR (ni ×3) no lee «Proyectos». Los botones
+    # van a distancias iguales: «Proyectos» queda tan por debajo de «Perfiles» como «Perfiles» de «Inicio» (las dos
+    # cosas que sí se leen). Vale también para la barra de antes (Proyectos iba igual tras Perfiles).
+    ini = [b for b in boxes if norm(b["t"]).strip() == "inicio" and s.inside(b, (0, 0.04, 0.08, 0.75))]  # (va alto:
+    # a ~110 px del borde, el 10 % de la ventana de 1102 px de alto)
+    if perf and ini and perf[0]["y"] - ini[0]["y"] > 3 * perf[0]["h"]:
+        a = perf[0]
+        y = a["y"] + (a["y"] - ini[0]["y"]) + 0.4 * a["h"]
+        return {"t": "Proyectos", "x": min(a["x"], ini[0]["x"]), "y": y, "w": a["w"], "h": a["h"]}
     soc = [b for b in boxes if norm(b["t"]).strip().startswith("social") and s.inside(b, reg)]
     if not soc:
         # 25-nov-2026 (evento de 585 fotos parado en el paso 4, 4 intentos): el OCR tampoco leyó «Social», solo su
         # segunda línea, «Spotlight». Vale igual: está una línea más abajo.
         soc = [dict(b, y=b["y"] - b["h"]) for b in boxes
                if norm(b["t"]).strip().startswith("spotlight") and s.inside(b, reg)]
+    if not soc:                                  # la barra de dic-2026: «Tienda de perfiles» va justo bajo «Proyectos»
+        soc = [b for b in boxes if norm(b["t"]).strip().startswith("tienda de") and s.inside(b, reg)]
     if perf and soc and soc[0]["y"] - perf[0]["y"] > 3 * perf[0]["h"]:
         a, c = perf[0], soc[0]
         y = (a["y"] + c["y"]) / 2 + 0.4 * a["h"]
