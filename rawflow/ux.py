@@ -609,6 +609,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.24": ["Pantalla de proceso: «EN VIVO» enseña lo que hace Imagen, Bridge o Luminar; si algo falla, queda un video.",
+             "Imagen: comprueba el perfil (CLEAN & CRISP) y el nombre exacto del proyecto; Bridge, que estén todas.",
+             "Bridge con una exportación de otro trabajo atascada: se cierra y avisa. Menos avisos repetidos."],
     "5.23": ["Imagen AI: cada proyecto sale con Recortar, Enderezar, Máscara de sujeto y de fondo y Blanquear los dientes.",
              "«Suavizar la piel» se quita en Imagen: la piel ya la retoca Retouch4me (dos veces quedaba de plástico).",
              "Si RawFlow no logra dejarlas así, avisa con ⚠ y crea el proyecto igual (el evento no se para)."],

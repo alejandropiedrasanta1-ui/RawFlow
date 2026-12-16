@@ -83,6 +83,16 @@ BANNER_S = 0.35
 _CV: list = []
 
 
+def _live_frame():
+    """(16-dic-2026) Lo que se ve ahora en el monitor de trabajo, si una app del evento (Imagen, Bridge, Luminar…)
+    trabaja en él: (cuándo, JPEG, nombre de la app) o None (ver envivo.py)."""
+    try:
+        from . import envivo
+        return envivo.live()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _cv_resize():
     """(numpy, escalar) con OpenCV si está (Windows), o None. Se mira una sola vez."""
     if not _CV:
@@ -584,6 +594,16 @@ class RunScreen(QWidget):
 
         def job():
             try:
+                lv = _live_frame()                          # (16-dic-2026) una app del evento trabajando: EN VIVO
+                if lv is not None:
+                    t, jpg, app = lv
+                    img = QImage.fromData(jpg)
+                    if not img.isNull():
+                        if img.width() > side:
+                            img = img.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
+                                             Qt.TransformationMode.SmoothTransformation)
+                        self._thumb_next = (ev, ("live", t), app, img)
+                        return
                 f = _newest_jpeg(str(ev))
                 if f is not None and f != last:
                     img = _decode_thumb(f[0], side)
@@ -655,7 +675,7 @@ class RunScreen(QWidget):
             p.setBrush(br)
             rad = 14 * self._u(self.height())
             p.drawRoundedRect(r, rad, rad)
-            lab = "ÚLTIMA FOTO"
+            lab = "EN VIVO" if isinstance(sig, tuple) and sig[:1] == ("live",) else "ÚLTIMA FOTO"
             lw = QFontMetrics(fl).horizontalAdvance(lab)
             cy = ybot + 6 * sc
             p.setFont(fl)

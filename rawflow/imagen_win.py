@@ -552,6 +552,12 @@ def diag(s: Screen, label: str, boxes=None) -> None:
         w = s.window() or s.main_window()
         if w:
             ws.save_png(str(stem) + ".png", ws.capture(w["rect"]))
+        try:                                         # (16-dic-2026) y un video de los últimos 5 min (envivo.py)
+            from . import envivo
+            if envivo.save_clip(stem):
+                s.log(f"   (y el video de los minutos de antes: {stem.name}.mp4)")
+        except Exception:  # noqa: BLE001
+            pass
         txt = [f"{round(b['x'])},{round(b['y'])} {b['t']}" for b in (boxes if boxes is not None else s.ocr())][:120]
         Path(str(stem) + ".txt").write_text(
             f"delante: {fg.get('title')} ({fg.get('exe')}) {fg.get('rect')}"
@@ -1118,9 +1124,26 @@ def _name_written(s: Screen, name_box: dict, project: str) -> bool:
     for scale in (2, 1):
         for b in _name_look(s, name_box, scale)[2]:
             t = norm(b["t"]).strip()
+            if _name_extra(t, project):
+                return False                              # lleva algo de más: NO vale (se vuelve a escribir)
             if full[:18] in t or (base != full and t.startswith(base) and len(tight(t)) > len(tight(base))):
                 return True
     return False
+
+
+NAME_EXTRA_MAX = 2       # letras o cifras que puede haber de más detrás del nombre (el cursor, un «n?» mal leído)
+
+
+def _name_extra(text: str, project: str) -> bool:
+    """¿`text` es el nombre del proyecto CON ALGO DE MÁS detrás? 16-dic-2026 (prueba grabada de la 5.23): mientras
+    RawFlow escribía, la persona tecleaba en WhatsApp y sus letras entraron en Imagen: el proyecto se creó como
+    «PRUEBA RawFlow 5 fotos n14CON LA M», el nombre «valía» porque empezaba bien, y después RawFlow no lo encontraba
+    en la lista. Ahora 3 o más letras o cifras de más detrás del nombre no valen."""
+    f, base = _ocr_fold(text), _ocr_fold(re.sub(r" n[0-9]+$", "", project))
+    tail = _ocr_fold(project)[len(base):]                 # «n14» (o nada)
+    if not base or not f.startswith(base):
+        return False
+    return len(f) - len(base) - len(tail) > NAME_EXTRA_MAX
 
 
 def _name_still_there(s: Screen, name_box: dict, project: str) -> None:
@@ -1171,6 +1194,63 @@ def _type_name(s: Screen, name_box: dict, dng_dir: Path, project: str) -> None:
                 return
     diag(s, "imagen-nombre-proyecto", boxes)
     raise UIError("No pude escribir el nombre del proyecto en Imagen.")
+
+# ------------------------------------------------------------------ el perfil de Imagen
+PROFILE = "CLEAN & CRISP"      # 15-dic-2026: el de todos los eventos (perfil de la tienda, id 5700)
+
+
+def expected_profile() -> str:
+    """El perfil con el que deben salir los eventos (ajuste «imagen_perfil»; si no, CLEAN & CRISP)."""
+    try:
+        return str(core.user_settings().value("imagen_perfil", PROFILE)) or PROFILE
+    except Exception:  # noqa: BLE001
+        return PROFILE
+
+
+def _profile_seen(boxes: List[dict], want: str) -> Optional[str]:
+    """En el paso «Flujo de trabajo», la línea del perfil (la de «Cambiar perfil», dentro del diálogo: detrás está la
+    lista de proyectos, que también dice «CLEAN & CRISP» en su columna Perfil). «ok» si en esa línea está `want`; si
+    no, lo que se lee en ella; "" si no se ve ese bloque."""
+    ch = [b for b in boxes if "cambiar perfil" in norm(b["t"])]
+    if not ch:
+        return ""
+    ch = ch[0]
+    left = [b["x"] for b in boxes if norm(b["t"]).replace(" ", "").startswith("edicionconia") and b["x"] < ch["x"]]
+    x0 = (max(left) - 2 * ch["h"]) if left else ch["x"] - 40 * ch["h"]
+    line = sorted((b for b in boxes if abs(b["y"] - ch["y"]) < 1.5 * ch["h"] and x0 <= b["x"] < ch["x"]),
+                  key=lambda b: b["x"])
+    text = " ".join(b["t"] for b in line if not any(w in norm(b["t"]) for w in ("ajustar", "actualizar"))).strip()
+    key = _ocr_fold(want)
+    return "ok" if key and key in _ocr_fold(text) else text
+
+
+def _check_profile(s: Screen) -> bool:
+    """16-dic-2026 (el usuario: «¿qué perfil estás usando?»). RawFlow no elige el perfil: pulsa «Siguiente» con el que
+    Imagen tenga por defecto (hasta hoy, CLEAN & CRISP en todos los eventos). Si un día Imagen cambia el de por
+    defecto, los eventos saldrían con otro estilo sin que nadie lo note: se lee y, si no es el esperado, se avisa
+    (⚠ en el registro y captura en «diagnostico»). El evento sigue. True si es el esperado (o no se pudo leer)."""
+    want = expected_profile()
+    seen = ""
+    for k in range(3):
+        try:
+            boxes = s.ocr(scale=2) if k != 1 else s.ocr_tiles(3)
+        except UIError:
+            return True
+        seen = _profile_seen(boxes, want)
+        if seen == "ok":
+            s.log(f"Imagen: perfil {want}.")
+            return True
+        if seen:
+            break
+        time.sleep(0.5)
+    if not seen:
+        s.log(f"   (no leo el perfil de Imagen para comprobar que es {want}: sigo)")
+        return True
+    diag(s, "imagen-otro-perfil")
+    s.log(f"⚠ Imagen tiene elegido otro perfil («{seen}»), no {want}: el evento saldrá con ese estilo. "
+          f"Para cambiarlo: en Imagen, «Cambiar perfil» al crear el proyecto (o elige {want} como perfil por defecto).")
+    return False
+
 
 # ------------------------------------------------------------------ herramientas de IA del proyecto
 # 15-dic-2026 (el usuario, con una captura del paso «Herramientas de IA»: «así debería estar», y «sí, sin suavizar
@@ -1328,6 +1408,7 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
         _name_still_there(s, name_box, project)               # Imagen pudo pisarlo después de comprobarlo
         _tap_next(s)                                          # «Siguiente»
         s.wait("Perfil IA", "Selección con IA", timeout=30)
+        _check_profile(s)                                     # (16-dic-2026) ¿el perfil de siempre?
         _tap_next(s)
         # Imagen 27.10 (4-dic-2026) llama a este paso «Herramientas de IA», con el título partido en dos líneas
         # («Herramientas» / «IA»): con los textos viejos el paso 4 se paraba siempre aquí. «Herramientas de IA» no
@@ -1879,6 +1960,59 @@ def _warm_bridge(s: Screen, dngs: List[Path]) -> None:
         s.log(f"   (no pude abrir Bridge antes: {e}; se abre después)")
 
 
+BRIDGE_QUEUE_STALL = 180.0     # s sin que baje la cola de exportación de otro trabajo → atascada
+BRIDGE_QUEUE_MAX = 20 * 60.0   # s como mucho esperando a que Bridge acabe lo suyo
+
+
+def _bridge_queue(boxes) -> Optional[int]:
+    """«Ajuste preestablecido · 1 trabajo, 437 archivos» (panel Exportar de Bridge) → 437. None si no hay cola."""
+    for b in boxes:
+        m = re.search(r"trabajos?\s*,?\s*(\d[\d.]*)\s*archivos?", norm(b["t"]))
+        if m:
+            return int(m.group(1).replace(".", ""))
+    return None
+
+
+def _bridge_free_queue(s: Screen) -> None:
+    """16-dic-2026 (prueba grabada de la 5.23): Bridge estaba abierto de antes con «1 trabajo, 437 archivos» de OTRA
+    carpeta (D:\\TERMINADO\\4 diciembre) en su cola de exportación; no se cerró al pedírselo y la exportación del evento
+    quedó DETRÁS: salió 1 JPEG de 5 y «Bridge dejó de exportar». Ahora, si Bridge tiene una cola pendiente: si avanza,
+    se espera a que termine (hasta BRIDGE_QUEUE_MAX); si no baja en BRIDGE_QUEUE_STALL, está atascada: se cierra Bridge
+    a la fuerza y se avisa (esa exportación de antes queda a medias)."""
+    if not _running(BRIDGE_EXE) or not s.main_window():
+        return
+    try:
+        n = _bridge_queue(s.ocr(scale=2))
+        if n is None:
+            n = _bridge_queue(s.ocr_tiles(3))
+    except UIError:
+        return
+    if n is None:
+        return
+    s.log(f"   Bridge ya estaba exportando otro trabajo ({n:,} fotos pendientes): espero a que termine")
+    t0 = t_change = time.time()
+    while True:
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        time.sleep(10)
+        try:
+            now = _bridge_queue(s.ocr(scale=2)) if s.main_window() else None
+        except UIError:
+            now = None
+        if now is None:
+            s.log("   Bridge terminó lo que estaba exportando: sigo")
+            return
+        if now != n:
+            n, t_change = now, time.time()
+        stalled = time.time() - t_change > BRIDGE_QUEUE_STALL
+        if stalled or time.time() - t0 > BRIDGE_QUEUE_MAX:
+            diag(s, "bridge-cola-de-otro-trabajo")
+            s.log(f"⚠ Bridge tenía una exportación de otro trabajo {'atascada' if stalled else 'que no acababa'} "
+                  f"({n:,} fotos pendientes): lo cierro y sigo con el evento. Esa exportación queda a medias.")
+            force_close(BRIDGE_EXE)
+            return
+
+
 def _open_bridge(s: Screen, dng_dir: Path) -> None:
     exe = bridge_path()
     if not exe:
@@ -1886,6 +2020,8 @@ def _open_bridge(s: Screen, dng_dir: Path) -> None:
     if bridge_crashed():                              # (14-dic-2026) uno colgado de antes no abriría la carpeta
         s.log("   (había un Bridge colgado, con su ventana de error: lo cierro antes de abrirlo)")
         force_close(BRIDGE_EXE)
+    _bridge_free_queue(s)
+
     def launch():
         subprocess.Popen([str(exe), str(dng_dir)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
                          | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
@@ -2309,9 +2445,14 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
         sel = _bridge_selected(s.ocr())
         if sel is None:
             sel = _bridge_selected(s.ocr(scale=2))            # la barra de estado es letra pequeña
-        if sel is None or sel >= len(stems):
+        if sel is None:
+            sel = _bridge_selected(s.ocr_tiles(3))            # (16-dic-2026) y por trozos ×3
+        if sel is not None and sel >= len(stems):
             break
-        log(f"   (Bridge: solo {sel} de {len(stems)} fotos seleccionadas: Ctrl+A otra vez)")
+        # 16-dic-2026 (prueba grabada de la 5.23): sin leer la barra se exportaba igual y Bridge sacó 1 de 5 («5
+        # elementos, 1 seleccionado»). Sin leerla ya no se da por buena: se vuelve a «Seleccionar todo».
+        log(f"   (Bridge: solo {sel} de {len(stems)} fotos seleccionadas: selecciono todas otra vez)" if sel is not None
+            else "   (Bridge: no leo cuántas fotos hay seleccionadas: selecciono todas otra vez)")
     else:
         # (revisión 26-nov-2026: el OCR puede leer mal el número —«720» como «20»— y se paraba un paso que iba bien.
         # Se avisa y se sigue: lo que Bridge no exporte lo pilla el vigilante de JPEG y se repite SOLO eso)

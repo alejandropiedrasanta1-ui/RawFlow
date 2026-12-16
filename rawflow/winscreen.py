@@ -540,6 +540,11 @@ def set_work(rect: Optional[Tuple[int, int, int, int]], quiet: bool = True) -> N
         _hook_start()
     else:
         _hook_stop()
+    try:                                             # (16-dic-2026) «EN VIVO» y el video de antes de un fallo
+        from . import envivo
+        envivo.start() if rect else envivo.stop()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---- tus ventanas, en tu monitor (27-nov-2026, el usuario: «no permitas que Google u otras carpetas que use vayan al

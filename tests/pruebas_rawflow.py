@@ -7796,6 +7796,162 @@ def pa35():
     assert 836 <= piel["x"] + piel["w"] - 0.6 * piel["h"] <= 846
 
 
+
+@prueba("(16-dic-2026) Imagen: el nombre del proyecto con letras de más detrás («… n14CON LA M»: alguien tecleaba en "
+        "otra ventana mientras RawFlow escribía) no vale y se vuelve a escribir; el cursor o un «n?» mal leído sí valen",
+        solo_win="Imagen de Windows")
+def pa36():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    P = "PRUEBA RawFlow 5 fotos n14"
+    assert iw._name_extra("PRUEBA RawFlow 5 fotos n14CON LA M", P)
+    assert iw._name_extra("PRUEBA RawF10w 5 fotos ni4CON LA M", P)          # (como lo leyó el OCR de verdad)
+    for t in ("PRUEBA RawFlow 5 fotos n14", "PRUEBA RawFlow 5 fotos n14|", "PRUEBA RawF10w 5 fotos ni?", "2 DNGs 0517"):
+        assert not iw._name_extra(t, P), t
+    assert not iw._name_extra("25 nov 2026 r-,21", "25 nov 2026 n2")
+    caja = lambda t, x, y, w=120, h=15: {"t": t, "x": x, "y": y, "w": w, "h": h}
+    rot, pantalla, hecho = caja("Nombra tu proyecto", 1146, 611, 144), {"dentro": P + "CON LA M"}, []
+    s = SimpleNamespace(rect=(920, 250, 1600, 940), should_stop=lambda: False, log=lambda m: None,
+                        keys=lambda c: hecho.append(c), click=lambda x, y: None, click_box=lambda b, after=0: None,
+                        type=lambda t: (hecho.append(t), pantalla.__setitem__("dentro", t))[0])
+    s.find = lambda text, exact=False, boxes=None, region=None: iw.Screen.find(s, text, exact, boxes, region)
+    s.ocr = lambda scale=1: [rot, caja(pantalla["dentro"], 1175, 646)]
+    assert not iw._name_written(s, rot, P)
+    espera = iw.NAME_STAY
+    try:
+        iw.NAME_STAY = 0.0
+        iw._name_still_there(s, rot, P)
+    finally:
+        iw.NAME_STAY = espera
+    assert hecho == ["ctrl+a", P] and iw._name_written(s, rot, P), hecho
+
+
+@prueba("(16-dic-2026) Bridge con una exportación de OTRO trabajo en cola («1 trabajo, 437 archivos»): si avanza se "
+        "espera a que acabe; si se queda atascada se cierra Bridge a la fuerza y se avisa (antes la del evento quedaba "
+        "detrás: 1 JPEG de 5)", solo_win="Bridge de Windows")
+def pa37():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    assert iw._bridge_queue([{"t": "I trabajo, 437 archivos"}]) == 437
+    assert iw._bridge_queue([{"t": "2 trabajos, 1.204 archivos"}]) == 1204
+    assert iw._bridge_queue([{"t": "Ajuste preestablecido"}]) is None
+    viejo = (iw.time, iw.diag, iw.force_close, iw._running)
+    reloj = [0.0]
+    iw.time = SimpleNamespace(sleep=lambda d: reloj.__setitem__(0, reloj[0] + d), time=lambda: reloj[0])
+    cerrado, avisos = [], []
+    iw.diag = lambda _s, label, _b=None: avisos.append(label)
+    iw.force_close = lambda exe, wait=15: cerrado.append(exe) or True
+    iw._running = lambda exe: True
+    try:
+        def bridge(colas):
+            it = iter(colas)
+            logs = []
+            s = SimpleNamespace(should_stop=lambda: False, log=logs.append, main_window=lambda: {"hwnd": 1})
+            s.ocr = lambda scale=1: [{"t": f"1 trabajo, {n} archivos"}] if (n := next(it, None)) else []
+            s.ocr_tiles = lambda sc=3: s.ocr()
+            return s, logs
+        s, logs = bridge([437, 300, 120, None])               # avanza y acaba: se espera, no se cierra nada
+        iw._bridge_free_queue(s)
+        assert not cerrado and not avisos and "terminó" in logs[-1], logs
+        s, logs = bridge([437] * 100)                          # atascada: a los 3 min, se cierra y se avisa
+        iw._bridge_free_queue(s)
+        assert cerrado == [iw.BRIDGE_EXE] and avisos == ["bridge-cola-de-otro-trabajo"], (cerrado, avisos)
+        assert "⚠" in logs[-1] and "atascada" in logs[-1] and 180 <= reloj[0] <= 300, (logs, reloj)
+        cerrado.clear()
+        s, logs = bridge([None])                               # sin cola: nada
+        iw._bridge_free_queue(s)
+        assert not cerrado and not logs
+    finally:
+        iw.time, iw.diag, iw.force_close, iw._running = viejo
+
+
+@prueba("(16-dic-2026) Imagen: se comprueba el perfil en «Flujo de trabajo» (la línea de «Cambiar perfil», no la "
+        "lista de detrás, que también dice CLEAN & CRISP); si es otro se avisa con ⚠ y el evento sigue",
+        solo_win="Imagen de Windows")
+def pa38():
+    import json as _json
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    bx = _json.loads(_FLUJO_OCR)                       # (OCR ×2 de la prueba grabada del 16-dic)
+    assert iw._profile_seen(bx, "CLEAN & CRISP") == "ok"
+    otro = [dict(b, t="MOODY BRIDES") if b["t"] == "CLEAN & CRISP" else b for b in bx]
+    otro.append({"t": "CLEAN & CRISP", "x": 300, "y": 470, "w": 92, "h": 10})     # la lista, a la izquierda
+    assert iw._profile_seen(otro, "CLEAN & CRISP").startswith("MOODY BRIDES"), iw._profile_seen(otro, "CLEAN & CRISP")
+    assert iw._profile_seen([b for b in bx if "cambiar" not in b["t"].lower()], "CLEAN & CRISP") == ""
+    viejo = iw.diag
+    avisos, logs = [], []
+    iw.diag = lambda _s, label, _b=None: avisos.append(label)
+    try:
+        s = SimpleNamespace(log=logs.append, ocr=lambda scale=1: otro, ocr_tiles=lambda sc=3: otro)
+        assert iw._check_profile(s) is False and avisos == ["imagen-otro-perfil"]
+        assert "⚠" in logs[-1] and "MOODY BRIDES" in logs[-1] and iw.PROFILE in logs[-1], logs
+        s = SimpleNamespace(log=logs.append, ocr=lambda scale=1: bx, ocr_tiles=lambda sc=3: bx)
+        assert iw._check_profile(s) is True and logs[-1] == "Imagen: perfil CLEAN & CRISP."
+    finally:
+        iw.diag = viejo
+
+
+_FLUJO_OCR = '''[
+ {"t": "Edición con IA", "x": 534, "y": 392, "w": 96, "h": 12},
+ {"t": "Edita todas las 5 fotos", "x": 534, "y": 412, "w": 127, "h": 10},
+ {"t": "Boda - 5 dic 2026 n3", "x": 182, "y": 448, "w": 122, "h": 10},
+ {"t": "CLEAN & CRISP", "x": 533, "y": 466, "w": 92, "h": 10},
+ {"t": "Actualizar", "x": 1197, "y": 466, "w": 60, "h": 10},
+ {"t": "Cambiar perfil v", "x": 1302, "y": 466, "w": 100, "h": 12},
+ {"t": "RAW", "x": 636, "y": 468, "w": 23, "h": 8}, {"t": "color", "x": 674, "y": 468, "w": 26, "h": 8},
+ {"t": "Talento", "x": 714, "y": 468, "w": 35, "h": 8}]'''
+
+
+@prueba("(16-dic-2026) EN VIVO y video de antes de un fallo (envivo.py): el video .mp4 se guarda con lo grabado, como "
+        "mucho uno por minuto y solo los 6 más nuevos; «EN VIVO» solo con una captura reciente y una app del evento. "
+        "Avisos: «captura del fallo» no cuenta y el mismo ⚠ (con otros números) no se repite en una hora")
+def pa39():
+    import cv2
+    import numpy as np
+    from rawflow import envivo, problemas
+    base = td.fresh("pa39")
+    im = np.zeros((540, 960, 3), np.uint8)
+    im[:, :480] = (40, 200, 90)
+    jpg = cv2.imencode(".jpg", im)[1].tobytes()
+    t0 = time.time()
+    frames = [(t0 + 2 * i, jpg) for i in range(8)]
+    envivo._STATE["last_clip"] = 0.0
+    out = envivo.save_clip(base / "fallo-1", frames)
+    assert out and out.suffix == ".mp4" and out.stat().st_size > 1000, out
+    cap = cv2.VideoCapture(str(out))
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    ok, f0 = cap.read()
+    cap.release()
+    assert n == 8 and ok and f0.shape[:2] == (540, 960) and f0[270, 200, 1] > 150, (n, ok)
+    with envivo._LOCK:
+        envivo._FRAMES.clear()
+        envivo._FRAMES.extend(frames)
+    assert envivo.save_clip(base / "fallo-2") is None              # menos de un minuto después: no
+    envivo._STATE["last_clip"] = 0.0
+    for i in range(8):                                             # se quedan los 6 más nuevos
+        envivo._STATE["last_clip"] = 0.0
+        envivo.save_clip(base / f"fallo-{i + 3}", frames)
+    assert len(list(base.glob("*.mp4"))) == envivo.CLIPS_KEEP
+    envivo._STATE.update(live=(time.time(), jpg), app="Imagen AI")
+    assert envivo.live()[2] == "Imagen AI"
+    envivo._STATE.update(app="")
+    assert envivo.live() is None                                   # sin app del evento en el monitor: la foto
+    envivo._STATE.update(live=(time.time() - 60, jpg), app="Bridge")
+    assert envivo.live() is None                                   # vieja: tampoco
+    envivo.stop()
+    # avisos
+    log = base / "problemas.log"
+    r = problemas.Recorder(log)
+    r.feed("=== EVENTO C:\\x\\Boda  (10 fotos, desde el paso 1)")
+    r.feed("[paso 5 Retouch4me] run")
+    for gb in ("7.3", "2.0", "1.7"):
+        r.feed(f"⚠ DaVinci Resolve está usando la tarjeta gráfica (quedan {gb} GB libres): Retouch4me irá lento.")
+    r.feed("(captura del fallo: 20261215-203520-bridge-no-muestra-dng.png en «diagnostico»)")
+    r.feed("Se trabó (Bridge no muestra los DNG.). Reparando… intento 2 de 4")
+    lines = problemas.read_lines(log)
+    assert len(lines) == 3 and problemas.count(lines) == 2, lines
+
+
 _HERRAMIENTAS_OCR = r'''[
  {"t": "Herramientas de IA", "x": 868, "y": 30, "w": 114, "h": 10}, {"t": "x", "x": 1004, "y": 28, "w": 10, "h": 10},
  {"t": "Recortar X", "x": 493, "y": 89, "w": 52, "h": 8}, {"t": "Enderezar X", "x": 564, "y": 89, "w": 60, "h": 8},

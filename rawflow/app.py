@@ -1021,8 +1021,9 @@ class MainWindow(QMainWindow):
                         old = ln[:19]
             except OSError:
                 pass
-            from .problemas import read_lines
+            from .problemas import is_capture, read_lines
             self.settings.setValue("problemas_vistos", sum(1 for x in read_lines(self.LOG.with_name("problemas.log"))
+                                                           if not is_capture(x)
                                                            if x[:19] < old))
         self.probbtn = ProblemsButton(self.LOG.with_name("problemas.log"), self.settings, root)   # abajo a la derecha
         self.probbtn.clicked.connect(self._problems_open)

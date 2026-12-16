@@ -151,6 +151,28 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.24 (16-dic-2026): «EN VIVO» · video al fallar · perfil, nombre y Bridge comprobados (Windows)
+
+Salió de grabar en vídeo el paso 4 de la 5.23 (5 fotos de XV, sin cobrar): el nombre del proyecto se creó como
+«PRUEBA RawFlow 5 fotos n14CON LA M» (alguien tecleaba en otra ventana) y Bridge exportó 1 JPEG de 5.
+
+- **EN VIVO** (`envivo.py`): cada 2 s se captura el monitor de trabajo (sin la pantalla de RawFlow y sin encender
+  los monitores apagados); mientras Imagen, Bridge, Luminar, CineSlide, JPEGmini o DxO tienen su ventana ahí, la
+  pantalla de proceso enseña «EN VIVO · Imagen AI» en vez de «ÚLTIMA FOTO».
+- **Video de antes del fallo**: con cada captura de fallo de `diagnostico` queda un .mp4 de los últimos 5 minutos
+  del monitor de trabajo (con la hora; como mucho uno por minuto, los 6 más nuevos).
+- **Nombre exacto del proyecto**: 3 o más letras de más detrás del nombre ya no valen: se borra y se escribe otra vez.
+- **Perfil**: en «Flujo de trabajo» se lee el perfil del diálogo (no el de la lista de detrás); si no es
+  CLEAN & CRISP (ajuste `imagen_perfil`), ⚠ y captura; el evento sigue.
+- **Bridge, todas seleccionadas**: si no se lee la barra «N elementos, M seleccionados», ya no se exporta igual:
+  se vuelve a «Seleccionar todo» (y se lee también por trozos ×3).
+- **Bridge con una exportación de otro trabajo** («1 trabajo, 437 archivos» de otra carpeta, que no se cerró al
+  pedírselo y dejó la del evento detrás): si avanza, se espera (hasta 20 min); si no baja en 3 min, se cierra
+  Bridge a la fuerza y se avisa.
+- **Avisos**: las líneas «captura del fallo» no suman en el número (15 de 44 tras XV) y el mismo ⚠ con otros números
+  (DaVinci usando la tarjeta: 8 veces en una boda) se apunta una vez por hora en cada paso.
+- Pruebas pa36–pa39. En el Mac, nada cambia.
+
 ## 5.23 (15-dic-2026): Imagen AI con sus herramientas de IA
 
 - **Herramientas de IA en cada proyecto de Imagen (Windows)**: hasta la 5.22 RawFlow pulsaba «crear proyecto» con lo

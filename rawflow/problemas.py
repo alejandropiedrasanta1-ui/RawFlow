@@ -29,6 +29,25 @@ _HAS = ("(captura del fallo:", "lo repito aquí", "no salió", "reintento", "vue
         "Reparando…", "] error", "no se pegó", "no se aplicó")
 
 
+REPEAT_S = 3600.0      # (16-dic-2026) el mismo aviso «⚠» en el mismo evento y paso, una vez por hora
+
+
+def is_capture(line: str) -> bool:
+    """¿Es la línea «(captura del fallo: …)»? Acompaña al problema de al lado (no es otro problema): no se cuenta."""
+    return "(captura del fallo:" in line
+
+
+def count(lines: List[str]) -> int:
+    """(16-dic-2026, el usuario veía «44» tras un evento que acabó bien) Cuántos problemas hay en esas líneas: las de
+    «captura del fallo» van con el problema de al lado y no suman (eran 15 de los 44)."""
+    return sum(1 for x in lines if not is_capture(x))
+
+
+def _same_key(text: str) -> str:
+    """El aviso sin sus números («quedan 7.3 GB libres» = «quedan 2.0 GB libres»): para no repetirlo."""
+    return re.sub(r"\d+(?:[.,]\d+)?", "#", text)
+
+
 def is_problem(text: str) -> bool:
     t = text.strip().lstrip("·").strip()
     if not t or t.startswith("=== FIN OK"):
@@ -43,6 +62,7 @@ class Recorder:
         self.path = Path(path)
         self.event = ""
         self.step = ""
+        self._said: dict = {}            # (evento, paso, aviso sin números) → cuándo se apuntó
 
     def feed(self, text: str) -> None:
         t = text.strip()
@@ -53,6 +73,14 @@ class Recorder:
             self.step = t[1:t.index("]")]
         if not is_problem(text):
             return
+        if t.lstrip("·").strip().startswith("⚠"):
+            # 16-dic-2026: «DaVinci Resolve está usando la tarjeta gráfica (quedan 7.3 GB libres)…» salía 8 veces en
+            # la misma boda (cada vez que se volvía a medir). El mismo aviso, en el mismo evento y paso: una por hora.
+            k = (self.event, self.step, _same_key(t))
+            now = time.time()
+            if now - self._said.get(k, -1e9) < REPEAT_S:
+                return
+            self._said[k] = now
         where = " · ".join(x for x in (self.event, self.step) if x)
         line = time.strftime("%Y-%m-%d %H:%M:%S") + "  " + (f"[{where}]  " if where else "") + t.lstrip("·").strip()
         try:
@@ -186,7 +214,7 @@ class ProblemsButton(QWidget):
         if size == self._size:
             return
         self._size = size
-        self.total = len(read_lines(self.path))
+        self.total = count(read_lines(self.path))
         seen = int(self.settings.value("problemas_vistos", 0) or 0)
         if seen > self.total:                        # el archivo se rotó o se vació
             seen = 0
