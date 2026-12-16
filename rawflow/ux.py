@@ -609,6 +609,8 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.18": ["Pantalla de proceso: barra, número y minutos van juntos, también si Retouch4me se reinicia a mitad.",
+             "Un aviso (DaVinci abierto) ya no cambia la cuenta de fotos: va detrás de ella."],
     "5.17": ["Imagen AI: si ya bajó las ediciones, RawFlow sigue aunque Windows no la deje delante; lee «Revisa en Adobe»."],
     "5.16": ["Imagen AI: RawFlow vuelve a encontrar «Proyectos» con la barra lateral nueva de Imagen (Tienda de perfiles)."],
     "5.15": ["Selección IA: ve muchas más repetidas y «Fotos malas» nueva, con teclado y la que se quedó al pasar el ratón.",

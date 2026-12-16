@@ -2790,6 +2790,25 @@ def p85d():
         # cortes seguidos, cada uno tras ≥ 5 bien: todos gratis
         n, arr, log = correr([[("ok", 20)] * 5 + [("cut", 1)], [("ok", 20)] * 5 + [("cut", 1)]])
         assert n == 14 and arr == [14, 9, 4], (n, arr)
+        # 15-dic-2026 (boda de 282, motores cortados con 164 hechas): la barra iba con las fotos del TRAMO (18 de 118 =
+        # 15 %) y la cuenta con las del evento (182 de 282). Ahora las dos con las del evento: tras cada corte la barra
+        # NO vuelve a 0 y «EN MARCHA» sigue la cuenta (5 de 14, no 0 de 9)
+        import shutil
+        from rawflow import live as live_
+        fr, vistos = [], []
+        guion[:] = [[("ok", 20)] * 5 + [("cut", 1)], [("ok", 20)] * 5 + [("cut", 1)]]
+        arranques.clear()
+        shutil.rmtree(dest, ignore_errors=True)
+        re_._HEALTHY.clear()
+
+        def barra(f):
+            fr.append(f)
+            vistos.append(dict(live_.lanes()).get("ret", ""))
+        assert re_.retouch(src, dest, lambda m: None, progress=barra) == 14
+        bajadas = [(a, b) for a, b in zip(fr, fr[1:]) if b < a - 1 / 14 - 1e-9]
+        assert not bajadas and abs(fr[-1] - 1.0) < 1e-9, (bajadas, fr)
+        assert all(" de 14 fotos" in v for v in vistos if v) and "5 de 14 fotos" in vistos[6], vistos   # tras el corte
+        assert "14 de 14 fotos" in dict(live_.lanes()).get("ret", ""), live_.lanes()
         # (10-dic-2026) atascado: una foto 5000 s (los motores seguían mandando PROG): se corta a los 10 min y sigue
         n, arr, log = correr([[("ok", 20)] * 6 + [("ok", 5000)]])
         assert n == 14 and arr == [14, 7], (n, arr)
@@ -2838,11 +2857,48 @@ def p85d():
             n, arr, log = correr([guion_])
             avisos = [m for m in log if "DaVinci Resolve se abrió" in m]
             assert n == 14 and arr == [14] and len(avisos) == 1, log        # un aviso, y sin cortar el paso
+            # 15-dic-2026: el aviso va DETRÁS de la cuenta en «EN MARCHA»; antes la tapaba y la pantalla se inventaba
+            # la cuenta con la barra («20 / 282» con 176 hechas)
+            ret = dict(live_.lanes()).get("ret", "")
+            assert "14 de 14 fotos" in ret and "DaVinci Resolve abierto" in ret, ret
         finally:
             os_.environ["RAWFLOW_SIN_APPS"] = "1"
     finally:
         for k, v in viejo.items():
             setattr(re_, k, v)
+
+
+@prueba("(15-dic-2026, boda de 282 fotos) Pantalla de proceso: una cuenta real del paso («176 de 282 fotos») gana "
+        "siempre a la deducida de la barra; un aviso o un diagnóstico («2.0 de 15.9 GB») no la cambian")
+def p85e():
+    from rawflow import live, runscreen
+    R = runscreen.RunScreen
+    F = type("F", (), {k: R.__dict__[k] for k in ("_count", "_count_now", "_int", "LANES", "_COUNT", "_NOT_COUNT",
+                                                   "_FRAC_NOT_PHOTOS", "_BATCH", "_PHOTOS")})
+    s = F()
+    s.steps = [("Retouch4me", "")]
+    s.changed, s._last_count = [100.0], (None, None)
+    s.detail, s.detail_t, s.status, s.status_t = "", 0.0, "Retouch4me retocando 282 fotos con CINEMA…", 101.0
+    s.step_frac = 0.07                                   # la barra del tramo nuevo (antes: 18 de 118)
+    live.reset()
+    try:
+        live.set("ret", "176 de 282 fotos  ·  17 s por foto (3 a la vez)  ·  CINEMA")
+        assert s._count(0) == ("176", "/ 282"), s._count(0)
+        live.set("ret", "DaVinci Resolve se abrió y usa la tarjeta gráfica: Retouch4me irá más lento")   # (la 5.17)
+        s.detail, s.detail_t = "⚠ DaVinci Resolve se abrió y usa la tarjeta gráfica…", 102.0
+        assert s._count(0) == ("176", "/ 282"), s._count(0)          # antes: («20», «/ 282»), sacado de la barra
+        s.detail = "   Diagnóstico: motor 1 a mitad de IMG_1738.jpg; tarjeta uso 6 % · 2.0 de 15.9 GB · 44.96 °C"
+        assert s._count(0) == ("176", "/ 282"), s._count(0)
+        live.set("ret", "177 de 282 fotos  ·  18 s por foto (3 a la vez)  ·  CINEMA  ·  ⚠ DaVinci Resolve abierto")
+        assert s._count(0) == ("177", "/ 282"), s._count(0)
+        s.changed, s._last_count = [200.0], (None, None)             # paso nuevo sin cuenta aún: sí se deduce
+        live.clear()
+        s.detail, s.status_t = "", 0.0
+        s.status = "Luminar editando 300 fotos…"
+        s.status_t = 201.0
+        assert s._count(0) == ("21", "/ 300"), s._count(0)
+    finally:
+        live.reset()
 
 
 @prueba("Luminar (Windows), «Guardar como» (26-nov-2026, revisión): el nombre escrito se reconoce sin mirar tildes ni "

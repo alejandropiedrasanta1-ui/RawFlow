@@ -1305,16 +1305,20 @@ class RunScreen(QWidget):
 
     def _count(self, cur: int):
         """La cuenta del paso; si ahora no hay ninguna pero ya hubo una EN ESTE paso, se queda esa (prueba con el evento
-        real del 30-nov: entre «661 ya estaban hechas» y la foto 662 pasaron 36 s de mensajes del motor)."""
-        c = self._count_now(cur)
+        real del 30-nov: entre «661 ya estaban hechas» y la foto 662 pasaron 36 s de mensajes del motor).
+        15-dic-2026 (boda de 282 fotos): un aviso («DaVinci Resolve se abrió…») tapó la cuenta real y la pantalla
+        pasó de «176 / 282» a una cuenta SACADA DE LA BARRA («20 / 282»). Una cuenta real vista en este paso gana
+        siempre a la que se deduce del %; esa solo vale si el paso aún no contó nada."""
         key = (cur, self.changed[cur])
+        c = self._count_now(cur, guess=False)
         if c is not None and c[1] != "%":
             self._last_count = (key, c)
-        elif c is None and self._last_count[0] == key:
-            c = self._last_count[1]
-        return c
+            return c
+        if self._last_count[0] == key:
+            return self._last_count[1]
+        return self._count_now(cur)
 
-    def _count_now(self, cur: int):
+    def _count_now(self, cur: int, guess: bool = True):
         """(número, «/ total» o «de 45 GB» o «%») del paso en marcha, de lo que ya cuenta ese paso: su carril de
         «EN MARCHA» («601 de 838 fotos»), el detalle o el estado (solo si llegaron en ESTE paso); si no, su %."""
         from . import live
@@ -1325,7 +1329,8 @@ class RunScreen(QWidget):
             srcs.append(self.detail)
         if self.status and self.status_t >= since:
             srcs.append(self.status)
-        srcs = [s for s in srcs if "comprobado" not in s]      # «✓ comprobado · 838 de 838…» es un resumen, no avance
+        srcs = [s for s in srcs if "comprobado" not in s      # «✓ comprobado · 838 de 838…» es un resumen, no avance
+                and not s.lstrip().startswith("Diagnóstico")]  # (ni «Diagnóstico: … tarjeta 2.0 de 15.9 GB», 15-dic)
         for s in srcs:                                   # «661 ya estaban hechas; sigo con las 177 que faltan» (Retouch4me)
             m = re.search(r"(\d[\d,]*) ya estaban hechas; sigo con las (\d[\d,]*)", s)
             if m:
@@ -1353,6 +1358,8 @@ class RunScreen(QWidget):
                 cands.append((rank, len(cands), res))
         if cands:
             return min(cands)[2]
+        if not guess:
+            return None
         if self.steps[cur][0] in self._FRAC_NOT_PHOTOS:
             # 9-dic-2026 (evento real «XV años»): en Imagen el % NO sale de contar fotos (subida, nube, espera): salía
             # «145 / 233» con 0 fotos editadas. Sin su cuenta real (el carril «imagen» al descargar), el reloj del paso

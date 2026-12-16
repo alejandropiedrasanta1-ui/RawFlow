@@ -151,6 +151,19 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.18 (15-dic-2026): barra, cuenta y minutos de la pantalla de proceso, sincronizados
+
+- Boda de 282 fotos: a las 17:19 los motores de Retouch4me se cortaron (164 hechas) y se arrancaron con las 118 que
+  faltaban. La barra iba con las fotos de ese TRAMO (18 de 118 = 15 %) y la cuenta con las del evento (182 de 282 =
+  65 %). Ahora barra, cuenta de «EN MARCHA» y lo que falta salen de las fotos de todo el evento: tras un corte la
+  barra no vuelve a 0.
+- El aviso «DaVinci Resolve se abrió…» TAPABA la cuenta y la pantalla la sacaba de esa barra («20 / 282» con 176
+  hechas). El aviso va ahora detrás de la cuenta (y se quita al cerrar el programa); una cuenta real del paso gana
+  siempre a la deducida del %; y las líneas «Diagnóstico: … 2.0 de 15.9 GB» no cuentan como avance.
+- Lo que falta del paso ya no caduca a los 90 s si una foto tarda (los minutos saltaban a otra estimación): baja
+  con el reloj y nunca por debajo de lo que piden las fotos que aún no empezaron.
+- Pruebas: p85d (motores cortados: la barra no baja y «EN MARCHA» sigue «5 de 14») y p85e (el caso de la boda).
+
 ## 5.17 (15-dic-2026): Imagen AI no se para con todo ya descargado
 
 - Boda de 282 fotos, con la 5.16: Imagen bajó las ediciones a los 282 DNG («SUCCESS», 282 de 282) y, al mirar si

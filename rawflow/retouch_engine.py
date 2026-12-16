@@ -543,9 +543,10 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         log(LAST_DECISION[0])
     real = os.environ.get("RAWFLOW_SIN_APPS") != "1"
     aviso = gpu_warning() if real else ""
+    warn = [""]                                       # aviso corto que va DETRÁS de la cuenta en «EN MARCHA»
     if aviso:
         log("⚠ " + aviso)
-        live.set("ret", aviso)
+        warn[0] = aviso.split(":")[0]
     key = str(dest)
     ref_eff = _HEALTHY.get(key)                       # (4.99) s/foto sano de este evento (repartido entre motores)
     ref = ref_eff * k if ref_eff else None            # lo mismo, por proceso con k motores
@@ -608,6 +609,19 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         d = durs[1:] or durs
         return sum(d) / len(d) if d else 55.0
 
+    # 15-dic-2026 (boda de 282 fotos, motores reiniciados a las 17:19 con 164 hechas): la barra iba con las fotos del
+    # TRAMO (18 de 118 = 15 %) mientras la cuenta decía 182 de 282 (65 %); y el aviso de DaVinci TAPABA la cuenta en
+    # «EN MARCHA», así que la pantalla sacaba el número de esa barra equivocada («20 de 282»). Ahora barra, cuenta y
+    # lo que falta salen de las mismas fotos: las de todo el evento.
+    all_n = max(expected_total or 0, already + len(todo))
+    eta_last = [0.0, time.monotonic()]                 # (lo que faltaba al acabar la última foto, cuándo)
+
+    def lane() -> None:
+        live.set("ret", f"{already + ok_n:,} de {all_n:,} fotos"
+                 + (f"  ·  {pace() / k:.0f} s por foto" if durs else "")
+                 + (f" ({k} a la vez)" if k > 1 else "") + "  ·  CINEMA"
+                 + (f"  ·  ⚠ {warn[0]}" if warn[0] else ""))
+
     def stop_all():
         for j, p in enumerate(procs):
             if p.poll() is None:
@@ -648,6 +662,8 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                             if rc_own[j] is not None else ""))
         return "\n".join(full), ", ".join(short)
     RUN["snap"] = snap
+    lane()                                             # (un tramo nuevo sigue la cuenta del evento: 164 de 282)
+    progress(already / all_n)
 
     try:
         while ended < k:
@@ -699,17 +715,27 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                                        "reintento con las que faltan.")
                 busy = [min(0.95, (now - photo_t0[j]) / pace()) for j in range(k) if cur[j] >= 0]
                 if busy:                                    # barra suave dentro de cada foto (por tiempo)
-                    progress((ok_n + sum(busy)) / total)
+                    progress((already + ok_n + sum(busy)) / all_n)
+                    lane()                                  # (la cuenta no caduca en «EN MARCHA» si una foto tarda)
+                    if eta_last[0]:                         # lo que falta, bajando con el reloj (no caduca a los 90 s);
+                        left_n = all_n - already - ok_n     # nunca menos que las fotos que aún ni empezaron
+                        floor = max(0, left_n - len(busy)) * (eta_last[0] / max(1, left_n + 0.0))
+                        live.set_eta(STEP_RET, max(floor, eta_last[0] - (now - eta_last[1])))
                 if real and now - hog_t[0] > HOG_CHECK_S:
                     # (4.99) una app pesada abierta A MITAD del paso (el 10-dic a las 05:10 DaVinci Resolve ocupaba
                     # 10 GB y nadie lo dijo hasta el siguiente arranque): se avisa en cuanto aparece
                     hog_t[0] = now
-                    for app in [a for a, _ in gpu_hogs() if a not in hogs_seen]:
+                    hogs_now = [a for a, _ in gpu_hogs()]
+                    if warn[0] and not hogs_now:            # (se cerró: el aviso sale de «EN MARCHA»)
+                        warn[0] = ""
+                        lane()
+                    for app in [a for a in hogs_now if a not in hogs_seen]:
                         hogs_seen.add(app)
                         msg = (f"{app} se abrió y usa la tarjeta gráfica: Retouch4me irá más lento mientras siga "
                                "abierto. Ciérralo para que vaya a su ritmo.")
                         log("⚠ " + msg)
-                        live.set("ret", msg)
+                        warn[0] = f"{app} abierto: va más lento"
+                        lane()
                 continue
             last_seen = now
             kind, _, rest = line.partition(" ")
@@ -745,18 +771,17 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                     if durs[-1] > slowest[0] and 0 <= cur[w] < len(items):
                         slowest[:] = [durs[-1], Path(items[cur[w]]["in"]).name, pace()]
                 cur[w] = -1
-                all_n = max(expected_total or 0, already + total)
                 left = all_n - already - ok_n
-                progress(ok_n / total)
+                progress((already + ok_n) / all_n)
                 # lo que falta: con el ritmo de las ÚLTIMAS fotos (si el equipo se calienta o vienen fotos de grupo,
                 # se nota enseguida) mezclado con la media del evento; con k procesos, k fotos a la vez
                 recent = durs[-25:] if len(durs) > 3 else durs
                 eta_pace = (0.6 * (sum(recent) / len(recent)) + 0.4 * pace()) / k
                 log(f"Retouch4me: {already + ok_n} de {all_n} retocadas  ·  {pace() / k:.0f} s por foto"
                     + (f"  ·  quedan {_mmss(eta_pace * left)}" if left > 0 else ""))
-                live.set("ret", f"{already + ok_n:,} de {all_n:,} fotos  ·  {pace() / k:.0f} s por foto"
-                                + (f" ({k} a la vez)" if k > 1 else "") + "  ·  CINEMA")
+                lane()
                 live.set_eta(STEP_RET, eta_pace * left)
+                eta_last[:] = [eta_pace * left, now]
                 streak = 0
                 slow = _slowed(durs, ref) if can_restart and left > 0 else None
                 if slow:
