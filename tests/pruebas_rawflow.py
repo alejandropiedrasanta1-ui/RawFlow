@@ -2744,7 +2744,9 @@ def p85d():
         return n, list(arranques), log
     dormido = []
     viejo = {k: getattr(re_, k) for k in ("_start_worker", "plan", "warm_wait", "processes", "WORK", "queue", "time",
-                                          "_gpu_reset_recent", "gpu_hogs", "gpu_warning")}
+                                          "_gpu_reset_recent", "gpu_hogs", "gpu_warning", "_resolve_cmdlines",
+                                          "_kill_pid")}
+    re_._resolve_cmdlines, re_._kill_pid = (lambda: []), (lambda p: None)   # nunca el DaVinci de verdad
     try:
         re_._start_worker, re_.plan, re_.warm_wait = motor, lambda p=None: [{"id": "Heal"}], lambda log=None: None
         re_.processes, re_.WORK = (lambda n: 1), base / "trabajo"
@@ -2861,6 +2863,41 @@ def p85d():
             # la cuenta con la barra («20 / 282» con 176 hechas)
             ret = dict(live_.lanes()).get("ret", "")
             assert "14 de 14 fotos" in ret and "DaVinci Resolve abierto" in ret, ret
+            # (5.19) DaVinci CON ventana (lo usas tú): solo se avisa, nunca se cierra
+            matados = []
+            re_._kill_pid = matados.append
+            re_._resolve_cmdlines = lambda: [(7, '"C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\Resolve.exe"')]
+            llamadas[0] = 0
+            n, arr, log = correr([guion_])
+            assert n == 14 and not matados and not any("Cerré DaVinci" in m for m in log), (matados, log)
+            assert len([m for m in log if "DaVinci Resolve se abrió" in m]) == 1, log
+            # (5.19, boda 12-dic) DaVinci SIN ventana («-nogui», lo abrió un script) a mitad del paso: se cierra solo,
+            # en la siguiente mirada (cada 20 s), sin aviso de «va más lento» y sin cortar el paso
+            nogui = '"C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\Resolve.exe" -nogui'
+            est = {"n": 0, "vivo": True}
+
+            def cmd_():
+                est["n"] += 1
+                return [(4242, nogui)] if est["n"] > 1 and est["vivo"] else []
+
+            def matar_(p):
+                matados.append(p)
+                est["vivo"] = False
+            re_._resolve_cmdlines, re_._kill_pid = cmd_, matar_
+            re_.gpu_hogs = lambda: [("DaVinci Resolve", 9000.0)] if est["vivo"] and est["n"] > 1 else []
+            n, arr, log = correr([guion_])
+            assert n == 14 and arr == [14] and matados == [4242], (n, arr, matados)
+            assert len([m for m in log if "Cerré DaVinci Resolve" in m]) == 1, log
+            assert not any("se abrió" in m for m in log), log
+            assert "DaVinci" not in dict(live_.lanes()).get("ret", ""), live_.lanes()
+            # y si ya estaba abierto sin ventana al empezar: se cierra ANTES de elegir cuántos motores caben
+            matados.clear()
+            est.update(n=1, vivo=True)
+            antes = []
+            re_.processes = lambda n_: (antes.append(list(matados)), 1)[1]
+            n, arr, log = correr([[("ok", 20)] * 14])
+            assert n == 14 and matados == [4242] and antes == [[4242]], (matados, antes)
+            assert re_._headless(nogui) and not re_._headless('"C:\\x\\Resolve.exe" -noguiX')
         finally:
             os_.environ["RAWFLOW_SIN_APPS"] = "1"
     finally:
@@ -5421,6 +5458,50 @@ def p148():
         except iw.UIError:
             pass
         assert seen.count("acepta") == 2 and "ocr" in seen, seen       # 2 intentos por mensaje, luego el OCR
+
+
+@prueba("(15-dic-2026, boda de 282 fotos: en Luminar se perdieron teclas y quedó «C:\\Usersc 2026\\…») Antes de pulsar "
+        "«Seleccionar carpeta» se lee el campo: si la ruta no está entera, se reescribe despacio y, si no, por mensaje; "
+        "con la ruta mal no se pulsa", solo_win="diálogos de Windows")
+def p148b():
+    from rawflow import imagen_win as iw, winscreen as ws
+    hecho = []
+
+    class S:
+        exe = "Luminar Neo.exe"
+        log = staticmethod(lambda m: hecho.append(("log", m)))
+        keys = staticmethod(lambda c: hecho.append(("keys", c)))
+        type = staticmethod(lambda t, delay=0.004: hecho.append(("type", t, delay)))
+    ruta = Path("C:/Users/aleja/Desktop/Boda - 12 dic 2026/Fotos finales.exportando")
+    mal = "C:\\Usersc 2026\\Fotos finales.exportando"
+    with _Parches() as p:
+        p.set(iw.time, "sleep", lambda s: None)
+        p.set(ws, "file_dialogs", lambda exe, words=(): [{"hwnd": 7, "title": "Seleccionar carpeta"}])
+        p.set(ws, "_dlg_edit", lambda h: 70 if h == 7 else None)
+        textos = []
+        p.set(ws, "dialog_text", lambda e: textos.pop(0))
+        puesto = []
+        p.set(ws, "dialog_set_text", lambda e, t: puesto.append(t) or bool(puesto_ok[0]))
+        puesto_ok = [True]
+        textos[:] = [str(ruta)]                                   # entró bien: nada más
+        assert iw._path_ok(S(), ruta) and hecho == [], hecho
+        textos[:] = [str(ruta) + "\\"]                            # (la barra final no cuenta)
+        assert iw._path_ok(S(), ruta) and hecho == [], hecho
+        textos[:] = [mal, str(ruta)]                              # se perdieron teclas: otra vez, despacio
+        assert iw._path_ok(S(), ruta) and ("type", str(ruta), 0.04) in hecho and not puesto, hecho
+        assert ("keys", "ctrl+a") in hecho and any("no entró entera" in x[1] for x in hecho if x[0] == "log"), hecho
+        hecho.clear()
+        textos[:] = [mal, mal]                                    # despacio tampoco: por mensaje
+        assert iw._path_ok(S(), ruta) and puesto == [str(ruta)], puesto
+        assert any("directamente" in x[1] for x in hecho if x[0] == "log"), hecho
+        puesto.clear()
+        puesto_ok[0] = False
+        textos[:] = [mal, mal]                                    # nada: no se pulsa el botón
+        assert not iw._path_ok(S(), ruta)
+        textos[:] = [None]                                        # no se puede leer: como antes
+        assert iw._path_ok(S(), ruta)
+        p.set(ws, "file_dialogs", lambda exe, words=(): [])       # otro tipo de selector: como antes
+        assert iw._path_ok(S(), ruta)
 
 
 @prueba("(11-dic-2026) Luminar al abrirse dice «No se ha encontrado el catálogo» (se borró el último): se pulsa «Crear "

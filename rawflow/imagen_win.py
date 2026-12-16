@@ -522,8 +522,8 @@ class Screen:
     def keys(self, combo: str) -> None:
         self._act(lambda: ws.keys(combo, guard=self._guard()))
 
-    def type(self, text: str) -> None:
-        self._act(lambda: ws.type_text(text, guard=self._guard()))
+    def type(self, text: str, delay: float = 0.004) -> None:
+        self._act(lambda: ws.type_text(text, delay=delay, guard=self._guard()))
 
     def esc(self) -> None:
         if ws.QUIET[0]:                             # (un Esc con la ventana de la persona delante le cerraría algo)
@@ -554,7 +554,8 @@ def diag(s: Screen, label: str, boxes=None) -> None:
             ws.save_png(str(stem) + ".png", ws.capture(w["rect"]))
         txt = [f"{round(b['x'])},{round(b['y'])} {b['t']}" for b in (boxes if boxes is not None else s.ocr())][:120]
         Path(str(stem) + ".txt").write_text(
-            f"delante: {fg.get('title')} ({fg.get('exe')}) {fg.get('rect')}\nventana leída: {w and w['title']} "
+            f"delante: {fg.get('title')} ({fg.get('exe')}) {fg.get('rect')}"
+            f" · hwnd {fg.get('hwnd') or 0} · clase {fg.get('class') or '-'} · pid {fg.get('pid') or 0}\nventana leída: {w and w['title']} "
             f"{w and w['rect']}\nventanas del programa: {[(q['title'], q['rect'], q['min']) for q in ws.windows(exe=s.exe)]}\n"
             + "\n".join(txt), encoding="utf-8")
     except Exception:  # noqa: BLE001
@@ -972,6 +973,49 @@ def _app_hung(exe: str) -> bool:
         return False
 
 
+_PICK_WORDS = ("carpeta", "folder", "examinar", "abrir")
+
+
+def _picker_edit(s: Screen):
+    """El cuadro «Carpeta:» del selector abierto del programa (control de Windows), o None si no se encuentra."""
+    try:
+        for d in ws.file_dialogs(s.exe, _PICK_WORDS):
+            e = ws._dlg_edit(d["hwnd"])
+            if e:
+                return e
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _same_path(a: Optional[str], b) -> bool:
+    return a is not None and a.strip().rstrip("\\/").lower() == str(b).strip().rstrip("\\/").lower()
+
+
+def _path_ok(s: Screen, folder: Path) -> bool:
+    """(5.19) 15-dic-2026, «Boda - 12 dic 2026», 18:48: en el selector de Luminar se perdieron teclas y la ruta quedó
+    «C:\\Usersc 2026\\Fotos finales.exportando» (faltaba «\\aleja\\Desktop\\Boda - 12 di»); se pulsó el botón 3 veces
+    con la ruta mal. Una ruta mal escrita que SÍ existiera exportaría a otro sitio. Ahora se lee el campo antes de
+    pulsar: si no está entera, se escribe otra vez despacio y, si aún falla, se pone por mensaje (solo el texto: el
+    botón se pulsa como siempre). True = el campo tiene la ruta, o no se puede leer (como antes)."""
+    edit = _picker_edit(s)
+    if not edit:
+        return True
+    got = ws.dialog_text(edit)
+    if got is None or _same_path(got, folder):
+        return True
+    s.log(f"   (la ruta no entró entera en el selector: «{got[:70]}»; la escribo otra vez, despacio)")
+    s.keys("ctrl+a")
+    s.type(str(folder), delay=0.04)
+    time.sleep(0.5)
+    if _same_path(ws.dialog_text(edit), folder):
+        return True
+    if ws.dialog_set_text(edit, str(folder)):
+        s.log("   (la ruta, puesta directamente en el campo)")
+        return True
+    return False
+
+
 def _pick_folder(s: Screen, folder: Path) -> None:
     """Selector de carpetas de Windows: se escribe la ruta en «Carpeta:» y se pulsa su botón («Elegir carpeta» en
     Imagen, «Seleccionar carpeta» en Bridge)."""
@@ -1028,12 +1072,13 @@ def _pick_folder(s: Screen, folder: Path) -> None:
             s.keys("ctrl+a")
             s.type(str(folder))
             time.sleep(0.5)
-            if intento:
+            ok_path = _path_ok(s, folder)                # (5.19) nunca se pulsa con la ruta mal escrita
+            if ok_path and intento:
                 # 9-dic-2026: el clic en «Elegir carpeta» no cerró el selector (dos veces, con la ruta bien escrita).
                 # Intro con la ruta escrita entra en esa carpeta (o la elige): luego el botón elige donde está.
                 s.keys("enter")
                 time.sleep(1.5)
-            if picker():
+            if ok_path and picker():
                 s.click_box(max(btn, key=lambda q: q["y"]), after=1.2)
         t1 = time.time()
         while picker() and time.time() - t1 < 6:         # ¿se cerró el selector? (si no, la ruta no entró)

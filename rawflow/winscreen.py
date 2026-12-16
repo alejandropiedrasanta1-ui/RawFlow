@@ -1260,7 +1260,21 @@ def foreground() -> dict:
     for w in windows():
         if w["hwnd"] == hwnd:
             return w
-    return {"hwnd": hwnd, "title": "", "pid": 0, "exe": ""}
+    # (5.19) 15-dic-2026: Imagen no quedaba delante y el diagnóstico solo decía «delante: () None» (la de delante no
+    # es una ventana visible normal). Ahora dice quién es: programa, clase y título; hwnd 0 = no hay ninguna delante
+    # (Windows cambiando de ventana, bloqueo o un aviso de seguridad).
+    out = {"hwnd": hwnd, "title": "", "pid": 0, "exe": "", "class": ""}
+    if hwnd:
+        try:
+            out["pid"], out["exe"] = _exe_of_hwnd(hwnd)
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(wintypes.HWND(hwnd), buf, 256)
+            out["class"] = buf.value
+            user32.GetWindowTextW(wintypes.HWND(hwnd), buf, 256)
+            out["title"] = buf.value
+        except Exception:  # noqa: BLE001
+            pass
+    return out
 
 
 def dpi_scale(hwnd: int) -> float:
@@ -1412,6 +1426,17 @@ def dialog_text(edit) -> Optional[str]:
     if _msg(edit, 0x000D, len(buf), ctypes.cast(buf, ctypes.c_void_p).value) is None:   # WM_GETTEXT
         return None
     return buf.value
+
+
+def dialog_set_text(edit, text: str) -> bool:
+    """(5.19) Pone `text` en el cuadro `edit` por mensaje (WM_SETTEXT), sin teclado. True = se lee de vuelta igual."""
+    try:
+        buf = ctypes.create_unicode_buffer(str(text))
+        _msg(edit, 0x000C, 0, ctypes.cast(buf, ctypes.c_void_p).value)
+        got = dialog_text(edit)
+        return got is not None and got.strip().lower() == str(text).strip().lower()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def file_dialogs(exe: str, words=("carpeta", "folder", "guardar", "save", "abrir", "open", "examinar", "export")):

@@ -151,6 +151,23 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.19 (15-dic-2026): DaVinci sin ventana no frena Retouch4me · la ruta del selector, comprobada
+
+- Boda de 282 fotos: un script (el Tráiler automático) abrió DaVinci Resolve **sin ventana** («-nogui») a las 17:21,
+  18:04 y 18:33 mientras Retouch4me retocaba: 14 de 16 GB de la tarjeta, 1 motor en vez de 3, de 16 s a 65-500 s por
+  foto y 4 cortes del motor. Retouch4me tardó unos 50 min más de lo debido. Ahora, durante el paso 5, un DaVinci sin
+  ventana se cierra solo (al empezar, antes de contar cuántos motores caben, y luego cada 20 s) y se anota en el
+  registro. El que abres tú, con ventana, no se toca: solo se avisa, como antes. Solo Windows.
+- Medido ese día: con la tarjeta libre, 3 motores a ≈15 s por foto y la tarjeta al 99 %; Stray Hairs se lleva ≈33 de
+  los ≈45 s de cada foto por motor. La velocidad por foto ya está en el tope (4 motores no ganan, 25-nov): el tiempo
+  se gana no perdiéndolo.
+- 18:48, Luminar: al escribir la carpeta de exportación se perdieron teclas y quedó «C:\Usersc 2026\Fotos
+  finales.exportando»; se pulsó «Seleccionar carpeta» tres veces con la ruta mal. Ahora (Luminar, Imagen y Bridge) se
+  lee el campo antes de pulsar: si no está entera, se escribe otra vez despacio y, si aún falla, se pone por mensaje
+  de Windows. Con la ruta mal no se pulsa (una ruta mal que existiera exportaría a otro sitio).
+- El diagnóstico «no queda delante» dice ahora qué programa tenía la pantalla (antes, «delante: () None»).
+- Pruebas: p85d (DaVinci con y sin ventana, al empezar y a mitad) y p148b (ruta incompleta).
+
 ## 5.18 (15-dic-2026): barra, cuenta y minutos de la pantalla de proceso, sincronizados
 
 - Boda de 282 fotos: a las 17:19 los motores de Retouch4me se cortaron (164 hechas) y se arrancaron con las 118 que

@@ -254,6 +254,7 @@ MAX_FREE_RESTARTS = 12       # …hasta este tope (que un motor que hace 5 y se 
 SLOW_MIN_KNOWN = 4           # con el ritmo sano ya conocido, fotos hechas antes de juzgar
 GPU_RESET_WAIT_S = 30.0      # espera tras un reinicio del driver de la tarjeta antes de arrancar motores
 HOG_CHECK_S = 180.0          # cada cuánto se mira si se abrió una app pesada (DaVinci Resolve…) durante el paso
+NOGUI_CHECK_S = 20.0         # (5.19) cada cuánto se mira si se abrió DaVinci SIN ventana (se cierra solo)
 _HEALTHY: Dict[str, float] = {}   # carpeta de destino del evento → mejor s/foto (repartido) medido en este evento
 
 
@@ -538,6 +539,8 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     stop_file.unlink(missing_ok=True)
     items = [{"in": str(p), "tmp": str(dest / (TMP_PREFIX + p.name)), "out": str(dest / p.name)} for p in todo]
     LAST_DECISION[0] = ""
+    if os.environ.get("RAWFLOW_SIN_APPS") != "1":
+        close_headless_resolve(log)                   # (5.19) antes de contar la memoria libre: así caben 3 motores
     k = processes(len(items))
     if LAST_DECISION[0]:
         log(LAST_DECISION[0])
@@ -552,7 +555,8 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
     ref = ref_eff * k if ref_eff else None            # lo mismo, por proceso con k motores
     hogs_seen = {a for a, _ in gpu_hogs()} if real else set()   # las que ya estaban (ya avisadas si estorbaban)
     hog_t = [time.monotonic()]
-    parts = [list(range(i, len(items), k)) for i in range(k)]   # foto i → proceso i % k (cada uno, su parte)
+    nogui_t = [time.monotonic()]
+    parts =[list(range(i, len(items), k)) for i in range(k)]   # foto i → proceso i % k (cada uno, su parte)
     env0 = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
     for v in ("NODE_OPTIONS", "ELECTRON_NO_ASAR", "RF_FD", "RF_FILE"):
         env0.pop(v, None)
@@ -721,11 +725,18 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                         left_n = all_n - already - ok_n     # nunca menos que las fotos que aún ni empezaron
                         floor = max(0, left_n - len(busy)) * (eta_last[0] / max(1, left_n + 0.0))
                         live.set_eta(STEP_RET, max(floor, eta_last[0] - (now - eta_last[1])))
+                if real and now - nogui_t[0] > NOGUI_CHECK_S:
+                    nogui_t[0] = now
+                    if close_headless_resolve(log):
+                        hogs_seen.discard("DaVinci Resolve")    # si luego lo abres TÚ, sí se avisa
+                        hog_t[0] = now - HOG_CHECK_S - 1        # y se mira ya si queda otra app (quita el aviso)
                 if real and now - hog_t[0] > HOG_CHECK_S:
                     # (4.99) una app pesada abierta A MITAD del paso (el 10-dic a las 05:10 DaVinci Resolve ocupaba
                     # 10 GB y nadie lo dijo hasta el siguiente arranque): se avisa en cuanto aparece
                     hog_t[0] = now
                     hogs_now = [a for a, _ in gpu_hogs()]
+                    if "DaVinci Resolve" in hogs_now and close_headless_resolve(log):
+                        hogs_now = [a for a, _ in gpu_hogs()]
                     if warn[0] and not hogs_now:            # (se cerró: el aviso sale de «EN MARCHA»)
                         warn[0] = ""
                         lane()
@@ -1140,6 +1151,58 @@ def gpu_hogs() -> List[Tuple[str, float]]:
         except ValueError:
             pass
     return [(app, mb.get(exe, 0.0)) for exe, app in GPU_HOGS.items() if f'"{exe}"' in t]
+
+
+# (5.19) 15-dic-2026, «Boda - 12 dic 2026»: un script (el Tráiler automático, para otra tarea) abrió DaVinci Resolve SIN
+# ventana («-nogui») tres veces mientras Retouch4me retocaba: 14 de 16 GB de la tarjeta, 1 motor en vez de 3, de 16 s a
+# 65-500 s por foto, cortes y reinicios: unos 50 min perdidos. Un DaVinci sin ventana no lo está usando nadie a mano,
+# así que durante Retouch4me se cierra solo (y se dice en el registro). Abierto con ventana, solo se avisa, como antes.
+def _resolve_cmdlines() -> List[Tuple[int, str]]:
+    """[(pid, línea de órdenes)] de los DaVinci Resolve abiertos (solo Windows; [] si no hay o no se puede mirar)."""
+    if sys.platform != "win32":
+        return []
+    nw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        t = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/FO", "CSV", "/NH"], capture_output=True,
+                           timeout=10, **core.TEXT, creationflags=nw).stdout or ""
+        if "resolve.exe" not in t.lower():                 # lo normal: ni está abierto (y no se lanza PowerShell)
+            return []
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            "Get-CimInstance Win32_Process -Filter \"Name='Resolve.exe'\" | "
+                            "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"],
+                           capture_output=True, timeout=30, **core.TEXT, creationflags=nw)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for ln in (r.stdout or "").splitlines():
+        pid, _, cmd = ln.partition("\t")
+        if pid.strip().isdigit():
+            out.append((int(pid.strip()), cmd))
+    return out
+
+
+def _headless(cmd: str) -> bool:
+    """¿Es un DaVinci abierto sin ventana (por un script)?"""
+    return "-nogui" in cmd.lower().split()
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=15,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def close_headless_resolve(log=lambda m: None) -> int:
+    """Cierra los DaVinci Resolve abiertos sin ventana; devuelve cuántos. El que tiene ventana no se toca."""
+    pids = [p for p, c in _resolve_cmdlines() if _headless(c)]
+    for p in pids:
+        _kill_pid(p)
+    if pids:
+        log("Cerré DaVinci Resolve: estaba abierto sin ventana (lo abrió un script o el Tráiler automático) y frenaba "
+            "Retouch4me.")
+    return len(pids)
 
 
 def gpu_warning() -> str:
