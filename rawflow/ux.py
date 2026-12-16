@@ -609,6 +609,8 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.20": ["Selección IA: de cada ráfaga de fotos casi iguales se queda UNA, la mejor (antes dos, una de respaldo).",
+             "La que se queda nunca es la movida; una repetida solo se salva por los ojos o la cara de alguien principal."],
     "5.19": ["Retouch4me: si un script abre DaVinci sin ventana a mitad del paso, RawFlow lo cierra (con ventana, avisa).",
              "Luminar e Imagen: antes de elegir carpeta se lee la ruta escrita; si faltan letras, se corrige sola."],
     "5.18": ["Pantalla de proceso: barra, número y minutos van juntos, también si Retouch4me se reinicia a mitad.",

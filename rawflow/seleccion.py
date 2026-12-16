@@ -70,11 +70,26 @@ DUP_DIST_WIN = 0.20      # …con el motor de Windows (6-dic-2026, el usuario: �
 #                          momentos distintos (desfiles, gestos que cambian). Con 0,20: +21 repetidas, revisadas a ojo
 #                          (se queda la de los ojos abiertos, la de mejor cara o la más nítida). En el Mac (Vision) sigue
 #                          0,16: allí se calibró a ojo que 0,18 ya es otra foto
+DUP_BURST_WIN = 0.30     # (15-dic-2026, el usuario: «de cada ráfaga una sola… de 1000 fotos debes descartar 400, no 5
+DUP_BURST_GAP = 2.0      # o 10») Windows: dos tomas a ≤ 2 s son la misma toma hasta 0,30. Miradas en «14 NOV REU» las 48
+#                          parejas a 0,20-0,34 y ≤ 2 s: hasta 0,30 la misma escena en 44 (maquillaje, el cortejo entrando,
+#                          anillos, bendición, fotos de grupo en el altar), a veces con otro parpadeo (se queda la de los
+#                          ojos abiertos); cambia el gesto en el beso → la sonrisa (OSZ_0245/0246, ¡a 0,205!) y el encuadre
+#                          en 0160/0161 (0,30). Más de 2 s entre ellas: como siempre (DUP_DIST_WIN)
 DUP_STRICT = 0.10        # si con 0,16 saliera repetida más de la mitad del evento, algo no cuadra: solo las clavadas
 DUP_MAX_SHARE = 0.5
 DUP_EV = 0.7             # misma toma con ≥0,7 EV de diferencia = horquillado (HDR), no repetida
-BACKUP_FROM = 3          # de un grupo de 3 o más casi iguales se quedan las 2 mejores (una de respaldo): 26-nov-2026,
-#                          el usuario: «siempre saca 2 buenas para que me quede respaldo» (de 2, se queda 1)
+BACKUP_FROM = 0          # 0 = apagado. (26-nov-2026: de 3 o más casi iguales se quedaban las 2 mejores, «una de
+#                          respaldo».) 15-dic-2026, el usuario: «de cada ráfaga debe quedar una sola, la mejor… de 1000
+#                          fotos debes descartar 400, no 5 o 10». En «14 NOV REU» (480 DNG) el respaldo dejaba 29 tomas
+#                          casi iguales de más, y de las 42 que él apartó a mano como «FOTO REPETIDA» se colaban 28
+SAVE_SHARP = 0.25        # …y «más nítida» solo si en la que se queda esa persona sale movida (≤ 1/4 de nitidez, como en
+#                          _worse_than): de 2 a 3 veces es el foco que salta de una persona a otra en la ráfaga (REU: 9)
+SAVE_MAIN = 0.45         # (15-dic-2026) una repetida solo se salva junto a la mejor por algo de una persona PRINCIPAL
+#                          (cara de al menos el 45 % del área de la más grande: ojos abiertos, se le ve, mejor cara o más
+#                          nítida). En «14 NOV REU» la mitad de las que se salvaban era por una cara pequeña del fondo
+#                          («mejor cara» 0,67 contra 0,27 con nitidez 3 y 2: ruido), y sin caras ya no se salva ninguna:
+#                          la mejor se elige bien (best_of) y una claramente movida nunca es la que se queda
 MOMENT_GAP = 10.0        # s entre dos tomas seguidas del MISMO momento (familia en la iglesia, brindis…): ningún
 #                          momento se queda sin foto; si todas salen malas, se queda la menos mala
 DUP_BACK = 4             # rfui da el parecido con las 4 tomas anteriores: un grupo abarca como mucho 5 seguidas
@@ -660,6 +675,11 @@ def _dist(rows: List[dict], i: int, j: int) -> Optional[float]:
     return None
 
 
+def _centesimas(r: dict) -> bool:
+    """¿Trae la hora de la toma en centésimas (la cámara las escribe; sin ellas el segundo va redondeado)?"""
+    return abs(float(r["t"]) - round(float(r["t"]))) > 1e-6
+
+
 def _twins(rows: List[dict], i: int, j: int, limit: float) -> Optional[float]:
     """Parecido si i y j (anterior) son la misma pose repetida; None si no lo son."""
     a, b = rows[j], rows[i]
@@ -668,6 +688,14 @@ def _twins(rows: List[dict], i: int, j: int, limit: float) -> Optional[float]:
         return None
     if not ("t" in a and "t" in b):
         limit = min(limit, DUP_STRICT)                  # sin hora de la cámara: solo si son clavadas
+    elif limit >= DUP_DIST_WIN and abs(float(b["t"]) - float(a["t"])) <= DUP_BURST_GAP and d > limit \
+            and _centesimas(a) and _centesimas(b) \
+            and abs(len(_people(a)) - len(_people(b))) <= max(len(_people(a)), len(_people(b))) // 4:
+        # (15-dic-2026) Windows, en ráfaga: ver DUP_BURST_WIN. Solo con la hora en centésimas (sin ellas, «1 s» puede
+        # ser casi 2: en «30 nov», Sony sin centésimas, DSC05152/05153 a 0,25 se miraron como otro momento). Si entra
+        # alguien más en la foto ya es otra (DSC04986/4987: 1 persona y 2); en un grupo el detector ve unas caras más o
+        # menos (12 y 9): eso no cuenta
+        limit = max(limit, DUP_BURST_WIN)
     if d > limit:
         return None
     if "ev" in a and "ev" in b and abs(float(a["ev"]) - float(b["ev"])) >= DUP_EV:
@@ -844,12 +872,15 @@ def _seen_by_id(f: dict, others: List[dict]) -> bool:
     return False
 
 
-def better_in(x: dict, y: dict) -> str:
+def better_in(x: dict, y: dict, main_only: bool = False) -> str:
     """'' si la toma y es IGUAL O MEJOR que x para todas las personas de x (entonces x sobra); si no, qué tiene x mejor
     («ojos abiertos», «más nítida», «mejor cara», «se le ve la cara»). Así nunca se tira una toma que tiene algo
-    bueno que la otra no tiene (p. ej. en una foto de grupo, una persona con los ojos abiertos)."""
+    bueno que la otra no tiene (p. ej. en una foto de grupo, una persona con los ojos abiertos).
+    main_only: solo cuentan las personas principales (las repetidas: ver SAVE_MAIN)."""
     fx = _people(x)
     if not fx:                                          # sin caras (detalles, salón): nitidez y nota de toda la foto
+        if main_only:
+            return ""
         nx, ny = float(x.get("nit", 0) or 0), float(y.get("nit", 0) or 0)
         if nx > 0 and ny < SHARP_CLEAR * nx:
             return "más nítida"
@@ -868,6 +899,9 @@ def better_in(x: dict, y: dict) -> str:
         if g is None and (crowd or _seen_by_id(f, others)):
             continue
         why = _better(f, g, big)
+        if why and main_only and (_area(f) < SAVE_MAIN * big or why == "más nítida" and not (
+                0 < float(g.get("nit", -1)) < SAVE_SHARP * float(f.get("nit", 0)))):
+            continue                                    # (repetidas: ver SAVE_MAIN y SAVE_SHARP)
         if why:
             return why
     return ""
@@ -913,6 +947,10 @@ def best_of(rows: List[dict], g: List[int]):
         for i in g:
             half[i] += any(_more_open(seen[j][k], seen[i][k]) for j in g if j != i) and states[i] != "c"
     sharp_max = max(_sharp(rows[i]) for i in g) or 1.0
+    # (15-dic-2026) claramente más movida: va ANTES que los ojos. En «14 NOV REU» se quedaba una toma 9 y 39 veces
+    # más blanda que su gemela (OSZ_0113, 0172) porque en la nítida alguien parpadeaba; movida no sirve ni con los
+    # ojos abiertos (y si en la nítida alguien tiene los ojos claramente mejor, se quedan las dos: better_in)
+    soft = {i: int(_sharp(rows[i]) < SHARP_CLEAR * sharp_max) for i in g}
     gemma_blur = _gemma_blurred(rows, g)
     gemma_eyes = _gemma_blurred(rows, g, 2, GEMMA_EYES)
     ga = {i: _gemma_good(rows[i]) for i in g}
@@ -929,7 +967,7 @@ def best_of(rows: List[dict], g: List[int]):
         e = sum(w * v for w, v in ew) / sum(w for w, _ in ew) if ew else 0.0
         est = rows[i].get("estetica")
         est = float(est) if est is not None else float(rows[i].get("nota", 0) or 0)
-        return (-closed[i], -half[i], -gemma_blur[i], -gemma_eyes[i],
+        return (-soft[i], -closed[i], -half[i], -gemma_blur[i], -gemma_eyes[i],
                 q + 0.4 * e + 0.3 * _sharp(rows[i]) / sharp_max + 0.2 * est + GEMMA_BEST_W * ga[i], -i)
 
     return sorted(g, key=score, reverse=True), closed
@@ -1052,11 +1090,12 @@ def _repeats(rows: List[dict], skip, limit: float = DUP_DIST, kept_better: Optio
         ranked, closed = best_of(rows, g)
         best = ranked[0]
         kept = [best]
+        backup = BACKUP_FROM and len(g) >= BACKUP_FROM
         for i in ranked[1:]:
-            if len(g) >= BACKUP_FROM and len(kept) < 2:   # respaldo: de 3 o más casi iguales se quedan DOS
+            if backup and len(kept) < 2:                  # respaldo (apagado desde el 15-dic-2026)
                 kept.append(i)
                 continue
-            k = next((k for k in kept if not better_in(rows[i], rows[k])), None)
+            k = next((k for k in kept if not better_in(rows[i], rows[k], not backup)), None)
             if k is None:                                 # tiene algo mejor que cada una de las que se quedan
                 kept.append(i)
                 if kept_better is not None:
@@ -1064,15 +1103,14 @@ def _repeats(rows: List[dict], skip, limit: float = DUP_DIST, kept_better: Optio
                 continue
             # el defecto solo se nombra si es CLARO (misma persona, ver _worse_than); si no, es la misma foto, peor nota
             extra = ", con ojos cerrados" if closed[i] > closed[k] else DEFECT.get(_worse_than(rows[i], rows[k]), "")
-            if len(g) == 2:
-                tail = f" (la mejor de las dos: {_why_best(rows[k], rows[i])})" if k == best else \
-                    " (igual o mejor en todo)"
-                quedan = Path(rows[k]["foto"]).stem
-            else:                                         # se nombran las dos que se quedan
+            if backup:                                    # se nombran las dos que se quedan
                 tail = f" (las 2 mejores de las {len(g)}: una de respaldo)"
-                quedan = " y ".join(Path(rows[j]["foto"]).stem for j in kept[:2])
-            out[rows[i]["foto"]] = f"repetida{extra}: se quedan {quedan}{tail}" if len(g) > 2 else \
-                f"repetida{extra}: se queda {quedan}{tail}"
+                out[rows[i]["foto"]] = (f"repetida{extra}: se quedan "
+                                        + " y ".join(Path(rows[j]["foto"]).stem for j in kept[:2]) + tail)
+                continue
+            de = "las dos" if len(g) == 2 else f"las {len(g)}"
+            tail = f" (la mejor de {de}: {_why_best(rows[k], rows[i])})" if k == best else " (igual o mejor en todo)"
+            out[rows[i]["foto"]] = f"repetida{extra}: se queda {Path(rows[k]['foto']).stem}{tail}"
     return out
 
 

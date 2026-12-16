@@ -151,6 +151,23 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.20 (15-dic-2026): Selección IA, de cada ráfaga una sola foto
+
+- El usuario: «de cada ráfaga debe quedar una sola, la mejor… de 1000 fotos debes descartar 400, no 5 o 10, pero que
+  de verdad sean malas o repetidas». Antes, de 3 o más casi iguales se quedaban 2 («una de respaldo»): ya no.
+- Una repetida solo se queda junto a la mejor si una persona **principal** sale claramente mejor en ella (ojos
+  abiertos, se le ve la cara, o en la otra sale movida). Una cara pequeña del fondo o un foco que salta de una
+  persona a otra ya no la salvan.
+- La que se queda nunca es la claramente movida (en «14 NOV REU» se quedaban tomas 9 y 39 veces más blandas que su
+  gemela porque en la nítida alguien parpadeaba).
+- Windows: dos tomas a ≤ 2 s cuentan como la misma hasta un parecido de 0,30 (antes 0,20), solo si la cámara guarda
+  la hora en centésimas y no entra nadie más en la foto.
+- Medido (con CLIP): «14 NOV REU» 480 → apartadas 178 → 244, y de las ráfagas con repetidas que el fotógrafo marcó a
+  mano se cuelan 2 (antes 9); BODA 27 60 → 66; ZONA 11 112 → 133. Revisadas a ojo 48 parejas de ráfaga y 48 de las
+  nuevas: la misma toma (salvo el beso → la sonrisa, 0245/0246: se queda la sonrisa). Banco de 8 eventos (5.227
+  fotos, sin CLIP): 651 → 726 apartadas; de las marcadas «buena», una más (la de respaldo, casi idéntica).
+- Pruebas: pa26 (nueva), p62, p154 y `banco_descarte` al día.
+
 ## 5.19 (15-dic-2026): DaVinci sin ventana no frena Retouch4me · la ruta del selector, comprobada
 
 - Boda de 282 fotos: un script (el Tráiler automático) abrió DaVinci Resolve **sin ventana** («-nogui») a las 17:21,

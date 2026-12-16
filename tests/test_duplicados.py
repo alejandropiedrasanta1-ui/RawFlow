@@ -618,8 +618,15 @@ def banco_descarte():
     # novia peinándose ×7, el velo en el altar, las mesas…) y en «BODA 27» 8, miradas una a una con la que se queda:
     # en todas la persona sale también. Aquí: boda14nov 102 → 104, jutiapa 99 → 101, xv15 45 → 46, xv8 91 → 93,
     # 30nov 201 → 202, zona14nov 44 → 49.
-    ref = {"20nov_480": 47, "boda14nov_1604": 104, "jutiapa_597": 101, "xv15nov_376_win": 46, "xv8nov_516_win": 93,
-           "30nov_917_win": 202, "26nov_343_win": 9, "zona14nov_394_win": 49}
+    # 15-dic-2026 (el usuario: «de cada ráfaga debe quedar una sola, la mejor… de 1000 fotos debes descartar 400, no 5
+    # o 10», «tomas realmente malas o repetidas»): sin la toma de respaldo, una repetida ya no se salva por una cara
+    # pequeña del fondo ni por un foco que salta de una persona a otra, la mejor nunca es la claramente movida y, en
+    # Windows, a ≤ 2 s se juntan hasta 0,30 con la hora en centésimas y si no entra nadie más (DUP_BURST_WIN; mirado a ojo en «14 NOV REU», ver seleccion.py). 20nov 47 →
+    # 54, boda14nov 104 → 109, jutiapa 101 → 115, xv15 46 → 56, xv8 93 → 107, 30nov 202 → 210, 26nov 9 → 10,
+    # zona14nov 49 → 65; de las fotos marcadas «buena» solo DSC01759 (boda14nov), la de respaldo «casi idéntica» a
+    # DSC01760.
+    ref = {"20nov_480": 54, "boda14nov_1604": 109, "jutiapa_597": 115, "xv15nov_376_win": 56, "xv8nov_516_win": 107,
+           "30nov_917_win": 210, "26nov_343_win": 10, "zona14nov_394_win": 65}
     # (14-dic-2026: zona14nov 45 → 44, _MG_9555, los anillos entre hojas: una «cara» falsa en las hojas, ver
     # seleccion.FALSE_FACE_CONF)
     vistas = {}

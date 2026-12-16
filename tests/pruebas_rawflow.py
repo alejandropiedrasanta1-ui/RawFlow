@@ -1862,8 +1862,9 @@ def p62():
     g = [toma("G1.NEF", 0.0, caras=_grupo()),
          toma("G2.NEF", 1.0, [0.12], caras=_grupo(cerrado=2, calidad=0.6)),        # la 3.ª persona parpadea
          toma("G3.NEF", 2.2, [0.13, 0.14], caras=_grupo(dx=0.02, calidad=0.55))]   # la cámara se movió un poco
-    d = S.decide(g)                      # 26-nov-2026: de 3 o más se quedan las 2 mejores (una de respaldo)
-    assert d == {"G2.NEF": "repetida, con ojos cerrados: se quedan G3 y G1 (las 2 mejores de las 3: una de respaldo)"}, d
+    d = S.decide(g)                      # 15-dic-2026: se queda UNA (antes, de 3 o más, 2: «una de respaldo»)
+    assert d == {"G1.NEF": "repetida: se queda G3 (la mejor de las 3: caras algo mejores)",
+                 "G2.NEF": "repetida, con ojos cerrados: se queda G3 (la mejor de las 3: ojos abiertos)"}, d
     otro = [toma("H1.NEF", 0, caras=_grupo()), toma("H2.NEF", 0.5, [0.30], caras=_grupo())]
     assert S.decide(otro) == {}, "otro gesto o encuadre (parecido 0,30): no es repetida"
     hdr = [toma("K1.NEF", 0, ev=8.0, caras=[], personas=0, escena=[["building", 0.9]]),
@@ -5753,7 +5754,8 @@ def p154():
     serie = [fila(k, 0.8 * k, _cerca(base, 0.01 * (k % 3), 1 + k)) for k in range(9)]
     assert sel.repeat_groups(serie, sel.DUP_DIST_WIN) == [list(range(9))], sel.repeat_groups(serie)
     d = sel.decide([dict(r) for r in serie])
-    assert len(d) == 7 and all(v.startswith("repetida") for v in d.values()), d     # se quedan 2 de 9
+    assert len(d) == 8 and all(v.startswith("repetida") for v in d.values()), d     # se queda 1 de 9 (15-dic-2026:
+    #                                                                                   antes 2, «una de respaldo»)
     viejo = [{k: v for k, v in r.items() if k != "clip_emb" and not k.startswith("_")} for r in a]   # sin huella
     assert sel.repeat_groups(viejo, sel.DUP_DIST_WIN) == []
 
@@ -7265,6 +7267,55 @@ def pa25():
         for t in ts:
             t.stop()
     assert 60 <= PRUEBA_MAX_S <= 1800
+
+
+@prueba("(15-dic-2026, «de cada ráfaga debe quedar una sola, la mejor… de 1000 fotos debes descartar 400, no 5 o 10») "
+        "Repetidas: de 4 casi iguales queda UNA (sin respaldo); en ráfaga (≤ 2 s) se juntan hasta 0,30 en Windows, "
+        "a 3 s o en el Mac no; «mejor cara» por poco no salva una repetida, los ojos abiertos de alguien sí; la que se "
+        "queda nunca es una claramente movida")
+def pa26():
+    from rawflow import seleccion as S
+
+    def toma(n, t, dists=(), caras=None, **k):
+        r = _foto(n, t, dists[0] if dists else None, caras=caras if caras is not None else [_cara()], motor="win", **k)
+        if dists:
+            r["dists"] = list(dists)
+        return r
+    # 1) 4 tomas casi iguales en 1 s: se queda una (antes, 2: «una de respaldo»)
+    g = [toma("R0.NEF", 0.0), toma("R1.NEF", 0.3, [0.12]), toma("R2.NEF", 0.6, [0.13, 0.14]),
+         toma("R3.NEF", 0.9, [0.12, 0.15, 0.14])]
+    d = S.decide(g)
+    assert len(d) == 3 and all(v.startswith("repetida: se queda ") and "de las 4" in v for v in d.values()), d
+    assert "respaldo" not in " ".join(d.values()), d
+    # 2) ráfaga a 0,27: en Windows, a ≤ 2 s y con la hora en centésimas, la misma toma; a 3 s no; a 0,31 no; sin
+    #    centésimas (Sony: el segundo redondeado) no; si entra alguien más en la foto no; con medidas del Mac, no
+    assert S.repeat_groups([toma("B0.NEF", 10.13), toma("B1.NEF", 10.63, [0.27])], S.DUP_DIST_WIN) == [[0, 1]]
+    assert S.repeat_groups([toma("B0.NEF", 10.13), toma("B1.NEF", 13.13, [0.27])], S.DUP_DIST_WIN) == []
+    assert S.repeat_groups([toma("B0.NEF", 10.13), toma("B1.NEF", 10.63, [0.31])], S.DUP_DIST_WIN) == []
+    assert S.repeat_groups([toma("B0.NEF", 10.0), toma("B1.NEF", 11.0, [0.27])], S.DUP_DIST_WIN) == []
+    otro = [_cara(), _cara(x=0.7)]
+    assert S.repeat_groups([toma("B0.NEF", 10.13), toma("B1.NEF", 10.63, [0.27], caras=otro)], S.DUP_DIST_WIN) == []
+    mac = [_foto("M0.NEF", 10.13, caras=[_cara()]), _foto("M1.NEF", 10.63, 0.27, caras=[_cara()])]
+    assert S.repeat_groups(mac, S.dup_limit(mac)) == []
+    # 3) «mejor cara» de una cara pequeña del fondo ya no deja dos; de una persona principal, o alguien con los ojos
+    #    abiertos (a medio cerrar en la mejor), sí
+    def con(q, ojos=(0.3, 0.3), x=0.4, w=0.1, h=0.15):
+        c = _cara(x=x, ojos=ojos, w=w, h=h)
+        c.update(calidad=q, px=300 if w >= 0.1 else 120)
+        return c
+    a = [toma("Q0.NEF", 0.0, caras=[con(0.90), con(0.30, x=0.7, w=0.05, h=0.07)]),
+         toma("Q1.NEF", 0.5, [0.12], caras=[con(0.70), con(0.60, x=0.7, w=0.05, h=0.07)])]   # la del fondo, +0,30
+    assert list(S.decide(a)) == ["Q1.NEF"], S.decide(a)
+    p = [toma("P0.NEF", 0.0, caras=[con(0.80), con(0.50, x=0.6)]),
+         toma("P1.NEF", 0.5, [0.12], caras=[con(0.60), con(0.80, x=0.6)])]          # cada novio, mejor en una
+    assert S.decide(p) == {}, S.decide(p)
+    b = [toma("E0.NEF", 0.0, caras=[con(0.80), con(0.80, ojos=(0.13, 0.13), x=0.6)]),     # a medio cerrar
+         toma("E1.NEF", 0.5, [0.12], caras=[con(0.40, ojos=(0.13, 0.13)), con(0.80, x=0.6)])]
+    assert S.decide(b) == {}, "cada una tiene a alguien con los ojos abiertos que en la otra no: las dos"
+    # 4) la mejor nunca es la claramente movida, aunque sonría más (antes se quedaba: la nota de la cara pesaba más)
+    m = [toma("S0.NEF", 0.0, caras=[dict(con(0.80), nit=100.0, sonrisa=1.0, mirada=0.0)]),
+         toma("S1.NEF", 0.4, [0.10], caras=[dict(con(0.70), sonrisa=0.0, mirada=0.0)])]
+    assert list(S.decide(m)) == ["S0.NEF"], S.decide(m)
 
 
 if __name__ == "__main__":
