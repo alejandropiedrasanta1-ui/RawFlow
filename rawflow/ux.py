@@ -609,6 +609,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.22": ["Selección IA: las fotos verticales de Canon CR3 ya se analizan derechas (antes, de lado y sin ver las caras).",
+             "La foto de la pista con estelas de luz pero la cara nítida ya no se aparta como «movida».",
+             "«Fotos malas» en grande: ← → pasa a la siguiente, R la recupera y un clic la pone al 100 %."],
     "5.21": ["Imagen AI: Bridge ya reconoce las fotos «_MG_» de Canon (el evento se paraba con «Bridge no muestra los DNG»).",
              "Selección IA: repetidas con DINOv2 (⚙ › IA local, 88 MB): menos fotos buenas apartadas por parecidas.",
              "«Fotos malas»: un clic elige o quita cada foto (varias a la vez), Mayús+clic un tramo, «Todas» y «Ninguna»."],

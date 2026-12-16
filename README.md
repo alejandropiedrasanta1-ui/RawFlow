@@ -151,6 +151,24 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.22 (15-dic-2026): CR3 de Canon derechos · la pista con la cara nítida se queda · «Fotos malas» en grande
+
+- **CR3 de Canon (Selección IA)**: un CR3 no es un TIFF y no se leía nada de su cabecera. Las fotos VERTICALES se
+  analizaban tumbadas (el detector no ve una cara de lado: en «XV años - 5 dic 2026», 87 de las 184 apartadas) y
+  ninguna traía la hora de la toma ni la exposición. Ahora se leen de sus cajas «CMT1» (giro) y «CMT2» (EXIF), también
+  para ordenar y separar eventos (core.shot_time) y en «Fotos malas» (prueba pa33).
+- **Giro equivocado de la cámara**: en la pista, apuntando hacia abajo, una Canon marcó como verticales 19 fotos
+  apaisadas. Si la cámara dice «vertical», se cuentan las caras seguras (≥ 0,8) girada y sin girar, y se analiza como
+  salgan más: sin girar en 16 de esas 19 y en 0 de las 68 verticales de verdad; empate, la cámara (prueba pa34).
+  En XV vuelven 7 apartadas por «nada nítido» o «ninguna cara nítida» (la quinceañera sonriendo, la hora loca).
+- **La pista con la cara nítida**: Gemma veía «borrosa» la foto con flash y obturación lenta (estelas de luz, la cara
+  congelada) y apartó 102 de 883 en XV. Si la cara principal es de verdad (con malla), algo nítida (≥ 0,16) y SigLIP2
+  la ve nítida a tamaño real (≤ 0,25), se queda: vuelven 17 (la quinceañera riendo, los niños), ninguna de las 24
+  movidas de verdad; en las 184 dudosas revisadas a mano lo cumplen 24 nítidas y 0 borrosas (prueba pa31).
+- **«Fotos malas» en grande** (doble clic o Intro): ← → pasa a la de al lado sin cerrar («3 de 184»), R o Intro la
+  recupera y sigue con la siguiente, un clic o Z pone las dos (la apartada y la que se quedó) al 100 % en el mismo
+  sitio, Z en la cara; otro clic, entera. Sin franjas vacías encima y debajo de las apaisadas (prueba pa32).
+
 ## 5.21 (15-dic-2026): Bridge con fotos «_MG_» · repetidas con DINOv2 · «Fotos malas» con clics
 
 - **Imagen AI / Bridge (Windows)**: «XV años - 5 dic 2026» (544 tomas «_MG_» de Canon) se paró 4 veces con «Bridge no

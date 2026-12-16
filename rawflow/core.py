@@ -447,9 +447,9 @@ _SHOT_CACHE: dict = {}
 
 
 def shot_time(f: RawFile) -> float:
-    """Hora de la TOMA (EXIF del RAW: solo se lee su cabecera) o, si no la trae (CR3…), la del archivo. La del archivo
-    no basta: si las fotos se copiaron o tocaron después, es la de ese momento («14 NOV ZONA 11 BODA»: tomadas el
-    13-14 nov, archivos del 16-18)."""
+    """Hora de la TOMA (EXIF del RAW: solo se lee su cabecera; el CR3 de Canon, desde el 15-dic-2026) o, si no la
+    trae, la del archivo. La del archivo no basta: si las fotos se copiaron o tocaron después, es la de ese momento
+    («14 NOV ZONA 11 BODA»: tomadas el 13-14 nov, archivos del 16-18)."""
     k = (f.path, f.size, f.mtime)
     if k not in _SHOT_CACHE:
         t = None

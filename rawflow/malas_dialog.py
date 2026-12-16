@@ -93,6 +93,188 @@ class _Peek(QWidget):
         self.show()
 
 
+class _Pic(QLabel):
+    """Una foto de la vista grande. Un clic avisa en qué punto de la foto fue (0-1, 0-1): ahí se pone al 100 %."""
+
+    def __init__(self, on_click):
+        super().__init__()
+        self.on_click = on_click
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, e):  # noqa: N802
+        pm = self.pixmap()
+        if e.button() == Qt.MouseButton.LeftButton and pm is not None and not pm.isNull():
+            r = QRect(0, 0, pm.width(), pm.height())
+            r.moveCenter(self.rect().center())
+            pos = e.position()
+            self.on_click(min(1.0, max(0.0, (pos.x() - r.left()) / max(1, r.width()))),
+                          min(1.0, max(0.0, (pos.y() - r.top()) / max(1, r.height()))))
+        super().mousePressEvent(e)
+
+
+class _Big(QDialog):
+    """(15-dic-2026, el usuario: «pule más la interfaz») La apartada grande junto a la que se quedó de su momento.
+    ← → pasa a la de al lado sin cerrar, R o Intro la recupera (y sigue con la siguiente), Z o un clic la pone al 100 %
+    (las dos a la vez y en el mismo sitio: Z, en la cara) para ver si de verdad está movida; otro clic, entera."""
+    VIEW = 1400
+    HOW = "← →  otra apartada  ·  R  recuperar esta  ·  clic o Z  al 100 % (otra vez: entera)  ·  Esc  cerrar"
+
+    def __init__(self, owner: "MalasDialog", name: str):
+        super().__init__(owner)
+        self.o = owner
+        self.setStyleSheet(QSS)
+        scr = owner.screen().availableGeometry() if owner.screen() else None
+        self.W = min(1700, scr.width() - 120) if scr else 1500
+        self.H = min(860, scr.height() - 260) if scr else 800
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 16, 20, 14)
+        v.setSpacing(10)
+        fila = QHBoxLayout()
+        fila.setSpacing(16)
+        self.cols = []
+        for _ in range(2):
+            col = QVBoxLayout()
+            t = QLabel("", objectName="sectionTitle")
+            pic = _Pic(self._click)
+            col.addWidget(t)
+            col.addWidget(pic, 1)
+            fila.addLayout(col)
+            self.cols.append((t, pic))
+        v.addLayout(fila, 1)
+        pie = QHBoxLayout()
+        self.count = QLabel("", objectName="muted")
+        pie.addWidget(self.count)
+        self.txt = QLabel("", objectName="muted")
+        self.txt.setWordWrap(True)
+        pie.addWidget(self.txt, 1)
+        self.prev_btn = QPushButton("‹  Anterior")
+        self.next_btn = QPushButton("Siguiente  ›")
+        cerrar = QPushButton("Cerrar")
+        self.volver = QPushButton("Recuperar esta", objectName="primary")
+        for b, f in ((self.prev_btn, lambda: self._go(-1)), (self.next_btn, lambda: self._go(1)), (cerrar, self.reject),
+                     (self.volver, self._recover)):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)   # las flechas e Intro son de la vista, no de los botones
+            b.setAutoDefault(False)
+            b.clicked.connect(f)
+            pie.addWidget(b)
+        v.addLayout(pie)
+        self.hint = QLabel(self.HOW, objectName="muted")
+        v.addWidget(self.hint)
+        self.name = ""
+        self._load(name)
+
+    def _load(self, name: str) -> None:
+        o = self.o
+        it = o.items.get(name)
+        if it is None:
+            return
+        self.name = name
+        why = it.data(R_WHY) or ""
+        p = o.raw / o.bad_name / name
+        try:
+            mate = seleccion.kept_partner(o.raw, p, why, o.bad_name, o.exts)
+        except OSError:
+            mate = None
+        self.paths = [p, mate]
+        self.imgs = [preview_image(p, self.VIEW), preview_image(mate, self.VIEW) if mate is not None else None]
+        self.full: List[Optional[QImage]] = [None, None]          # al 100 %: se lee al pedirlo
+        self.titles = [f"Apartada · {p.stem}", f"Se quedó · {mate.stem}" if mate is not None else ""]
+        self.zoom = None
+        self.setWindowTitle(f"{p.name} · {why}" if why else p.name)
+        ia = seleccion.ai_view(o._ai(name), why)[0]
+        self.txt.setText(" · ".join(x for x in (why, ia) if x))
+        self.count.setText(f"{o.grid.row(it) + 1} de {o.grid.count()}")
+        self.prev_btn.setEnabled(o._neighbour(name, -1) is not None)
+        self.next_btn.setEnabled(o._neighbour(name, 1) is not None)
+        o.grid.setCurrentItem(it, QItemSelectionModel.SelectionFlag.NoUpdate)    # al cerrar, sigues donde ibas
+        o.grid.scrollToItem(it)
+        self._paint()
+
+    def _paint(self) -> None:
+        two = self.imgs[1] is not None
+        w = self.W // (2 if two else 1) - 20
+        # el hueco de cada foto: lo que ocupa entera (sin franjas vacías encima y debajo de las apaisadas); al 100 %,
+        # ese mismo trozo
+        fit = [im.size().scaled(w, self.H, Qt.AspectRatioMode.KeepAspectRatio) for im in self.imgs if im is not None]
+        w, h = max(s.width() for s in fit), max(s.height() for s in fit)
+        for i, (t, pic) in enumerate(self.cols):
+            im = self.imgs[i]
+            t.setVisible(im is not None)
+            pic.setVisible(im is not None)
+            if im is None:
+                continue
+            t.setText(self.titles[i] + ("  ·  al 100 %" if self.zoom else ""))
+            if self.zoom is None:
+                pix = QPixmap.fromImage(im).scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
+                                                   Qt.TransformationMode.SmoothTransformation)
+            else:
+                if self.full[i] is None:
+                    self.full[i] = preview_image(self.paths[i], 100000) or im
+                f = self.full[i]
+                cw, ch = min(w, f.width()), min(h, f.height())
+                fx, fy = self.zoom
+                x0 = int(min(max(0.0, fx * f.width() - cw / 2), f.width() - cw))
+                y0 = int(min(max(0.0, fy * f.height() - ch / 2), f.height() - ch))
+                pix = QPixmap.fromImage(f.copy(x0, y0, cw, ch))
+            pic.setFixedSize(w, h)
+            pic.setPixmap(pix)
+
+    def _click(self, fx: float, fy: float) -> None:
+        self.o._touch()
+        self.zoom = None if self.zoom else (fx, fy)
+        self._paint()
+
+    def _face_point(self):
+        """El centro de la cara principal más grande (donde mirar si está movida); sin caras, el centro."""
+        r = self.o._ai(self.name) or {}
+        fs = seleccion._main_faces(r) if r.get("caras") else []
+        if not fs:
+            return 0.5, 0.5
+        f = max(fs, key=lambda q: q.get("px", 0))
+        x, y = f["x"] + f["w"] / 2, f["y"] + f["h"] / 2
+        if r.get("sin_girar"):                     # se analizó sin el giro de la cámara; aquí se ve con él
+            from . import seleccion_win as sw
+            o = sw._orient(self.paths[0])
+            x, y = (1 - y, x) if o == 6 else (y, 1 - x) if o == 8 else (x, y)
+        return x, y
+
+    def _go(self, step: int) -> None:
+        self.o._touch()
+        nxt = self.o._neighbour(self.name, step)
+        if nxt is not None:
+            self._load(nxt)
+
+    def _recover(self) -> None:
+        o = self.o
+        o._touch()
+        name = self.name
+        nxt = o._neighbour(name, 1) or o._neighbour(name, -1)
+        o.restored += seleccion.restore(o.raw, [name], o.bad_name)
+        o._drop([name])
+        if name in o.items:                                       # no se pudo mover: se queda aquí
+            return
+        if nxt is None:
+            self.accept()
+        else:
+            self._load(nxt)
+
+    def keyPressEvent(self, e):  # noqa: N802
+        k = e.key()
+        if e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+            return super().keyPressEvent(e)
+        if k in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+            self._go(-1)
+        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+            self._go(1)
+        elif k in (Qt.Key.Key_R, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._recover()
+        elif k in (Qt.Key.Key_Z, Qt.Key.Key_Space):
+            self._click(*self._face_point())
+        else:
+            super().keyPressEvent(e)
+
+
 class _Card(QStyledItemDelegate):
     """(14-dic-2026, el usuario: «sigue mejorando las animaciones y la interfaz») Cada apartada como una tarjeta: la
     foto con esquinas redondeadas que aparece con un fundido (antes, de golpe), el nombre, el motivo en una etiqueta
@@ -652,54 +834,21 @@ class MalasDialog(QDialog):
 
     def _big(self, it: QListWidgetItem):
         """(7-dic-2026, «aplica todo», mejora 5) La apartada grande, al lado de la buena de su momento (la que se quedó),
-        con su motivo y «Recuperar esta»."""
+        con su motivo y «Recuperar esta». (15-dic-2026) Ahí mismo se pasa a la siguiente (← →), se recupera con R y un
+        clic la enseña al 100 % (las dos a la vez, en el mismo sitio): para ver si de verdad está movida."""
         self._touch()
-        name = it.data(R_NAME)
-        why = it.data(R_WHY) or ""
-        p = self.raw / self.bad_name / name
-        img = preview_image(p, 1400)
-        if img is None:
+        if preview_image(self.raw / self.bad_name / it.data(R_NAME), 64) is None:
             return
-        try:
-            mate = seleccion.kept_partner(self.raw, p, why, self.bad_name, self.exts)
-        except OSError:
-            mate = None
-        img2 = preview_image(mate, 1400) if mate is not None else None
-        d = QDialog(self)
-        d.setWindowTitle(f"{p.name} · {why}" if why else p.name)
-        d.setStyleSheet(QSS)
-        v = QVBoxLayout(d)
-        v.setContentsMargins(20, 18, 20, 16)
-        scr = self.screen().availableGeometry() if self.screen() else None
-        w = (min(1700, scr.width() - 120) if scr else 1500) // (2 if img2 is not None else 1) - 20
-        h = (min(900, scr.height() - 220) if scr else 800)
-        fila = QHBoxLayout()
-        for im, titulo in ((img, f"Apartada · {p.stem}"), (img2, f"Se quedó · {mate.stem}" if mate else "")):
-            if im is None:
-                continue
-            col = QVBoxLayout()
-            col.addWidget(QLabel(titulo, objectName="sectionTitle"))
-            lab = QLabel()
-            lab.setPixmap(QPixmap.fromImage(im).scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
-                                                       Qt.TransformationMode.SmoothTransformation))
-            col.addWidget(lab, 1)
-            fila.addLayout(col)
-        v.addLayout(fila, 1)
-        pie = QHBoxLayout()
-        ia = seleccion.ai_view(self._ai(name), why)[0]
-        txt = QLabel(" · ".join(x for x in (why, ia) if x), objectName="muted")
-        txt.setWordWrap(True)
-        pie.addWidget(txt, 1)
-        cerrar = QPushButton("Cerrar")
-        cerrar.clicked.connect(d.reject)
-        pie.addWidget(cerrar)
-        volver = QPushButton("Recuperar esta", objectName="primary")
-        volver.clicked.connect(d.accept)
-        pie.addWidget(volver)
-        v.addLayout(pie)
-        if d.exec() == QDialog.DialogCode.Accepted:
-            self.restored += seleccion.restore(self.raw, [name], self.bad_name)
-            self._drop([name])
+        b = _Big(self, it.data(R_NAME))
+        b.exec()
+
+    def _neighbour(self, name: str, step: int) -> Optional[str]:
+        """La de al lado en la lista (step −1/+1), None al llegar al final."""
+        it = self.items.get(name)
+        if it is None:
+            return None
+        k = self.grid.row(it) + step
+        return self.grid.item(k).data(R_NAME) if 0 <= k < self.grid.count() else None
 
     def done(self, r):
         self.peek_timer.stop()

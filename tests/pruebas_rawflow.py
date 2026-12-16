@@ -7539,5 +7539,176 @@ def pa30():
     assert not iw._thumbs(s, [{"t": "MG 0999-Dx"}], stems)                         # otra toma que no está: no
 
 
+@prueba("(15-dic-2026, «no pierdas ningún momento importante») Gemma ve borrosa la foto de la pista (las estelas del "
+        "flash con obturación lenta) pero la cara está congelada: si SigLIP2 la ve nítida a tamaño real y es una cara de "
+        "verdad algo nítida, se queda; la cara movida, la «cara» sin malla (una mano, el pelo) o sin SigLIP2, como antes")
+def pa31():
+    from rawflow import seleccion as S
+    cara = lambda nitn, malla=1.0: {"x": 0.4, "y": 0.3, "w": 0.1, "h": 0.13, "px": 160, "nitn": nitn, "conf": 0.9,  # noqa: E731
+                                    "malla": malla, "lum": 90.0, "ojoD": 0.3, "ojoI": 0.3}
+    base = {"lum": 80.0, "negro": 1.0, "quemado": 0.0, "desv": 55.0, "nit": 120.0, "nitz": 0.3, "clip_borrosa": 0.02,
+            "gemma_borrosa": 1.0}
+    filas = {  # números de «XV años - 5 dic 2026»
+        "_MG_1384.CR3": ({**base, "clip_cara": 0.14, "caras": [cara(0.27), cara(0.1)]}, False),   # la quinceañera riendo
+        "_MG_1320.CR3": ({**base, "clip_cara": 0.10, "caras": [cara(0.56)]}, False),             # el niño
+        "_MG_1110.CR3": ({**base, "clip_cara": 0.20, "caras": [cara(0.15)]}, True),              # movida (nitn baja)
+        "_MG_1088.CR3": ({**base, "clip_cara": 0.58, "caras": [cara(0.07)]}, True),              # movida
+        "_MG_1268.CR3": ({**base, "clip_cara": 0.73, "caras": [cara(0.36)]}, True),              # SigLIP2 la ve movida
+        "_MG_1306.CR3": ({**base, "clip_cara": 0.11, "caras": [cara(0.25, malla=0.0)]}, True),   # el pelo, no una cara
+        "SIN_SIGLIP.CR3": ({**base, "caras": [cara(0.3)]}, True),                                 # como antes
+    }
+    for n, (r, mala) in filas.items():
+        r["foto"], r["personas"] = n, len(r["caras"])
+        why = S._zone_blur(r)
+        assert ("Gemma" in why) == mala, (n, why)
+    assert S._face_sharp_at_100(filas["_MG_1384.CR3"][0]) and not S._face_sharp_at_100({"caras": []})
+
+
+@prueba("(15-dic-2026, «pule más la interfaz») La vista grande de «Fotos malas»: ← → pasa a la de al lado sin cerrar "
+        "(«2 de 5»), un clic o Z la pone al 100 % y otro la deja entera, R o Intro la recupera y sigue con la siguiente; "
+        "al recuperar la última se cierra")
+def pa32():
+    import cv2
+    import numpy as np
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    app = _qt_app()
+    from rawflow import descartar, malas_dialog as md, seleccion as sel
+    base = td.fresh("pa32")
+    for k in range(6):
+        cv2.imwrite(str(base / f"K{k}.jpg"), np.full((1200, 1800, 3), 30 * k, np.uint8))
+    datos = base / "_datos"
+    datos.mkdir()
+    orig = sel._data_dir
+    sel._data_dir = lambda: datos
+    try:
+        why = {f"K{k}.jpg": "repetida: se queda K0 (la mejor de las dos: casi idénticas)" for k in range(1, 6)}
+        sel.apply(base, why, descartar.DIR_NAME)
+        d = md.MalasDialog(None, folder=base)
+        d.resize(1100, 700)
+        d.show()
+        app.processEvents()
+        filas = [d.grid.item(i).data(md.R_NAME) for i in range(d.grid.count())]
+        b = md._Big(d, filas[0])
+        tecla = lambda k: b.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier))  # noqa: E731
+        assert b.count.text() == "1 de 5" and not b.prev_btn.isEnabled() and b.next_btn.isEnabled(), b.count.text()
+        assert b.titles[1] == "Se quedó · K0" and b.imgs[1] is not None and "←" in b.hint.text()
+        tecla(Qt.Key.Key_Right)
+        assert b.name == filas[1] and b.count.text() == "2 de 5" and d.grid.currentItem().data(md.R_NAME) == filas[1]
+        tecla(Qt.Key.Key_Left)
+        assert b.name == filas[0]
+        b._click(0.9, 0.9)                                             # al 100 %, abajo a la derecha
+        pic = b.cols[0][1]
+        assert b.zoom and "al 100 %" in b.cols[0][0].text() and pic.pixmap().width() <= pic.width()
+        b._click(0.5, 0.5)                                             # otra vez: entera
+        assert b.zoom is None and "al 100 %" not in b.cols[0][0].text()
+        tecla(Qt.Key.Key_Z)
+        assert b.zoom == (0.5, 0.5)                                   # sin caras: el centro
+        tecla(Qt.Key.Key_R)                                            # recupera la 1.ª y pasa a la siguiente
+        assert (base / filas[0]).exists() and b.name == filas[1] and d.grid.count() == 4 and d.restored == 1
+        assert b.zoom is None and b.count.text() == "1 de 4"
+        tecla(Qt.Key.Key_End)                                          # (otras teclas: nada)
+        for _ in range(3):
+            tecla(Qt.Key.Key_Return)
+        assert d.grid.count() == 1 and b.name == filas[4], (d.grid.count(), b.name)
+        tecla(Qt.Key.Key_Return)                                       # la última: se cierra
+        assert d.grid.count() == 0 and b.result() == 1 and all((base / n).exists() for n in filas)
+        b.grab()
+        type(d).__mro__[1].done(d, 0)
+    finally:
+        sel._data_dir = orig
+
+
+def _cr3_falso(path, orient: int, fecha: str = "2026:12:05 21:25:36", subseg: str = "35"):
+    """Un CR3 mínimo como los de Canon: «ftyp crx», la caja CMT1 (TIFF con el giro), la CMT2 (TIFF con el EXIF) y una
+    vista previa JPEG apaisada (300×200, la mitad izquierda blanca) sin girar, como la guarda la cámara."""
+    import struct
+    import cv2
+    import numpy as np
+
+    def tiff(entries):                     # entries: (tag, tipo, cuenta, bytes del valor)
+        n = len(entries)
+        datos_off = 8 + 2 + 12 * n + 4
+        cuerpo, extra = b"", b""
+        for tag, typ, cnt, val in entries:
+            if len(val) <= 4:
+                cuerpo += struct.pack("<HHI", tag, typ, cnt) + val.ljust(4, b"\0")
+            else:
+                cuerpo += struct.pack("<HHII", tag, typ, cnt, datos_off + len(extra))
+                extra += val
+        return b"II*\0" + struct.pack("<I", 8) + struct.pack("<H", n) + cuerpo + b"\0\0\0\0" + extra
+
+    def caja(tipo, datos):
+        return struct.pack(">I", 8 + len(datos)) + tipo + datos
+    cmt1 = tiff([(0x0112, 3, 1, struct.pack("<H", orient))])
+    cmt2 = tiff([(0x9003, 2, 20, fecha.encode() + b"\0"), (0x9291, 2, 3, subseg.encode() + b"\0"),
+                 (0x829A, 5, 1, struct.pack("<II", 1, 60)), (0x829D, 5, 1, struct.pack("<II", 28, 10)),
+                 (0x8827, 3, 1, struct.pack("<H", 1600))])
+    img = np.zeros((200, 300, 3), np.uint8)
+    img[:, :150] = 255
+    jpg = cv2.imencode(".jpg", img)[1].tobytes()
+    datos = caja(b"ftyp", b"crx \0\0\0\1crx isom") + caja(b"moov", caja(b"uuid", b"\0" * 16 + caja(b"CMT1", cmt1)
+                                                                       + caja(b"CMT2", cmt2))) + caja(b"mdat", jpg)
+    Path(path).write_bytes(datos)
+
+
+@prueba("(15-dic-2026, «XV años - 5 dic 2026» con dos Canon de CR3) Del CR3 se lee el giro (las verticales se analizaban "
+        "tumbadas: el detector no veía las caras de lado; 87 de las 184 apartadas), la hora de la toma con centésimas y "
+        "la exposición, como de los demás RAW; «Fotos malas» también las enseña derechas")
+def pa33():
+    import math
+    import time as _t
+    from rawflow import core, seleccion_win as W
+    base = td.fresh("pa33")
+    _cr3_falso(base / "IMG_5782.CR3", 8)
+    _cr3_falso(base / "IMG_5783.CR3", 1, subseg="80")
+    im, info = W.read_raw(str(base / "IMG_5782.CR3"))
+    assert im.shape[:2] == (300, 200), im.shape                       # 8: girada a la izquierda, ya vertical
+    assert im[295, 100].mean() > 200 and im[5, 100].mean() < 50, (im[5, 100], im[295, 100])   # la izquierda, abajo
+    esperado = _t.mktime(_t.strptime("2026:12:05 21:25:36", "%Y:%m:%d %H:%M:%S"))
+    assert abs(info["t"] - (esperado + 0.35)) < 1e-6, info
+    assert abs(info["ev"] - (math.log2(2.8 * 2.8 * 60) - math.log2(16))) < 1e-6, info
+    assert W.read_raw(str(base / "IMG_5783.CR3"))[0].shape[:2] == (200, 300)
+    assert abs(W.shot_time(str(base / "IMG_5783.CR3")) - (esperado + 0.8)) < 1e-6
+    p = base / "IMG_5782.CR3"
+    st = p.stat()
+    assert abs(core.shot_time(core.RawFile(str(p), st.st_size, st.st_mtime, str(base))) - (esperado + 0.35)) < 1e-6
+    t = W._tiff(open(p, "rb").read())
+    assert t["orient"] == 8 and t["jpegs"] == [] and t["exif"]["iso"] == 1600
+    assert W._cr3(b"\0\0\0\x18ftypisom" + b"\0" * 64) is None and W._tiff(b"no es nada" * 4) is None
+    try:
+        from rawflow import malas_dialog as md
+    except ImportError:
+        return
+    _qt_app()
+    q = md.preview_image(p, 400)
+    assert q is not None and (q.width(), q.height()) == (200, 300), (q.width(), q.height())
+
+
+@prueba("(15-dic-2026) Una foto que la cámara marcó vertical sin serlo (en la pista, apuntando hacia abajo: 19 «_MG_» "
+        "de «XV años») se analiza sin girar si así salen más caras seguras; las verticales de verdad, giradas; empate: "
+        "lo que dijo la cámara")
+def pa34():
+    from types import SimpleNamespace
+    import cv2
+    from rawflow import seleccion_win as W
+    base = td.fresh("pa34")
+    for n, o in (("SEIS.CR3", 6), ("OCHO.CR3", 8), ("UNO.CR3", 1)):
+        _cr3_falso(base / n, o)
+
+    def motor(caras_si):                       # caras_si(img) → lista de confianzas que «ve» el detector
+        return SimpleNamespace(cv2=cv2, detect=lambda im: [(0, 0, 9, 9, (0, 0), (0, 0), c) for c in caras_si(im)])
+    apaisada = motor(lambda im: [0.95, 0.9] if im.shape[1] > im.shape[0] else [0.7])
+    vertical = motor(lambda im: [0.95] if im.shape[0] > im.shape[1] else [0.85, 0.6])
+    empate = motor(lambda im: [0.9])
+    for n, m, sin_girar in (("SEIS.CR3", apaisada, True), ("OCHO.CR3", apaisada, True), ("OCHO.CR3", vertical, False),
+                            ("SEIS.CR3", empate, False), ("UNO.CR3", apaisada, False)):
+        big, _ = W.read_raw(str(base / n))
+        assert W.Engine._lying(m, str(base / n), big) is sin_girar, (n, sin_girar)
+    roto = SimpleNamespace(cv2=cv2, detect=lambda im: 1 / 0)
+    assert W.Engine._lying(roto, str(base / "SEIS.CR3"), W.read_raw(str(base / "SEIS.CR3"))[0]) is False
+    assert W._orient(base / "SEIS.CR3") == 6 and W._orient(base / "nada.CR3") == 1
+
+
 if __name__ == "__main__":
     sys.exit(main())

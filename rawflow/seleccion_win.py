@@ -89,14 +89,16 @@ def available(quick: bool = False) -> Tuple[bool, str]:
 _TYPES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
 
 
-def _tiff(m) -> Optional[dict]:
+def _tiff(m, exif_root: bool = False) -> Optional[dict]:
     """Lee la estructura TIFF de un RAW (NEF, ARW, CR2, DNG, PEF…): dónde están sus JPEG incrustados, cómo está girada
-    la foto y los datos de la toma (hora con centésimas, apertura, velocidad, ISO). None si no es un TIFF."""
+    la foto y los datos de la toma (hora con centésimas, apertura, velocidad, ISO). None si no es un TIFF.
+    (15-dic-2026) Un CR3 de Canon no es un TIFF, pero lleva esos datos en TIFF dentro: ver _cr3. exif_root: el primer
+    bloque YA es el del EXIF (el «CMT2» de un CR3)."""
     if len(m) < 16:
         return None
     bo = {b"II": "<", b"MM": ">"}.get(bytes(m[0:2]))
     if not bo:
-        return None
+        return _cr3(m)
     out = {"jpegs": [], "orient": 1, "exif": {}}
     seen = set()
 
@@ -158,9 +160,33 @@ def _tiff(m) -> Optional[dict]:
         ifd(nxt, depth)
 
     try:
-        ifd(struct.unpack(bo + "I", m[4:8])[0])
+        ifd(struct.unpack(bo + "I", m[4:8])[0], exif=exif_root)
     except (struct.error, ValueError, IndexError):
         pass
+    return out
+
+
+def _cr3(m) -> Optional[dict]:
+    """(15-dic-2026, «XV años - 5 dic 2026», Canon con CR3) Un CR3 es una caja ISO (como un MP4), no un TIFF: antes no se
+    leía nada de su cabecera. Las fotos VERTICALES se analizaban tumbadas (87 de las 184 apartadas de ese evento: el
+    detector de caras no ve una cara de lado, y salían «sin caras» o «nada nítido») y ninguna traía la hora de la toma
+    (ni la exposición). Esos datos van en TIFF dentro de dos cajas del principio: «CMT1» (el giro) y «CMT2» (el EXIF:
+    hora con centésimas, apertura, velocidad, ISO). Los JPEG incrustados se buscan aparte (_scan_jpegs).
+    None si no es un CR3."""
+    if len(m) < 64 or bytes(m[4:8]) != b"ftyp" or bytes(m[8:12]) != b"crx ":
+        return None
+    head = bytes(m[:min(len(m), 1 << 18)])
+    out: dict = {"jpegs": [], "orient": 1, "exif": {}}
+    for tag in (b"CMT1", b"CMT2"):
+        i = head.find(tag)
+        if i < 4:
+            continue
+        size = struct.unpack(">I", head[i - 4:i])[0]
+        t = _tiff(head[i + 4:i - 4 + size], exif_root=tag == b"CMT2") if 16 < size <= len(head) - i + 4 else None
+        if t and tag == b"CMT1":
+            out["orient"] = t["orient"]
+        elif t:
+            out["exif"] = t["exif"]
     return out
 
 
@@ -214,6 +240,19 @@ def _exif_time(ex: dict) -> Optional[float]:
     if ss.isdigit():
         t += float("0." + ss)
     return t
+
+
+GIRO_CONF = 0.8          # (15-dic-2026) cara segura para decidir si una foto marcada vertical lo es (ver Engine._lying)
+
+
+def _orient(path) -> int:
+    """El giro que apuntó la cámara (EXIF 1-8; 1 si no se sabe)."""
+    try:
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            t = _jpeg_exif(m) if bytes(m[0:2]) == b"\xff\xd8" else _tiff(m)
+            return int(t["orient"]) if t else 1
+    except (OSError, ValueError, TypeError):
+        return 1
 
 
 def shot_time(path) -> Optional[float]:
@@ -568,6 +607,28 @@ class Engine:
         link(o, cur, prev, raw_metrics)
         return o
 
+    def _lying(self, path, big) -> bool:
+        """(15-dic-2026, «XV años - 5 dic 2026») ¿La cámara la marcó vertical sin serlo? En la pista, apuntando hacia
+        abajo o inclinada, el sensor de giro se equivoca: 19 fotos «_MG_» marcadas «giro 6» eran apaisadas y, giradas,
+        se encontraban 40 caras en vez de 61. Se cuentan las caras SEGURAS (≥ GIRO_CONF) girada y sin girar: sin girar
+        gana en 16 de esas 19 y en 0 de las 68 verticales de verdad («giro 8» de la otra cámara). Empate: la cámara."""
+        o = _orient(path)
+        if o not in (6, 8):
+            return False
+        cv2 = self.cv2
+        alt = cv2.rotate(big, cv2.ROTATE_90_COUNTERCLOCKWISE if o == 6 else cv2.ROTATE_90_CLOCKWISE)
+
+        def sure(im) -> float:
+            k = PREVIEW / max(im.shape[:2])
+            if k < 1:
+                im = cv2.resize(im, (max(1, int(im.shape[1] * k)), max(1, int(im.shape[0] * k))),
+                                interpolation=cv2.INTER_AREA)
+            return sum(d[6] for d in self.detect(im) if d[6] >= GIRO_CONF)
+        try:
+            return sure(alt) > sure(big)
+        except Exception:  # noqa: BLE001  (si algo falla, como dice la cámara)
+            return False
+
     def measure_file(self, path):
         """Todo lo de UNA foto que no depende de las demás: (fila, huella o None). Se puede hacer en paralelo (un
         Engine por hilo); el parecido con las anteriores lo añade link(), en el orden de la toma."""
@@ -578,6 +639,10 @@ class Engine:
             o["error"] = "sin vista previa"
             return o, None
         o.update(info)
+        if big.shape[0] > big.shape[1] and self._lying(path, big):
+            o["sin_girar"] = True                         # (ver _lying: la cámara la marcó vertical y no lo es)
+            big = self.cv2.rotate(big, self.cv2.ROTATE_90_COUNTERCLOCKWISE if _orient(path) == 6
+                                  else self.cv2.ROTATE_90_CLOCKWISE)
         H, W = big.shape[:2]
         o["ori"] = "v" if H > W else "h"                    # (11-dic-2026) vertical u horizontal: ver seleccion.CLIP_DUP
         k = PREVIEW / max(H, W)

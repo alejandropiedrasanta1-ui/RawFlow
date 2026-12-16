@@ -414,6 +414,13 @@ GEMMA_SHARP_FACE = 0.60   # + ninguna cara principal medida nítida (nitn ≥ 0,
 #                           caras es la pista de baile, donde la foto movida (barrido con flash) se entrega a propósito;
 #                           con una cara nítida (el velo sobre los novios) Gemma ve suave lo que es estilo. Sin caras
 #                           no cuenta: los detalles (anillos, vestido) con el fondo desenfocado le parecen borrosos
+GEMMA_FACE_CLIP = 0.25   # 15-dic-2026 (el usuario: «no pierdas ningún momento importante»): …salvo que la cara más
+GEMMA_FACE_NITN = 0.16   # nítida sea una cara de verdad (con malla) con nitn ≥ 0,16 y SigLIP2 la vea nítida a tamaño
+#                          real («clip_cara» ≤ 0,25): lo borroso que ve Gemma son las estelas de luz del baile (flash con
+#                          obturación lenta: la cara congelada, el fondo barrido). «XV años - 5 dic 2026»: Gemma apartó 102
+#                          de 883, la mayoría de la pista con la cara nítida (la quinceañera riendo, los niños); así vuelven
+#                          19, ninguna de las 24 movidas de verdad. En las 184 dudosas revisadas a mano
+#                          (borrosas_revisadas.tsv) esa condición la cumplen 24 nítidas y ninguna de las 47 borrosas.
 BLUR_WHY = ("movida o desenfocada", "desenfocada o movida")
 EYES_SHUT = 0.11         # los DOS ojos por debajo de esto: cerrados del todo (a medio cerrar o sonriendo, no)
 DEFECT_MAX_SHARE = 0.12  # si saltan en más del 12 % del evento, algo no cuadra con esa cámara: no se aparta ninguna
@@ -452,13 +459,27 @@ def _zone_blur(r: dict) -> str:
             return "desenfocada o movida: los ojos se ven borrosos a tamaño real"
     gb = r.get("gemma_borrosa")
     if gb is not None and float(gb) >= GEMMA_BLUR and 1 <= len(r.get("caras") or []) <= GEMMA_MAX_FACES \
-            and not (faces and max(faces) >= GEMMA_SHARP_FACE):
+            and not (faces and max(faces) >= GEMMA_SHARP_FACE) and not _face_sharp_at_100(r):
         return "desenfocada o movida: la IA que revisa cada foto entera (Gemma) la ve borrosa"
     if any(f.get("px", 0) >= BLUR_FACE_PX for f in _main_faces(r)):
         return ""                                          # con cara: manda la nitidez de la cara (_defect)
     if float(z) < ZONE_BLUR:
         return "desenfocada o movida: no hay nada nítido en ninguna parte de la foto"
     return ""
+
+
+def _face_sharp_at_100(r: dict) -> bool:
+    """(15-dic-2026) ¿La cara que SigLIP2 miró a tamaño real (la principal más nítida de ≥ 60 px, la misma que elige
+    clip_win.crop_cara) es de verdad, algo nítida y SigLIP2 la ve nítida? Ver GEMMA_FACE_CLIP."""
+    cc = r.get("clip_cara")
+    if cc is None or float(cc) > GEMMA_FACE_CLIP:
+        return False
+    fs = [f for f in _main_faces({"caras": r.get("caras") or []}) if f.get("px", 0) >= BLUR_FACE_PX
+          and f.get("nitn", -1) >= 0]
+    if not fs:
+        return False
+    f = max(fs, key=lambda q: q["nitn"])
+    return f["nitn"] >= GEMMA_FACE_NITN and float(f.get("malla", 1.0)) >= FALSE_FACE_MESH
 
 
 def _hugging(fs: List[dict]) -> bool:
