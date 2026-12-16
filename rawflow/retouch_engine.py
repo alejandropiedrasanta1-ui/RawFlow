@@ -280,8 +280,8 @@ def _gpu_resets(window_s: int = 180) -> List[str]:
           "($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) } | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') }"
           % int(window_s))
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=20,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **core.TEXT)
         return sorted({x.strip() for x in (r.stdout or "").splitlines() if x.strip()})
     except Exception:  # noqa: BLE001
         return []

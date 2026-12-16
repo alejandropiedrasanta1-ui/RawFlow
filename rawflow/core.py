@@ -1716,8 +1716,10 @@ def failing_drives(timeout: float = 15.0) -> List[Tuple[str, str, str]]:
     cmd = ("Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object "
            "{ \"$($_.DriveLetter)|$($_.FileSystemLabel)|$($_.HealthStatus)\" }")
     try:
+        # (5.25, fallos.log 16-dic 02:22:05: UnicodeDecodeError 0xa5) PowerShell escribe en la página OEM, no UTF-8:
+        # con «text=True» a secas, una etiqueta con Ñ/acentos rompía la lectura y la revisión de discos no salía
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True,
-                           text=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **TEXT)
         return parse_volume_health(r.stdout)
     except Exception:  # noqa: BLE001
         return []
@@ -1731,6 +1733,79 @@ def diag_dir() -> Path:
     if SYSTEM == "Windows":
         return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "diagnostico"
     return Path.home() / "Library/Application Support/RawFlow/diagnostico"
+
+
+# (5.25) 16-dic-2026, «Boda - 12 dic 2026»: a las 02:37:23 se abrió el Tráiler automático y, como hace al abrirse,
+# cerró DxO PureRAW «para ir más rápido» a mitad del paso 2 (272 de 423; RawFlow lo reabrió con las 151 que faltaban).
+# Mientras un evento corre, RawFlow deja este archivo: un programa que lo vea con el pid vivo NO debe cerrar las apps de
+# EVENT_APPS (las usa el evento). Se borra al terminar; si RawFlow se cae, queda con un pid muerto (= no hay evento).
+EVENT_APPS = ["PureRAWv6.exe", "PureRAWv6_saver.exe", "ImagenAI.exe", "Adobe Bridge.exe", "Luminar Neo.exe",
+              "CineSlide.exe", "JPEGmini Pro.exe", "Retouch4me*"]
+
+
+def event_mark_path() -> Path:
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return TEST_DIR / "evento_en_marcha.json"
+    if SYSTEM == "Windows":
+        return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "evento_en_marcha.json"
+    return Path.home() / "Library/Application Support/RawFlow/evento_en_marcha.json"
+
+
+def event_mark(event) -> None:
+    """Deja «evento en marcha» (ver EVENT_APPS). Nunca falla: es un aviso para otros programas."""
+    import json
+    from datetime import datetime as _dt
+    try:
+        p = event_mark_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"pid": os.getpid(), "evento": Path(event).name, "carpeta": str(event),
+                                   "desde": _dt.now().isoformat(timespec="seconds"), "no_cerrar": EVENT_APPS,
+                                   "que_es": "RawFlow está procesando un evento: no cierres estas apps"},
+                                  ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def event_unmark() -> None:
+    """Quita la marca, solo si es de este proceso (otro RawFlow pudo empezar otro evento)."""
+    import json
+    p = event_mark_path()
+    try:
+        if json.loads(p.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            p.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def event_running() -> Optional[dict]:
+    """La marca de un evento en marcha con su pid vivo, o None."""
+    import json
+    try:
+        d = json.loads(event_mark_path().read_text(encoding="utf-8"))
+        import psutil
+        return d if isinstance(d, dict) and psutil.pid_exists(int(d.get("pid", 0))) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def trailer_just_opened(window_s: float = 90.0) -> bool:
+    """(5.25) ¿Se abrió el Tráiler automático hace menos de window_s? Al abrirse cierra DxO y Retouch4me (sus versiones
+    sin la marca de event_mark): así el registro dice quién cerró la app en vez de «se cerró» sin más."""
+    if SYSTEM != "Windows":
+        return False
+    try:
+        import psutil
+        import time as _t
+        now = _t.time()
+        for p in psutil.process_iter(["name", "create_time"]):
+            if ((p.info.get("name") or "").lower().startswith("trailerautomatico")
+                    and now - (p.info.get("create_time") or 0) < window_s):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
 
 
 KEEP_BAD_JPEGS = 10           # JPEG malos guardados como prueba (~12 MB cada uno): los más nuevos

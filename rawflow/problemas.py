@@ -632,11 +632,7 @@ class ProblemsDialog(QDialog):
                                      "y el final del registro; sin fotos ni claves) para pegarlo en el chat.")
         self.copy_rep_btn.clicked.connect(self._copy_report)
         row.addWidget(self.copy_rep_btn)
-        for txt, fn in (("Abrir capturas", lambda: _open_path(self.diag_dir)),
-                        ("Abrir registro completo", lambda: _open_path(self.log_path))):
-            b = QPushButton(txt)
-            b.clicked.connect(fn)
-            row.addWidget(b)
+        # (16-dic-2026) sin «Abrir capturas» ni «Abrir registro completo»: el usuario los pidió fuera
         self.copied = QLabel("")
         self.copied.setStyleSheet(f"color: {T.OK}; padding-left: 6px;")
         row.addWidget(self.copied)

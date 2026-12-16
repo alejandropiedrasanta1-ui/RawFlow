@@ -1298,9 +1298,11 @@ class Pipeline(QThread):
             self._cpu_watch = cpu_limite.Watch().start()
         except Exception:  # noqa: BLE001
             self._cpu_watch = None
+        core.event_mark(self.ev_dir)    # (5.25) «evento en marcha»: que otros programas no cierren DxO, Retouch4me…
         try:
             self._run_steps()
         finally:
+            core.event_unmark()
             self._cpu_note()
             self._drop_preps()
             restore_stage_manager()
@@ -2980,6 +2982,9 @@ class Pipeline(QThread):
                 why = _dxo_closed_why(clk.get("wall", 0.0))
                 if why:                                      # (5.03) lo que dijo macOS, al registro (y al reporte)
                     self.detail.emit(f"   DxO PureRAW: {why}")
+                if core.trailer_just_opened():               # (5.25) 16-dic 02:37: lo cerró el Tráiler al abrirse
+                    self.detail.emit("   DxO PureRAW: lo cerró el Tráiler automático, que se acaba de abrir (al "
+                                     "abrirse cierra DxO «para ir más rápido»). Sigo con las que faltan.")
                 raise RuntimeError(f"DxO se cerró ({done} de {total} hechos): reintento con los que faltan.")
             time.sleep(0.5)
 

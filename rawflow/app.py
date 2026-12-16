@@ -3163,6 +3163,13 @@ class MainWindow(QMainWindow):
             try:
                 from . import retouch_engine
                 hogs = [a for a, _ in retouch_engine.gpu_hogs() if a != "CineSlide"]
+                # (5.25) 16-dic «Boda - 12 dic 2026»: el aviso pedía cerrar un DaVinci que no tenía ventana (el que el
+                # Tráiler automático deja escondido): no hay nada que cerrar a mano. Si sigue en el paso 5, se cierra solo.
+                rc = retouch_engine._resolve_cmdlines() if "DaVinci Resolve" in hogs else []
+                if rc and all(retouch_engine._headless(c) for _, c in rc):
+                    hogs.remove("DaVinci Resolve")
+                    self._log("    Antes de empezar: DaVinci Resolve está abierto sin ventana (lo usa el Tráiler "
+                              "automático). Si sigue abierto al llegar a Retouch4me, RawFlow lo cierra solo.")
             except Exception:  # noqa: BLE001
                 hogs = []
             if hogs:

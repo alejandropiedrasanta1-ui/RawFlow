@@ -151,6 +151,22 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.25 (16-dic-2026): «evento en marcha» para que el Tráiler no cierre DxO (Windows)
+
+En «Boda - 12 dic 2026» DxO se cerró a las 02:37:22 con 272 de 423 hechos: el Tráiler automático 1.9.117 se abrió a
+las 02:37:18 y, como hace siempre al abrirse (`nucleo/liberar.py`), cerró «DxO, DxO PureRAW (2 procesos)». RawFlow lo
+reabrió con las 151 que faltaban; el evento terminó bien, 4 min más tarde.
+
+- **Marca «evento en marcha»**: mientras corre un evento existe `%APPDATA%\RawFlow\evento_en_marcha.json` (pid de
+  RawFlow, evento, desde, `no_cerrar`: DxO, Imagen, Bridge, Luminar, CineSlide, JPEGmini, Retouch4me). Se borra al
+  terminar; con el pid muerto no cuenta (`core.event_running`). El Tráiler debe leerla y no cerrar esas apps.
+- **Quién cerró DxO**: si DxO se cierra y el Tráiler se abrió hace menos de 90 s, el registro lo dice.
+- **Revisión de discos**: PowerShell escribe en la página OEM; leída como UTF-8, una Ñ o un acento la rompía
+  (`UnicodeDecodeError` en `fallos.log` al empezar) y no se revisaba nada.
+- **Aviso previo de DaVinci**: si está abierto sin ventana (el que el Tráiler deja escondido), ya no pide cerrarlo:
+  dice que RawFlow lo cierra solo en Retouch4me.
+- **Problemas**: fuera los botones «Abrir capturas» y «Abrir registro completo».
+
 ## 5.24 (16-dic-2026): «EN VIVO» · video al fallar · perfil, nombre y Bridge comprobados (Windows)
 
 Salió de grabar en vídeo el paso 4 de la 5.23 (5 fotos de XV, sin cobrar): el nombre del proyecto se creó como

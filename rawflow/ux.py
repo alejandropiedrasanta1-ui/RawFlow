@@ -609,6 +609,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.25": ["Mientras hay un evento, RawFlow avisa a otros programas (el Tráiler) que no cierren DxO ni Retouch4me.",
+             "Si DxO se cierra justo al abrirse el Tráiler automático, el registro lo dice. La revisión de discos ya no falla.",
+             "«Problemas»: fuera «Abrir capturas» y «Abrir registro completo»."],
     "5.24": ["Pantalla de proceso: «EN VIVO» enseña lo que hace Imagen, Bridge o Luminar; si algo falla, queda un video.",
              "Imagen: comprueba el perfil (CLEAN & CRISP) y el nombre exacto del proyecto; Bridge, que estén todas.",
              "Bridge con una exportación de otro trabajo atascada: se cierra y avisa. Menos avisos repetidos."],

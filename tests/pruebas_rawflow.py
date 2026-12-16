@@ -7952,6 +7952,55 @@ def pa39():
     assert len(lines) == 3 and problemas.count(lines) == 2, lines
 
 
+
+@prueba("(16-dic-2026, «Boda - 12 dic 2026») marca «evento en marcha» para que el Tráiler no cierre DxO: se escribe con "
+        "el pid de RawFlow, vale mientras ese pid vive, solo la quita quien la puso; el registro dice si DxO lo cerró "
+        "el Tráiler al abrirse; la revisión de discos lee la salida de PowerShell en OEM (la Ñ ya no la rompe)")
+def pa40():
+    import json
+    import os
+    from unittest import mock
+    from rawflow import core as c
+    p = c.event_mark_path()
+    p.unlink(missing_ok=True)
+    assert c.event_running() is None
+    c.event_mark(td.TMP / "Boda - 12 dic 2026")
+    d = json.loads(p.read_text(encoding="utf-8"))
+    assert d["pid"] == os.getpid() and d["evento"] == "Boda - 12 dic 2026", d
+    assert "PureRAWv6.exe" in d["no_cerrar"] and "Retouch4me*" in d["no_cerrar"], d
+    assert c.event_running()["evento"] == "Boda - 12 dic 2026"
+    d["pid"] = 4_000_000_000                                   # otro (muerto): no cuenta y no se borra
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert c.event_running() is None
+    c.event_unmark()
+    assert p.exists()
+    c.event_mark(td.TMP / "Boda - 12 dic 2026")
+    c.event_unmark()
+    assert not p.exists() and c.event_running() is None
+
+    class P:
+        def __init__(self, name, age):
+            self.info = {"name": name, "create_time": time.time() - age}
+    with mock.patch.object(c, "SYSTEM", "Windows"), \
+            mock.patch("psutil.process_iter", lambda *_a, **_k: [P("TrailerAutomatico.exe", 3), P("x.exe", 1)]):
+        assert c.trailer_just_opened()
+    with mock.patch.object(c, "SYSTEM", "Windows"), \
+            mock.patch("psutil.process_iter", lambda *_a, **_k: [P("TrailerAutomatico.exe", 600)]):
+        assert not c.trailer_just_opened()
+    with mock.patch.object(c, "SYSTEM", "Darwin"):
+        assert not c.trailer_just_opened()
+
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        raw = "E|DISEÑO|Warning\r\nC||Healthy\r\n".encode("cp850")
+        return mock.Mock(stdout=raw.decode(kw.get("encoding") or "utf-8", kw.get("errors") or "strict"))
+    with mock.patch.object(c, "SYSTEM", "Windows"), mock.patch("subprocess.run", fake_run):
+        got = c.failing_drives()
+    assert [(x, h) for x, _, h in got] == [("E", "Warning")], got        # antes: UnicodeDecodeError → []
+    assert seen.get("errors") == "replace", seen
+
 _HERRAMIENTAS_OCR = r'''[
  {"t": "Herramientas de IA", "x": 868, "y": 30, "w": 114, "h": 10}, {"t": "x", "x": 1004, "y": 28, "w": 10, "h": 10},
  {"t": "Recortar X", "x": 493, "y": 89, "w": 52, "h": 8}, {"t": "Enderezar X", "x": 564, "y": 89, "w": 60, "h": 8},
