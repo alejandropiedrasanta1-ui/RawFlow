@@ -34,7 +34,13 @@ REPO_SIGLIP = "models--google--siglip2-base-patch16-224"
 # (7-dic-2026) SigLIP2 large 384 (descargado aparte, 3,5 GB) mira los OJOS de esa cara («ojos»); si no está, sin él
 REPO_SIGLIP_L = "models--google--siglip2-large-patch16-384"
 LADO_L = 384
-CARA_MIN_PX = 60         # caras más pequeñas no se mandan (igual que seleccion.BLUR_FACE_PX)
+# (15-dic-2026, el usuario: «agrega más IAs locales para ese análisis… repetidas que de verdad lo sean») DINOv2 small
+# (facebook, Apache 2.0, 88 MB): la huella de «la misma toma» para las repetidas (ver seleccion.DINO_DUP). Mira la foto
+# ENTERA a 224 × 336 (no el recorte central de CLIP). Si no está, las repetidas se deciden con CLIP, como antes.
+REPO_DINO = "models--facebook--dinov2-small"
+ARCHIVOS_DINO = ("model.safetensors", "config.json")
+DINO_CORTO, DINO_LARGO = 224, 336        # múltiplos de 14 (los parches de DINOv2); 3:2 como las cámaras
+CARA_MIN_PX = 60        # caras más pequeñas no se mandan (igual que seleccion.BLUR_FACE_PX)
 ESPERA_FIN = 120.0       # s, al terminar, para las fotos que aún no contestó (normalmente < 2 s)
 ESPERA_LISTO = 180.0     # s para cargar CLIP (frío, desde el disco); si no, se sigue sin él
 
@@ -68,7 +74,15 @@ def _siglip_l() -> Optional[str]:
     return _snapshot(REPO_SIGLIP_L)
 
 
+def _dino() -> Optional[str]:
+    """La carpeta de DINOv2 small (la que bajó la IA local de RawFlow), o None (RAWFLOW_DINO=0 también lo apaga)."""
+    if os.environ.get("RAWFLOW_DINO") == "0":
+        return None
+    return _snapshot(REPO_DINO, ARCHIVOS_DINO)
+
+
 _OJOS: Optional[bool] = None
+_DINO: Optional[bool] = None
 
 
 def ojos_disponible() -> bool:
@@ -79,6 +93,14 @@ def ojos_disponible() -> bool:
     return _OJOS
 
 
+def dino_disponible() -> bool:
+    """¿Está DINOv2? (se mira una vez: la foto entera a 224 × 336 solo se prepara si lo está)."""
+    global _DINO
+    if _DINO is None:
+        _DINO = bool(_dino())
+    return _DINO
+
+
 def hub_propio() -> str:
     """(11-dic-2026) La cache de modelos de RawFlow, aparte de la de Hugging Face: el 11-dic-2026 a la 1:31 PM algo
     vació ~/.cache/huggingface y RawFlow se quedó sin SigLIP2 (caras y ojos) ni Gemma, sin avisar. Aquí no la toca
@@ -86,7 +108,7 @@ def hub_propio() -> str:
     return os.path.join(os.environ.get("LOCALAPPDATA", "") or os.path.expanduser("~"), "RawFlow", "modelos")
 
 
-def _snapshot(repo: str) -> Optional[str]:
+def _snapshot(repo: str, archivos: tuple = ARCHIVOS) -> Optional[str]:
     hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
     # en Windows, SOLO la propia (la de Hugging Face era la de CineCaptions); en el Mac la IA local baja a la de HF
@@ -96,7 +118,7 @@ def _snapshot(repo: str) -> Optional[str]:
             carpetas = sorted((os.path.join(snaps, d) for d in os.listdir(snaps)), key=os.path.getmtime, reverse=True)
         except OSError:
             continue
-        c = next((c for c in carpetas if all(os.path.exists(os.path.join(c, f)) for f in ARCHIVOS)), None)
+        c = next((c for c in carpetas if all(os.path.exists(os.path.join(c, f)) for f in archivos)), None)
         if c:
             return c
     return None
@@ -113,6 +135,8 @@ def faltan() -> list:
         out.append("SigLIP2 (caras movidas)")
     if not _snapshot(REPO_SIGLIP_L):
         out.append("SigLIP2 large (ojos)")
+    if not _snapshot(REPO_DINO, ARCHIVOS_DINO):
+        out.append("DINOv2 (repetidas)")
     try:
         from . import gemma_win
         if not gemma_win._modelo():
@@ -147,6 +171,15 @@ def crop(img_bgr):
     h, w = im.shape[:2]
     y, x = (h - LADO) // 2, (w - LADO) // 2
     return cv2.cvtColor(im[y:y + LADO, x:x + LADO], cv2.COLOR_BGR2RGB)
+
+
+def crop_dino(img_bgr):
+    """(15-dic-2026) La foto ENTERA para DINOv2: 336 × 224 si es horizontal, 224 × 336 si es vertical, en RGB (uint8).
+    Entera y no el centro: dos tomas con otro encuadre o con alguien que entra por un lado ya no son la misma."""
+    import cv2
+    h, w = img_bgr.shape[:2]
+    sz = (DINO_LARGO, DINO_CORTO) if w >= h else (DINO_CORTO, DINO_LARGO)
+    return cv2.cvtColor(cv2.resize(img_bgr, sz, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
 
 
 def crop_cara(big_bgr, caras, lado: int = LADO):
@@ -188,10 +221,10 @@ class Clip:
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
             env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
-            sig, sigl = _siglip(), _siglip_l()
+            sig, sigl, dino = _siglip(), _siglip_l(), _dino()
             args = ([_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
-                    + (["--siglip_l", sigl] if sigl else []) + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1"
-                                                                else []))
+                    + (["--siglip_l", sigl] if sigl else []) + (["--dino", dino] if dino else [])
+                    + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []))
             p = subprocess.Popen(args, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=flags)
         except Exception as e:  # noqa: BLE001
@@ -200,15 +233,19 @@ class Clip:
         return cls(p, log)
 
     def add(self, i: int, rgb) -> None:
-        """rgb: el recorte de crop(), o (crop(), crop_cara() o None[, crop_cara(…, LADO_L) o None]) (se prepara en el
-        hilo que mide la foto)."""
+        """rgb: el recorte de crop(), o (crop(), crop_cara() o None[, crop_cara(…, LADO_L) o None[, crop_dino() o
+        None]]) (se prepara en el hilo que mide la foto)."""
         if not self.ok or rgb is None:
             return
-        foto, cara, ojos = (tuple(rgb) + (None, None))[:3] if isinstance(rgb, tuple) else (rgb, None, None)
+        foto, cara, ojos, entera = (tuple(rgb) + (None, None, None))[:4] if isinstance(rgb, tuple) \
+            else (rgb, None, None, None)
         try:
             # (7-dic-2026) bit 1 = sigue la cara a 224 (SigLIP2 base); bit 2 = sigue a 384 (SigLIP2 large, «ojos»)
-            marca = (1 if cara is not None else 0) | (2 if ojos is not None else 0)
-            cola = bytes([marca]) + (cara.tobytes() if cara is not None else b"") + (ojos.tobytes() if ojos is not None else b"")
+            # (15-dic-2026) bit 4 = sigue la foto entera para DINOv2 (224 × 336); bit 8 = y es vertical (336 de alto)
+            marca = (1 if cara is not None else 0) | (2 if ojos is not None else 0) \
+                | (4 if entera is not None else 0) | (8 if entera is not None and entera.shape[0] > entera.shape[1] else 0)
+            cola = bytes([marca]) + (cara.tobytes() if cara is not None else b"") + (ojos.tobytes() if ojos is not None else b"") \
+                + (entera.tobytes() if entera is not None else b"")
             self.q.put(struct.pack("<I", i) + foto.tobytes() + cola)
         except Exception:  # noqa: BLE001
             pass

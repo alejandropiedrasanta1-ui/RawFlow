@@ -117,6 +117,17 @@ CLIP_DUP_NEAR_SURE = 0.06
 CLIP_DUP_GAP = 30.0      # s como mucho entre dos del grupo (los detalles —traje, anillos— se repiten cada 10-25 s)
 CLIP_DUP_ALL = 0.10      # y TODAS las del grupo, entre sí, a esta o menos (una serie larga que va cambiando se corta)
 CLIP_DUP_BACK = 12       # con la huella se compara con cualquiera de antes: un grupo abarca hasta 13 seguidas
+# (15-dic-2026, el usuario: «de 1000 fotos descarta ~400, malas, repetidas o borrosas, pero que de verdad lo sean» y
+# «agrega más IAs locales para ese análisis») DINOv2 small mirando la foto ENTERA (rawflow/clip_run.py, «dino_emb»):
+# si las dos tomas la tienen, decide ella y no CLIP. En «14 NOV REU» (480 DNG, 42 repetidas que apartó el fotógrafo a
+# mano) separa su pareja de las tomas seguidas que se quedó con AUC 0,98 (CLIP 0,93). Mirando las parejas una a una:
+# CLIP juntaba como «la misma» otra pose u otro encuadre (cortejo caminando, el altar desde otro sitio: CLIP 0,04-0,056,
+# DINOv2 0,04-0,13) y DINOv2 las separa; hasta 0,035 son la misma toma (gesto o luz apenas distintos: 22 de 25 parejas
+# a 0,030-0,035 en «14 NOV REU»); a 0,036-0,045 ya mitad y mitad (en «BODA 27», las letras E&K o el pastel repetidos,
+# pero también otro paso del baile u otro gesto). Resultado (con CLIP): «14 NOV REU» 244 → 196 apartadas de 480;
+# «BODA 27» 67 → 36 de 428, y de las que el fotógrafo SÍ entregó se apartan 18 en vez de 47.
+DINO_DUP = 0.035         # seguidas (misma orientación, ≤ CLIP_DUP_GAP s) a esta distancia o menos: la misma toma…
+DINO_DUP_ALL = 0.050     # …y TODAS las del grupo, entre sí, a esta o menos
 FAILED_AEST = -0.2       # sin ninguna cara y con nota de la IA por debajo de esto: toma fallida (medido: OSZ_0001
                          # negra -0,91, baile movido -0,50, disparo al techo -0,27; la peor buena, la banda, -0,04)
 FACE_BLOWN = 245         # luz media de las caras: blancas del todo
@@ -227,8 +238,16 @@ def _area(f: dict) -> float:
     return float(f.get("w", 0)) * float(f.get("h", 0))
 
 
+def _edge_ghost(r: dict, f: dict) -> bool:
+    """¿Es una cabeza de primer plano cortada por el borde (ver FACE_EDGE), no la persona de la foto?"""
+    if float(f.get("malla", 1) or 0) >= FALSE_FACE_MESH or float(r.get("nitz", -1) or -1) < FALSE_FACE_NITZ:
+        return False
+    x, y, w, h = (float(f.get(k, 0.5) or 0) for k in ("x", "y", "w", "h"))
+    return x <= FACE_EDGE or x + w >= 1 - FACE_EDGE or y + h >= 1 - FACE_EDGE
+
+
 def _main_faces(r: dict) -> List[dict]:
-    fs = [f for f in r.get("caras", []) if _area(f) >= 0.0025]
+    fs = [f for f in r.get("caras", []) if _area(f) >= 0.0025 and not _edge_ghost(r, f)]
     if not fs:
         return []
     big = max(_area(f) for f in fs)
@@ -458,6 +477,15 @@ FALSE_FACE_NITZ = 0.8    # …en una foto con una zona muy nítida (nitz ≥ 0,8
 #                          «ZONA 11», _MG_9555: los anillos entre hojas, nítidos, apartados por «ninguna cara está
 #                          nítida» por una «cara» en las hojas (0,65 y malla 0,004). Las caras movidas de verdad con la
 #                          malla fallida están en fotos movidas enteras (nitz < 0,7 en los 25 casos de 6 eventos).
+
+
+FACE_EDGE = 0.02         # (15-dic-2026, el usuario: «no pierdas ningún momento importante») una «cara» cortada por el
+#                          borde de la foto (a ≤ 2 % del lado, o del pie), sin malla y en una foto con algo muy nítido
+#                          (nitz ≥ FALSE_FACE_NITZ) es la nuca o la mejilla desenfocada de alguien en primer plano: no
+#                          cuenta como cara principal. En «14 NOV REU» apartaba por «ninguna cara está nítida» 3 fotos
+#                          nítidas que el fotógrafo entregó: el cambio de anillos (OSZ_0189), la entrada de la novia
+#                          (0138) y la iglesia desde atrás (0215). En los 8 eventos del banco, Boda 27 y Zona 11: ningún
+#                          cambio. Con 0,03 o 0,05 de borde, o nitz ≥ 0,6, empieza a soltar fotos movidas de verdad.
 
 
 def _false_faces(r: dict, fs: List[dict]) -> bool:
@@ -727,6 +755,54 @@ def clip_dist(a: dict, b: dict) -> Optional[float]:
     return max(0.0, 1.0 - float(x @ y))
 
 
+def _dino(r: dict):
+    """(15-dic-2026) La huella de DINOv2 de una foto (vector unitario) o None. Se decodifica una vez."""
+    e = r.get("_dino")
+    if e is None and r.get("dino_emb"):
+        try:
+            import base64
+            import numpy as np
+            v = np.frombuffer(base64.b64decode(r["dino_emb"]), np.float16).astype(np.float32)
+            n = float(np.linalg.norm(v))
+            e = v / n if n > 0 else False
+        except Exception:  # noqa: BLE001
+            e = False
+        r["_dino"] = e
+    return e if e is not None and e is not False else None
+
+
+def dino_dist(a: dict, b: dict) -> Optional[float]:
+    """1 − coseno entre las huellas de DINOv2 de dos fotos; None si a alguna le falta."""
+    x, y = _dino(a), _dino(b)
+    if x is None or y is None:
+        return None
+    return max(0.0, 1.0 - float(x @ y))
+
+
+def _dino_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optional[float]]]:
+    """(15-dic-2026) Como _clip_twins, con la huella de DINOv2 (ver DINO_DUP). None = a alguna le falta: se decide
+    con CLIP o, sin él, como siempre."""
+    r = rows[i]
+    if _dino(r) is None or not r.get("ori") or any(_dino(rows[m]) is None or not rows[m].get("ori") for m in g):
+        return None
+    last = rows[g[-1]]
+    if i - g[0] > CLIP_DUP_BACK:
+        return [None]
+    if "t" in r and "t" in last and abs(float(r["t"]) - float(last["t"])) > CLIP_DUP_GAP:
+        return [None]
+    d_last = dino_dist(r, last)
+    if d_last is None or d_last > DINO_DUP or last.get("ori") != r.get("ori"):
+        return [None]
+    if "ev" in r and "ev" in last and abs(float(r["ev"]) - float(last["ev"])) >= DUP_EV:
+        return [None]                                    # horquillado (HDR)
+    out: List[Optional[float]] = []
+    for m in g:
+        x = rows[m]
+        d = dino_dist(r, x)
+        out.append(d if d is not None and d <= DINO_DUP_ALL and x.get("ori") == r.get("ori") else None)
+    return out
+
+
 def _clip_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optional[float]]]:
     """(11-dic-2026) ¿Va la toma i al grupo g de repetidas, según la huella de CLIP? None = sin huella o sin
     orientación en alguna (se decide como siempre); si no, la distancia con cada una del grupo (None en la que no
@@ -790,7 +866,9 @@ def repeat_groups(rows: List[dict], limit: float = DUP_DIST, skip=()) -> List[Li
             continue
         best, bd = None, 9.0
         for g in groups[-(CLIP_DUP_BACK + 1):]:
-            ds = _clip_twins(rows, i, g)                 # (11-dic-2026) con la huella de CLIP, si la hay
+            ds = _dino_twins(rows, i, g)                 # (15-dic-2026) con la de DINOv2, si la tienen todas
+            if ds is None:
+                ds = _clip_twins(rows, i, g)             # (11-dic-2026) con la huella de CLIP, si la hay
             if ds is None:                               # sin huella: como siempre
                 if i - g[0] > DUP_BACK:
                     continue
@@ -1214,7 +1292,17 @@ def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
     for name, d in a.get("xcam", []) or []:             # la misma escena desde la otra cámara
         if float(d) <= BURST_DIST and name not in out:
             return True
-    if _emb(a) is not None and a.get("ori"):            # (11-dic-2026) o la misma toma según la huella de CLIP
+    if _dino(a) is not None and a.get("ori"):           # (15-dic-2026) o la misma toma según DINOv2
+        for j in range(max(0, i - CLIP_DUP_BACK), min(len(rows), i + CLIP_DUP_BACK + 1)):
+            b = rows[j]
+            if j == i or b.get("error") or b["foto"] in out or b.get("ori") != a.get("ori"):
+                continue
+            if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > CLIP_DUP_GAP:
+                continue
+            d = dino_dist(a, b)
+            if d is not None and d <= DINO_DUP:
+                return True
+    elif _emb(a) is not None and a.get("ori"):          # (11-dic-2026) o la misma toma según la huella de CLIP
         for j in range(max(0, i - CLIP_DUP_BACK), min(len(rows), i + CLIP_DUP_BACK + 1)):
             b = rows[j]
             if j == i or b.get("error") or b["foto"] in out or b.get("ori") != a.get("ori"):
@@ -1537,7 +1625,7 @@ def remember(raw_dir: Path, rows: List[dict], decisions: Dict[str, str]) -> None
     by = {r.get("foto"): r for r in rows}
     t = time.strftime("%Y-%m-%d %H:%M")
     def fila(n):                                         # sin la huella de CLIP (2 KB por foto) ni lo interno («_…»)
-        return {k: v for k, v in (by.get(n) or {}).items() if not k.startswith("_") and k != "clip_emb"}
+        return {k: v for k, v in (by.get(n) or {}).items() if not k.startswith("_") and k not in ("clip_emb", "dino_emb")}
     _append(APARTADAS_FILE, [{"t": t, "carpeta": str(raw_dir), "foto": n, "motivo": why, "fila": fila(n)}
                              for n, why in decisions.items()])
 

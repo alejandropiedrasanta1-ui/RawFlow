@@ -2,6 +2,9 @@
 (motor_qwen: PyTorch + transformers), el mismo CLIP que usa Tráiler automático. Lo arranca rawflow/clip_win.py.
 
     python clip_run.py --modelo <carpeta de CLIP L/14> [--siglip <SigLIP2 base 224>] [--siglip_l <SigLIP2 large 384>]
+                       [--dino <DINOv2 small>]
+(15-dic-2026) Con bit 4 en el byte de marcas, detrás viene además la foto ENTERA a 224 × 336 (bit 8: vertical, 336 de
+alto) y la salida trae «dino»: la huella de DINOv2 (384 float16 en base64) para las repetidas (seleccion.DINO_DUP).
 
 Entrada (stdin, binario): por foto, 4 bytes (número, little-endian) + 224×224×3 bytes RGB (el recorte central que
 prepara RawFlow) + 1 byte (bit 1 = sigue la cara a 224; bit 2 = sigue la cara a 384) + [224×224×3 bytes RGB: la cara
@@ -54,6 +57,12 @@ CARA_BORROSA = ["a blurry photo of a face", "an out-of-focus portrait photo", "a
 # (7-dic-2026) SigLIP2 large en la misma cara a 384: ¿los ojos nítidos o borrosos? (no cambiar sin recalibrar)
 LADO_L = 384
 TAM_L = LADO_L * LADO_L * 3
+# (15-dic-2026) DINOv2 small (facebook/dinov2-small, Apache 2.0) con la foto ENTERA a 224 × 336 (bit 4; bit 8 =
+# vertical): la huella de «la misma toma», la MEDIA de los parches (no el CLS), normalizada (ImageNet). Medido en
+# «14 NOV REU» con las 42 repetidas que apartó el fotógrafo: separa su pareja de las tomas seguidas que se quedaron
+# con AUC 0,980 (CLIP L/14 0,928, MobileNet 0,945; el CLS de DINOv2 0,925; DINOv2 base 0,977, cuatro veces más grande).
+DINO_TAM = 224 * 336 * 3
+DINO_MEDIA, DINO_DESV = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 OJOS_NITIDOS = ["a photo where the eyes are in sharp focus", "crisp eyelashes and sharp eyes"]
 OJOS_BORROSOS = ["a photo where the eyes are blurry", "out of focus, soft eyes"]
 
@@ -63,6 +72,7 @@ def main():
     ap.add_argument("--modelo", required=True)
     ap.add_argument("--siglip", default="")
     ap.add_argument("--siglip_l", default="")
+    ap.add_argument("--dino", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
     import os
@@ -108,6 +118,15 @@ def main():
                 ltxt = norm(sl.get_text_features(**t))
         except Exception:  # noqa: BLE001  (sin el large: sin «ojos», como antes)
             sl = None
+    dn = None
+    if a.dino:
+        try:
+            from transformers import AutoModel
+            dn = AutoModel.from_pretrained(a.dino, dtype=tipo).to(disp).eval()
+            dmedia = torch.tensor(DINO_MEDIA, device=disp).view(1, 3, 1, 1)
+            ddesv = torch.tensor(DINO_DESV, device=disp).view(1, 3, 1, 1)
+        except Exception:  # noqa: BLE001  (sin DINOv2: las repetidas con CLIP, como antes)
+            dn = None
     if disp == "cuda":
         torch.cuda.empty_cache()
     out = sys.stdout
@@ -115,7 +134,7 @@ def main():
     out.flush()
     ent = sys.stdin.buffer
 
-    def lote(ids, imgs, caras, ojos):
+    def lote(ids, imgs, caras, ojos, enteras):
         with torch.no_grad():
             x = torch.from_numpy(np.stack(imgs)).to(disp).permute(0, 3, 1, 2).float() / 255
             e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
@@ -139,7 +158,18 @@ def main():
                 n = len(OJOS_NITIDOS)
                 v = (sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()
                 po = {k: round(float(q), 3) for k, q in zip(hay, v)}
-        if disp == "cuda":                               # (7-dic-2026) lo de los cálculos se devuelve: con todo
+            pd = {}
+            if dn is not None:                           # DINOv2: horizontales y verticales por separado (otro tamaño)
+                for vert in (False, True):
+                    hay = [k for k, c in enumerate(enteras) if c is not None and (c.shape[0] > c.shape[1]) == vert]
+                    if not hay:
+                        continue
+                    x = torch.from_numpy(np.stack([enteras[k] for k in hay])).to(disp).permute(0, 3, 1, 2).float() / 255
+                    h = dn(pixel_values=((x - dmedia) / ddesv).to(tipo)).last_hidden_state[:, 1:].mean(dim=1)
+                    h = norm(h).cpu().numpy()
+                    for k, v in zip(hay, h):
+                        pd[k] = base64.b64encode(v.astype(np.float16).tobytes()).decode("ascii")
+        if disp == "cuda":                              # (7-dic-2026) lo de los cálculos se devuelve: con todo
             torch.cuda.empty_cache()                     # reservado el proceso llegaba a 7,2 GB y Gemma no cabía
         for k, (i, v) in enumerate(zip(ids, p)):
             d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4),
@@ -148,10 +178,12 @@ def main():
                 d["cara"] = pc[k]
             if k in po:
                 d["ojos"] = po[k]
+            if k in pd:
+                d["dino"] = pd[k]
             out.write(json.dumps(d) + "\n")
         out.flush()
 
-    ids, imgs, caras, ojos = [], [], [], []
+    ids, imgs, caras, ojos, enteras = [], [], [], [], []
     while True:
         cab = ent.read(4)
         if len(cab) < 4:
@@ -170,15 +202,22 @@ def main():
             if len(dc) < TAM_L:
                 break
             ojo = np.frombuffer(dc, np.uint8).reshape(LADO_L, LADO_L, 3)
+        entera = None
+        if datos[TAM] & 4:                               # bit 4: y la foto entera para DINOv2 (bit 8: vertical)
+            dc = ent.read(DINO_TAM)
+            if len(dc) < DINO_TAM:
+                break
+            entera = np.frombuffer(dc, np.uint8).reshape((336, 224, 3) if datos[TAM] & 8 else (224, 336, 3))
         ids.append(struct.unpack("<I", cab)[0])
         imgs.append(np.frombuffer(datos[:TAM], np.uint8).reshape(LADO, LADO, 3))
         caras.append(cara)
         ojos.append(ojo)
+        enteras.append(entera)
         if len(ids) >= LOTE:
-            lote(ids, imgs, caras, ojos)
-            ids, imgs, caras, ojos = [], [], [], []
+            lote(ids, imgs, caras, ojos, enteras)
+            ids, imgs, caras, ojos, enteras = [], [], [], [], []
     if ids:
-        lote(ids, imgs, caras, ojos)
+        lote(ids, imgs, caras, ojos, enteras)
 
 
 if __name__ == "__main__":

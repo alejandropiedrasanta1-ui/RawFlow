@@ -614,7 +614,8 @@ class Engine:
             try:
                 from . import clip_win
                 o["_clip"] = (clip_win.crop(img), clip_win.crop_cara(big, caras),   # (7-dic-2026) + la cara, SigLIP2
-                              clip_win.crop_cara(big, caras, clip_win.LADO_L) if clip_win.ojos_disponible() else None)
+                              clip_win.crop_cara(big, caras, clip_win.LADO_L) if clip_win.ojos_disponible() else None,
+                              clip_win.crop_dino(img) if clip_win.dino_disponible() else None)   # (15-dic) DINOv2
             except Exception:  # noqa: BLE001
                 pass
         if self.gemma:                                  # (7-dic-2026) la foto entera, a su tamaño, para Gemma
@@ -886,6 +887,10 @@ class Cache:
 
 def _cache_ok(c: Optional[dict], clip, gemma) -> bool:
     """¿Sirve lo guardado? Si ahora hay CLIP o Gemma y entonces no contestaron, la foto se vuelve a analizar."""
+    if clip is not None and isinstance(c, dict) and isinstance(c.get("clip"), dict) and not c["clip"].get("dino"):
+        from . import clip_win                       # (15-dic-2026) guardada antes de DINOv2: sin su huella, otra vez
+        if clip_win.dino_disponible():
+            return False
     return bool(c) and isinstance(c.get("o"), dict) and (clip is None or c.get("clip") is not None) \
         and (gemma is None or c.get("gemma") is not None)
 
@@ -900,6 +905,8 @@ def _set_clip(row: dict, d: dict) -> None:
         row["clip_cara"] = d["cara"]
     if d.get("ojos") is not None:                    # (7-dic-2026) SigLIP2 large: ¿los ojos borrosos?
         row["clip_ojos"] = d["ojos"]
+    if d.get("dino"):                                # (15-dic-2026) la huella de DINOv2: las repetidas (DINO_DUP)
+        row["dino_emb"] = d["dino"]
 
 
 CLIP_REDO_MIN = 0.02    # si CLIP dejó sin mirar más del 2 % de las fotos (o 3+), se le mandan otra vez
@@ -936,7 +943,8 @@ def _clip_redo(rows: List[dict], paths: List[str], log: Callable[[str], None], t
                              interpolation=cv2.INTER_AREA) if k < 1 else big
             caras = rows[i].get("caras") or []
             c.add(i, (clip_win.crop(img), clip_win.crop_cara(big, caras),
-                      clip_win.crop_cara(big, caras, clip_win.LADO_L) if ojos else None))
+                      clip_win.crop_cara(big, caras, clip_win.LADO_L) if ojos else None,
+                      clip_win.crop_dino(img) if clip_win.dino_disponible() else None))
         except Exception:  # noqa: BLE001
             continue
     n = 0

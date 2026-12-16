@@ -1844,10 +1844,27 @@ def _bridge_here(boxes, folder: str) -> List[dict]:
     return [b for b in boxes if want and want in _ocr_fold(b["t"])]
 
 
+def _shot_key(stem: str) -> str:
+    """El nombre de la toma, sin lo que añade DxO y como lo compara el OCR: «_MG_0755-DxO_DeepPRIME XD3» → «mgo755»."""
+    return _ocr_fold(stem.split("-")[0])
+
+
 def _thumbs(s: Screen, boxes, stems: List[str]) -> List[dict]:
-    """Rótulos de las miniaturas de los DNG en el panel de contenido (por el principio de su nombre)."""
+    """Rótulos de las miniaturas de los DNG en el panel de contenido (por el principio de su nombre).
+    15-dic-2026 («XV años - 5 dic 2026», 544 tomas «_MG_» de Canon: el evento se paró con «Bridge no muestra los DNG»
+    con los 699 DNG en pantalla): se comparaban los 7 primeros caracteres, que en «_MG_0755-DxO» ya llegan a la «D» de
+    «DxO», y el OCR la leía «0» («MG 0755-0x»). Ahora vale el nombre de la toma entero (lo de antes del guion), con
+    las letras que confunde el OCR iguales (ver _ocr_fold)."""
     keys = {_key(x)[:7] for x in stems}
-    return [b for b in boxes if _key(b["t"])[:7] in keys and s.inside(b, (0.12, 0.2, 0.9, 0.95))]
+    shots = {k for k in (_shot_key(x) for x in stems) if len(k) >= 5}
+    lens = sorted({len(k) for k in shots})
+
+    def ok(t: str) -> bool:
+        if _key(t)[:7] in keys:
+            return True
+        f = _ocr_fold(t)
+        return any(f[:n] in shots for n in lens)
+    return [b for b in boxes if ok(b["t"]) and s.inside(b, (0.12, 0.2, 0.9, 0.95))]
 
 
 def _bridge_export_button(s: Screen, tries: int = 4) -> Optional[dict]:

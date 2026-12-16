@@ -6,7 +6,8 @@ Mac no hay nada de eso, así que RawFlow lo instala él cuando se pide (⚙ › 
   · un Python propio con PyTorch (la GPU del Mac: «mps»), transformers, OpenCV y numpy en
     ~/Library/Application Support/RawFlow/IA local (con uv, de astral.sh);
   · los modelos en la cache de Hugging Face (~/.cache/huggingface/hub), los MISMOS que en Windows:
-    CLIP L/14 (1,6 GB), SigLIP2 base (1,4 GB), SigLIP2 large 384 (3,3 GB) y, si se elige, Gemma 4 E4B (14,9 GB).
+    CLIP L/14 (1,6 GB), SigLIP2 base (1,4 GB), SigLIP2 large 384 (3,3 GB), DINOv2 small (88 MB, desde el 15-dic-2026:
+    las repetidas) y, si se elige, Gemma 4 E4B (14,9 GB).
 Hace falta un Mac con chip Apple (M1 o posterior) y macOS 14; Gemma, además, 24 GB de memoria o más.
 
 En la Selección (seleccion.analyze, en el Mac) cada foto, según la va midiendo Vision, se manda a ia_mac_run.py (con
@@ -50,7 +51,9 @@ PAQUETES = ["torch>=2.9", "transformers==5.24.1", "tokenizers==0.23.3", "safeten
 # (repo, GB que se descargan, archivos): los mismos que busca clip_win._snapshot / gemma_win._modelo
 MODELOS = [("openai/clip-vit-large-patch14", 1.6, ["*.json", "*.txt", "model.safetensors"]),
            ("google/siglip2-base-patch16-224", 1.4, ["*.json", "model.safetensors", "tokenizer.model"]),
-           ("google/siglip2-large-patch16-384", 3.3, ["*.json", "model.safetensors", "tokenizer.model"])]
+           ("google/siglip2-large-patch16-384", 3.3, ["*.json", "model.safetensors", "tokenizer.model"]),
+           # (15-dic-2026) DINOv2 small (Meta, Apache 2.0, 88 MB): la huella de las repetidas (clip_win.REPO_DINO)
+           ("facebook/dinov2-small", 0.09, ["*.json", "model.safetensors"])]
 GEMMA = ("google/gemma-4-E4B-it", 14.9, ["*.json", "model.safetensors", "chat_template.jinja"])
 PYTHON_GB = 1.2               # lo que ocupa el Python con PyTorch y lo demás
 PYTHON_GB_WIN = 5.0           # en Windows, PyTorch con CUDA pesa mucho más (≈4,5 GB)
@@ -95,7 +98,9 @@ def _repo_dir(repo: str) -> Path:
 
 def _model_ok(repo: str) -> bool:
     from . import clip_win
-    return clip_win._snapshot(_repo_dir(repo).name) is not None
+    nombre = _repo_dir(repo).name
+    return clip_win._snapshot(nombre, clip_win.ARCHIVOS_DINO if nombre == clip_win.REPO_DINO
+                              else clip_win.ARCHIVOS) is not None
 
 
 def raiz() -> Optional[Path]:
@@ -170,7 +175,7 @@ def requisitos(gemma: bool = False, ram: Optional[float] = None, machine: Option
 
 def status() -> Dict[str, bool]:
     return {"python": python() is not None, "clip": _model_ok(MODELOS[0][0]), "siglip": _model_ok(MODELOS[1][0]),
-            "siglip_l": _model_ok(MODELOS[2][0]), "gemma": _model_ok(GEMMA[0])}
+            "siglip_l": _model_ok(MODELOS[2][0]), "dino": _model_ok(MODELOS[3][0]), "gemma": _model_ok(GEMMA[0])}
 
 
 def installed() -> bool:
@@ -186,7 +191,7 @@ def available() -> bool:
 def describe() -> str:
     s = status()
     partes = [n for n, k in (("CLIP", "clip"), ("SigLIP2 base", "siglip"), ("SigLIP2 large", "siglip_l"),
-                             ("Gemma 4", "gemma")) if s[k]]
+                             ("DINOv2", "dino"), ("Gemma 4", "gemma")) if s[k]]
     if not s["python"]:
         return "No instalada."
     return "Instalada: " + (", ".join(partes) if partes else "solo el motor (faltan los modelos)") + "."
@@ -195,7 +200,7 @@ def describe() -> str:
 def size_gb(gemma: bool) -> float:
     s = status()
     gb = 0.0 if s["python"] else (PYTHON_GB_WIN if WIN else PYTHON_GB)
-    for (repo, g, _), k in zip(MODELOS, ("clip", "siglip", "siglip_l")):
+    for (repo, g, _), k in zip(MODELOS, ("clip", "siglip", "siglip_l", "dino")):
         gb += 0.0 if s[k] else g
     if gemma and not s["gemma"]:
         gb += GEMMA[1]

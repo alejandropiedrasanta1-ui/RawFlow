@@ -76,7 +76,8 @@ def main():
                 if k < 1 else big
             if clip is not None:
                 clip.add(i, (clip_win.crop(img), clip_win.crop_cara(big, caras),
-                             clip_win.crop_cara(big, caras, clip_win.LADO_L) if ojos else None))
+                             clip_win.crop_cara(big, caras, clip_win.LADO_L) if ojos else None,
+                             clip_win.crop_dino(img) if clip_win.dino_disponible() else None))
             if gemma is not None:
                 gemma.add(i, gemma_win.prep(img))
         except Exception as e:  # noqa: BLE001  (una foto que no se puede leer no para las demás)

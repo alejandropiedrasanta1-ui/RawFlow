@@ -13,7 +13,8 @@ from typing import List, Optional
 import re
 import time
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (QBuffer, QByteArray, QEvent, QItemSelectionModel, QObject, QPointF, QRect, QRectF, QSize, Qt,
+                            QThread, QTimer, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap,
                            QTransform)
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -27,9 +28,13 @@ LOAD = 380               # (14-dic-2026) lado de la miniatura que se lee: a 220 
 PEEK_MS = 350           # (15-dic-2026, mejora 561) ratón quieto antes de enseñar la que se quedó
 CELL_W = 236             # ancho mínimo de cada tarjeta (las columnas se reparten el ancho: sin hueco a la derecha)
 BOX_H = 156              # alto de la foto en la tarjeta (antes una caja cuadrada de 220: mucho hueco entre filas)
-CELL_H = BOX_H + 82
+CELL_H = BOX_H + 90      # (15-dic-2026: con 82, «queda IMG_…» de una repetida pisaba el borde de la elegida)
+GRID_MARGIN = 12
 FADE = 0.22              # s que tarda en aparecer cada miniatura
 R_NAME, R_WHY, R_IA, R_DOUBT, R_PIX, R_T = (Qt.ItemDataRole.UserRole + k for k in range(6))
+
+HOW = ("Clic: elige o quita (puedes elegir varias)  ·  Mayús+clic: todas las de en medio  ·  Doble clic: grande, junto "
+       "a la que se quedó  ·  Espacio elige, R recupera, Esc suelta lo elegido")
 
 QSS = f"""
 QDialog {{ background: {T.BG}; }}
@@ -139,8 +144,12 @@ class _Card(QStyledItemDelegate):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(T.SURFACE_2))
             p.drawRoundedRect(ph, 8, 8)
-        if sel:                                           # marca de elegida, arriba a la derecha de la foto
-            c = QRectF(box.right() - 26, box.top() + 6, 20, 20)
+        c = QRectF(box.right() - 26, box.top() + 6, 20, 20)    # marca, arriba a la derecha de la foto
+        if hover and not sel:                             # (15-dic-2026) vacía al pasar el ratón: «un clic la elige»
+            p.setPen(QPen(QColor(255, 255, 255, 230), 1.6))
+            p.setBrush(QColor(0, 0, 0, 90))
+            p.drawEllipse(c)
+        if sel:                                           # llena: elegida
             p.setPen(QPen(QColor(T.ACCENT_INK), 1.5))
             p.setBrush(QColor(T.ACCENT))
             p.drawEllipse(c)
@@ -189,7 +198,9 @@ class _Columns(QObject):
 
     def eventFilter(self, obj, e):  # noqa: N802
         if e.type() == QEvent.Type.Resize:
-            vw = max(CELL_W, self.grid.viewport().width() - 2)
+            # (15-dic-2026) 12 px de margen: con 2, Qt no metía la última columna (1174 px: 4 × 293 no cabían, y
+            # quedaban 3 columnas con un hueco de 290 px a la derecha)
+            vw = max(CELL_W, self.grid.viewport().width() - GRID_MARGIN)
             cols = max(1, vw // CELL_W)
             w = vw // cols
             if self.grid.gridSize().width() != w:
@@ -293,6 +304,9 @@ class MalasDialog(QDialog):
         self.intro = QLabel("", objectName="muted")
         self.intro.setWordWrap(True)
         lay.addWidget(self.intro)
+        self.hint = QLabel(HOW, objectName="faint")      # (15-dic-2026) cómo se elige, aparte y en gris
+        self.hint.setWordWrap(True)
+        lay.addWidget(self.hint)
 
         self.grid = QListWidget()
         self.grid.setViewMode(QListWidget.ViewMode.IconMode)
@@ -307,7 +321,11 @@ class MalasDialog(QDialog):
         _Columns(self.grid)
         self.items: dict = {}                           # nombre → su tarjeta
         self.fade = QTimer(self, interval=16, timeout=self._fade_step)   # fundido de las miniaturas al llegar
-        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        # (15-dic-2026, el usuario: «que pueda escoger varias con clicks») cada clic elige o quita esa foto, sin
+        # soltar las demás (antes un clic sin Ctrl dejaba elegida solo esa); Mayús+clic elige todo el tramo
+        self.grid.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        self._anchor: Optional[str] = None              # la última que se tocó con un clic (inicio del tramo)
+        self._eat_release = False
         self.grid.itemSelectionChanged.connect(self._sel_changed)
         self.grid.itemDoubleClicked.connect(self._big)
         self.grid.installEventFilter(self)             # (15-dic-2026, mejora 562) atajos: Espacio, R, Intro
@@ -329,6 +347,14 @@ class MalasDialog(QDialog):
         close = QPushButton("Seguir con el evento" if auto else "Cerrar")
         close.clicked.connect(self.accept)
         row.addWidget(close)
+        self.all_btn = QPushButton("Todas")
+        self.all_btn.setToolTip("Elegir todas las fotos de la lista (Ctrl+A)")
+        self.all_btn.clicked.connect(self._pick_all)
+        row.addWidget(self.all_btn)
+        self.none_btn = QPushButton("Ninguna")
+        self.none_btn.setToolTip("Quitar la elección (Esc)")
+        self.none_btn.clicked.connect(self._pick_none)
+        row.addWidget(self.none_btn)
         self.back = QPushButton("Recuperar", objectName="primary")
         # «Recuperar 12» no cabía en el ancho de «Recuperar» (salía cortado): sitio para el número desde el principio
         self.back.setMinimumWidth(self.back.fontMetrics().horizontalAdvance("Recuperar 888") + 56)
@@ -428,6 +454,20 @@ class MalasDialog(QDialog):
                 self._hover = None
                 self.peek_timer.stop()
                 self.peek.hide()
+            if t == QEvent.Type.MouseButtonRelease and self._eat_release:
+                self._eat_release = False                 # (el «soltar» de un clic ya atendido: Qt no lo rehace)
+                return True
+            if t == QEvent.Type.MouseButtonPress and e.button() == Qt.MouseButton.LeftButton:
+                self._touch()
+                it = self.grid.itemAt(e.position().toPoint())
+                if it is None:
+                    self._eat_release = True              # clic en el hueco: no se suelta lo elegido
+                    return True
+                if e.modifiers() & Qt.KeyboardModifier.ShiftModifier and self._anchor in self.items:
+                    self._pick_range(self.items[self._anchor], it)
+                    self._eat_release = True
+                    return True
+                self._anchor = it.data(R_NAME)
             return super().eventFilter(obj, e)
         if obj is self.grid and e.type() == QEvent.Type.KeyPress and not e.modifiers() & (
                 Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
@@ -445,7 +485,28 @@ class MalasDialog(QDialog):
                 if it is not None:
                     self._big(it)
                 return True
+            if k == Qt.Key.Key_Escape and self.grid.selectedItems():   # Esc primero suelta lo elegido; luego cierra
+                self._pick_none()
+                return True
         return super().eventFilter(obj, e)
+
+    def _pick_range(self, a: QListWidgetItem, b: QListWidgetItem) -> None:
+        """Mayús+clic: elige todas las de en medio (las demás elegidas se quedan)."""
+        i, j = sorted((self.grid.row(a), self.grid.row(b)))
+        self.grid.blockSignals(True)
+        for k in range(i, j + 1):
+            self.grid.item(k).setSelected(True)
+        self.grid.blockSignals(False)
+        self.grid.setCurrentItem(b, QItemSelectionModel.SelectionFlag.NoUpdate)
+        self._sel_changed()
+
+    def _pick_all(self) -> None:
+        self._touch()
+        self.grid.selectAll()
+
+    def _pick_none(self) -> None:
+        self._touch()
+        self.grid.clearSelection()
 
     def _fill(self):
         if self.worker:
@@ -482,16 +543,14 @@ class MalasDialog(QDialog):
         if self.sitio:
             self.intro.setText(
                 (f"{n} foto{'s' if n != 1 else ''} en «{self.raw.name}/{self.bad_name}» (ninguna se borró). Elige las "
-                 "que sí valen y pulsa «Recuperar»: vuelven a su carpeta y no se vuelven a apartar. Doble clic: la "
-                 "ves grande junto a la buena de su momento. Teclado: flechas, Espacio elige, R recupera, Intro la ve "
-                 "grande." + self._doubt_text(dudosas)) if n else
+                 "que sí valen y pulsa «Recuperar»: vuelven a su carpeta y no se vuelven a apartar."
+                 + self._doubt_text(dudosas)) if n else
                 f"No queda ninguna foto en «{self.bad_name}».")
         else:
             self.intro.setText(
                 (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «Original/Fotos malas» (ninguna se "
                  "borró). Elige las que sí valen y pulsa «Recuperar»: pasan a «Fotos buenas», RawFlow las procesa y no "
-                 "las vuelve a apartar. Doble clic: la ves grande junto a la buena de su momento. Teclado: flechas, "
-                 "Espacio elige, R recupera, Intro la ve grande." + self._doubt_text(dudosas)) if n else
+                 "las vuelve a apartar." + self._doubt_text(dudosas)) if n else
                 "No queda ninguna foto en «Fotos malas».")
         self._sel_changed()
 
@@ -523,13 +582,17 @@ class MalasDialog(QDialog):
         self.kinds.addStretch(1)
 
     def _pick_kind(self, k: str):
-        """Elige todas las de un motivo (luego «Recuperar» las devuelve todas)."""
+        """Elige todas las de un motivo y las SUMA a las que ya elegiste (15-dic-2026: antes soltaba las demás); si
+        ya estaban todas elegidas, las quita."""
         self._touch()
-        self.grid.clearSelection()
-        for i in range(self.grid.count()):
-            it = self.grid.item(i)
-            if seleccion.kind(it.data(R_WHY) or "") == k:
-                it.setSelected(True)
+        its = [self.grid.item(i) for i in range(self.grid.count())
+               if seleccion.kind(self.grid.item(i).data(R_WHY) or "") == k]
+        on = not all(it.isSelected() for it in its)
+        self.grid.blockSignals(True)
+        for it in its:
+            it.setSelected(on)
+        self.grid.blockSignals(False)
+        self._sel_changed()
 
     def _set_thumb(self, i: int, img: QImage):
         """Llega una miniatura (por su NOMBRE: si ya recuperaste alguna, los números de fila cambiaron)."""
@@ -574,8 +637,11 @@ class MalasDialog(QDialog):
     def _sel_changed(self):
         self._touch()
         k = len(self.grid.selectedItems())
+        n = self.grid.count()
         self.back.setEnabled(k > 0)
         self.back.setText(f"Recuperar {k}" if k else "Recuperar")
+        self.all_btn.setEnabled(0 < n and k < n)
+        self.none_btn.setEnabled(k > 0)
         if self.restored and not self.auto:
             self.msg.setText(f"✓  {self.restored} recuperada{'s' if self.restored != 1 else ''} en «Fotos buenas».")
 

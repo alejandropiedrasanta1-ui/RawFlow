@@ -4482,7 +4482,12 @@ def p122():
         c.save([(str(f), {"foto": "IMG_1.CR2", "nit": 3.0}, ("huella", 1), {"borrosa": 0.1}, {"p": [0.9] + [0.0] * 6})])
         got = c.load([str(f)])[str(f)]
         assert got["o"]["nit"] == 3.0 and got["cur"] == ("huella", 1) and got["gemma"]["p"][0] == 0.9
-        assert W._cache_ok(got, True, True) and not W._cache_ok({**got, "gemma": None}, None, True)
+        from rawflow import clip_win
+        hay_dino, clip_win._DINO = clip_win._DINO, False                 # (15-dic-2026) sin DINOv2 (ver pa27)
+        try:
+            assert W._cache_ok(got, True, True) and not W._cache_ok({**got, "gemma": None}, None, True)
+        finally:
+            clip_win._DINO = hay_dino
         sub = d / "Descartadas"
         sub.mkdir()
         os.replace(f, sub / f.name)                                   # moverla no cambia nada
@@ -6903,7 +6908,10 @@ def pa15():
         assert d.fade.isActive() or all(it.data(md.R_T) is None for it in d.items.values())
         cols = (d.grid.viewport().width() - 2) // d.grid.gridSize().width()
         assert d.grid.gridSize().width() >= md.CELL_W and cols >= 1
-        assert (d.grid.viewport().width() - 2) - cols * d.grid.gridSize().width() < cols, "sobra hueco a la derecha"
+        vw = d.grid.viewport().width() - md.GRID_MARGIN
+        assert vw - cols * d.grid.gridSize().width() < cols, "sobra hueco a la derecha"
+        xs = {d.grid.visualItemRect(d.grid.item(i)).x() for i in range(d.grid.count())}
+        assert len(xs) == min(cols, d.grid.count()), (xs, cols)            # Qt mete de verdad todas las columnas
         worker = d.worker
         pix = d.items["F4.jpg"].data(md.R_PIX).cacheKey()
         d.items["F1.jpg"].setSelected(True)
@@ -7089,7 +7097,7 @@ def pa19():
         tecla(Qt.Key.Key_Space)
         tecla(Qt.Key.Key_R)
         assert d.grid.count() == 2 and name not in d.items and (base / name).exists(), d.items
-        assert "Espacio elige" in d.intro.text()
+        assert "Espacio elige" in d.hint.text()
         QDialog_done = type(d).__mro__[1].done
         QDialog_done(d, 0)
     finally:
@@ -7316,6 +7324,219 @@ def pa26():
     m = [toma("S0.NEF", 0.0, caras=[dict(con(0.80), nit=100.0, sonrisa=1.0, mirada=0.0)]),
          toma("S1.NEF", 0.4, [0.10], caras=[dict(con(0.70), sonrisa=0.0, mirada=0.0)])]
     assert list(S.decide(m)) == ["S0.NEF"], S.decide(m)
+
+
+@prueba("(15-dic-2026, «agrega más IAs locales… repetidas que de verdad lo sean») Repetidas con DINOv2 (la foto "
+        "entera): si las dos tomas tienen su huella decide ella, no CLIP: otra pose que CLIP ve a 0,04 ya no se junta "
+        "y la misma toma a 0,02 sí; sin huella de DINOv2, como antes. La IA local lo instala (88 MB) y clip_win le "
+        "manda la foto entera a 224 × 336")
+def pa27():
+    import tempfile
+    import numpy as np
+    from rawflow import clip_win, ia_mac, seleccion as sel
+    rng = np.random.default_rng(27)
+    cb, db = rng.normal(size=768), rng.normal(size=384)
+
+    def fila(n, t, c, d=None, ori="h"):
+        r = {"foto": f"D{n}.jpg", "t": t, "ev": 0.0, "motor": "win", "ori": ori, "clip_emb": _huella(c),
+             "dists": [0.5, 0.5, 0.5, 0.5]}
+        if d is not None:
+            r["dino_emb"] = _huella(d)
+        return r
+    # 1) CLIP las junta (0,04 a 3 s) pero DINOv2 ve otra pose (0,08): no son la misma; sin DINOv2, CLIP las junta
+    otra = [fila(1, 0, cb, db), fila(2, 3, _cerca(cb, 0.04, 1), _cerca(db, 0.08, 1))]
+    assert sel.repeat_groups(otra, sel.DUP_DIST_WIN) == [], sel.repeat_groups(otra, sel.DUP_DIST_WIN)
+    sin = [{k: v for k, v in r.items() if k != "dino_emb" and not k.startswith("_")} for r in otra]
+    assert sel.repeat_groups(sin, sel.DUP_DIST_WIN) == [[0, 1]]
+    # 2) la misma toma (DINOv2 0,02) aunque CLIP la vea lejos (0,12): se junta, y se queda una
+    misma = [fila(1, 0, cb, db), fila(2, 1.5, _cerca(cb, 0.12, 1), _cerca(db, 0.02, 1))]
+    assert sel.repeat_groups(misma, sel.DUP_DIST_WIN) == [[0, 1]]
+    assert len(sel.decide([dict(r) for r in misma])) == 1
+    # 3) en vertical, a 40 s o con una sola huella: no / como antes
+    assert sel.repeat_groups([fila(1, 0, cb, db), fila(2, 1, cb, _cerca(db, 0.01, 1), ori="v")], 0.2) == []
+    assert sel.repeat_groups([fila(1, 0, cb, db), fila(2, 40, cb, _cerca(db, 0.01, 1))], 0.2) == []
+    una = [fila(1, 0, cb, db), fila(2, 3, _cerca(cb, 0.04, 1))]                      # a la 2 le falta DINOv2: CLIP
+    assert sel.repeat_groups(una, sel.DUP_DIST_WIN) == [[0, 1]]
+    assert sel.DINO_DUP < sel.DINO_DUP_ALL <= 0.06
+    # 4) la foto entera para DINOv2 y lo que viaja a clip_run.py (bit 4 = la sigue; bit 8 = vertical)
+    h = clip_win.crop_dino(np.zeros((400, 600, 3), np.uint8))
+    v = clip_win.crop_dino(np.zeros((600, 400, 3), np.uint8))
+    assert h.shape == (224, 336, 3) and v.shape == (336, 224, 3)
+    c = clip_win.Clip.__new__(clip_win.Clip)
+    c.ok, c.q = True, __import__("queue").Queue()
+    foto = np.zeros((224, 224, 3), np.uint8)
+    c.add(5, (foto, None, None, v))
+    b = c.q.get_nowait()
+    assert b[4 + 224 * 224 * 3] == 4 | 8 and len(b) == 4 + 224 * 224 * 3 + 1 + 224 * 336 * 3
+    c.add(6, (foto, None, None))                                                     # sin DINOv2: como antes
+    assert len(c.q.get_nowait()) == 4 + 224 * 224 * 3 + 1
+    # lo analizado antes de DINOv2 (sin su huella) se mide otra vez si ahora está; sin DINOv2, vale
+    from rawflow import seleccion_win as W
+    viejo_c = {"o": {"foto": "a.jpg"}, "clip": {"borrosa": 0.1}, "gemma": None}
+    hay_dino = clip_win._DINO
+    try:
+        clip_win._DINO = True
+        assert not W._cache_ok(viejo_c, True, None) and W._cache_ok(dict(viejo_c, clip={"dino": "QUJD"}), True, None)
+        assert W._cache_ok(viejo_c, None, None)                                    # sin CLIP en marcha: vale
+        clip_win._DINO = False
+        assert W._cache_ok(viejo_c, True, None)
+    finally:
+        clip_win._DINO = hay_dino
+    # 4b) el motor de Windows, al medir una foto, prepara la foto entera para DINOv2 (en vertical, 336 de alto)
+    if sys.platform == "win32":
+        import cv2
+        from rawflow import seleccion_win as W
+        jpg = Path(tempfile.mkdtemp()) / "vertical.jpg"
+        img = np.full((900, 600, 3), 90, np.uint8)
+        cv2.rectangle(img, (150, 200), (450, 700), (200, 120, 60), -1)
+        cv2.imwrite(str(jpg), img)
+        hay = clip_win._DINO
+        try:
+            e = W.Engine()
+            e.clip = True
+            clip_win._DINO = True
+            o = e.measure_file(str(jpg))[0]
+            assert len(o["_clip"]) == 4 and o["_clip"][3].shape == (336, 224, 3), o.get("_clip")
+            clip_win._DINO = False
+            assert e.measure_file(str(jpg))[0]["_clip"][3] is None
+        finally:
+            clip_win._DINO = hay
+    # 5) la IA local lo descarga (y solo pide config + pesos: DINOv2 no trae tokenizer)
+    assert ("facebook/dinov2-small", 0.09, ["*.json", "model.safetensors"]) in ia_mac.MODELOS
+    d = Path(tempfile.mkdtemp())
+    viejo = os.environ.get("LOCALAPPDATA")
+    os.environ["LOCALAPPDATA"] = str(d)
+    try:
+        assert clip_win._dino() is None and any("DINOv2" in f for f in clip_win.faltan())
+        s = Path(clip_win.hub_propio()) / clip_win.REPO_DINO / "snapshots" / "abc"
+        s.mkdir(parents=True)
+        for f in clip_win.ARCHIVOS_DINO:
+            (s / f).write_text("x")
+        assert clip_win._dino() == str(s) and not any("DINOv2" in f for f in clip_win.faltan())
+        if sys.platform == "win32":
+            assert ia_mac.status()["dino"] and ia_mac.size_gb(False) > 0      # (sin el motor: falta el Python)
+    finally:
+        if viejo is None:
+            os.environ.pop("LOCALAPPDATA", None)
+        else:
+            os.environ["LOCALAPPDATA"] = viejo
+
+
+@prueba("(15-dic-2026, «no pierdas ningún momento importante») Una cabeza de primer plano cortada por el borde, sin malla y desenfocada, ya no aparta como «movida» una foto nítida (el cambio de anillos de «14 NOV REU»); en medio de la foto, con malla o sin nada nítido, sí cuenta")
+def pa28():
+    """(15-dic-2026, el usuario: «no pierdas ningún momento importante») Una cabeza de primer plano cortada por el
+    borde, sin malla y desenfocada, no aparta como «movida» una foto nítida (el cambio de anillos de «14 NOV REU»)."""
+    from rawflow import seleccion as sel
+
+    def foto(x, w=0.2, malla=0.0, nitz=1.9):
+        cara = {"x": x, "y": 0.3, "w": w, "h": 0.3, "px": 1100, "nitn": 0.02, "conf": 0.79, "malla": malla}
+        return {"foto": "A.jpg", "nitz": nitz, "caras": [cara]}
+
+    r = foto(0.8)                                          # toca el borde derecho (0,8 + 0,2)
+    assert sel._edge_ghost(r, r["caras"][0]) and sel._main_faces(r) == [] and sel._defect(r) == "", sel._defect(r)
+    for r in (foto(0.4), foto(0.75), foto(0.8, malla=0.9), foto(0.8, nitz=0.5)):   # en medio, con malla o sin nada nítido
+        assert not sel._edge_ghost(r, r["caras"][0]), r
+        assert sel._defect(r).startswith("movida o desenfocada"), (r, sel._defect(r))
+    r = foto(0.01, w=0.1)                                  # borde izquierdo
+    assert sel._edge_ghost(r, r["caras"][0])
+    r = foto(0.4)                                          # pie de la foto
+    r["caras"][0]["y"] = 0.7
+    assert sel._edge_ghost(r, r["caras"][0])
+    r = foto(0.8)                                          # sin «nitz» (Mac): no se toca
+    del r["nitz"]
+    assert not sel._edge_ghost(r, r["caras"][0])
+    # la persona de verdad, más pequeña y nítida, pasa a ser la cara principal
+    r = foto(0.8)
+    r["caras"].append({"x": 0.4, "y": 0.4, "w": 0.06, "h": 0.09, "px": 330, "nitn": 0.6, "conf": 0.92, "malla": 1.0})
+    assert [f["px"] for f in sel._main_faces(r)] == [330] and sel._defect(r) == ""
+
+
+@prueba("(15-dic-2026, el usuario: «que pueda escoger varias con clicks») «Fotos malas»: cada clic elige o quita esa "
+        "foto sin soltar las demás, Mayús+clic elige el tramo, «Todas»/«Ninguna», Esc suelta lo elegido sin cerrar, "
+        "«Repetidas (n)» suma ese grupo a lo elegido (y lo quita si ya estaba) y un clic en el hueco no suelta nada")
+def pa29():
+    import cv2
+    import numpy as np
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+    app = _qt_app()
+    from rawflow import descartar, malas_dialog as md, seleccion as sel
+    base = td.fresh("pa29")
+    for k in range(6):
+        cv2.imwrite(str(base / f"K{k}.jpg"), np.full((200, 300, 3), 30 * k, np.uint8))
+    datos = base / "_datos"
+    datos.mkdir()
+    orig = sel._data_dir
+    sel._data_dir = lambda: datos
+    try:
+        why = {f"K{k}.jpg": "toma negra (tapa puesta, sin flash o disparo sin querer)" for k in (1, 2, 3)}
+        why.update({f"K{k}.jpg": "repetida: se queda K0 (la mejor de las dos: casi idénticas)" for k in (4, 5)})
+        sel.apply(base, why, descartar.DIR_NAME)
+        d = md.MalasDialog(None, folder=base)
+        d.resize(1100, 700)
+        d.show()
+        app.processEvents()
+        vp = d.grid.viewport()
+        filas = [d.grid.item(i).data(md.R_NAME) for i in range(d.grid.count())]
+
+        def clic(name, mods=Qt.KeyboardModifier.NoModifier):
+            QTest.mouseClick(vp, Qt.MouseButton.LeftButton, mods, d.grid.visualItemRect(d.items[name]).center())
+            app.processEvents()
+
+        def elegidas():
+            return sorted(it.data(md.R_NAME) for it in d.grid.selectedItems())
+        clic(filas[0])
+        clic(filas[2])
+        assert elegidas() == sorted([filas[0], filas[2]]) and d.back.text() == "Recuperar 2", (elegidas(), d.back.text())
+        clic(filas[0])                                            # otra vez: se quita solo esa
+        assert elegidas() == [filas[2]], elegidas()
+        clic(filas[1])                                            # la última tocada: el inicio del tramo
+        clic(filas[3], Qt.KeyboardModifier.ShiftModifier)          # Mayús+clic: de la 1 a la 3
+        assert elegidas() == sorted(filas[1:4]), elegidas()
+        hueco = QPoint(vp.width() - 3, vp.height() - 3)
+        assert d.grid.itemAt(hueco) is None
+        QTest.mouseClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, hueco)
+        assert len(elegidas()) == 3, "un clic en el hueco soltó lo elegido"
+        d.done = lambda r: hechos.append(r)
+        hechos = []
+        app.sendEvent(d.grid, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        assert elegidas() == [] and hechos == [] and not d.none_btn.isEnabled(), (elegidas(), hechos)
+        d.all_btn.click()
+        assert len(elegidas()) == 5 and not d.all_btn.isEnabled() and d.back.text() == "Recuperar 5"
+        d.none_btn.click()
+        assert elegidas() == []
+        clic(filas[0])
+        neg = [n for n in filas if why[n].startswith("toma negra")]
+        rep = [n for n in filas if why[n].startswith("repetida")]
+        d._pick_kind("repetida")                                   # suma las repetidas a la ya elegida
+        assert elegidas() == sorted(set([filas[0]] + rep)), elegidas()
+        d._pick_kind("repetida")                                   # ya estaban todas: las quita
+        assert elegidas() == [filas[0]], elegidas()
+        assert "Clic: elige o quita" in d.hint.text() and "Esc" in d.hint.text() and d.hint.isVisible()
+        QTest.mouseMove(vp, d.grid.visualItemRect(d.items[neg[-1]]).center())
+        d.grab()                                                   # se pinta (marca vacía al pasar el ratón)
+        type(d).__mro__[1].done(d, 0)
+    finally:
+        sel._data_dir = orig
+
+
+@prueba("(15-dic-2026, «XV años - 5 dic 2026» parado con «Bridge no muestra los DNG» y los 699 DNG en pantalla) Las "
+        "miniaturas de Bridge se reconocen por el nombre de la toma: con tomas «_MG_» de Canon el OCR leía «MG 0755-0x» "
+        "(la «D» de «DxO» como 0) y no casaba ninguna; los botones y textos de Bridge siguen sin contar",
+        solo_win="Bridge de Windows")
+def pa30():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    stems = [f"_MG_{n:04d}-DxO_DeepPRIME XD3" for n in range(750, 830)] + ["IMG_5635-DxO_DeepPRIME XD3"]
+    s = SimpleNamespace(inside=lambda b, r: True)
+    leido = ["MG 0755-0x", "MG 0773-0x", "MG 0811-0x0", "MG 078-9-0x", "MG og10-Dx", "_De_XD3dng", "O DAD", "Azulejos",
+             "Solo miniaturas", "DNGs", "Exportar", "Escritorio", "RIME", "XD3_dng", "MG nma-ny", "699 elementos"]
+    hit = [b["t"] for b in iw._thumbs(s, [{"t": t} for t in leido], stems)]
+    assert hit == ["MG 0755-0x", "MG 0773-0x", "MG 0811-0x0", "MG 078-9-0x"], hit
+    assert iw._shot_key("_MG_0755-DxO_DeepPRIME XD3") == "mgo755"
+    assert [b["t"] for b in iw._thumbs(s, [{"t": "IMG_5635-DxO_De"}, {"t": "IMG 5699"}], stems)] == ["IMG_5635-DxO_De"]
+    assert not iw._thumbs(s, [{"t": "MG 0999-Dx"}], stems)                         # otra toma que no está: no
 
 
 if __name__ == "__main__":

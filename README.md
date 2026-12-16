@@ -151,6 +151,25 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.21 (15-dic-2026): Bridge con fotos «_MG_» · repetidas con DINOv2 · «Fotos malas» con clics
+
+- **Imagen AI / Bridge (Windows)**: «XV años - 5 dic 2026» (544 tomas «_MG_» de Canon) se paró 4 veces con «Bridge no
+  muestra los DNG» con los 699 DNG en pantalla. Las miniaturas se reconocían por los 7 primeros caracteres, que en
+  «_MG_0755-DxO» llegan a la «D» de «DxO», y el OCR la leía «0». Ahora vale el nombre de la toma entero (prueba pa30).
+- **Selección IA, repetidas con DINOv2** (facebook/dinov2-small, Apache 2.0, 88 MB, se instala en ⚙ › IA local): mira
+  la foto entera y separa mejor «la misma toma» de «otra pose». Si las dos tomas tienen su huella decide ella
+  (≤ 0,035 con la anterior y ≤ 0,050 entre todas), si no, CLIP como antes. Medido: «14 NOV REU» apartadas 244 → 192
+  (de las que entregó el fotógrafo, 216 → 166; de sus repetidas marcadas, 25 de 42); BODA 27 67 → 36 (entregadas
+  apartadas 47 → 18); ZONA 11 131 → 100. Probadas y descartadas: TOPIQ y MUSIQ (licencia no comercial y no mejoran
+  las reglas) y «quedarse con la primera de la ráfaga» (mejora REU, empeora el banco).
+- **No perder momentos**: una «cara» cortada por el borde, sin malla y desenfocada en una foto con algo nítido (la
+  cabeza de alguien en primer plano) ya no aparta la foto como «movida»: en REU vuelven el cambio de anillos, la
+  entrada de la novia y la iglesia desde atrás. Banco de 8 eventos, BODA 27 y ZONA 11: sin cambio (prueba pa28).
+- **«Fotos malas»**: un clic elige o quita cada foto sin soltar las demás, Mayús+clic elige el tramo, botones «Todas»
+  y «Ninguna», Esc suelta lo elegido; «Repetidas (n)» suma ese grupo a lo elegido. Al pasar el ratón sale el círculo
+  de marcar. Ya caben todas las columnas (con 1174 px salían 3 y un hueco de 290 px) y el texto de las repetidas no
+  pisa el borde (prueba pa29).
+
 ## 5.20 (15-dic-2026): Selección IA, de cada ráfaga una sola foto
 
 - El usuario: «de cada ráfaga debe quedar una sola, la mejor… de 1000 fotos debes descartar 400, no 5 o 10, pero que
