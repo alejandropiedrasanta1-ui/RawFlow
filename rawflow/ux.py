@@ -609,6 +609,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.23": ["Imagen AI: cada proyecto sale con Recortar, Enderezar, Máscara de sujeto y de fondo y Blanquear los dientes.",
+             "«Suavizar la piel» se quita en Imagen: la piel ya la retoca Retouch4me (dos veces quedaba de plástico).",
+             "Si RawFlow no logra dejarlas así, avisa con ⚠ y crea el proyecto igual (el evento no se para)."],
     "5.22": ["Selección IA: las fotos verticales de Canon CR3 ya se analizan derechas (antes, de lado y sin ver las caras).",
              "La foto de la pista con estelas de luz pero la cara nítida ya no se aparta como «movida».",
              "«Fotos malas» en grande: ← → pasa a la siguiente, R la recupera y un clic la pone al 100 %."],

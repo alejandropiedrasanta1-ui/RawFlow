@@ -1172,6 +1172,122 @@ def _type_name(s: Screen, name_box: dict, dng_dir: Path, project: str) -> None:
     diag(s, "imagen-nombre-proyecto", boxes)
     raise UIError("No pude escribir el nombre del proyecto en Imagen.")
 
+# ------------------------------------------------------------------ herramientas de IA del proyecto
+# 15-dic-2026 (el usuario, con una captura del paso «Herramientas de IA»: «así debería estar», y «sí, sin suavizar
+# piel»). Hasta la 5.22 RawFlow pulsaba «crear proyecto» con lo que Imagen tuviera marcado: en los registros de Imagen
+# TODOS los proyectos de RawFlow (XV, bodas, «6 PEPI») salieron sin ninguna herramienta. «Suavizar la piel» no: después
+# va Retouch4me con Heal, Dodge Burn y Mattifier, y la piel dos veces queda de plástico.
+TOOLS_ON = {"recortar": "Composición", "enderezar": "Composición", "sujeto": "Enmascaramiento",
+            "dientes": "Retoque", "fondo": "Enmascaramiento"}      # clave → la sección donde está si no se ve
+TOOLS_OFF = ("piel",)
+TOOL_NAMES = {"recortar": "Recortar", "enderezar": "Enderezar", "sujeto": "Máscara de sujeto",
+              "piel": "Suavizar la piel", "dientes": "Blanquear los dientes", "fondo": "Máscara de fondo"}
+_TOOL_KEYS = {"recortar": ("recort",), "enderezar": ("endere",), "sujeto": ("sujeto",), "piel": ("suaviz", "lapiel"),
+              "dientes": ("dientes", "blanque"), "fondo": ("fondo",)}
+TOOL_ICON_PITCH = 0.88      # el círculo de marcar de cada fila: 0,88 filas a la izquierda de «Vista previa»…
+TOOL_ICON_FROM_TEXT = 5.8   # …o 5,8 filas a la derecha del nombre (medido en la captura del usuario: filas cada 52 px)
+
+
+def _tool_key(t: str) -> Optional[str]:
+    n = norm(t).replace(" ", "")
+    for k, keys in _TOOL_KEYS.items():
+        if any(x in n for x in keys):
+            return k
+    return None
+
+
+def _chip_x(b: dict) -> bool:
+    """¿La etiqueta de arriba se leyó con su «×» al final? («Recortar X», «Suavizar la piel x»)"""
+    return norm(b["t"]).rstrip()[-1:] in ("x", "×")
+
+
+def _tool_layout(boxes: List[dict]):
+    """Del paso «Herramientas de IA» leído: (elegidas {clave: su etiqueta de arriba}, filas {clave: caja del nombre en
+    la lista}, x del círculo de marcar, cuántas dice el contador o None, cuántas «×» de etiqueta se leyeron). None si
+    no se ve el paso."""
+    lab = [b for b in boxes if "seleccionadas" in norm(b["t"])]
+    if not lab:
+        return None
+    lab = lab[0]
+    top = lab["y"] + 3 * lab["h"]                  # las etiquetas van junto al rótulo; la lista, más abajo
+    vista = [b for b in boxes if norm(b["t"]).replace(" ", "").startswith("vistaprevia")]
+    right = vista[0]["x"] - 5 if vista else 1e9
+    chosen, rows = {}, {}
+    chip_zone = [b for b in boxes if lab["y"] - 4 * lab["h"] < b["y"] < top and b["x"] > lab["x"] + lab["w"] - 4]
+    #             (por arriba no: la «×» de cerrar el diálogo va en la barra de pasos, encima)
+    n_x = sum(1 for b in chip_zone if _chip_x(b))     # cada etiqueta lleva su «×» (también si se leyó suelta)
+    for b in sorted(boxes, key=lambda q: (q["y"], q["x"])):
+        k = _tool_key(b["t"])
+        if k is None:
+            continue
+        if b in chip_zone:
+            chosen.setdefault(k, b)
+        elif b["y"] >= top and b["x"] + b["w"] < right:
+            rows.setdefault(k, b)
+    ys = sorted(b["y"] for b in rows.values())
+    gaps = sorted(y1 - y0 for y0, y1 in zip(ys, ys[1:]) if y1 - y0 > 2 * lab["h"])
+    pitch = gaps[len(gaps) // 2] if gaps else 4.3 * lab["h"]
+    if vista:
+        icon_x = vista[0]["x"] - TOOL_ICON_PITCH * pitch
+    elif rows:
+        icon_x = min(b["x"] for b in rows.values()) + TOOL_ICON_FROM_TEXT * pitch
+    else:
+        icon_x = None
+    m = re.search(r"\((\d+)\s*/\s*\d+\)", lab["t"])
+    return chosen, rows, icon_x, (int(m.group(1)) if m else None), n_x
+
+
+def _set_tools(s: Screen, tries: int = 5) -> bool:
+    """Deja marcadas TOOLS_ON y quitada TOOLS_OFF antes de «crear proyecto». Quitar: la «×» de su etiqueta (o su
+    círculo); poner: el círculo de su fila (si no está en la lista, su sección de la izquierda). Se comprueba leyendo
+    otra vez las etiquetas. Si no se logra, se avisa y el proyecto se crea igual (el evento no se para por esto)."""
+    log = s.log
+    boxes: List[dict] = []
+    for i in range(tries):
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        boxes = s.ocr(scale=2) if i % 2 == 0 else s.ocr_tiles(3)
+        lay = _tool_layout(boxes)
+        if lay is None:
+            time.sleep(1.0)
+            continue
+        chosen, rows, icon_x, n, n_x = lay
+        if n is None or n_x != n or len(chosen) > n:
+            # no se leyeron todas las etiquetas (o el contador): pulsar ahora podría QUITAR una que sí está
+            time.sleep(0.5)
+            continue
+        add = [k for k in TOOLS_ON if k not in chosen]
+        drop = [k for k in TOOLS_OFF if k in chosen]
+        if not add and not drop:
+            log("Imagen: herramientas " + ", ".join(TOOL_NAMES[k] for k in TOOLS_ON)
+                + " (sin " + ", ".join(TOOL_NAMES[k] for k in TOOLS_OFF) + ").")
+            return True
+        for k in drop:
+            b = chosen[k]
+            if _chip_x(b):
+                s.click(b["x"] + b["w"] - 0.6 * b["h"], b["y"] + b["h"] / 2)
+            elif k in rows and icon_x is not None:
+                s.click(icon_x, rows[k]["y"] + rows[k]["h"] / 2)
+            time.sleep(0.6)
+        moved = False
+        for k in add:
+            if k in rows and icon_x is not None:
+                s.click(icon_x, rows[k]["y"] + rows[k]["h"] / 2)
+                time.sleep(0.6)
+            elif not moved:                        # no está en esta lista: a su sección (una por vuelta)
+                sec = [b for b in boxes if norm(b["t"]).strip(" @/").startswith(norm(TOOLS_ON[k]))
+                       and b["x"] < (min((r["x"] for r in rows.values()), default=1e9))]
+                if sec:
+                    s.click_box(sec[0], after=0.8)
+                    moved = True
+        time.sleep(0.6)
+    diag(s, "imagen-herramientas", boxes)
+    log("⚠ Imagen: no pude dejar las herramientas de IA como deben ("
+        + ", ".join(TOOL_NAMES[k] for k in TOOLS_ON) + "; sin " + ", ".join(TOOL_NAMES[k] for k in TOOLS_OFF)
+        + "): el proyecto se crea con las que hay.")
+    return False
+
+
 def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfile: Path) -> str:
     log = s.log
     log(f"Imagen: creando el proyecto «{project}»…")
@@ -1217,6 +1333,7 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
         # («Herramientas» / «IA»): con los textos viejos el paso 4 se paraba siempre aquí. «Herramientas de IA» no
         # sirve de señal (sale en la barra de pasos desde el principio); «Recomendadas» solo está en este paso.
         s.wait("Herramientas seleccionadas", "Herramientas IA", "Recomendadas", timeout=30)
+        _set_tools(s)                                         # (15-dic-2026) las herramientas que quiere el usuario
         # el botón a veces se lee partido («crear» · «royecto»): si no sale entero, vale «crear» (el de más abajo)
         s.tap("crear proyecto", "crear", timeout=10, pick=-1, after=2.5)
     except UIError:

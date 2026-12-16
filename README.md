@@ -151,6 +151,17 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.23 (15-dic-2026): Imagen AI con sus herramientas de IA
+
+- **Herramientas de IA en cada proyecto de Imagen (Windows)**: hasta la 5.22 RawFlow pulsaba «crear proyecto» con lo
+  que Imagen tuviera marcado, y en los registros de Imagen TODOS los proyectos de RawFlow (XV, las bodas) salieron
+  sin ninguna herramienta (perfil CLEAN & CRISP). Ahora, en el paso «Herramientas de IA», deja marcadas Recortar,
+  Enderezar, Máscara de sujeto, Blanquear los dientes y Máscara de fondo, y quita «Suavizar la piel» (después va
+  Retouch4me con Heal, Dodge Burn y Mattifier). Quita con la «×» de su etiqueta, pone con el círculo de su fila, y lo
+  comprueba leyendo otra vez las etiquetas y el contador «(5/10)». Si no lee todas las etiquetas no pulsa nada; si no
+  lo logra, guarda una captura en `diagnostico`, avisa con ⚠ y crea el proyecto igual (prueba pa35, con lo que leyó
+  el OCR de Windows en una captura real de Imagen 27.10). En el Mac, todavía no.
+
 ## 5.22 (15-dic-2026): CR3 de Canon derechos · la pista con la cara nítida se queda · «Fotos malas» en grande
 
 - **CR3 de Canon (Selección IA)**: un CR3 no es un TIFF y no se leía nada de su cabecera. Las fotos VERTICALES se

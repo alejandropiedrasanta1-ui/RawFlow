@@ -7710,5 +7710,114 @@ def pa34():
     assert W._orient(base / "SEIS.CR3") == 6 and W._orient(base / "nada.CR3") == 1
 
 
+
+class _HerramientasImagen:
+    """El paso «Herramientas de IA» de Imagen (27.10) con las posiciones de la captura del usuario (15-dic-2026):
+    filas de la lista cada 52 px, su círculo de marcar en x≈607, «Vista previa» en x=653, etiquetas arriba con «×»."""
+    ROWS = (("Recortar", 211), ("Enderezar", 262), ("Máscara de sujeto", 311), ("Suavizar la piel", 366),
+            ("Blanquear los dientes", 419), ("Máscara de fondo", 470), ("Eliminación de objetos", 522),
+            ("Reducción de ruido", 574))
+
+    def __init__(self, marcadas, sin_x=()):
+        self.on = list(marcadas)                 # en el orden en que se marcaron (así salen las etiquetas)
+        self.sin_x = set(sin_x)                  # etiquetas cuya «×» no lee el OCR
+        self.clicks, self.log_lines = [], []
+        self.log = self.log_lines.append
+
+    def should_stop(self):
+        return False
+
+    def _chips(self):
+        out = []
+        for i, t in enumerate(self.on):
+            x, y = 493 + 120 * (i % 4), 89 + 28 * (i // 4)
+            out.append({"t": t if t in self.sin_x else t + " X", "x": x, "y": y, "w": 110, "h": 10})
+        return out
+
+    def ocr(self, scale=1, region=None):
+        b = [{"t": f"Herramientas seleccionadas ({len(self.on)}/10)", "x": 271, "y": 101, "w": 204, "h": 12},
+             {"t": "Recomendadas para Bodas", "x": 316, "y": 171, "w": 158, "h": 12},
+             {"t": "Vista previa", "x": 653, "y": 170, "w": 68, "h": 12},
+             {"t": "Recomendadas", "x": 94, "y": 139, "w": 89, "h": 10},
+             {"t": "crear proyecto", "x": 902, "y": 626, "w": 86, "h": 12}]
+        b += [{"t": t, "x": 305, "y": y, "w": 9 * len(t), "h": 10} for t, y in self.ROWS]
+        return b + self._chips()
+
+    ocr_tiles = ocr
+
+    def click(self, x, y, n=1, restore=True):
+        self.clicks.append((round(x), round(y)))
+        for c in self._chips():                   # la «×» de una etiqueta (sus últimos ~12 px)
+            if c["x"] + c["w"] - 12 <= x <= c["x"] + c["w"] and c["y"] - 2 <= y <= c["y"] + c["h"] + 2:
+                self.on.remove(c["t"][:-2])
+                return
+        if 597 <= x <= 618:                        # el círculo de una fila
+            for t, ry in self.ROWS:
+                if ry - 6 <= y <= ry + 16:
+                    (self.on.remove if t in self.on else self.on.append)(t)
+                    return
+
+    def click_box(self, b, after=0.8, restore=True):
+        self.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2)
+
+
+@prueba("(15-dic-2026) Paso 4: antes de «crear proyecto» RawFlow deja marcadas Recortar, Enderezar, Máscara de sujeto, "
+        "Blanquear los dientes y Máscara de fondo, y quita «Suavizar la piel» (hasta la 5.22 se creaban sin ninguna); "
+        "si no lee bien las etiquetas no toca nada y avisa")
+def pa35():
+    import json as _json
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    quiero = ["Recortar", "Enderezar", "Máscara de sujeto", "Blanquear los dientes", "Máscara de fondo"]
+    viejo = (iw.time, iw.diag)
+    iw.time = SimpleNamespace(sleep=lambda _s: None, time=time.time)
+    avisos = []
+    iw.diag = lambda _s, label, _b=None: avisos.append(label)
+    try:
+        for ya in ([], quiero[:2] + ["Suavizar la piel"], quiero + ["Suavizar la piel"], quiero,
+                   ["Suavizar la piel", "Reducción de ruido"]):
+            s = _HerramientasImagen(ya)
+            assert iw._set_tools(s) is True, ya
+            assert set(s.on) == set(quiero) | ({"Reducción de ruido"} & set(ya)), (ya, s.on)
+            assert "Imagen: herramientas" in s.log_lines[-1]
+            assert (not s.clicks) == (sorted(ya) == sorted(quiero)), (ya, s.clicks)   # bien → no se toca nada
+        # la «×» de una etiqueta no se lee: el contador dice 6 y solo hay 5 «×» → no se pulsa nada, se avisa
+        s = _HerramientasImagen(quiero + ["Suavizar la piel"], sin_x={"Enderezar"})
+        assert iw._set_tools(s, tries=3) is False and not s.clicks and avisos == ["imagen-herramientas"]
+        assert "⚠" in s.log_lines[-1] and "el proyecto se crea con las que hay" in s.log_lines[-1]
+    finally:
+        iw.time, iw.diag = viejo
+    # lo que leyó el OCR de Windows (×2) en la captura real del usuario: las 6 etiquetas, el contador y las filas
+    bx = _json.loads(_HERRAMIENTAS_OCR)
+    chosen, rows, icon_x, n, n_x = iw._tool_layout(bx)
+    assert sorted(chosen) == sorted(iw.TOOL_NAMES) and n == 6 and n_x == 6, (sorted(chosen), n, n_x)
+    assert 600 <= icon_x <= 614 and set(rows) == set(iw.TOOL_NAMES), (icon_x, sorted(rows))
+    piel = chosen["piel"]                          # su «×» está en x≈843 (la captura)
+    assert 836 <= piel["x"] + piel["w"] - 0.6 * piel["h"] <= 846
+
+
+_HERRAMIENTAS_OCR = r'''[
+ {"t": "Herramientas de IA", "x": 868, "y": 30, "w": 114, "h": 10}, {"t": "x", "x": 1004, "y": 28, "w": 10, "h": 10},
+ {"t": "Recortar X", "x": 493, "y": 89, "w": 52, "h": 8}, {"t": "Enderezar X", "x": 564, "y": 89, "w": 60, "h": 8},
+ {"t": "Máscara de sujeto X", "x": 644, "y": 89, "w": 100, "h": 10},
+ {"t": "Suavizar la piel X", "x": 762, "y": 89, "w": 86, "h": 10},
+ {"t": "Blanquear los dientes X", "x": 866, "y": 89, "w": 116, "h": 10},
+ {"t": "Herramientas de IA", "x": 70, "y": 98, "w": 110, "h": 10},
+ {"t": "Herramientas seleccionadas (6/10)", "x": 271, "y": 101, "w": 204, "h": 12},
+ {"t": "Borrar todo", "x": 613, "y": 116, "w": 66, "h": 10},
+ {"t": "Máscara de fondo X", "x": 493, "y": 117, "w": 100, "h": 8},
+ {"t": "Recomendadas", "x": 94, "y": 139, "w": 89, "h": 10}, {"t": "Vista previa", "x": 653, "y": 170, "w": 68, "h": 12},
+ {"t": "Recomendadas para Bodas", "x": 316, "y": 171, "w": 158, "h": 12},
+ {"t": "Composición", "x": 94, "y": 178, "w": 75, "h": 12}, {"t": "Recortar", "x": 305, "y": 211, "w": 50, "h": 10},
+ {"t": "Enderezar", "x": 305, "y": 262, "w": 59, "h": 10},
+ {"t": "Máscara de sujeto@ê:::—", "x": 305, "y": 311, "w": 182, "h": 19},
+ {"t": "Suavizar la piel", "x": 305, "y": 366, "w": 87, "h": 12},
+ {"t": "Blanquear los dientes", "x": 305, "y": 419, "w": 125, "h": 12},
+ {"t": "Máscara de fondo", "x": 305, "y": 470, "w": 105, "h": 10},
+ {"t": "Eliminación de objetos", "x": 305, "y": 522, "w": 130, "h": 13},
+ {"t": "Reducción de ruido", "x": 305, "y": 574, "w": 112, "h": 10},
+ {"t": "ATRÁS", "x": 813, "y": 624, "w": 40, "h": 12}, {"t": "crear proyecto", "x": 902, "y": 626, "w": 86, "h": 12}]'''
+
+
 if __name__ == "__main__":
     sys.exit(main())
