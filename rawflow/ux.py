@@ -613,6 +613,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.31": ["Cada foto final lleva etiquetas: momento (Ceremonia, Baile…), vertical u horizontal y tipo de evento. Las ven Windows y Lightroom.",
+             "Si las fotos no cuadran con el tipo de evento (una «Boda» que parece un XV años o al revés), RawFlow te avisa.",
+             "IA local: el botón «Actualizar» la pone al día (Python 3.15 y PyTorch 2.16) sin borrar nada si algo falla."],
     "5.30": ["El nivelado de exposición usa la IA local (DINOv2): mira qué hay en cada foto y acierta más (error 0,17 → 0,14 pasos).",
              "Imagen: si al descargar pide «Origen de las fotos», RawFlow la reinicia al momento en vez de perder 3 minutos.",
              "Arreglado un error de los avisos flotantes cuando el ratón estaba encima al aparecer."],

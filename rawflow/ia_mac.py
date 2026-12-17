@@ -38,16 +38,26 @@ from typing import Callable, Dict, List, Optional
 
 UV_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz"
 WIN = sys.platform == "win32"
-# fijo: la 0.13.14 (10-dic-2026) no instala Python en Windows («Missing expected target directory for Python minor
-# version link»); la 0.9.5 sí (probado el 11-dic-2026 en el PC de RawFlow)
-UV_URL_WIN = "https://github.com/astral-sh/uv/releases/download/0.9.5/uv-x86_64-pc-windows-msvc.zip"
-# PyTorch con CUDA 12.8: el primero que trae las RTX 50 (Blackwell, sm_120); pide un controlador NVIDIA 570 o más nuevo
-TORCH_INDEX_WIN = "https://download.pytorch.org/whl/cu128"
+# fijo: la 0.13.14 (10-dic-2026) no instalaba Python en Windows («Missing expected target directory for Python minor
+# version link»); la 0.9.5 sí, pero no conoce Python 3.15. (17-dic-2026) La 0.13.17 ya lo instala bien (probado ese día
+# en el PC de RawFlow: Python 3.15.3 en 2,6 min). Va en su propio archivo (uv-<versión>.exe): el uv.exe viejo no sirve.
+UV_VER_WIN = "0.13.17"
+UV_URL_WIN = f"https://github.com/astral-sh/uv/releases/download/{UV_VER_WIN}/uv-x86_64-pc-windows-msvc.zip"
+# (17-dic-2026, el usuario: «actualiza las librerías y todo lo nuevo y Python el más nuevo») PyTorch 2.16 con CUDA
+# 13.2 (el índice cu128 se quedó en la 2.11): trae las RTX 50 (Blackwell, sm_120); pide un controlador NVIDIA 595 o
+# más nuevo (el del PC de RawFlow: 621, CUDA 13.5)
+TORCH_INDEX_WIN = "https://download.pytorch.org/whl/cu132"
+TORCH_WIN = "torch>=2.16"
 PY_VER = "3.14"            # (todo lo de PAQUETES tiene paquete hecho para 3.14 en el Mac)
-# Las de transformers y tokenizers, las del Python de CineCaptions con el que se midió todo en Windows
+PY_VER_WIN = "3.15"        # (17-dic-2026) el Python más nuevo: PyTorch 2.16 ya trae paquete para 3.15 en Windows
+# Las de transformers y tokenizers, fijas: con las que se midió todo (en el Mac, las de antes: allí no se ha probado)
 PAQUETES = ["torch>=2.9", "transformers==5.24.1", "tokenizers==0.23.3", "safetensors", "numpy",
             "opencv-python-headless", "huggingface_hub", "psutil",
             "accelerate"]   # (11-dic-2026) sin él Gemma no carga en Windows («device_map requires accelerate»)
+PAQUETES_WIN = ["transformers==5.27.1", "tokenizers==0.23.3"] + PAQUETES[3:]
+# Lo que se escribe en «.listo»: si el motor instalado no lo lleva, está viejo y «Actualizar» lo rehace (los modelos se
+# quedan). Cambiarlo cuando cambie PY_VER_WIN, TORCH_WIN o PAQUETES_WIN.
+MOTOR_WIN = "motor 2: Python 3.15 · PyTorch 2.16 cu132 · transformers 5.27.1"
 # (repo, GB que se descargan, archivos): los mismos que busca clip_win._snapshot / gemma_win._modelo
 MODELOS = [("openai/clip-vit-large-patch14", 1.6, ["*.json", "*.txt", "model.safetensors"]),
            ("google/siglip2-base-patch16-224", 1.4, ["*.json", "model.safetensors", "tokenizer.model"]),
@@ -71,16 +81,27 @@ def base() -> Path:
     return Path.home() / "Library/Application Support/RawFlow/IA local"
 
 
-def _py_path() -> Path:
+def _py_path(carpeta: str = "python") -> Path:
     if WIN:
-        return base() / "python" / "Scripts" / "python.exe"
-    return base() / "python" / "bin" / "python3"
+        return base() / carpeta / "Scripts" / "python.exe"
+    return base() / carpeta / "bin" / "python3"
 
 
 def python() -> Optional[str]:
     """El Python de la IA local, si ya se instaló entero (si la instalación se cortó, no cuenta)."""
     p = _py_path()
     return str(p) if p.exists() and (base() / "python" / ".listo").exists() else None
+
+
+def viejo() -> bool:
+    """(17-dic-2026) ¿El motor instalado es de antes (Windows: otro Python, PyTorch o transformers)? Sigue sirviendo:
+    «Actualizar» lo rehace al lado y solo lo cambia si el nuevo quedó bien."""
+    if not WIN or python() is None:
+        return False
+    try:
+        return MOTOR_WIN not in (base() / "python" / ".listo").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 def _hub() -> Path:
@@ -197,12 +218,14 @@ def describe() -> str:
                              ("DINOv2", "dino"), ("Gemma 4", "gemma")) if s[k]]
     if not s["python"]:
         return "No instalada."
-    return "Instalada: " + (", ".join(partes) if partes else "solo el motor (faltan los modelos)") + "."
+    return ("Instalada: " + (", ".join(partes) if partes else "solo el motor (faltan los modelos)") + "."
+            + (" Su motor es de antes: «Actualizar» lo pone al día (Python, PyTorch y transformers nuevos)."
+               if viejo() else ""))
 
 
 def size_gb(gemma: bool) -> float:
     s = status()
-    gb = 0.0 if s["python"] else (PYTHON_GB_WIN if WIN else PYTHON_GB)
+    gb = 0.0 if s["python"] and not viejo() else (PYTHON_GB_WIN if WIN else PYTHON_GB)
     for (repo, g, _), k in zip(MODELOS, ("clip", "siglip", "siglip_l", "dino")):
         gb += 0.0 if s[k] else g
     if gemma and not s["gemma"]:
@@ -248,7 +271,7 @@ def _dir_bytes(p: Path) -> int:
 
 
 def _get_uv(log, should_stop) -> Path:
-    uv = base() / ("uv.exe" if WIN else "uv")
+    uv = base() / (f"uv-{UV_VER_WIN}.exe" if WIN else "uv")
     if uv.is_file():
         return uv
     import urllib.request
@@ -288,6 +311,83 @@ def _get_uv(log, should_stop) -> Path:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _motor(b: Path, actualizar: bool, log, should_stop) -> None:
+    """Instala el Python de la IA local con PyTorch y lo demás. Al actualizar (Windows), lo hace en «python-nuevo» y
+    solo si quedó bien (ve la GPU) cambia el viejo por él: si algo falla, la IA local sigue con el de antes."""
+    uv = _get_uv(log, should_stop)
+    env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(b / "pythons"), UV_CACHE_DIR=str(b / "cache"),
+               UV_NO_PROGRESS="1", UV_PYTHON_INSTALL_BIN="0", UV_PYTHON_INSTALL_REGISTRY="0")
+    ver = PY_VER_WIN if WIN else PY_VER
+    dest = "python-nuevo" if actualizar else "python"
+    py = _py_path(dest)
+    log(f"IA local: {'actualizando el motor: ' if actualizar else 'instalando '}Python {ver}…")
+    try:
+        # su PROPIO Python (dentro de «IA local»): si el del sistema o el de Homebrew se actualiza, esto no se rompe
+        _run([str(uv), "venv", "--clear", "--managed-python", "--python", ver, str(b / dest)], log, should_stop, env)
+        if WIN:                                  # PyTorch con CUDA (el de PyPI, en Windows, solo usa el procesador)
+            log("IA local: instalando PyTorch para la tarjeta NVIDIA (≈3 GB)…")
+            _run([str(uv), "pip", "install", "--python", str(py), TORCH_WIN, "--index-url", TORCH_INDEX_WIN],
+                 log, should_stop, env)
+        log("IA local: instalando transformers y OpenCV…" if WIN else
+            "IA local: instalando PyTorch, transformers y OpenCV (≈1 GB)…")
+        _run([str(uv), "pip", "install", "--python", str(py), *(PAQUETES_WIN if WIN else PAQUETES)],
+             log, should_stop, env)
+        gpu = "torch.cuda.is_available()" if WIN else "torch.backends.mps.is_available()"
+        r = _run([str(py), "-c", "import sys, torch, transformers, cv2, numpy; "
+                  f"print(sys.version.split()[0], torch.__version__, transformers.__version__, {gpu})"],
+                 log, should_stop, env, timeout=300)
+        if WIN and not r.strip().endswith("True"):
+            raise RuntimeError(f"PyTorch no ve la tarjeta NVIDIA ({r.strip()}): ¿controlador NVIDIA viejo?")
+        log(f"IA local: motor listo (Python, torch, transformers, GPU): {r.strip()}")
+        (b / dest / ".listo").write_text(time.strftime("%Y-%m-%d %H:%M") + (f"\n{MOTOR_WIN}\n" if WIN else ""),
+                                         encoding="utf-8")
+        if actualizar:
+            _cambiar_motor(b, log)
+    except BaseException:
+        if actualizar:                           # lo a medias, fuera; el motor de antes no se ha tocado
+            shutil.rmtree(b / dest, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(b / "cache", ignore_errors=True)       # los paquetes descargados ya no hacen falta
+
+
+def _cambiar_motor(b: Path, log) -> None:
+    """«python-nuevo» pasa a ser «python». Si el viejo está en uso (una selección corriendo), no se toca nada."""
+    viejo_dir = b / "python-viejo"
+    shutil.rmtree(viejo_dir, ignore_errors=True)
+    try:
+        os.replace(b / "python", viejo_dir)
+    except OSError as e:
+        raise RuntimeError(f"el motor de antes está en uso ({e.strerror}): cierra la Selección IA y vuelve a "
+                           "pulsar «Actualizar»") from None
+    try:
+        os.replace(b / "python-nuevo", b / "python")
+    except OSError:
+        os.replace(viejo_dir, b / "python")      # se deja como estaba
+        raise
+    shutil.rmtree(viejo_dir, ignore_errors=True)
+    # el Python de antes (pythons/cpython-3.14…) y el uv viejo ya no los usa nadie. OJO (17-dic-2026, pasó en el PC
+    # de RawFlow): con uv 0.13 «home» es el ENLACE «cpython-3.15-…» a la carpeta de verdad «cpython-3.15.3-…»; borrar
+    # todo lo que no fuera «home» se llevó esa carpeta y el motor nuevo dejó de arrancar. Solo se quita lo de OTRA
+    # versión de Python, y nunca el destino de «home».
+    try:
+        cfg = (b / "python" / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+        home = next((ln.split("=", 1)[1].strip() for ln in cfg.splitlines() if ln.startswith("home")), "")
+        ver = PY_VER_WIN if WIN else PY_VER
+        destino = os.path.normcase(os.path.realpath(home)) if home else ""
+        for d in (b / "pythons").iterdir() if home and (b / "pythons").is_dir() else []:
+            if (not d.is_dir() or d.name.startswith(".") or d.name.startswith(f"cpython-{ver}")
+                    or os.path.normcase(os.path.realpath(d)) == destino or os.path.normcase(str(d)) == os.path.normcase(home)):
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+        for u in b.glob("uv*.exe"):
+            if u.name != f"uv-{UV_VER_WIN}.exe":
+                u.unlink(missing_ok=True)
+    except OSError:
+        pass
+    log("IA local: motor actualizado (el de antes, quitado).")
+
+
 def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float], None] = lambda f: None,
             should_stop: Callable[[], bool] = lambda: False) -> None:
     """Instala lo que falte (el Python y los modelos). Lanza RuntimeError con el motivo si no se puede."""
@@ -306,31 +406,9 @@ def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float],
     def avance(gb_extra: float = 0.0):
         progress(min(1.0, (hecho[0] + gb_extra) / total))
 
-    if python() is None:
-        uv = _get_uv(log, should_stop)
-        env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(b / "pythons"), UV_CACHE_DIR=str(b / "cache"),
-                   UV_NO_PROGRESS="1", UV_PYTHON_INSTALL_BIN="0", UV_PYTHON_INSTALL_REGISTRY="0")
-        log(f"IA local: instalando Python {PY_VER}…")
-        # su PROPIO Python (dentro de «IA local»): si el del sistema o el de Homebrew se actualiza, esto no se rompe
-        _run([str(uv), "venv", "--clear", "--managed-python", "--python", PY_VER, str(b / "python")], log,
-             should_stop, env)
-        if WIN:                                  # PyTorch con CUDA (el de PyPI, en Windows, solo usa el procesador)
-            log("IA local: instalando PyTorch para la tarjeta NVIDIA (≈3 GB)…")
-            _run([str(uv), "pip", "install", "--python", str(_py_path()), "torch>=2.9", "--index-url",
-                  TORCH_INDEX_WIN], log, should_stop, env)
-        log("IA local: instalando transformers y OpenCV…" if WIN else
-            "IA local: instalando PyTorch, transformers y OpenCV (≈1 GB)…")
-        _run([str(uv), "pip", "install", "--python", str(_py_path()),
-              *[p for p in PAQUETES if not (WIN and p.startswith("torch"))]], log, should_stop, env)
-        gpu = "torch.cuda.is_available()" if WIN else "torch.backends.mps.is_available()"
-        r = _run([str(_py_path()), "-c", "import torch, transformers, cv2, numpy; "
-                  f"print(torch.__version__, transformers.__version__, {gpu})"],
-                 log, should_stop, env, timeout=300)
-        if WIN and not r.strip().endswith("True"):
-            raise RuntimeError(f"PyTorch no ve la tarjeta NVIDIA ({r.strip()}): ¿controlador NVIDIA viejo?")
-        log(f"IA local: motor listo (torch, transformers, GPU): {r.strip()}")
-        (b / "python" / ".listo").write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
-        shutil.rmtree(b / "cache", ignore_errors=True)       # los paquetes descargados ya no hacen falta
+    actualizar = viejo()
+    if python() is None or actualizar:
+        _motor(b, actualizar, log, should_stop)
         hecho[0] += PYTHON_GB
         avance()
     for repo, gb, pats in MODELOS + ([GEMMA] if gemma else []):

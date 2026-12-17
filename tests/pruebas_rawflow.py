@@ -12,6 +12,7 @@ from __future__ import annotations
 import os as _os
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
 _os.environ["RAWFLOW_NIVELAR_DINO"] = "0"  # (17-dic-2026) ni la IA local al nivelar: lo mismo en cada equipo (pa45 la simula)
+_os.environ["RAWFLOW_ETIQUETAS"] = "0"     # (17-dic-2026) ni etiquetas en las finales de prueba (pa48 las prueba)
 import os
 import shutil
 import subprocess
@@ -8062,6 +8063,181 @@ def pa46():
         assert pasos == ["clic Revisa en Adobe", "diag origen-de-las-fotos", "esc"], pasos      # ni reabre la lista
     finally:
         iw._close_uploads, iw._find_row, iw.diag, iw._open_projects, iw._prog = guardado
+
+
+@prueba("(17-dic-2026, «actualiza las librerías y todo lo nuevo y Python el más nuevo») La IA local con el motor de "
+        "antes (Python 3.14, PyTorch 2.11) se ve «vieja» y «Actualizar» la rehace al lado: solo cambia la vieja si la "
+        "nueva quedó bien; si falla a medias o la vieja está en uso, la de antes sigue intacta")
+def pa47():
+    from unittest import mock
+    from rawflow import ia_mac
+    d = td.fresh("pa47")
+    llamadas = []
+    fallar = {"pip": False, "en_uso": False}
+
+    def py_de(carpeta):
+        return d / carpeta / "Scripts" / "python.exe"
+
+    def falso_run(args, log, should_stop, env=None, timeout=3600.0):
+        llamadas.append(args)
+        if args[1] == "venv":
+            dest = Path(args[-1])
+            py_de(dest.name).parent.mkdir(parents=True, exist_ok=True)
+            py_de(dest.name).write_text("py")
+            # como uv 0.13: la carpeta de verdad «cpython-3.15.3-…» y «home» en el enlace «cpython-3.15-…» (en el PC
+            # de RawFlow es un junction; aquí, otra carpeta): ninguna de las dos se puede borrar
+            (d / "pythons" / "cpython-3.15.3-windows-x86_64-none").mkdir(parents=True, exist_ok=True)
+            (d / "pythons" / "cpython-3.15-windows-x86_64-none").mkdir(parents=True, exist_ok=True)
+            (dest / "pyvenv.cfg").write_text(f"home = {d / 'pythons' / 'cpython-3.15-windows-x86_64-none'}\n")
+            return ""
+        if args[1] == "pip" and fallar["pip"] and "transformers==5.27.1" in args:
+            raise RuntimeError("uv pip falló (1): sin internet")
+        return "3.15.3 2.16.0+cu132 5.27.1 True" if args[1] == "-c" else ""
+
+    def viejo_motor():
+        shutil.rmtree(d, ignore_errors=True)
+        py_de("python").parent.mkdir(parents=True)
+        py_de("python").write_text("py viejo")
+        (d / "python" / ".listo").write_text("2026-12-11 20:00", encoding="utf-8")
+        (d / "pythons" / "cpython-3.14.0-windows-x86_64-none").mkdir(parents=True)
+        (d / "uv.exe").write_text("uv 0.9.5")
+
+    orig_replace = os.replace
+
+    def falso_replace(a, b):
+        if fallar["en_uso"] and Path(a).name == "python":
+            raise PermissionError(13, "Acceso denegado")
+        return orig_replace(a, b)
+
+    with mock.patch.object(ia_mac, "WIN", True), mock.patch.object(ia_mac, "base", lambda: d), \
+            mock.patch.object(ia_mac, "_run", falso_run), mock.patch.object(ia_mac, "_model_ok", lambda r: True), \
+            mock.patch.object(ia_mac, "_get_uv", lambda log, st: d / f"uv-{ia_mac.UV_VER_WIN}.exe"), \
+            mock.patch.object(ia_mac, "requisitos", lambda g=False: ""), mock.patch.object(ia_mac.os, "replace",
+                                                                                        falso_replace):
+        viejo_motor()
+        assert ia_mac.python() and ia_mac.viejo() and ia_mac.size_gb(False) >= ia_mac.PYTHON_GB_WIN
+        assert "Actualizar" in ia_mac.describe()
+        # 1) a medias (falla transformers): la de antes, intacta; nada de «python-nuevo»
+        fallar["pip"] = True
+        try:
+            ia_mac.install(False, lambda m: None)
+            raise AssertionError("debía fallar")
+        except RuntimeError as e:
+            assert "sin internet" in str(e), e
+        assert py_de("python").read_text() == "py viejo" and ia_mac.viejo() and not (d / "python-nuevo").exists()
+        # 2) la vieja en uso (una selección corriendo): no se cambia nada y se dice qué hacer
+        fallar["pip"], fallar["en_uso"] = False, True
+        try:
+            ia_mac.install(False, lambda m: None)
+            raise AssertionError("debía fallar")
+        except RuntimeError as e:
+            assert "en uso" in str(e) and "Actualizar" in str(e), e
+        assert py_de("python").read_text() == "py viejo" and ia_mac.viejo() and not (d / "python-nuevo").exists()
+        # 3) bien: Python 3.15 con PyTorch 2.16 (cu132) y transformers 5.27.1, en «python-nuevo» y luego cambiada
+        fallar["en_uso"] = False
+        llamadas.clear()
+        logs = []
+        ia_mac.install(False, logs.append)
+        venv = next(a for a in llamadas if a[1] == "venv")
+        assert venv[venv.index("--python") + 1] == "3.15" and venv[-1].endswith("python-nuevo"), venv
+        torch = next(a for a in llamadas if ia_mac.TORCH_WIN in a)
+        assert torch[-1].endswith("/cu132") and str(py_de("python-nuevo")) in torch, torch
+        assert any("transformers==5.27.1" in a for a in llamadas)
+        assert py_de("python").read_text() == "py" and not ia_mac.viejo() and ia_mac.size_gb(False) == 0
+        assert not (d / "python-nuevo").exists() and not (d / "python-viejo").exists()
+        assert sorted(p.name for p in (d / "pythons").iterdir()) == ["cpython-3.15-windows-x86_64-none",
+                                                                     "cpython-3.15.3-windows-x86_64-none"]
+        assert not (d / "uv.exe").exists() and any("motor actualizado" in m for m in logs), logs
+        assert "Actualizar" not in ia_mac.describe()
+        # 4) ya al día: no se reinstala nada
+        llamadas.clear()
+        ia_mac.install(False, lambda m: None)
+        assert not llamadas, llamadas
+
+
+@prueba("(17-dic-2026, «etiquetas en las fotos») Al terminar, cada foto final lleva en su XMP el momento (si la IA "
+        "está segura), vertical u horizontal y el tipo de evento: en su sitio, con el MISMO tamaño y fecha (JPEGmini no "
+        "la ve cambiada), sin duplicar al repetir y sin borrar las palabras clave de otros")
+def pa48():
+    import json as _json
+    import struct as _st
+    from unittest import mock
+    import numpy as np
+    import cv2
+    from rawflow import core, etiquetas as et, jpegmini_win as jm
+    d = td.fresh("pa48")
+    ev = d / "XV años - 13 dic 2026"
+    fin = ev / "Fotos finales"
+    fin.mkdir(parents=True)
+    (ev / core.RAW_SUBFOLDER).mkdir()
+
+    def jpeg(nombre, ancho, alto, xmp=None):
+        b = cv2.imencode(".jpg", np.full((alto, ancho, 3), 128, np.uint8))[1].tobytes()
+        if xmp is not None:
+            c = et.XMP_ID + xmp.encode("utf-8")
+            b = b[:2] + b"\xff\xe1" + _st.pack(">H", len(c) + 2) + c + b[2:]
+        (fin / nombre).write_bytes(b)
+        os.utime(fin / nombre, (1_790_000_000, 1_790_000_000))
+        return fin / nombre
+
+    cab = ("<?xpacket begin='﻿' id='W5M0MpCehiHzreSzNTczkc9d'?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n"
+           "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n"
+           " <rdf:Description rdf:about='' xmlns:crs='http://ns.adobe.com/camera-raw-settings/1.0/' "
+           "xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/'>\n  <xmpMM:PreservedFileName>IMG_0007.CR2</xmpMM:PreservedFileName>\n"
+           "  <crs:Exposure2012>+0.30</crs:Exposure2012>\n </rdf:Description>\n{extra}</rdf:RDF>\n</x:xmpmeta>\n")
+    relleno = (" " * 99 + "\n") * 20 + "<?xpacket end='w'?>"
+    a = jpeg("1.jpg", 300, 200, cab.format(extra="") + relleno)                  # como las de JPEGmini (ExifTool)
+    b = jpeg("2.jpg", 200, 300, cab.format(extra=" <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/"
+                                       "1.1/'>\n  <dc:subject><rdf:Bag><rdf:li>Ana y Luis</rdf:li></rdf:Bag></dc:subject>\n"
+                                       " </rdf:Description>\n") + relleno)       # con palabras clave de otro
+    c = jpeg("3.jpg", 300, 200, cab.format(extra="") + "<?xpacket end='w'?>")   # sin relleno: tiene que crecer
+    e = jpeg("4.jpg", 300, 200)                                                   # sin XMP
+    (fin / "5.jpg").write_bytes(b"no es una foto")
+    jm._mark_path(fin).write_text(_json.dumps({p.name: [p.stat().st_size, 0] for p in (a, b, c, e)}), encoding="utf-8")
+    antes = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in (a, b, c, e)}
+    nombres = ["Ceremonia", "Baile", "Retratos"]
+    probs = [[0.1, 0.8, 0.1], [0.4, 0.3, 0.3], [0.05, 0.05, 0.9], [0.9, 0.05, 0.05], None]
+    logs = []
+    mock.patch.dict(os.environ, {"RAWFLOW_ETIQUETAS": "1"}).start()          # (las demás pruebas las apagan)
+    try:
+        _pa48_dentro(et, core, jm, cv2, np, mock, fin, ev, a, b, c, e, antes, nombres, probs, logs)
+    finally:
+        mock.patch.stopall()
+
+
+def _pa48_dentro(et, core, jm, cv2, np, mock, fin, ev, a, b, c, e, antes, nombres, probs, logs):
+    with mock.patch.object(et, "momentos", lambda fotos, should_stop=None: (nombres, probs)):
+        cuenta = et.tag_folder(fin, ev.name, logs.append)
+        assert et.read_tags(a) == {"Evento": "XV años", "Momento": "Baile", "Orientación": "Horizontal"}, et.read_tags(a)
+        assert et.read_tags(b) == {"Evento": "XV años", "Orientación": "Vertical"}          # 0,4: sin momento (dudoso)
+        assert et.read_tags(c)["Momento"] == "Retratos" and et.read_tags(e)["Momento"] == "Ceremonia"
+        assert (a.stat().st_size, a.stat().st_mtime_ns) == antes["1.jpg"] and (b.stat().st_size, b.stat().st_mtime_ns) == antes["2.jpg"]
+        assert c.stat().st_size > antes["3.jpg"][0] and c.stat().st_mtime_ns == antes["3.jpg"][1]
+        assert not jm.pending(fin) or {p.name for p in jm.pending(fin)} == {"5.jpg"}, jm.pending(fin)   # nada «cambiado»
+        xb = b.read_bytes()
+        assert b"<rdf:li>Ana y Luis</rdf:li>" in xb and xb.count(b"<dc:subject>") == 1, xb       # la suya se queda
+        assert core.source_stem(a) == "img_0007" and b"+0.30" in a.read_bytes()                  # lo de Imagen, intacto
+        assert cv2.imdecode(np.fromfile(str(a), np.uint8), 1) is not None and cv2.imdecode(np.fromfile(str(e), np.uint8), 1) is not None
+        assert cuenta.get("XV años") == 4 and any("1 no se pudieron" in m for m in logs), (cuenta, logs)
+        # otra vez, con otro momento: se cambia el de RawFlow, sin duplicar, y la de otro sigue
+        probs[0], probs[1] = [0.9, 0.05, 0.05], [0.05, 0.05, 0.9]
+        et.tag_folder(fin, ev.name, logs.append)
+        assert et.read_tags(a)["Momento"] == "Ceremonia" and a.read_bytes().count(b"RawFlow|Momento") == 1
+        assert a.stat().st_size == antes["1.jpg"][0]
+        xb = b.read_bytes()
+        assert b"<rdf:li>Retratos</rdf:li>" in xb and b"<rdf:li>Ana y Luis</rdf:li>" in xb and xb.count(b"<rdf:li>XV a") == 1
+    # sin la IA local: orientación y evento, sin momento
+    with mock.patch.object(et, "momentos", lambda fotos, should_stop=None: None):
+        logs.clear()
+        et.tag_folder(fin, ev.name, logs.append)
+        assert et.read_tags(e) == {"Evento": "XV años", "Orientación": "Horizontal"} and any("sin la IA" in m for m in logs)
+    assert et.evento_tag("Boda - 12 dic 2026") == "Boda" and et.evento_tag("Bautizo 3 dic") is None
+    # tipo de evento: solo avisa si las fotos no cuadran con el nombre (el XV del 13-dic dio 24 % «de novios»)
+    xv = [3.0] * 12 + [-1.0] * 38
+    boda = [3.0] * 28 + [0.5] * 22
+    assert "¿Es un XV años?" in et.tipo_aviso("Boda", xv) and not et.tipo_aviso("XV años", xv)
+    assert "¿Es una boda?" in et.tipo_aviso("XV años", boda) and not et.tipo_aviso("Boda", boda)
+    assert not et.tipo_aviso("Boda", xv[:30]) and not et.tipo_aviso(None, xv) and not et.tipo_aviso("Boda", None)
 
 
 @prueba("(16-dic-2026) Bridge con una exportación de OTRO trabajo en cola («1 trabajo, 437 archivos»): si avanza se "

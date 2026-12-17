@@ -100,7 +100,8 @@ class IAMacDialog(QDialog):
         self.state.setText(txt)
         busy = self.worker is not None
         self.btn_install.setEnabled(not busy and not why and gb > 0.05)
-        self.btn_install.setText((f"Instalar (≈{gb:.0f} GB)" if gb >= 1 else f"Instalar (≈{gb * 1024:.0f} MB)")
+        verbo = "Actualizar" if ia_mac.viejo() else "Instalar"       # (17-dic-2026) el motor de antes
+        self.btn_install.setText((f"{verbo} (≈{gb:.0f} GB)" if gb >= 1 else f"{verbo} (≈{gb * 1024:.0f} MB)")
                                  if gb > 0.05 else "Instalada")
         self.btn_remove.setEnabled(not busy and (s["python"] or s["clip"] or s["gemma"]))
         self.btn_close.setText("Cancelar" if busy else "Cerrar")

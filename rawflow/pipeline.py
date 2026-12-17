@@ -1390,6 +1390,7 @@ class Pipeline(QThread):
             if STEP_DXO not in getattr(self, "off", ()):   # (7-dic-2026) sin DxO el evento acaba en la Selección: nada que revisar
                 self._audit_imagen()            # nada se entrega sin Imagen: si falta, vuelve al paso 3
                 self._final_check()
+                self._tag_finals()              # (17-dic-2026) momento, orientación y evento en cada final (XMP)
                 self._delete_originals()        # (7-dic-2026) todo salió bien: quedan solo los DNG de DxO
             self._close_apps()
             self._clean_traces()
@@ -2526,6 +2527,23 @@ class Pipeline(QThread):
             self.summary["limpieza_original"] = k
             self.detail.emit(f"«{RAW_DIR}»: fuera Imagen AI, Retouch4me y Fotos malas ({k:,} archivos, "
                              f"{core.human_size(size)}) · quedan solo los DNG")
+
+    def _tag_finals(self):
+        """(17-dic-2026, «etiquetas en las fotos») Palabras clave en cada foto final: el momento (IA local), si es
+        vertical u horizontal y el tipo de evento (ver etiquetas.py). En su sitio: mismo tamaño y fecha. Si falla,
+        avisa y no para nada: las fotos están bien, solo sin etiquetas."""
+        if os.environ.get("RAWFLOW_ETIQUETAS") == "0":
+            return
+        try:
+            from . import etiquetas
+            final = deliver_dir(self.ev_dir, getattr(self, "off", ()))
+            c = etiquetas.tag_folder(final, self.ev_dir.name, self.detail.emit,
+                                     lambda: bool(getattr(self, "_stop", False)))
+            if c:
+                self.summary["etiquetas"] = c
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"No pude poner las etiquetas en las fotos finales ({str(e).splitlines()[0][:80]}): "
+                       "las fotos están bien, solo sin etiquetas.")
 
     def _rename_dngs(self):
         """(14-dic-2026, pedido: «saca los DNGs de la carpeta y déjalos dentro de Original renombrados así: Boda - 5 dic

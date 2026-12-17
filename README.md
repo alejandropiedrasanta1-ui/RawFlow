@@ -151,6 +151,21 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.31 (17-dic-2026): etiquetas en las fotos finales y motor nuevo de la IA local (Windows)
+
+- **Etiquetas en las fotos.** Al terminar el evento (`_tag_finals`, tras `_final_check`), `etiquetas.py` escribe en el
+  XMP de cada final `dc:subject` y `lr:hierarchicalSubject` («RawFlow|Momento|Baile»): Evento (del nombre de la
+  carpeta), Momento (CLIP L/14 en el Python de la IA local, `etiquetas_run.py`, 10 momentos; solo con p ≥ 0,5) y
+  Orientación. En su sitio, con el mismo tamaño (ajusta el relleno del XMP) y la misma fecha; si crece, corrige la
+  marca de JPEGmini. Respeta las palabras clave de otros y no duplica al repetir. Boda 12-dic (423 finales): 32 s,
+  76 % con momento, 0 archivos con tamaño o fecha distintos, píxeles iguales. `RAWFLOW_ETIQUETAS=0` lo apaga. Prueba pa48.
+  Descartado: contar personas (con YuNet, 63 fotos «sin personas» casi todas con gente).
+- **Aviso de tipo de evento.** Parte de fotos «de novios» frente a «de quinceañera» (CLIP): XV 13-dic 24 %, bodas
+  57 % y 72 %. Avisa si una «Boda» baja del 30 % o un «XV años» pasa del 45 %; no cambia nada.
+- **IA local, motor 2.** Python 3.15, PyTorch 2.16 cu132, transformers 5.27.1, uv 0.13.17. «Actualizar» lo monta en
+  `python-nuevo` y lo cambia al final; si algo falla, queda el de antes. Mismos resultados (160 fotos: CLIP coseno
+  ≥ 0,99999; Gemma, misma letra en el 100 %). Prueba pa47.
+
 ## 5.30 (17-dic-2026): nivelado con DINOv2 y tres fallos menos (Windows)
 
 - **Nivelado con DINOv2.** `nivelar.py` suma a las 45 medidas de siempre 52 de los píxeles (`pix_features`) y la

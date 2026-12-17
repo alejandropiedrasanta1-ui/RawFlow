@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os as _os
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
+_os.environ["RAWFLOW_ETIQUETAS"] = "0"     # (17-dic-2026) ni etiquetas en las finales de prueba
 import hashlib
 import json
 import os
