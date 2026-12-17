@@ -8238,6 +8238,20 @@ def _pa48_dentro(et, core, jm, cv2, np, mock, fin, ev, a, b, c, e, antes, nombre
     assert "¿Es un XV años?" in et.tipo_aviso("Boda", xv) and not et.tipo_aviso("XV años", xv)
     assert "¿Es una boda?" in et.tipo_aviso("XV años", boda) and not et.tipo_aviso("Boda", boda)
     assert not et.tipo_aviso("Boda", xv[:30]) and not et.tipo_aviso(None, xv) and not et.tipo_aviso("Boda", None)
+    # en orden de hora (17-dic-2026): una foto dudosa entre las de un bloque toma su momento; un detalle claro se queda;
+    # sin hora, como estaba; otra cámara no se mezcla
+    from rawflow import seleccion_win as sw
+    nom = ["Baile", "Ceremonia", "Detalles"]
+    fs = [Path(f"f{i}.jpg") for i in range(9)]
+    info = {f"f{i}.jpg": (1000.0 + 60 * i, "A 1") for i in range(7)}
+    info["f7.jpg"] = (1180.0, "B 2")
+    info["f8.jpg"] = (None, "")
+    pr = [[0.8, 0.1, 0.1]] * 3 + [[0.3, 0.6, 0.1]] + [[0.1, 0.2, 0.7]] + [[0.8, 0.1, 0.1]] * 2 + [[0.1, 0.8, 0.1], [0.2, 0.7, 0.1]]
+    with mock.patch.object(sw, "shot_info", lambda f: info[Path(f).name]):
+        o = et.en_orden(fs, pr, nom)
+    assert max(range(3), key=lambda x: o[3][x]) == 0 and o[3][0] >= et.MOMENTO_MIN, o[3]     # Ceremonia suelta → Baile
+    assert o[4] == pr[4] and o[7] == pr[7] and o[8] == pr[8], (o[4], o[7], o[8])
+    assert et.en_orden(fs[:2], [None, [0.5, 0.5, 0.0]], nom) == [None, [0.5, 0.5, 0.0]]
 
 
 @prueba("(16-dic-2026) Bridge con una exportación de OTRO trabajo en cola («1 trabajo, 437 archivos»): si avanza se "

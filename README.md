@@ -151,6 +151,17 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.32 (17-dic-2026): momentos en orden de hora (Windows)
+
+- **Momentos por bloques.** `etiquetas.en_orden`: por cámara (`seleccion_win.shot_info`: hora de la toma, modelo y
+  serie), en orden de hora, adelante-atrás (modelo oculto de Markov): lo que dice CLIP de cada foto (^0,5) y una
+  probabilidad de cambiar de momento que crece con el tiempo entre fotos (0,05 + 0,05 por cada 3 min). Los
+  «Detalles» seguros se quedan. Medido a mano, foto por foto: Boda 12-dic (423) bien 57 % → 86 %; XV 13-dic (322, no
+  usado para ajustar) 47 % → 69 %. Promediar con las vecinas daba 72 % y 59 %. Prueba pa48.
+- **Pruebas sin discos reales.** `core.list_drives()` devuelve [] con `RAWFLOW_SIN_APPS=1`: una ventana de
+  `test_duplicados` tomó un disco USB conectado («BODA», 499 ARW) por memoria, empezó un evento en el Escritorio y
+  movió 2 fotos (devueltas).
+
 ## 5.31 (17-dic-2026): etiquetas en las fotos finales y motor nuevo de la IA local (Windows)
 
 - **Etiquetas en las fotos.** Al terminar el evento (`_tag_finals`, tras `_final_check`), `etiquetas.py` escribe en el

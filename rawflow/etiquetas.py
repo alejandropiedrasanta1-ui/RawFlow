@@ -326,6 +326,65 @@ def tipo_aviso(ev: Optional[str], pareja: Optional[Sequence[Optional[float]]]) -
     return ""
 
 
+# ------------------------------------------------------------------------------------------- en orden de hora
+# (17-dic-2026, «sigue puliendo más») Los momentos van en bloques: ordenadas por la hora de la toma, una foto suelta de
+# «Baile» entre 40 de «Felicitaciones» casi siempre es un abrazo. Se sigue el evento como una cadena (adelante-atrás,
+# un modelo oculto de Markov): cada foto mira lo que dice la IA de ella (suavizado: ^BETA) y la probabilidad de que el
+# momento cambie, mayor cuanto más tiempo pasa entre dos fotos. Por cámara (dos cámaras con la hora distinta no se
+# mezclan). Medido a mano, foto por foto en orden de hora:
+#   Boda 12-dic (423): bien 57 % → 86 % de todas las fotos (con etiqueta 77 % → 100 %; acierto 74 % → 86 %)
+#   XV 13-dic (322, no se usó para ajustar): bien 47 % → 69 % (con etiqueta 76 % → 98 %; acierto 62 % → 71 %)
+# Promediar con las vecinas (otra forma probada): 72 % y 59 %. Los ajustes casi no cambian el resultado (τ 1-10 min).
+SEQ_TAU = 3.0        # minutos
+SEQ_EPS = 0.05       # probabilidad de cambiar de momento entre dos fotos seguidas
+SEQ_BETA = 0.5
+SEQ_SUELO = 0.02
+SUELTOS = ("Detalles",)   # no dependen de la hora (anillos, zapatos…): si la IA está segura (≥ MOMENTO_MIN), se quedan
+
+
+def en_orden(fotos: Sequence[Path], probs: Sequence[Optional[Sequence[float]]],
+             nombres: Sequence[str] = ()) -> List[Optional[List[float]]]:
+    """Las probabilidades de cada foto, corregidas con las de antes y después (misma cámara, por hora). Las fotos sin
+    hora o sin IA se quedan como estaban; también las de un momento SUELTOS si la IA está segura."""
+    import numpy as np
+    from . import seleccion_win as sw
+    out: List[Optional[List[float]]] = [list(p) if p else None for p in probs]
+    grupos: Dict[str, List[tuple]] = {}
+    for i, (f, p) in enumerate(zip(fotos, probs)):
+        if not p:
+            continue
+        t, cam = sw.shot_info(f)
+        if t is not None:
+            grupos.setdefault(cam, []).append((t, i))
+    for filas in grupos.values():
+        if len(filas) < 3:
+            continue
+        filas.sort()
+        ts = [t for t, _ in filas]
+        E = np.array([probs[i] for _, i in filas], float).clip(0, None) ** SEQ_BETA + SEQ_SUELO
+        E /= E.sum(1, keepdims=True)
+        n, k = E.shape
+        cambio = [min(0.5, SEQ_EPS + 0.05 * max(0.0, ts[j] - ts[j - 1]) / (60 * SEQ_TAU)) if j else 0.0 for j in range(n)]
+        A = np.empty_like(E)
+        B = np.ones_like(E)
+        A[0] = E[0] / E[0].sum()
+        for j in range(1, n):
+            a = ((1 - cambio[j]) * A[j - 1] + cambio[j] / k) * E[j]
+            A[j] = a / a.sum()
+        for j in range(n - 2, -1, -1):
+            b = B[j + 1] * E[j + 1]
+            b = (1 - cambio[j + 1]) * b + cambio[j + 1] * b.sum() / k
+            B[j] = b / b.sum()
+        post = A * B
+        post /= post.sum(1, keepdims=True)
+        for (_, i), row in zip(filas, post):
+            p = probs[i]
+            mejor = max(range(len(p)), key=lambda x: p[x])
+            if not (nombres and nombres[mejor] in SUELTOS and p[mejor] >= MOMENTO_MIN):
+                out[i] = [round(float(x), 4) for x in row]
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------- todo
 def tag_folder(folder: Path, evento: str = "", log: Callable[[str], None] = lambda m: None,
                should_stop: Callable[[], bool] = lambda: False) -> Dict[str, int]:
@@ -339,6 +398,11 @@ def tag_folder(folder: Path, evento: str = "", log: Callable[[str], None] = lamb
     if mo is None:
         log("   Etiquetas: sin la IA local, solo orientación y evento (sin el momento).")
     nombres, probs, *resto = mo if mo else ([], [None] * len(fotos))
+    if mo:
+        try:
+            probs = en_orden(fotos, probs, nombres)
+        except Exception:  # noqa: BLE001  (sin numpy o algo raro: lo que dijo la IA de cada foto, tal cual)
+            pass
     aviso = tipo_aviso(ev, resto[0] if resto else None)
     if aviso:
         log(aviso)

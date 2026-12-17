@@ -138,13 +138,16 @@ def _tiff(m, exif_root: bool = False) -> Optional[dict]:
         get = lambda t, lst=False: val(*tags[t], as_list=lst) if t in tags else None  # noqa: E731
         if exif:
             ex = out["exif"]
-            for t, k in ((0x9003, "fecha"), (0x9291, "subseg"), (0x829A, "vel"), (0x829D, "f"), (0x8827, "iso")):
+            for t, k in ((0x9003, "fecha"), (0x9291, "subseg"), (0x829A, "vel"), (0x829D, "f"), (0x8827, "iso"),
+                         (0xA431, "serie")):
                 v = get(t)
                 if v is not None and k not in ex:
                     ex[k] = v
             return
         if depth == 0 and 0x0112 in tags and len(seen) == 1:
             out["orient"] = int(get(0x0112) or 1)
+        if depth == 0 and 0x0110 in tags and "modelo" not in out["exif"]:   # (17-dic-2026) cámara: etiquetas.py
+            out["exif"]["modelo"] = get(0x0110)
         j_off, j_len = get(0x0201), get(0x0202)
         if j_off and j_len:
             out["jpegs"].append((int(j_off), int(j_len)))
@@ -229,6 +232,17 @@ def _scan_jpegs(m, limit: int = 6) -> List[Tuple[int, int]]:
             out.append((i, len(m) - i))
         pos = i + 3
     return out
+
+
+def shot_info(path) -> Tuple[Optional[float], str]:
+    """(17-dic-2026) (hora de la toma, cámara «modelo serie») de un RAW o JPG; (None, "") si no se sabe."""
+    try:
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            t = _jpeg_exif(m) if bytes(m[0:2]) == b"\xff\xd8" else _tiff(m)
+            ex = (t or {}).get("exif") or {}
+            return _exif_time(ex), f"{ex.get('modelo') or ''} {ex.get('serie') or ''}".strip()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, ""
 
 
 def _exif_time(ex: dict) -> Optional[float]:

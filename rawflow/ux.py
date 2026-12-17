@@ -613,6 +613,8 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.32": ["Los momentos de las etiquetas siguen el orden del evento por la hora de la toma: aciertan más (boda: 57 % → 86 % de las fotos).",
+             "Los detalles (anillos, zapatos…) se quedan como «Detalles» aunque caigan en medio de otro momento."],
     "5.31": ["Cada foto final lleva etiquetas: momento (Ceremonia, Baile…), vertical u horizontal y tipo de evento. Las ven Windows y Lightroom.",
              "Si las fotos no cuadran con el tipo de evento (una «Boda» que parece un XV años o al revés), RawFlow te avisa.",
              "IA local: el botón «Actualizar» la pone al día (Python 3.15 y PyTorch 2.16) sin borrar nada si algo falla."],

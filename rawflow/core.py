@@ -200,6 +200,11 @@ def _mac_disk_info(mountpoint: str) -> dict:
 
 def list_drives() -> List[Drive]:
     """Lista memorias, USB y discos externos (nunca los discos internos del equipo)."""
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        # (17-dic-2026) En las pruebas, NUNCA las memorias de verdad: una ventana de prueba vio el disco «BODA» (G:,
+        # 499 ARW en FOTOS) como memoria, empezó un evento en el Escritorio real y MOVIÓ 2 fotos del disco (se
+        # devolvieron). Las pruebas de memorias usan carpetas suyas o simulan esta función.
+        return []
     drives: List[Drive] = []
     seen = set()
 
