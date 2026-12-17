@@ -7851,6 +7851,101 @@ def pa41():
     assert not iw._name_written(s, rot, "25 nov 2026 n2")
 
 
+@prueba("(16-dic-2026) Imagen abierta SIN maximizar (1280 × 750): su asistente no cabe y «Siguiente» queda cortado; "
+        "si no se lee ni «Siguiente» ni «Atrás», la ventana se maximiza una vez y se pulsa «Siguiente»",
+        solo_win="Imagen de Windows")
+def pa42():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    caja = lambda t, x, y, w=80, h=15: {"t": t, "x": x, "y": y, "w": w, "h": h}
+    estado = {"max": False, "act": [], "clic": []}
+    pequena = [caja("Nombra tu proyecto", 180, 300, 140), caja("Elige un tipo de fotografía", 180, 400, 200)]
+    grande = pequena + [caja("ATRÁS", 1290, 860), caja("Siguiente", 1370, 860)]
+    s = SimpleNamespace(should_stop=lambda: False, log=lambda m: None,
+                        inside=lambda b, reg: b["x"] >= 1000 * reg[0] and b["y"] >= 600 * reg[1] if estado["max"]
+                        else b["x"] >= 512 * reg[0] and b["y"] >= 375 * reg[1],
+                        main_window=lambda: {"hwnd": 7, "min": False, "rect": (-1600, 626, 1280, 750)},
+                        click_box=lambda b, after=0: estado["clic"].append(b["t"]), click=lambda x, y: None)
+    s.ocr = lambda scale=1: grande if estado["max"] else pequena
+    s.ocr_tiles = lambda n: s.ocr()
+    orig_u, orig_a, orig_d = iw.ws.user32, iw.ws.activate, iw.diag
+    iw.ws.user32 = SimpleNamespace(IsZoomed=lambda h: estado["max"])
+    iw.ws.activate = lambda hwnd, maximize=True, primary=False: (estado["act"].append(hwnd),
+                                                                  estado.__setitem__("max", maximize))[0] is None
+    iw.diag = lambda *a, **k: None
+    try:
+        iw._tap_next(s, timeout=5)
+        assert estado["act"] == [7] and estado["clic"] == ["Siguiente"], estado
+        estado.update(act=[], clic=[])                                  # ya maximizada y sin botón: no insiste
+        s.ocr = lambda scale=1: pequena
+        try:
+            iw._tap_next(s, timeout=1)
+            raise AssertionError("debía fallar")
+        except iw.UIError:
+            pass
+        assert estado["act"] == [], estado
+    finally:
+        iw.ws.user32, iw.ws.activate, iw.diag = orig_u, orig_a, orig_d
+
+
+@prueba("(16-dic-2026) Modo tranquilo: una app del evento que aparece MAXIMIZADA en el otro monitor llega al de trabajo "
+        "ocupándolo entero y sin activarla (antes quedaba restaurada, 1280 × 750, y el «Siguiente» de Imagen no "
+        "cabía); una de la persona se sigue moviendo como antes", solo_win="ventanas de Windows")
+def pa43():
+    from types import SimpleNamespace
+    from rawflow import winscreen as ws
+    izq = (-1920, 461, 1920, 1080)
+    hecho = []
+    fn = lambda nombre, ret=None: (lambda *a: (hecho.append((nombre,) + a), ret)[1])
+    falso = SimpleNamespace(IsZoomed=fn("zoom", True), ShowWindow=fn("show"), SetWindowPos=fn("pos"))
+    orig = ws.user32, ws.windows_rect, ws.work_area
+    ws.user32, ws.windows_rect = falso, lambda h: (300, 200, 1280, 750)
+    ws.work_area = lambda m: (-1920, 461, 1920, 1040)
+    try:
+        ws._move_into(5, (0, 0, 3440, 1400), None, izq, rezoom=False, fill=True)
+        pos = [h for h in hecho if h[0] == "pos"]
+        assert pos and pos[-1][3:7] == (-1920, 461, 1920, 1040), hecho
+        assert ("show", 5, 3) not in hecho and ("show", 5, 9) not in hecho, hecho        # ni maximizar ni activar
+        hecho.clear()
+        ws._move_into(5, (0, 0, 3440, 1400), None, izq, rezoom=False)                    # sin fill: como antes
+        assert [h for h in hecho if h[0] == "pos"][-1][3:7] == (-1600, 626, 1280, 750), hecho
+    finally:
+        ws.user32, ws.windows_rect, ws.work_area = orig
+
+
+@prueba("(16-dic-2026, «maximiza las pestañas para que tengas más control») Imagen/Bridge delante pero SIN maximizar: "
+        "antes de actuar se maximiza la ventana principal; maximizada, minimizada, con un diálogo suyo delante o "
+        "simulada (no es una ventana de verdad) no se toca", solo_win="ventanas de Windows")
+def pa44():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    est = {"zoom": False, "real": True, "act": []}
+    princ = {"hwnd": 11, "rect": (-1600, 626, 1280, 750), "min": False, "title": "Imagen AI", "exe": "ImagenAI.exe"}
+    dialogo = dict(princ, hwnd=12, rect=(-1400, 700, 800, 500))
+    lista = [princ]
+    orig = iw.ws.user32, iw.ws.activate, iw.ws.windows
+    iw.ws.user32 = SimpleNamespace(IsWindow=lambda h: est["real"], IsZoomed=lambda h: est["zoom"])
+    iw.ws.activate = lambda hwnd, maximize=True, primary=False: est["act"].append((hwnd, maximize)) or True
+    iw.ws.windows = lambda exe=None: list(lista)
+    try:
+        s = iw.Screen(lambda m: None)
+        s._maximized()
+        assert est["act"] == [(11, True)], est
+        for cambio in ({"zoom": True}, {"real": False}):
+            est.update({"zoom": False, "real": True, "act": [], **cambio})
+            s._maximized()
+            assert est["act"] == [], (cambio, est)
+        est.update(zoom=False, real=True, act=[])
+        lista[:] = [dialogo, princ]                                         # su diálogo delante
+        s._maximized()
+        assert est["act"] == [], est
+        lista[:] = [dict(princ, min=True)]
+        s._maximized()
+        assert est["act"] == [], est
+    finally:
+        iw.ws.user32, iw.ws.activate, iw.ws.windows = orig
+
+
 @prueba("(16-dic-2026) Bridge con una exportación de OTRO trabajo en cola («1 trabajo, 437 archivos»): si avanza se "
         "espera a que acabe; si se queda atascada se cierra Bridge a la fuerza y se avisa (antes la del evento quedaba "
         "detrás: 1 JPEG de 5)", solo_win="Bridge de Windows")

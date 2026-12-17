@@ -630,9 +630,10 @@ def _target(rect, src, dst) -> Tuple[int, int, int, int]:
     return int(nx), int(ny), int(nw), int(nh)
 
 
-def _move_into(hwnd, rect, src, dst, rezoom: bool) -> None:
+def _move_into(hwnd, rect, src, dst, rezoom: bool, fill: bool = False) -> None:
     """Lleva la ventana al monitor `dst` sin activarla. Si estaba maximizada se restaura sin foco y, con `rezoom`,
-    se vuelve a maximizar allí (eso sí la activa: solo para las de la persona)."""
+    se vuelve a maximizar allí (eso sí la activa: solo para las de la persona). Con `fill` (las apps del evento), una
+    maximizada que no se vuelve a maximizar ocupa todo el monitor (sin activarla), no su tamaño de restaurada."""
     user32.IsZoomed.argtypes = [wintypes.HWND]
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, wintypes.UINT]
@@ -641,9 +642,32 @@ def _move_into(hwnd, rect, src, dst, rezoom: bool) -> None:
         user32.ShowWindow(hwnd, 4)                                      # SW_SHOWNOACTIVATE (restaurada, sin foco)
         rect = windows_rect(hwnd) or rect
     nx, ny, nw, nh = _target(rect, src, dst)
+    if zoomed and fill and not rezoom:
+        nx, ny, nw, nh = work_area(dst)
     user32.SetWindowPos(hwnd, None, nx, ny, nw, nh, 0x0004 | 0x0010)    # NOZORDER | NOACTIVATE
     if zoomed and rezoom:
         user32.ShowWindow(hwnd, 3)                                      # SW_MAXIMIZE (en ese monitor)
+
+
+def work_area(mon: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+    """(x, y, ancho, alto) del monitor `mon` sin su barra de tareas (lo que ocupa una ventana maximizada ahí)."""
+    class _MI(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
+    try:
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MI)]
+        h = user32.MonitorFromPoint(wintypes.POINT(mon[0] + mon[2] // 2, mon[1] + mon[3] // 2), 2)
+        mi = _MI()
+        mi.cbSize = ctypes.sizeof(_MI)
+        if h and user32.GetMonitorInfoW(h, ctypes.byref(mi)):
+            r = mi.rcWork
+            if r.right > r.left and r.bottom > r.top:
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+    except Exception:  # noqa: BLE001
+        pass
+    return tuple(int(v) for v in mon)
 
 
 def place_window(hwnd) -> str:
@@ -669,7 +693,9 @@ def place_window(hwnd) -> str:
     if is_event_app(exe):
         if on_work(rect):
             return ""
-        _move_into(hwnd, rect, None, r, rezoom=False)
+        # (16-dic-2026, «XV años - 13 dic 2026» con la 5.27: «No encuentro «Siguiente»») Imagen se abrió maximizada
+        # en el otro monitor y aquí quedaba restaurada (1280 × 750): su asistente no cabía. Ocupa el monitor entero.
+        _move_into(hwnd, rect, None, r, rezoom=False, fill=True)
         return "app"
     if not MOVE_USERS[0] or not _inside(r, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2) or _held():
         return ""

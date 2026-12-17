@@ -229,6 +229,7 @@ class Screen:
         self._uncover()
         if self._is_front():
             self._blind = False
+            self._maximized()
             return
         w = self.window() or self.main_window()
         if not w:
@@ -246,6 +247,22 @@ class Screen:
                 self._blind = False
                 return
         self._not_front()
+
+    def _maximized(self) -> None:
+        """(16-dic-2026, el usuario: «maximiza las pestañas para que tengas más control») Delante pero SIN maximizar
+        (Imagen quedó a 1280 × 750 y su «Siguiente» no cabía): se maximiza en el monitor de trabajo, así todos sus
+        botones se ven y caen siempre en el mismo sitio. Solo la ventana principal (no sus diálogos) y solo si es
+        una ventana de verdad (en las pruebas las ventanas son simuladas)."""
+        w = self.main_window()
+        is_win, zoomed = getattr(ws.user32, "IsWindow", None), getattr(ws.user32, "IsZoomed", None)
+        if not w or w["min"] or not is_win or not zoomed or not is_win(w["hwnd"]) or zoomed(w["hwnd"]):
+            return
+        top = self.window()
+        if top and top["hwnd"] != w["hwnd"]:              # un diálogo suyo delante: no se toca la principal
+            return
+        self.log(f"   ({self.exe[:-4]} no estaba maximizada: la maximizo para ver todos sus botones)")
+        ws.activate(w["hwnd"], maximize=True, primary=True)
+        time.sleep(0.6)
 
     def _not_front(self) -> None:
         """No queda delante: una captura (SIN volver a leer la pantalla: diag→ocr→front se llamaba a sí mismo en
@@ -633,7 +650,7 @@ def _tap_next(s: Screen, timeout: float = 12) -> None:
     blanco sobre rojo, no se leía y «guiente» pescaba el encabezado «Seguiente paso» de la lista de detrás: el clic
     caía ahí y el asistente no avanzaba. Ahora: el botón por su texto (nunca «… paso») y, si no se lee, por su sitio,
     justo a la derecha de «Atrás» (que sí se lee), en la misma fila."""
-    t0, k = time.time(), 0
+    t0, k, grown = time.time(), 0, False
     while time.time() - t0 < timeout:
         if s.should_stop():
             raise UIError("Cancelado.")
@@ -651,9 +668,28 @@ def _tap_next(s: Screen, timeout: float = 12) -> None:
             s.click(a["x"] + a["w"] + 5.0 * a["h"], a["y"] + a["h"] / 2)
             time.sleep(1.2)
             return
+        if not back and k >= 2 and not grown:
+            grown = True
+            if _grow_window(s):
+                t0 = time.time()                          # con la ventana grande, el tiempo entero otra vez
+                continue
         time.sleep(0.3)
     diag(s, "sin-siguiente")
     raise UIError("No encuentro «Siguiente» en el asistente de Imagen.")
+
+
+def _grow_window(s: Screen) -> bool:
+    """(16-dic-2026, «XV años - 13 dic 2026» con la 5.27, «No encuentro «Siguiente»») Imagen se abrió SIN maximizar
+    (1280 × 750) y su asistente no cabía: la fila de «Atrás» y «Siguiente» quedaba cortada por debajo de la ventana.
+    Si no está maximizada, se maximiza (en el monitor de trabajo) para que se vean. True si la agrandó."""
+    w = s.main_window()
+    zoomed = getattr(ws.user32, "IsZoomed", None)
+    if not w or w["min"] or zoomed is None or zoomed(w["hwnd"]):
+        return False
+    s.log("   (la ventana de Imagen no está maximizada y su «Siguiente» no cabe: la maximizo)")
+    ws.activate(w["hwnd"], maximize=True, primary=True)
+    time.sleep(1.0)
+    return True
 
 
 def _find_sidebar(s: Screen, boxes=None) -> Optional[dict]:

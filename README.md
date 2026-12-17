@@ -151,6 +151,19 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.28 (16-dic-2026): Imagen y Bridge siempre maximizadas (Windows)
+
+Con la 5.27, «XV años - 13 dic 2026» se paró en el paso 4 con «No encuentro «Siguiente» en el asistente de Imagen»:
+Imagen se abrió maximizada en el monitor derecho y el modo tranquilo la trajo al izquierdo RESTAURADA (1280 × 750,
+centrada: `_target` da justo (-1600, 626, 1280, 750), lo de la captura). Su asistente no cabía y la fila de «Atrás» y
+«Siguiente» quedaba cortada.
+
+- **Al llevar una app del evento al monitor de trabajo**, si venía maximizada ocupa el monitor entero (su zona sin
+  barra de tareas), sin activarla: no quita el teclado (`winscreen._move_into(..., fill=True)`, `work_area`).
+- **Antes de actuar** (el usuario: «maximiza las pestañas para que tengas más control»): si la ventana principal de
+  Imagen o Bridge está delante pero sin maximizar, se maximiza (`Screen._maximized`; con un diálogo suyo delante no).
+- **«Siguiente» sin leer y sin «Atrás»**: si la ventana no está maximizada se maximiza y se busca otra vez.
+
 ## 5.27 (16-dic-2026): Imagen con eventos «XV años» (Windows; la 5.26 no salió: le faltaban sus novedades)
 
 «XV años - 13 dic 2026» se paró en el paso 4 con «No pude escribir el nombre del proyecto en Imagen» (4 intentos):
