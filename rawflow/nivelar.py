@@ -23,6 +23,7 @@ import math
 import mmap
 import os
 import struct
+import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -315,6 +316,142 @@ def predict(f: List[float], model: Optional[dict] = None) -> Dict[str, float]:
     return out
 
 
+# ------------------------------------------------------------------------------------------------ con DINOv2
+# (17-dic-2026, «Más precisión» → «Sí, sigue con el nivelado») Con la IA local de RawFlow (DINOv2 small, el mismo que
+# usa la Selección para las repetidas) el nivelado mira también QUÉ hay en la foto: 52 medidas más de la vista previa y
+# la huella de DINOv2. Dejando fuera cada uno de 7 eventos: exposición 0,167 → 0,143 pasos, altas luces 3,0 → 2,4,
+# blancos 1,95 → 1,68. Sin la IA local (o si DINOv2 no contesta) va el modelo de siempre (nivelar_modelo.py).
+DINO_LOTE = 300                              # fotos por tanda (la tanda viaja a la IA local en un archivo temporal)
+DINO_SCRIPT = "nivelar_dino_run.py"
+
+
+def _model_dino() -> Optional[dict]:
+    try:
+        from . import nivelar_modelo_dino
+        return nivelar_modelo_dino.MODEL
+    except ImportError:
+        return None
+
+
+def _rgb(path):
+    """La vista previa de 256 px en RGB (numpy, alto × ancho × 3), o None."""
+    import numpy as np
+    data = _preview_bytes(Path(path))
+    px = _pixels(data) if data else None
+    if px is None or px[0] < 16 or px[1] < 16:
+        return None
+    w, h, raw = px
+    return np.frombuffer(raw, np.uint8, w * h * 4).reshape(h, w, 4)[..., 2::-1].copy()
+
+
+_PIX_LIN: list = []
+
+
+def pix_features(rgb) -> List[float]:
+    """52 medidas más de la vista previa RGB: histograma del brillo en 24 tramos (log2 de la luminancia lineal, de −12
+    a 0), su media en una rejilla 4 × 4, 6 percentiles del centro, lo quemado / casi quemado / negro / el centro muy
+    claro, si es vertical y la saturación media. (Las mismas cuentas con las que se aprendió nivelar_modelo_dino.py.)"""
+    import numpy as np
+    if not _PIX_LIN:
+        lin = ((np.arange(256) / 255 + 0.055) / 1.055) ** 2.4
+        lin[:11] = np.arange(11) / 255 / 12.92
+        _PIX_LIN.append(lin)
+    a = rgb
+    Y = _PIX_LIN[0][a] @ np.array([0.2126, 0.7152, 0.0722])
+    lg = np.log2(Y + 1e-4)
+    h, w = Y.shape
+    hist = np.histogram(np.clip(lg, -12, 0), bins=24, range=(-12, 0))[0] / Y.size
+    grid = [lg[gy * h // 4:(gy + 1) * h // 4, gx * w // 4:(gx + 1) * w // 4].mean() for gy in range(4) for gx in range(4)]
+    cen = lg[h // 4:3 * h // 4, w // 4:3 * w // 4]
+    cp = list(np.percentile(cen, [5, 25, 50, 75, 95, 99]))
+    mx = a.max(axis=2)
+    clip = [(mx >= 250).mean(), (mx >= 240).mean(), (a.min(axis=2) <= 3).mean(), (cen > np.log2(0.9)).mean()]
+    sat = ((a.max(2).astype(float) - a.min(2)) / (a.max(2) + 1.0)).mean()
+    return [float(v) for v in list(hist) + grid + cp + clip + [1.0 if h > w else 0.0, sat]]
+
+
+def _dino_paths():
+    """(python de la IA local, carpeta de DINOv2, script) o None si falta algo (RAWFLOW_NIVELAR_DINO=0 lo apaga)."""
+    if os.environ.get("RAWFLOW_NIVELAR_DINO") == "0" or not _model_dino():
+        return None
+    try:
+        import numpy  # noqa: F401
+        import cv2  # noqa: F401
+        from . import clip_win
+        py, dino = clip_win._python(), clip_win._dino()
+        script = Path(__file__).with_name(DINO_SCRIPT)
+        if not script.is_file() and sys.platform == "darwin":
+            from . import ia_mac
+            script = ia_mac.script(DINO_SCRIPT)
+    except Exception:  # noqa: BLE001
+        return None
+    return (py, dino, script) if py and dino and script and Path(script).is_file() else None
+
+
+def dino_prints(rgbs, should_stop: Callable[[], bool] = lambda: False):
+    """Huellas DINOv2 (N × 384) de las vistas previas RGB, con la IA local; None si no se pudo (sin IA local, se cayó,
+    tardó demasiado o se canceló)."""
+    import subprocess
+    import shutil
+    import tempfile
+    import time
+    import numpy as np
+    import cv2
+    paths = _dino_paths()
+    if not paths or not len(rgbs):
+        return None
+    py, dino, script = paths
+    hs, vs, ih, iv = [], [], [], []
+    for i, a in enumerate(rgbs):
+        vert = a.shape[0] > a.shape[1]
+        im = cv2.resize(a, (224, 336) if vert else (336, 224), interpolation=cv2.INTER_CUBIC)
+        (vs if vert else hs).append(im)
+        (iv if vert else ih).append(i)
+    tmp = Path(tempfile.mkdtemp(prefix="rawflow-nivelar-"))
+    try:
+        ent, sal = tmp / "fotos.npz", tmp / "huellas.npy"
+        np.savez(ent, h=np.array(hs, np.uint8).reshape(-1, 224, 336, 3), v=np.array(vs, np.uint8).reshape(-1, 336, 224, 3),
+                 ih=np.array(ih, np.int64), iv=np.array(iv, np.int64))
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
+        p = subprocess.Popen([py, "-u", str(script), "--dino", dino, "--entrada", str(ent), "--salida", str(sal)]
+                             + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                             creationflags=flags)
+        fin = time.monotonic() + 120 + 0.5 * len(rgbs)
+        while p.poll() is None:
+            if should_stop() or time.monotonic() > fin:
+                p.kill()
+                return None
+            time.sleep(0.2)
+        if p.returncode != 0 or not sal.is_file():
+            return None
+        e = np.load(sal).astype(np.float64)
+        if e.shape != (len(rgbs), 384) or not np.isfinite(e).all():
+            return None
+        e /= np.maximum(np.linalg.norm(e, axis=1, keepdims=True), 1e-12)
+        return e.astype(np.float16).astype(np.float64)          # (como se aprendió: la huella en float16)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def predict_dino(f: List[float], pix: List[float], emb, md: Optional[dict] = None,
+                 model: Optional[dict] = None) -> Dict[str, float]:
+    """Lo de `predict`, con el modelo de DINOv2: las 45 medidas, las 52 de `pix_features` y la huella."""
+    import numpy as np
+    md, m = md or _model_dino(), model or _model()
+    x = np.concatenate([np.asarray(f[:45], float), np.asarray(pix, float), np.asarray(emb, float)])
+    z = (x - np.asarray(md["mean"])) / np.where(np.asarray(md["scale"]) == 0, 1.0, md["scale"])
+    out: Dict[str, float] = {}
+    for k, t in md["targets"].items():
+        lim = m["targets"][k]
+        v = min(lim["hi"], max(lim["lo"], t["b"] + float(np.dot(t["coef"], z))))
+        out[k] = round(v, 2) if lim.get("dec") else float(round(v))
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ XMP
 def _fmt(v: float, dec: bool) -> str:
     return f"{v:.2f}" if dec else str(int(round(v)))         # (como los escribe Imagen: «0.22», «-15»)
@@ -431,8 +568,45 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
     # (14-dic-2026, «sigue puliendo») leer y medir las vistas previas, en 4 hilos (Qt suelta el GIL al leer el JPEG y
     # numpy al contar): de ≈38 a ≈10 ms por foto, mismas medidas. Escribir en los DNG, de una en una y en orden.
     ex = ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1)), thread_name_prefix="nivelar")
+    # (17-dic-2026) con la IA local: por tandas de DINO_LOTE, medir, pedir sus huellas DINOv2 y escribir
+    usa_dino = [_dino_paths() is not None]
+    md = _model_dino() if usa_dino[0] else None
+    con_dino = [0]
+    if usa_dino[0] and todo:
+        log("   Nivelando con la IA local (DINOv2): mira también qué hay en cada foto.")
+
+    def rgb_of(q):
+        try:
+            return _rgb(q) if q is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def measured():
+        if not usa_dino[0]:
+            for q, r in zip(todo, ex.map(measure, todo)):
+                yield q, r, None
+            return
+        for s in range(0, len(todo), DINO_LOTE):
+            lote = todo[s:s + DINO_LOTE]
+            res = list(ex.map(measure, lote))
+            extra: dict = {}
+            if usa_dino[0] and not should_stop():
+                rgbs = list(ex.map(rgb_of, [q if r[0] is not None else None for q, r in zip(lote, res)]))
+                ok = [i for i, a in enumerate(rgbs) if a is not None]
+                embs = dino_prints([rgbs[i] for i in ok], should_stop) if ok else None
+                if ok and embs is None and not should_stop():
+                    usa_dino[0] = False
+                    log("   (DINOv2 no contestó: sigo con el nivelado de siempre)")
+                for j, i in enumerate(ok if embs is not None else []):
+                    try:
+                        extra[i] = (pix_features(rgbs[i]), embs[j])
+                    except Exception:  # noqa: BLE001
+                        pass
+            for i, (q, r) in enumerate(zip(lote, res)):
+                yield q, r, extra.get(i)
+
     try:
-        for i, (q, (f, tags, err)) in enumerate(zip(todo, ex.map(measure, todo))):
+        for i, (q, (f, tags, err), extra) in enumerate(measured()):
             if should_stop():
                 break
             if err is not None:
@@ -442,7 +616,15 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
                     log(f"   {q.name}: sin vista previa que medir: lleva el perfil con la exposición tal cual.")
                 v = {"Exposure2012": 0.0}
             else:
-                v = predict(f, model)
+                v = None
+                if extra is not None:
+                    try:
+                        v = predict_dino(f, extra[0], extra[1], md, model)
+                        con_dino[0] += 1
+                    except Exception:  # noqa: BLE001
+                        v = None
+                if v is None:
+                    v = predict(f, model)
                 try:
                     if isinstance(tags, Exception):
                         raise tags
@@ -457,6 +639,9 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
             progress((i + 1) / len(todo))
     finally:
         ex.shutdown(wait=True, cancel_futures=True)
+    if md is not None and done:
+        log(f"   Con DINOv2: {con_dino[0]:,} de {done:,} fotos"
+            + (" (las demás, con el nivelado de siempre)." if con_dino[0] < done else "."))
     return done
 
 

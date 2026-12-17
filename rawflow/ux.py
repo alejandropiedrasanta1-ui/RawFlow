@@ -187,15 +187,9 @@ class Toast(QWidget):
         for old in mine[:max(0, len(mine) - 2)]:        # como mucho 3 a la vez: el más viejo se va
             old.close_now()
         Toast._live.append(self)
-        self._place()
-        self.show()
-        self.raise_()
-        if T.reduce_motion():
-            self._step(1.0)
-        else:
-            self.a.start()
+        # (17-dic-2026, fallos.log del 16-dic: «'Toast' object has no attribute 'timer'» y «… '_paused'») con el ratón
+        # ya encima, show() manda enterEvent al momento: el temporizador y su estado tienen que existir ANTES de show()
         self.timer = QTimer(self, singleShot=True, interval=ms, timeout=self.close_now)
-        self.timer.start()
         # (14-dic-2026, «microanimaciones») Una línea fina abajo enseña lo que le queda y, con el ratón encima, el aviso
         # se queda quieto (para leerlo con calma; al salir, sigue con lo que le quedaba, al menos 1,2 s)
         import time as _t
@@ -204,6 +198,16 @@ class Toast(QWidget):
         self._t_end = self._clock() + self._left
         self._paused = False
         self.bar = anim.frame_timer(self, 33, self.update)
+        self._place()
+        self.show()
+        self.raise_()
+        if T.reduce_motion():
+            self._step(1.0)
+        else:
+            self.a.start()
+        if not self._paused:
+            self._t_end = self._clock() + self._left
+            self.timer.start()
         if not T.reduce_motion():
             self.bar.start()
         host.installEventFilter(self)
@@ -609,6 +613,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.30": ["El nivelado de exposición usa la IA local (DINOv2): mira qué hay en cada foto y acierta más (error 0,17 → 0,14 pasos).",
+             "Imagen: si al descargar pide «Origen de las fotos», RawFlow la reinicia al momento en vez de perder 3 minutos.",
+             "Arreglado un error de los avisos flotantes cuando el ratón estaba encima al aparecer."],
     "5.29": ["Imagen y Bridge se maximizan siempre en el monitor del evento: sus botones ya no quedan cortados.",
              "Si Imagen se abre en el otro monitor, llega al de trabajo ocupándolo entero, sin quitarte el teclado."],
     "5.27": ["Imagen AI con eventos «XV años»: el paso 4 ya no se para con «No pude escribir el nombre del proyecto».",

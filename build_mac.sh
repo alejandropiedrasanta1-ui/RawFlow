@@ -35,7 +35,7 @@ cp build/rfui tools/rfui                # el mismo ayudante al abrir RawFlow des
 # (5.01) IA local del Mac (rawflow/ia_mac.py): los .py que corren con SU Python (CLIP, SigLIP2, Gemma y el ayudante),
 # en una carpeta aparte («ia_py»): en la de la app, psutil y demás están compilados para el Python de la app
 IA_PY=""
-for f in __init__ core seleccion seleccion_win clip_win gemma_win clip_run gemma_run ia_mac ia_mac_run; do
+for f in __init__ core seleccion seleccion_win clip_win gemma_win clip_run gemma_run nivelar_dino_run ia_mac ia_mac_run; do
   IA_PY="$IA_PY --add-data rawflow/$f.py:ia_py/rawflow"
 done
 

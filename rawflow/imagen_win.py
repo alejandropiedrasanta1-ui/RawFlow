@@ -1651,6 +1651,10 @@ def download_result(mark, dng_dir: Path):
     return res
 
 
+ORIGIN = ("Origen de las fotos", "Elige una carpeta")       # el diálogo de «de dónde son las fotos», no el de bajar
+ORIGIN_ERR = "Imagen pidió el origen de las fotos"
+
+
 def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
     """Lista de proyectos → «Revisar Ediciones» del proyecto → diálogo «Descargar ediciones» (comprobando que
     descarga en la carpeta de este evento)."""
@@ -1685,7 +1689,14 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
         diag(s, "sin-revisar-ediciones", boxes)
         raise UIError(f"El proyecto «{project}» aún no ofrece «Revisar Ediciones».")
     s.click_box(rev[0], after=1.2)
-    b = s.wait("Descargar todas las ediciones", "Tus fotos siguen", "Descargar ediciones", timeout=20)
+    b = s.wait("Descargar todas las ediciones", "Tus fotos siguen", "Descargar ediciones", *ORIGIN, timeout=20)
+    if any(norm(o) in norm(b["t"]) for o in ORIGIN):
+        # (17-dic-2026, «XV años - 13 dic 2026») «Revisa en Adobe» abrió «Origen de las fotos» («¿Dónde están tus
+        # fotos?», Lightroom / Carpeta) en vez de la descarga. Reabrir la lista no lo arreglaba (3 vueltas y 2
+        # descargas fallidas: 3 min perdidos); con Imagen reiniciada, la descarga salió a la primera.
+        diag(s, "origen-de-las-fotos")
+        s.esc()
+        raise UIError(f"{ORIGIN_ERR} de «{project}» en vez de la descarga: reinicio Imagen.")
     if "todas" in norm(b["t"]):
         s.click_box(b, after=1.2)
         s.wait("Tus fotos siguen", "Descargar ediciones", timeout=20)
@@ -1830,8 +1841,8 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
         try:
             _open_download_dialog(s, dng_dir, project)
         except UIError as e:
-            if "Cancelado" in str(e) or "otra carpeta" in str(e):
-                raise
+            if "Cancelado" in str(e) or "otra carpeta" in str(e) or ORIGIN_ERR in str(e):
+                raise                                     # (origen: reabrir la lista no sirve; reiniciar Imagen, sí)
             nostart = f"no se abrió el diálogo de descarga ({e})"
         if not nostart:
             _prog(0.78)

@@ -141,9 +141,12 @@ def _mac_version() -> tuple:
 def _nvidia() -> bool:
     """¿Hay una tarjeta NVIDIA con su controlador (nvidia-smi contesta)?"""
     try:
+        # (17-dic-2026) con la página de códigos de la consola y «replace»: con «text=True» a secas, Python 3.15 lee
+        # en UTF-8 y un acento de la consola tumbaba la lectura (UnicodeDecodeError en fallos.log, salida vacía)
         r = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=10,
+                           encoding="oem" if WIN else "utf-8", errors="replace",
                            creationflags=0x08000000 if WIN else 0)
-        return r.returncode == 0 and "GPU" in r.stdout
+        return r.returncode == 0 and "GPU" in (r.stdout or "")
     except (OSError, subprocess.SubprocessError):
         return False
 

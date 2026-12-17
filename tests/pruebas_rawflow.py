@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os as _os
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
+_os.environ["RAWFLOW_NIVELAR_DINO"] = "0"  # (17-dic-2026) ni la IA local al nivelar: lo mismo en cada equipo (pa45 la simula)
 import os
 import shutil
 import subprocess
@@ -6436,6 +6437,25 @@ def pa4():
     assert not getattr(t, "_closing", False), "al salir debía quedarle al menos 1,2 s"
     _girar(app, 0.8)
     assert getattr(t, "_closing", False), "no se fue sola al salir el ratón"
+    # (17-dic-2026, fallos.log del 16-dic) con el ratón YA encima al aparecer, show() manda Enter/Leave al momento:
+    # antes «'Toast' object has no attribute 'timer'» / «'_paused'»; ahora el aviso sale y se va solo igual
+    orig_show = ux.Toast.show
+
+    def show_con_raton(self):
+        orig_show(self)
+        app.sendEvent(self, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+        app.sendEvent(self, QEvent(QEvent.Type.Leave))
+    ux.Toast.show = show_con_raton
+    errores, hook = [], sys.excepthook
+    sys.excepthook = lambda *a: errores.append(a[1])          # (un fallo dentro de enterEvent no sube: se imprime)
+    try:
+        t2 = ux.toast(host, "Con el ratón encima", "info", 300)
+    finally:
+        ux.Toast.show, sys.excepthook = orig_show, hook
+    assert not errores, errores
+    assert t2.timer.isActive() or getattr(t2, "_closing", False), "sin temporizador: no se iría nunca"
+    _girar(app, 1.6)
+    assert getattr(t2, "_closing", False), "con el ratón encima al aparecer no se fue sola"
     host.close()
 
 
@@ -7944,6 +7964,104 @@ def pa44():
         assert est["act"] == [], est
     finally:
         iw.ws.user32, iw.ws.activate, iw.ws.windows = orig
+
+
+@prueba("(17-dic-2026, «Más precisión» → «Sí, sigue con el nivelado») Nivelado con DINOv2: con la IA local cada foto "
+        "lleva lo del modelo de DINOv2 (sus 52 medidas de la vista previa y su huella); si DINOv2 no contesta, el "
+        "nivelado de siempre y se dice; una foto sin vista previa va igual con la exposición tal cual")
+def pa45():
+    import cv2
+    import numpy as np
+    from rawflow import nivelar
+    d = td.fresh("pa45")
+    for k in range(5):
+        img = np.full((120, 180, 3), 30 + 40 * k, np.uint8)
+        cv2.circle(img, (90, 60), 20 + 5 * k, (60, 120, 200), -1)
+        cv2.imwrite(str(d / f"f{k}.jpg"), img)
+    (d / "rota.jpg").write_bytes(b"no es una foto")
+    fotos = [d / f"f{k}.jpg" for k in range(5)] + [d / "rota.jpg"]
+    m, md = nivelar._model(), nivelar._model_dino()
+    assert md and len(md["mean"]) == 45 + 52 + 384 and set(md["targets"]) == set(nivelar.VARIABLE)
+    a = nivelar._rgb(fotos[2])
+    p = nivelar.pix_features(a)
+    assert a.shape == (120, 180, 3) and len(p) == 52 and p[-2] == 0.0          # horizontal
+    assert abs(sum(p[:24]) - 1.0) < 1e-9                                         # el histograma suma 1
+    huellas = {}
+
+    def falsa(rgbs, should_stop=lambda: False):
+        e = np.zeros((len(rgbs), 384))
+        e[:, 0] = [r.mean() / 255 for r in rgbs]
+        e[:, 1] = 1.0
+        e /= np.linalg.norm(e, axis=1, keepdims=True)
+        huellas["n"] = huellas.get("n", 0) + len(rgbs)
+        return e
+    orig = nivelar._dino_paths, nivelar.dino_prints, nivelar._write_retry
+    escritos, logs = [], []
+    nivelar._write_retry = lambda q, xmp, tries=5, wait=1.0: escritos.append((q.name, xmp))
+    try:
+        nivelar._dino_paths = lambda: ("py", "dino", "script")
+        nivelar.dino_prints = falsa
+        assert nivelar.edit_files(fotos, logs.append) == 6
+        assert huellas["n"] == 5, huellas                                        # la rota no se manda
+        assert any("Con DINOv2: 5 de 6" in s for s in logs), logs
+        for q, x in escritos[:5]:
+            r = nivelar._rgb(d / q)
+            v = nivelar.predict_dino(nivelar.features(d / q), nivelar.pix_features(r), falsa([r])[0], md, m)
+            assert x == nivelar.build_xmp(v, m), q
+        assert escritos[5][0] == "rota.jpg" and b'Exposure2012="0.00"' in escritos[5][1], escritos[5][1][:300]
+        # DINOv2 no contesta: el nivelado de siempre, dicho una vez
+        escritos.clear()
+        logs.clear()
+        nivelar.dino_prints = lambda rgbs, should_stop=None: None
+        assert nivelar.edit_files(fotos, logs.append) == 6
+        assert sum("DINOv2 no contestó" in s for s in logs) == 1, logs
+        for q, x in escritos[:5]:
+            assert x == nivelar.build_xmp(nivelar.predict(nivelar.features(d / q), m), m), q
+        # sin IA local: ni se intenta
+        escritos.clear()
+        logs.clear()
+        nivelar._dino_paths = lambda: None
+        nivelar.dino_prints = lambda *a, **k: (_ for _ in ()).throw(AssertionError("no debía llamarse"))
+        assert nivelar.edit_files(fotos, logs.append) == 6 and not any("DINOv2" in s for s in logs), logs
+    finally:
+        nivelar._dino_paths, nivelar.dino_prints, nivelar._write_retry = orig
+    os.environ["RAWFLOW_NIVELAR_DINO"] = "0"
+    assert nivelar._dino_paths() is None
+
+
+@prueba("(17-dic-2026, «previene errores en cada paso»; evento «XV años - 13 dic 2026») «Revisa en Adobe» abre «Origen "
+        "de las fotos» en vez de la descarga: se cierra y el paso se reintenta con Imagen reiniciada al momento (antes "
+        "3 reaperturas y 2 descargas fallidas: 3 min perdidos)", solo_win="Imagen de Windows")
+def pa46():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    lista = [iw_caja for iw_caja in ({"t": "Siguiente paso", "x": 3126, "y": 160, "w": 110, "h": 20},
+                                     {"t": "XV años - 13 dic 2026", "x": 228, "y": 222, "w": 200, "h": 20},
+                                     {"t": "• Lista para revisión", "x": 1378, "y": 221, "w": 140, "h": 20},
+                                     {"t": "Revisa en Adobe", "x": 3182, "y": 222, "w": 106, "h": 20})]
+    guardado = (iw._close_uploads, iw._find_row, iw.diag, iw._open_projects, iw._prog)
+    pasos = []
+    g = SimpleNamespace(rect=(0, 0, 3440, 1440), log=pasos.append, should_stop=lambda: False,
+                        click_box=lambda b, after=0: pasos.append("clic " + b["t"]),
+                        wait=lambda *t, **k: {"t": "Origen de las fotos", "x": 900, "y": 250, "w": 200, "h": 20},
+                        esc=lambda: pasos.append("esc"))
+    g.inside = lambda b, r: iw.Screen.inside(g, b, r)
+    try:
+        iw._close_uploads = lambda s_: None
+        iw._find_row = lambda s_, project, tries=4: (lista[1], lista)
+        iw.diag = lambda s_, label, boxes=None: pasos.append("diag " + label)
+        iw._open_projects = lambda s_: pasos.append("reabrir lista")
+        iw._prog = lambda f: None
+        d = td.fresh("pa46")
+        (d / "a.dng").write_bytes(b"x")
+        try:
+            iw._download_edits(g, d, "XV años - 13 dic 2026")
+            raise AssertionError("debía parar para reiniciar Imagen")
+        except iw.UIError as e:
+            assert iw.ORIGIN_ERR in str(e) and not str(e).startswith("No encuentro"), e      # no es fatal: se reintenta
+        assert pasos == ["clic Revisa en Adobe", "diag origen-de-las-fotos", "esc"], pasos      # ni reabre la lista
+    finally:
+        iw._close_uploads, iw._find_row, iw.diag, iw._open_projects, iw._prog = guardado
 
 
 @prueba("(16-dic-2026) Bridge con una exportación de OTRO trabajo en cola («1 trabajo, 437 archivos»): si avanza se "

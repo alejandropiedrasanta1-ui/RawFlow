@@ -54,7 +54,7 @@ class InputLock(QThread):
             import os as _os
             env = dict(_os.environ, RAWFLOW_GUARD_EXES=",".join(GUARD_EXES))
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             text=True, bufsize=1, cwd=cwd, creationflags=flags, env=env)
+                             text=True, errors="replace", bufsize=1, cwd=cwd, creationflags=flags, env=env)
         first = (p.stdout.readline() or "").strip()             # «LISTENING …» o «ERROR …»
         if not first.startswith("LISTENING"):                   # (jamás se acepta un «BLOCKING»: nada debe bloquear)
             self._kill(p)

@@ -151,6 +151,20 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.30 (17-dic-2026): nivelado con DINOv2 y tres fallos menos (Windows)
+
+- **Nivelado con DINOv2.** `nivelar.py` suma a las 45 medidas de siempre 52 de los píxeles (`pix_features`) y la
+  huella de DINOv2 small (384, por `nivelar_dino_run.py` en el Python de la IA local, lotes de 300). Modelo ridge en
+  `nivelar_modelo_dino.py`, entrenado con 7 eventos (3.194 fotos). Dejando un evento fuera: exposición 0,167 → 0,143
+  pasos, Highlights 3,0 → 2,4, Whites 1,95 → 1,68; en «XV años» (nunca visto) 0,192 → 0,151. Si la IA local no
+  está o no contesta, sigue con el nivelado de siempre (`RAWFLOW_NIVELAR_DINO=0` lo apaga). Prueba pa45.
+- **Imagen «Origen de las fotos».** Tras «Revisa en Adobe», Imagen a veces abre ese diálogo en vez de la descarga
+  (17-dic 00:45: 3 reaperturas y 2 descargas fallidas, 3 min). Ahora se cierra y el paso se reintenta con Imagen
+  reiniciada. Prueba pa46.
+- **Avisos flotantes.** Si el ratón entraba durante `show()`, `enterEvent` llegaba antes que `timer`/`_paused`
+  (`fallos.log` 16-dic). Se crean antes de mostrarse; pa4 lo comprueba.
+- **Consola.** `nvidia-smi` y el escucha de Esc leen con `errors="replace"`.
+
 ## 5.29 (16-dic-2026): Imagen y Bridge siempre maximizadas (Windows; la 5.28 no salió: una prueba simulaba `_move_into` sin `fill`)
 
 Con la 5.27, «XV años - 13 dic 2026» se paró en el paso 4 con «No encuentro «Siguiente» en el asistente de Imagen»:
