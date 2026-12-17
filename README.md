@@ -151,6 +151,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.26 (16-dic-2026): Imagen con eventos «XV años» (Windows)
+
+«XV años - 13 dic 2026» se paró en el paso 4 con «No pude escribir el nombre del proyecto en Imagen» (4 intentos):
+el nombre SÍ estaba bien escrito, pero el OCR de Windows lee «XV» como «W» («w años -13 dic 202d») y RawFlow creía
+que no. El 9-dic, «XV años - 28 nov 2026» se paró igual con «No encuentro el proyecto».
+
+- **«XV» = «W»** al comparar lo que lee el OCR (casilla del nombre, lista de proyectos y rutas de Bridge).
+- **El nombre vale** aunque el cursor tape su última cifra o falte un espacio; con letras de más sigue sin valer.
+
 ## 5.25 (16-dic-2026): «evento en marcha» para que el Tráiler no cierre DxO (Windows)
 
 En «Boda - 12 dic 2026» DxO se cerró a las 02:37:22 con 272 de 423 hechos: el Tráiler automático 1.9.117 se abrió a

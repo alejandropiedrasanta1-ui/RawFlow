@@ -848,8 +848,17 @@ _OCR_SAME = str.maketrans({"l": "1", "i": "1", "|": "1", "o": "0"})
 def _ocr_key(t: str) -> str:
     """_key, con las letras que el OCR de Windows confunde iguales (l/i/1, o/0). (7-dic-2026, prueba real) Leía
     «PRUEBA RawF10w 5 fotos nil» por «PRUEBA RawFlow 5 fotos n11» y el evento se paraba con «No encuentro el
-    proyecto» aunque Imagen ya lo tenía «Lista para revisión». Sigue sin aceptar parecidos: «n1» no vale por «n11»."""
-    return _key(t).translate(_OCR_SAME)
+    proyecto» aunque Imagen ya lo tenía «Lista para revisión». Sigue sin aceptar parecidos: «n1» no vale por «n11».
+    (16-dic-2026, «XV años - 13 dic 2026») Lee «XV» como «W»: ver _xv."""
+    return _xv(_key(t)).translate(_OCR_SAME)
+
+
+def _xv(k: str) -> str:
+    """(16-dic-2026, evento «XV años - 13 dic 2026» parado en el paso 4 con «No pude escribir el nombre del proyecto»)
+    El OCR de Windows lee «XV» como «W» («w años -13 dic 202d»), en la casilla y en la lista: el nombre estaba bien
+    escrito y RawFlow creía que no (4 intentos). El 9-dic, «XV años - 28 nov 2026» se paró igual con «No encuentro el
+    proyecto». «xv» y «vv» cuentan como «w» en los dos lados de la comparación."""
+    return k.replace("xv", "w").replace("vv", "w")
 
 
 def _row(s: Screen, project: str, boxes) -> Optional[dict]:
@@ -1121,12 +1130,17 @@ def _name_written(s: Screen, name_box: dict, project: str) -> bool:
     full = norm(project).strip()
     base = norm(re.sub(r" n[0-9]+$", "", project)).strip()
     tight = lambda t: t.replace(" ", "")                  # noqa: E731
+    # (16-dic-2026) también como lo lee el OCR: «XV años - 13 dic 2026» salía «w años -13 dic 202d» (XV → W, un
+    # espacio de menos y el cursor sobre el último 6). Vale el nombre entero salvo su última letra o cifra.
+    fold = _ocr_fold(project)
     for scale in (2, 1):
         for b in _name_look(s, name_box, scale)[2]:
             t = norm(b["t"]).strip()
             if _name_extra(t, project):
                 return False                              # lleva algo de más: NO vale (se vuelve a escribir)
             if full[:18] in t or (base != full and t.startswith(base) and len(tight(t)) > len(tight(base))):
+                return True
+            if len(fold) >= 6 and _ocr_fold(t).startswith(fold[:-1]):
                 return True
     return False
 
@@ -2085,8 +2099,8 @@ _OCR_FOLD = str.maketrans("i10", "llo")
 
 def _ocr_fold(t: str) -> str:
     """Texto para comparar con lo que lee el OCR: sin espacios ni signos, y con las letras que confunde (l/I/1, o/0)
-    iguales."""
-    return _key(t).translate(_OCR_FOLD)
+    iguales, y «XV» como «W» (ver _xv)."""
+    return _xv(_key(t)).translate(_OCR_FOLD)
 
 
 def _bridge_here(boxes, folder: str) -> List[dict]:

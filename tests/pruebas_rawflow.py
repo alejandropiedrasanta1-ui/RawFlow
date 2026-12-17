@@ -7826,6 +7826,31 @@ def pa36():
     assert hecho == ["ctrl+a", P] and iw._name_written(s, rot, P), hecho
 
 
+@prueba("(16-dic-2026) Imagen: el OCR lee «XV años» como «W años» («w años -13 dic 202d», evento parado en el paso 4): "
+        "el nombre vale en la casilla y en la lista; un nombre distinto o con letras de más sigue sin valer",
+        solo_win="Imagen de Windows")
+def pa41():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    P = "XV años - 13 dic 2026"
+    assert iw._ocr_key("W años - 13 dic 2026") == iw._ocr_key(P)
+    assert iw._ocr_key("W años - 5 dic 2026") != iw._ocr_key(P)
+    assert not iw._name_extra("w años -13 dic 202d", P)
+    assert iw._name_extra("w años -13 dic 2026CON LA M", P)
+    caja = lambda t, x, y, w=120, h=15: {"t": t, "x": x, "y": y, "w": w, "h": h}
+    rot = caja("Nombra tu proyecto", -1419, 919, 144)
+    leido = {"t": "w años -13 dic 202d"}
+    s = SimpleNamespace(rect=(-1931, 450, 11, 1552), should_stop=lambda: False, log=lambda m: None)
+    s.find = lambda text, exact=False, boxes=None, region=None: iw.Screen.find(s, text, exact, boxes, region)
+    s.ocr = lambda scale=1: [rot, caja(leido["t"], -1407, 944)]
+    assert iw._name_written(s, rot, P)                                  # como lo leyó el OCR de verdad
+    for t in ("2 DNGs 0517", "W años - 5 dic 2026", "XV años - 13 dic", "w años -13 dic 2026 n2x9"):
+        leido["t"] = t
+        assert not iw._name_written(s, rot, P), t
+    leido["t"] = "25 nov 2026"                                          # «n2» sigue haciendo falta detrás
+    assert not iw._name_written(s, rot, "25 nov 2026 n2")
+
+
 @prueba("(16-dic-2026) Bridge con una exportación de OTRO trabajo en cola («1 trabajo, 437 archivos»): si avanza se "
         "espera a que acabe; si se queda atascada se cierra Bridge a la fuerza y se avisa (antes la del evento quedaba "
         "detrás: 1 JPEG de 5)", solo_win="Bridge de Windows")
