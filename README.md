@@ -151,7 +151,7 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
-## 5.26 (16-dic-2026): Imagen con eventos «XV años» (Windows)
+## 5.27 (16-dic-2026): Imagen con eventos «XV años» (Windows; la 5.26 no salió: le faltaban sus novedades)
 
 «XV años - 13 dic 2026» se paró en el paso 4 con «No pude escribir el nombre del proyecto en Imagen» (4 intentos):
 el nombre SÍ estaba bien escrito, pero el OCR de Windows lee «XV» como «W» («w años -13 dic 202d») y RawFlow creía
