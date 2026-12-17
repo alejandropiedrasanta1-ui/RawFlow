@@ -609,7 +609,7 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
-    "5.28": ["Imagen y Bridge se maximizan siempre en el monitor del evento: sus botones ya no quedan cortados.",
+    "5.29": ["Imagen y Bridge se maximizan siempre en el monitor del evento: sus botones ya no quedan cortados.",
              "Si Imagen se abre en el otro monitor, llega al de trabajo ocupándolo entero, sin quitarte el teclado."],
     "5.27": ["Imagen AI con eventos «XV años»: el paso 4 ya no se para con «No pude escribir el nombre del proyecto».",
              "El lector de pantalla de Windows lee «XV» como «W»; ahora cuenta como el mismo nombre."],

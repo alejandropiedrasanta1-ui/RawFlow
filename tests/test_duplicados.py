@@ -1787,7 +1787,7 @@ def cada_ventana_a_su_monitor_al_aparecer():
         ws.user32 = U()
         ws._exe_of_hwnd = lambda h: win[h][:2]
         ws.windows_rect = lambda h: win[h][2]
-        ws._move_into = lambda h, rect, src, dst, rezoom: movs.append((h, dst, rezoom))
+        ws._move_into = lambda h, rect, src, dst, rezoom, fill=False: movs.append((h, dst, rezoom))
         ws.free_monitor = lambda: der
         ws._held = lambda: False
         got = [ws.place_window(h) for h in (1, 2, 3, 4, 5)]

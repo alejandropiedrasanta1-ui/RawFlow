@@ -151,7 +151,7 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
-## 5.28 (16-dic-2026): Imagen y Bridge siempre maximizadas (Windows)
+## 5.29 (16-dic-2026): Imagen y Bridge siempre maximizadas (Windows; la 5.28 no salió: una prueba simulaba `_move_into` sin `fill`)
 
 Con la 5.27, «XV años - 13 dic 2026» se paró en el paso 4 con «No encuentro «Siguiente» en el asistente de Imagen»:
 Imagen se abrió maximizada en el monitor derecho y el modo tranquilo la trajo al izquierdo RESTAURADA (1280 × 750,
