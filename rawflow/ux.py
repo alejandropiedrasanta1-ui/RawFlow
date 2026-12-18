@@ -613,6 +613,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.33": ["«Editar con RawFlow» iguala la exposición entre fotos de una misma escena: quedan más parejas que con Imagen.",
+             "Cuando hay personas compara la piel, y nunca mueve una foto más de medio paso.",
+             "El menú ⚙ ya no tiene «IA local» ni «Mover mis ventanas» (siempre encendido)."],
     "5.32": ["Los momentos de las etiquetas siguen el orden del evento por la hora de la toma: aciertan más (boda: 57 % → 86 % de las fotos).",
              "Los detalles (anillos, zapatos…) se quedan como «Detalles» aunque caigan en medio de otro momento."],
     "5.31": ["Cada foto final lleva etiquetas: momento (Ceremonia, Baile…), vertical u horizontal y tipo de evento. Las ven Windows y Lightroom.",

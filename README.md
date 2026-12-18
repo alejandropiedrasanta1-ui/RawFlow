@@ -151,6 +151,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.33 (18-dic-2026): exposición igualada entre fotos y menú más corto (Windows)
+
+- **Igualado de exposición** (`nivelar.igualar`, dentro de `edit_files`, por tandas de 300). Imagen nivela cada foto
+  sola: en fotos casi iguales (DINOv2 ≥ 0,92, ≤ 15 s) deja 0,18 pasos de diferencia de luz de media y hasta 2 (en
+  «6 diciembre», 709/710 y 697-698/699). Cada foto se acerca a sus vecinas (mediana de las diferencias de luz tras
+  nivelar): ½ con las casi iguales y 15 % con las de su escena (≥ 0,80, ≤ 2 min). Se compara la piel si las dos fotos
+  la tienen (≥ 3 %) y su diferencia no se aleja más de 1 paso de la de toda la foto: la máscara de piel confunde madera
+  naranja y luces de colores; si no, la luz de toda la foto. Tope de 0,5 pasos por foto. Sin DINOv2: las de ≤ 15 s
+  con luz parecida. 5 eventos, 2.449 fotos: casi iguales 0,180/0,193 → 0,142/0,104 pasos (foto/piel), misma escena
+  0,324/0,324 → 0,275/0,280; frente a Imagen 0,103 → 0,113. `RAWFLOW_IGUALAR=0` lo apaga. Prueba pa49.
+- **Menú ⚙.** Sin el chip «IA local» y sin «Mover mis ventanas» (fijo encendido; no vale un «apagado» guardado).
+
 ## 5.32 (17-dic-2026): momentos en orden de hora (Windows)
 
 - **Momentos por bloques.** `etiquetas.en_orden`: por cámara (`seleccion_win.shot_info`: hora de la toma, modelo y

@@ -541,6 +541,102 @@ def is_leveled(path) -> bool:
     return bool(blocks) and any(MARK.encode() in b for b in blocks)
 
 
+# ------------------------------------------------------------------------------------------------ igualado
+# (18-dic-2026, el usuario: «toda la nivelación debe coincidir para que todas las fotos mantengan la exposición igual»)
+# Imagen nivela cada foto SOLA: en fotos casi iguales de la misma escena (DINOv2 ≥ 0,92, ≤ 15 s) deja de media 0,18
+# pasos de diferencia de luz entre ellas, y hasta 2 pasos (en «6 diciembre», la 709 con flash y la 710 sin él, o
+# 697-698 frente a 699). RawFlow, aprendido de Imagen, igual. Igualado: cada foto se acerca a sus vecinas (la mediana
+# de las diferencias de luz tras nivelar): a la mitad del camino con las casi iguales, y un 15 % con las de su escena
+# (DINOv2 ≥ 0,80, ≤ 2 min). La luz que se compara: la de la PIEL si las dos fotos tienen piel (≥ 3 % de la foto; Imagen
+# expone para las personas) y su diferencia no se aleja más de 1 paso de la de toda la foto; si no, la de toda la foto.
+# Con toda la foto siempre, la 652 y la 657 (mucho vestido blanco) salían con la cara apagada; con la piel sin ese
+# acuerdo, la madera naranja de la 001-002 y las luces de colores de la 799-800 contaban como piel y las movían ~1 paso
+# al revés. Y nunca más de 0,5 pasos por foto. 5 eventos, 2.449 fotos (diferencia media de luz entre fotos, en pasos):
+#                         casi iguales: foto · piel     misma escena: foto · piel     frente a Imagen   movidas > 0,6
+#   Imagen                        0,180 · 0,193                 0,324 · 0,324               —
+#   RawFlow sin igualar           0,180 · 0,192                 0,308 · 0,326             0,103
+#   igualado (toda la foto)       0,068 · 0,210                 0,243 · 0,325             0,117
+#   igualado (piel siempre)       0,157 · 0,076                 0,287 · 0,258             0,114            0,2 %
+#   igualado (piel con acuerdo, tope 0,5)  0,142 · 0,104        0,275 · 0,280             0,113            0 %
+# Sin DINOv2: las de ≤ 15 s cuya luz sin nivelar se parece (≤ 0,5 pasos), a la mitad.
+IGUALAR = (0.5, 15.0, 0.92, 0.15, 120.0, 0.80)        # casi iguales (peso, s, DINOv2) · escena (peso, s, DINOv2)
+IGUALAR_SIN_DINO = (0.5, 15.0, 0.5)                    # peso, segundos, diferencia de luz sin nivelar (pasos)
+IGUALAR_PIEL = 0.03                                    # parte de la foto con piel para comparar la piel
+IGUALAR_ACUERDO = 1.0                                  # la piel vale si su diferencia y la de la foto no se alejan más
+IGUALAR_TOPE = 0.5                                     # lo más que el igualado mueve una foto (pasos)
+
+
+def _luz_piel(f) -> Optional[float]:
+    """Luz de la piel (log2, lineal aprox.: brillo de la piel hacia el centro ^2,2), o None si hay poca piel."""
+    if len(f) < 43 or f[38] < IGUALAR_PIEL or f[42] <= 0:
+        return None
+    return 2.2 * math.log2(max(f[42], 1e-3))
+
+
+def igualar(calc, model: Optional[dict] = None) -> List[float]:
+    """Iguala la exposición de las fotos de una tanda, [(foto, ajustes, medidas, huella DINOv2 o None)]: cambia
+    «Exposure2012» de cada una (en su sitio) hacia la de sus vecinas de escena. Devuelve cuánto se movió cada una que
+    cambió. Una foto sin medidas o sin hora de la toma se queda como estaba. RAWFLOW_IGUALAR=0 lo apaga."""
+    import statistics
+    if os.environ.get("RAWFLOW_IGUALAR", "1") == "0" or len(calc) < 2:
+        return []
+    from .seleccion_win import shot_time
+    t = (model or {}).get("targets", {}).get("Exposure2012", {})
+    lo, hi = t.get("lo", -5.0), t.get("hi", 5.0)
+    it = []           # (índice en calc, hora, luz tras nivelar, luz de la piel tras nivelar o None, luz sin nivelar, huella)
+    for k, (q, v, f, emb) in enumerate(calc):
+        if f is None or "Exposure2012" not in v:
+            continue
+        try:
+            ts = shot_time(q)
+        except Exception:  # noqa: BLE001
+            ts = None
+        if ts is None:
+            continue
+        e = float(v["Exposure2012"])
+        p = _luz_piel(f)
+        it.append((k, ts, f[1] + e, None if p is None else p + e, f[1], emb))
+    if len(it) < 2:
+        return []
+    sims = None
+    if all(x[5] is not None for x in it):
+        import numpy as np
+        e = np.array([x[5] for x in it], np.float64)
+        e /= np.maximum(np.linalg.norm(e, axis=1, keepdims=True), 1e-9)
+        sims = e @ e.T
+    a1, t1, c1, a2, t2, c2 = IGUALAR
+    b1, s1, dl = IGUALAR_SIN_DINO
+
+    def dif(i, j):                                      # cuánta más luz tiene j que i: piel con piel; si no, la foto
+        dg = it[j][2] - it[i][2]
+        if it[i][3] is not None and it[j][3] is not None:
+            dp = it[j][3] - it[i][3]
+            if abs(dp - dg) <= IGUALAR_ACUERDO:         # (si no, esa «piel» es madera o luces de colores)
+                return dp
+        return dg
+    nuevas = []
+    for i, (k, ts, _, _, l0, _) in enumerate(it):
+        if sims is not None:
+            cerca = [dif(i, j) for j, x in enumerate(it) if abs(x[1] - ts) <= t1 and sims[i][j] >= c1]
+            escena = [dif(i, j) for j, x in enumerate(it) if abs(x[1] - ts) <= t2 and sims[i][j] >= c2]
+            off = a1 * statistics.median(cerca)
+            if len(escena) > 1:
+                off += a2 * statistics.median(escena)
+        else:
+            cerca = [dif(i, j) for j, x in enumerate(it) if abs(x[1] - ts) <= s1 and abs(x[4] - l0) <= dl]
+            off = b1 * statistics.median(cerca)
+        nuevas.append((k, max(-IGUALAR_TOPE, min(IGUALAR_TOPE, off))))
+    movidas = []
+    for k, off in nuevas:                               # (todas con las luces de antes: el orden no importa)
+        v = calc[k][1]
+        e0 = float(v["Exposure2012"])
+        e1 = round(min(hi, max(lo, e0 + off)), 2)
+        if e1 != e0:
+            v["Exposure2012"] = e1
+            movidas.append(abs(e1 - e0))
+    return movidas
+
+
 def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[float], None] = lambda f: None,
                should_stop: Callable[[], bool] = lambda: False, cams: Optional[Dict[str, int]] = None) -> int:
     """Pone sus ajustes en cada DNG de `paths`. Devuelve cuántos editó. Una foto sin vista previa que medir lleva
@@ -582,10 +678,8 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
             return None
 
     def measured():
-        if not usa_dino[0]:
-            for q, r in zip(todo, ex.map(measure, todo)):
-                yield q, r, None
-            return
+        """Tandas de DINO_LOTE fotos: [(foto, (medidas, color, error), (medidas de píxeles, huella) o None)]. (18-dic-2026)
+        también sin DINOv2 por tandas: el igualado compara cada foto con sus vecinas de la misma tanda."""
         for s in range(0, len(todo), DINO_LOTE):
             lote = todo[s:s + DINO_LOTE]
             res = list(ex.map(measure, lote))
@@ -602,46 +696,64 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
                         extra[i] = (pix_features(rgbs[i]), embs[j])
                     except Exception:  # noqa: BLE001
                         pass
-            for i, (q, r) in enumerate(zip(lote, res)):
-                yield q, r, extra.get(i)
+            yield [(q, r, extra.get(i)) for i, (q, r) in enumerate(zip(lote, res))]
 
+    def ajustes(q: Path, f, tags, err, extra) -> Dict[str, float]:
+        """Los ajustes de una foto, calculada sola."""
+        if err is not None:
+            log(f"   {q.name}: no pude medir su vista previa ({type(err).__name__}): va con la exposición tal cual.")
+        if f is None:
+            if err is None and q.exists():
+                log(f"   {q.name}: sin vista previa que medir: lleva el perfil con la exposición tal cual.")
+            return {"Exposure2012": 0.0}
+        v = None
+        if extra is not None:
+            try:
+                v = predict_dino(f, extra[0], extra[1], md, model)
+                con_dino[0] += 1
+            except Exception:  # noqa: BLE001
+                v = None
+        if v is None:
+            v = predict(f, model)
+        try:
+            if isinstance(tags, Exception):
+                raise tags
+            if cams is not None and tags:              # (15-dic-2026, mejora 13) qué cámaras trae el evento
+                k = balance.camera_key(tags)
+                cams[k] = cams.get(k, 0) + 1
+            v.update(balance.predict(f, tags, model.get("wb")))
+        except Exception as e:  # noqa: BLE001         # sin poder leer su color: el balance de la cámara
+            log(f"   {q.name}: no pude leer su color ({type(e).__name__}): balance de la cámara.")
+        return v
+
+    movidas: List[float] = []                          # cuánto movió el igualado cada exposición que tocó
     try:
-        for i, (q, (f, tags, err), extra) in enumerate(measured()):
+        for lote in measured():
+            calc = []
+            for q, (f, tags, err), extra in lote:
+                if should_stop():
+                    break
+                calc.append((q, ajustes(q, f, tags, err, extra), f, extra[1] if extra is not None else None))
+            try:                                       # (18-dic-2026) la misma exposición en la misma escena
+                movidas += igualar(calc, model)
+            except Exception as e:  # noqa: BLE001     # si algo falla, cada foto con lo suyo: el evento sigue
+                log(f"   (no pude igualar la exposición entre fotos: {type(e).__name__}; cada una con la suya)")
+            for q, v, _, _ in calc:
+                if should_stop():
+                    break
+                _write_retry(q, build_xmp(v, model))
+                done += 1
+                progress(done / len(todo))
             if should_stop():
                 break
-            if err is not None:
-                log(f"   {q.name}: no pude medir su vista previa ({type(err).__name__}): va con la exposición tal cual.")
-            if f is None:
-                if err is None and q.exists():
-                    log(f"   {q.name}: sin vista previa que medir: lleva el perfil con la exposición tal cual.")
-                v = {"Exposure2012": 0.0}
-            else:
-                v = None
-                if extra is not None:
-                    try:
-                        v = predict_dino(f, extra[0], extra[1], md, model)
-                        con_dino[0] += 1
-                    except Exception:  # noqa: BLE001
-                        v = None
-                if v is None:
-                    v = predict(f, model)
-                try:
-                    if isinstance(tags, Exception):
-                        raise tags
-                    if cams is not None and tags:      # (15-dic-2026, mejora 13) qué cámaras trae el evento
-                        k = balance.camera_key(tags)
-                        cams[k] = cams.get(k, 0) + 1
-                    v.update(balance.predict(f, tags, model.get("wb")))
-                except Exception as e:  # noqa: BLE001         # sin poder leer su color: el balance de la cámara
-                    log(f"   {q.name}: no pude leer su color ({type(e).__name__}): balance de la cámara.")
-            _write_retry(q, build_xmp(v, model))
-            done += 1
-            progress((i + 1) / len(todo))
     finally:
         ex.shutdown(wait=True, cancel_futures=True)
     if md is not None and done:
         log(f"   Con DINOv2: {con_dino[0]:,} de {done:,} fotos"
             + (" (las demás, con el nivelado de siempre)." if con_dino[0] < done else "."))
+    if movidas:
+        log(f"   Exposición igualada entre fotos de la misma escena: {len(movidas):,} fotos retocadas "
+            f"(±{sum(movidas) / len(movidas):.2f} pasos de media).")
     return done
 
 

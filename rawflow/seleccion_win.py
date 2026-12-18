@@ -1092,7 +1092,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
         from . import clip_win
         f = clip_win.faltan()
         if f:
-            log("⚠ Selección IA: falta " + ", ".join(f) + " en este equipo: la IA ve menos (instálalo en ⚙ › IA local)")
+            log("⚠ Selección IA: falta " + ", ".join(f) + " en este equipo: la IA ve menos")
     except Exception:  # noqa: BLE001
         pass
     import threading

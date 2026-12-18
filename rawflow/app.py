@@ -1087,12 +1087,13 @@ class MainWindow(QMainWindow):
                                  "de trabajo se llevan al otro. Apagado: RawFlow no toca ninguna ventana tuya.")
         # (9-dic-2026, el usuario: «que ningún programa que abra o use vaya al monitor izquierdo… solo los programas
         # que usa RawFlow») ahora viene ENCENDIDO; clave nueva para que no valga el «apagado» guardado de antes
-        self.btn_mine.setChecked(self.settings.value("mover_mis_ventanas_2", True, type=bool))
+        # (18-dic-2026, el usuario: «quita y déjalo por default») fuera del menú y SIEMPRE encendido: no vale un
+        # «apagado» guardado de antes
+        self.btn_mine.setChecked(True)
         self.btn_mine.toggled.connect(self._mine_toggled)
-        # (9-dic-2026) solo hide(), NUNCA setVisible(True): aún no están en el menú, y un widget sin padre que se
-        # «enseña» sale un instante como ventana suelta al abrir RawFlow (el «cuadro» que aparecía antes de la ventana)
-        if core.SYSTEM != "Windows":
-            self.btn_mine.hide()
+        # (9-dic-2026) solo hide(), NUNCA setVisible(True): un widget sin padre que se «enseña» sale un instante como
+        # ventana suelta al abrir RawFlow (el «cuadro» que aparecía antes de la ventana)
+        self.btn_mine.hide()
         self._mine_toggled(self.btn_mine.isChecked())
         # 7-dic-2026 (pedido): «Modo selección»: sin nombre ni Empezar; arrastras una carpeta y se analiza en su sitio
         # (las malas a «Descartadas», dentro de esa misma carpeta)
@@ -1119,8 +1120,7 @@ class MainWindow(QMainWindow):
                                    "quieres, Gemma 4) para apartar mejor las fotos movidas o desenfocadas.")
         self.btn_ia_mac.clicked.connect(self._ia_mac)
         self.ia_mac_dialog = None
-        if core.SYSTEM not in ("Darwin", "Windows"):     # (11-dic-2026) también en Windows: la IA es de RawFlow
-            self.btn_ia_mac.hide()
+        self.btn_ia_mac.hide()                           # (18-dic-2026, «elimina eso») fuera del menú del engranaje
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
@@ -1741,7 +1741,8 @@ class MainWindow(QMainWindow):
         lay.addLayout(er)
         lay.addWidget(self.editor_note)
         lay.addSpacing(4)
-        for group in ((self.btn_auto, self.btn_mine), (self.btn_sel, self.btn_gemma, self.btn_ia_mac),
+        # (18-dic-2026, el usuario: «elimina eso» / «quita y déjalo por default») sin «IA local» ni «Mover mis ventanas»
+        for group in ((self.btn_auto,), (self.btn_sel, self.btn_gemma),
                       (self.btn_imagen, self.btn_perms, self.btn_vm),
                       (self.btn_copy_report, self.btn_report)):
             r = QHBoxLayout()                       # chips en dos filas, no una por fila

@@ -1583,7 +1583,7 @@ def ia_missing(log: Callable[[str], None] = lambda m: None) -> List[str]:
         pass
     if falta:
         import sys
-        donde = ("vuelve a instalarlas en ⚙ › IA local" if sys.platform == "darwin" else
+        donde = ("hay que volver a instalarlas" if sys.platform == "darwin" else
                  "vuelven al reinstalar CineCaptions / Tráiler automático o descargar sus modelos")
         log(f"⚠ Selección IA sin {' ni '.join(falta)}: sus modelos ya no están en este equipo (antes sí). Aparta igual, "
             f"pero se le pueden colar más fotos movidas o desenfocadas; {donde}.")

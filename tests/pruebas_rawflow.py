@@ -8452,5 +8452,80 @@ _HERRAMIENTAS_OCR = r'''[
  {"t": "ATRÁS", "x": 813, "y": 624, "w": 40, "h": 12}, {"t": "crear proyecto", "x": 902, "y": 626, "w": 86, "h": 12}]'''
 
 
+@prueba("(18-dic-2026, «toda la nivelación debe coincidir para que todas las fotos mantengan la exposición igual») "
+        "Igualado: dos fotos casi iguales y seguidas con 1 paso de luz de diferencia quedan a 0,35; otra escena, otra "
+        "hora o sin hora no se tocan; sin DINOv2, solo las seguidas con luz parecida; con piel en las dos se compara "
+        "la piel (la 652 y la 657 de «6 diciembre» ya no salen con la cara apagada) salvo si no cuadra con la foto "
+        "(madera o luces de colores, 001-002 y 799-800); nunca más de 0,5 pasos por foto ni fuera de los límites del "
+        "modelo; RAWFLOW_IGUALAR=0 lo apaga")
+def pa49():
+    import numpy as np
+    from rawflow import nivelar, seleccion_win
+    m = nivelar._model()
+    horas = {}
+    orig = seleccion_win.shot_time
+    seleccion_win.shot_time = lambda q: horas.get(Path(q).name)
+    e1 = np.zeros(384); e1[0] = 1.0
+    e2 = np.zeros(384); e2[1] = 1.0
+
+    def foto(n, luz, exp, t, emb):
+        horas[n] = t
+        f = [0.0] * 45
+        f[1] = luz
+        return (Path(n), {"Exposure2012": exp, "Temperature": 5500.0}, f, emb)
+    try:
+        # 1) casi iguales, 5 s: 0 y 1 paso de luz → 0,325 y 0,675 (mitad + 15 % de escena)
+        c = [foto("a.dng", -3.0, 0.5, 100.0, e1), foto("b.dng", -2.0, 0.5, 105.0, e1)]
+        mov = nivelar.igualar(c, m)
+        a, b = (x[1]["Exposure2012"] for x in c)
+        assert abs(a - 0.83) < 0.011 and abs(b - 0.17) < 0.011, (a, b)
+        assert abs(((-2.0 + b) - (-3.0 + a)) - 0.35) < 0.02 and len(mov) == 2, (a, b, mov)
+        assert c[0][1]["Temperature"] == 5500.0                      # solo la exposición
+        # 2) otra escena (DINOv2 distinto), 3) a 10 min, 4) sin hora: nada
+        for otra in ((e2, 105.0), (e1, 700.0), (e1, None)):
+            c = [foto("a.dng", -3.0, 0.5, 100.0, e1), foto("b.dng", -2.0, 0.5, otra[1], otra[0])]
+            assert nivelar.igualar(c, m) == [] and [x[1]["Exposure2012"] for x in c] == [0.5, 0.5], otra
+        # 5) sin DINOv2: seguidas y con luz parecida (≤ 0,5 pasos) se acercan a la mitad; con 1 paso de luz, no
+        c = [foto("a.dng", -3.0, 0.5, 100.0, None), foto("b.dng", -2.7, 0.0, 104.0, None)]
+        nivelar.igualar(c, m)
+        assert abs(c[0][1]["Exposure2012"] - 0.45) < 0.011 and abs(c[1][1]["Exposure2012"] - 0.05) < 0.011, c
+        c = [foto("a.dng", -3.0, 0.5, 100.0, None), foto("b.dng", -2.0, 0.5, 104.0, None)]
+        assert nivelar.igualar(c, m) == []
+        # 5b) con piel en las dos: se compara la piel (misma piel, aunque la foto tenga 1 paso más de luz: nada);
+        #     con piel en una sola: la luz de toda la foto
+        c = [foto("a.dng", -3.0, 0.5, 100.0, e1), foto("b.dng", -2.0, 0.5, 105.0, e1)]
+        for x in c:
+            x[2][38], x[2][42] = 0.10, 0.5
+        assert nivelar.igualar(c, m) == [] and [x[1]["Exposure2012"] for x in c] == [0.5, 0.5], c
+        c[1][2][42] = 0.5 * 2 ** (1 / 2.2)                       # la piel de b, 1 paso más clara → se acercan
+        nivelar.igualar(c, m)
+        assert abs(c[0][1]["Exposure2012"] - 0.83) < 0.011 and abs(c[1][1]["Exposure2012"] - 0.17) < 0.011, c
+        c = [foto("a.dng", -3.0, 0.5, 100.0, e1), foto("b.dng", -2.0, 0.5, 105.0, e1)]
+        c[0][2][38], c[0][2][42] = 0.10, 0.9                     # piel solo en a: toda la foto, como en 1)
+        nivelar.igualar(c, m)
+        assert abs(c[0][1]["Exposure2012"] - 0.83) < 0.011, c
+        # 5c) «piel» que no cuadra con la foto (madera naranja, luces de colores: 3 pasos de piel con la misma luz de
+        #     foto): se usa la foto → nada; 5d) tope: 3 pasos de luz entre dos casi iguales → cada una se mueve 0,5
+        c = [foto("a.dng", -3.0, 0.5, 100.0, e1), foto("b.dng", -3.0, 0.5, 105.0, e1)]
+        c[0][2][38], c[0][2][42] = 0.10, 0.2
+        c[1][2][38], c[1][2][42] = 0.10, 0.2 * 2 ** (3 / 2.2)
+        assert nivelar.igualar(c, m) == [] and [x[1]["Exposure2012"] for x in c] == [0.5, 0.5], c
+        c = [foto("a.dng", -4.0, 0.5, 100.0, e1), foto("b.dng", -1.0, 0.5, 105.0, e1)]
+        nivelar.igualar(c, m)
+        assert [x[1]["Exposure2012"] for x in c] == [1.0, 0.0], c
+        # 6) los límites del modelo
+        hi = m["targets"]["Exposure2012"]["hi"]
+        c = [foto("a.dng", -9.0, hi, 100.0, e1), foto("b.dng", -2.0, hi, 101.0, e1)]
+        nivelar.igualar(c, m)
+        assert c[0][1]["Exposure2012"] == round(hi, 2), c[0][1]
+        # 7) apagado
+        os.environ["RAWFLOW_IGUALAR"] = "0"
+        c = [foto("a.dng", -3.0, 0.5, 100.0, e1), foto("b.dng", -2.0, 0.5, 105.0, e1)]
+        assert nivelar.igualar(c, m) == [] and c[0][1]["Exposure2012"] == 0.5
+    finally:
+        seleccion_win.shot_time = orig
+        os.environ.pop("RAWFLOW_IGUALAR", None)
+
+
 if __name__ == "__main__":
     sys.exit(main())
