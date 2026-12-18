@@ -613,6 +613,8 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.34": ["El botón de Imagen AI dice tu plan: «plan de pago» o «prueba: quedan N de 2.000 fotos» (en rojo si no quedan).",
+             "El dato es el que anota Imagen al preparar cada descarga; al pasar el ratón ves cuándo lo dijo."],
     "5.33": ["«Editar con RawFlow» iguala la exposición entre fotos de una misma escena: quedan más parejas que con Imagen.",
              "Cuando hay personas compara la piel, y nunca mueve una foto más de medio paso.",
              "El menú ⚙ ya no tiene «IA local» ni «Mover mis ventanas» (siempre encendido)."],

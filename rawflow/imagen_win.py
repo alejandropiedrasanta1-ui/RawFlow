@@ -115,6 +115,96 @@ def available() -> bool:
     return sys.platform == "win32" and not no_apps() and app_path() is not None
 
 
+# ------------------------------------------------------------------ plan de la cuenta
+# (18-dic-2026, el usuario: «quiero que me digas aquí cuántas fotos puedo editar en Imagen AI y si tengo plan activo o
+# plan de prueba») La app de Imagen no guarda el plan en ningún archivo (ni su base de usuario ni su Local Storage), pero
+# lo anota en su registro cada vez que prepara una descarga:
+#   · «export_price_estimate» / «unified_download_blocked_by_trial»: "trial":{"photos_for_trial":2000,
+#     "photos_left_before_export":0,…} en prueba, "trial":null con plan de pago;
+#   · «bypass_download_requested»: "trialPhotosLeft":null (pago) o el número que queda (prueba).
+# Ese 18-dic la cuenta pasó de "trial":null (todos los eventos hasta el 17-dic) a la prueba con 0 de 2.000, y Imagen
+# bloqueó la descarga de un proyecto de 1.044 fotos («unified_download_blocked_by_trial»).
+_PLAN_RE = re.compile(r'^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^\]]*\] \w+: (?:export_price_estimate|'
+                      r'unified_download_blocked_by_trial|bypass_download_requested) .*?'
+                      r'(?:"trial":(null|\{[^}]*\})|"trialPhotosLeft":(null|\d+))', re.M)
+_plan_cache: dict = {}
+
+
+def _imagen_logs() -> Optional[Path]:
+    base = os.environ.get("APPDATA")
+    return Path(base) / "imagenai" / "logs" if base else None
+
+
+def plan() -> Optional[dict]:
+    """Lo último que anotó la app de Imagen sobre la cuenta: {"prueba": bool, "quedan": fotos de prueba que quedan o
+    None, "total": fotos de la prueba o None, "cuando": datetime local} o None si nunca preparó una descarga (o no hay
+    registro). Solo lee sus registros, del más nuevo al más viejo (también los .gz)."""
+    import datetime
+    import gzip
+    d = _imagen_logs()
+    if d is None or not d.is_dir():
+        return None
+    try:
+        files = sorted((p for p in d.iterdir() if p.name.startswith("renderer.")
+                        and (p.name.endswith(".log") or p.name.endswith(".log.gz"))), key=lambda p: p.name, reverse=True)
+        key = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in files[:2])
+    except OSError:
+        return None
+    if _plan_cache.get("key") == key:
+        return _plan_cache.get("plan")
+    found = None
+    for p in files[:15]:                               # (≈15 días de registro; los eventos se exportan casi a diario)
+        try:
+            raw = gzip.decompress(p.read_bytes()) if p.name.endswith(".gz") else p.read_bytes()
+        except (OSError, EOFError):
+            continue
+        ms = list(_PLAN_RE.finditer(raw.decode("utf-8", "replace")))
+        if not ms:
+            continue
+        m = ms[-1]
+        cuando = datetime.datetime.fromisoformat(m.group(1)).replace(tzinfo=datetime.timezone.utc).astimezone()
+        if m.group(2) is not None:                     # "trial": null o {…}
+            if m.group(2) == "null":
+                found = {"prueba": False, "quedan": None, "total": None, "cuando": cuando}
+            else:
+                try:
+                    t = json.loads(m.group(2))
+                except ValueError:
+                    continue
+                found = {"prueba": True, "quedan": t.get("photos_left_before_export"),
+                         "total": t.get("photos_for_trial"), "cuando": cuando}
+        else:                                          # "trialPhotosLeft": null o un número
+            v = m.group(3)
+            found = {"prueba": v != "null", "quedan": None if v == "null" else int(v), "total": None,
+                     "cuando": cuando}
+        break
+    _plan_cache.update(key=key, plan=found)
+    return found
+
+
+def plan_text(p: Optional[dict]) -> Tuple[str, str, bool]:
+    """(texto corto para el botón, frase para el aviso, ¿mal?) del plan de `plan()`."""
+    if not p:
+        return "", ("Plan de Imagen: aún no lo sé (Imagen lo dice al preparar una descarga; todavía no ha preparado "
+                    "ninguna en este equipo)."), False
+    cuando = p["cuando"].strftime("%d-%m %H:%M")
+    if not p["prueba"]:
+        return "plan de pago", (f"Plan de Imagen: de pago, sin límite de prueba (lo dijo Imagen el {cuando}, al "
+                                "preparar una descarga)."), False
+    q, tot = p.get("quedan"), p.get("total")
+    mil = lambda n: f"{n:,}".replace(",", ".")        # 2.000, como se escribe aquí
+    de = f" de {mil(tot)}" if tot else ""
+    if q is None:
+        return "plan de prueba", f"Plan de Imagen: de prueba (lo dijo Imagen el {cuando}).", False
+    corto = f"prueba: {mil(q)}{de} fotos"
+    larga = (f"Plan de Imagen: de PRUEBA, quedan {mil(q)}{de} fotos (lo dijo Imagen el {cuando}, al preparar una "
+             "descarga).")
+    if q <= 0:
+        larga += (" Con 0, Imagen no deja descargar las ediciones y el paso de Imagen se quedaría parado: activa un "
+                  "plan en Imagen o usa «Editar con RawFlow».")
+    return corto, larga, q <= 0
+
+
 # ------------------------------------------------------------------ pantalla
 # (7-dic-2026, prueba completa) Con el aviso de licencia de Adobe abierto («No podemos verificar el estado de tu
 # suscripción», código 12015) Bridge no abre ningún menú. RawFlow lo minimizaba como «ventana que tapa» y el paso

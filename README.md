@@ -151,6 +151,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.34 (18-dic-2026): el plan de Imagen AI en su botón (Windows)
+
+- **Plan de Imagen.** La app de Imagen no guarda el plan en ningún archivo (ni `user.iai-db` ni Local Storage), pero
+  lo anota en `%APPDATA%\imagenai\logs\renderer.*.log` al preparar cada descarga: `export_price_estimate` y
+  `unified_download_blocked_by_trial` con `"trial":{"photos_for_trial":2000,"photos_left_before_export":N}` (prueba)
+  o `"trial":null` (pago); `bypass_download_requested` con `"trialPhotosLeft"`. `imagen_win.plan()` lee la última
+  (del registro más nuevo al más viejo, también .gz; guardado mientras no cambian) y el botón dice «plan de pago» o
+  «prueba: 0 de 2.000 fotos» (en rojo con 0: Imagen no deja descargar las ediciones). El 18-dic la cuenta pasó de
+  pago (hasta el 17-dic) a prueba agotada y Imagen bloqueó un proyecto de 1.044 fotos. Prueba pa50.
+
 ## 5.33 (18-dic-2026): exposición igualada entre fotos y menú más corto (Windows)
 
 - **Igualado de exposición** (`nivelar.igualar`, dentro de `edit_files`, por tandas de 300). Imagen nivela cada foto

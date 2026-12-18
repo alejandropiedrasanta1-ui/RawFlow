@@ -8527,5 +8527,76 @@ def pa49():
         os.environ.pop("RAWFLOW_IGUALAR", None)
 
 
+@prueba("(18-dic-2026, «dime aquí cuántas fotos puedo editar en Imagen AI y si tengo plan activo o plan de prueba») "
+        "El botón de Imagen dice el plan que anotó la app de Imagen al preparar su última descarga: «prueba: 0 de "
+        "2.000 fotos» (en rojo: Imagen no deja descargar), «prueba: 150 de 2.000», «plan de pago»; también de un "
+        "registro .gz o del formato «trialPhotosLeft»; sin registro, «con su app» como antes",
+        solo_win="la app de Imagen de Windows y su registro")
+def pa50():
+    import gzip
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    from rawflow import imagen_win as I
+    d = td.fresh("pa50") / "imagenai" / "logs"
+    d.mkdir(parents=True)
+    cola = ',"processType":"renderer","session_id":"x","user_id":"1"}'
+
+    def linea(t, ev, cuerpo):
+        return f'[{t}.000Z] info: {ev} {{"0":{{"projectId":"1",{cuerpo}}}{cola}\n'
+    prueba0 = '"images":1044,"cost":null,"trial":{"photos_for_trial":2000,"photos_left_before_export":0,' \
+              '"photos_left_after_export":0,"exceeds_trial":true}'
+    pago = '"images":322,"cost":null,"trial":null'
+    with mock.patch.dict(os.environ, {"APPDATA": str(d.parent.parent)}):
+        I._plan_cache.clear()
+        assert I.plan() is None and I.plan_text(None)[0] == ""
+        (d / "renderer.2026-12-17.log").write_text(linea("2026-12-17T06:48:08", "export_price_estimate", pago)
+                                                   + "[2026-12-17T07:00:00.000Z] info: otra cosa {}\n", "utf-8")
+        p = I.plan()
+        assert p["prueba"] is False and I.plan_text(p)[0] == "plan de pago" and not I.plan_text(p)[2], p
+        (d / "renderer.2026-12-18.log").write_text(
+            linea("2026-12-18T18:31:19", "export_price_estimate", prueba0)
+            + linea("2026-12-18T18:31:25", "unified_download_blocked_by_trial",
+                    '"method":"XMP","deliverable":1044,"trial":{"photos_for_trial":2000,"photos_left_before_export":0}')
+            + "[2026-12-18T18:40:00.000Z] info: editor_render_slow {}\n", "utf-8")
+        p = I.plan()
+        corto, larga, mal = I.plan_text(p)
+        assert p["prueba"] and p["quedan"] == 0 and p["total"] == 2000, p
+        assert corto == "prueba: 0 de 2.000 fotos" and mal and "PRUEBA, quedan 0 de 2.000" in larga, (corto, larga)
+        assert "Editar con RawFlow" in larga and p["cuando"].utcoffset() is not None
+        # el más nuevo sin nada del plan y el de antes en .gz con «trialPhotosLeft»: vale el .gz
+        (d / "renderer.2026-12-18.log").unlink()
+        (d / "renderer.2026-12-17.log").unlink()
+        (d / "renderer.2026-12-19.log").write_text("[2026-12-19T10:00:00.000Z] info: nada {}\n", "utf-8")
+        (d / "renderer.2026-12-16.log.gz").write_bytes(gzip.compress(linea(
+            "2026-12-16T02:00:00", "bypass_download_requested",
+            '"flow":"FOLDER","uploaded":5,"billable":5,"trialPhotosLeft":150').encode()))
+        p = I.plan()
+        assert p["prueba"] and p["quedan"] == 150 and p["total"] is None, p
+        assert I.plan_text(p)[0] == "prueba: 150 fotos" and not I.plan_text(p)[2]
+        # el botón
+        app = QApplication.instance() or QApplication([])
+        from rawflow import app as ra
+        falso = {"prueba": True, "quedan": 0, "total": 2000, "cuando": p["cuando"]}
+        with mock.patch.object(I, "available", lambda: True), \
+                mock.patch.object(I, "bridge_path", lambda: Path("C:/Bridge.exe")), \
+                mock.patch.object(I, "plan", lambda: falso), mock.patch.object(ra, "editor", lambda: "imagen"):
+            w = ra.MainWindow()
+            w._imagen_key = lambda: ""
+            w._imagen_button()
+            assert w.btn_imagen.text() == "Imagen AI · prueba: 0 de 2.000 fotos", w.btn_imagen.text()
+            assert w.btn_imagen.property("tone") == "bad" and "PRUEBA" in w.btn_imagen.toolTip()
+            falso.update(prueba=False, quedan=None, total=None)
+            w._imagen_button()
+            assert w.btn_imagen.text() == "Imagen AI · plan de pago" and w.btn_imagen.property("tone") == ""
+            with mock.patch.object(I, "plan", lambda: None):
+                w._imagen_button()
+                assert w.btn_imagen.text() == "Imagen AI · con su app", w.btn_imagen.text()
+            w.shutdown()
+            w.close()
+            w.deleteLater()
+            app.processEvents()
+        I._plan_cache.clear()
+
+
 if __name__ == "__main__":
     sys.exit(main())

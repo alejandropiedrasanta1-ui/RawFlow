@@ -2833,15 +2833,25 @@ class MainWindow(QMainWindow):
         else:
             from . import imagen_win
             app = imagen_win.available() and imagen_win.bridge_path() is not None
-        self.btn_imagen.setText("Imagen AI · clave API" if key else "Imagen AI · con su app" if app
+        # (18-dic-2026, «dime aquí cuántas fotos puedo editar en Imagen AI y si tengo plan activo o de prueba») con su
+        # app en Windows, el plan que anotó Imagen en su registro (imagen_win.plan): «plan de pago» o «prueba: 0 de 2.000»
+        corto, larga, agotado = "", "", False
+        if app and not key and core.SYSTEM == "Windows":
+            try:
+                corto, larga, agotado = imagen_win.plan_text(imagen_win.plan())
+            except Exception:  # noqa: BLE001         # (leer el registro de Imagen nunca para la ventana)
+                corto, larga, agotado = "", "", False
+        self.btn_imagen.setText("Imagen AI · clave API" if key else
+                                (f"Imagen AI · {corto}" if corto else "Imagen AI · con su app") if app
                                 else "Imagen AI · falta")
-        set_button_icon(self.btn_imagen, "ph.check-circle" if (key or app) else "ph.warning-circle",
-                        T.OK if (key or app) else T.DANGER, 15)
-        self.btn_imagen.setProperty("tone", "" if (key or app) else "bad")
+        ok = bool(key or app) and not agotado
+        set_button_icon(self.btn_imagen, "ph.check-circle" if ok else "ph.warning-circle", T.OK if ok else T.DANGER, 15)
+        self.btn_imagen.setProperty("tone", "" if ok else "bad")
         self.btn_imagen.style().unpolish(self.btn_imagen)
         self.btn_imagen.style().polish(self.btn_imagen)
         self.btn_imagen.setToolTip(
             "Imagen AI con tu clave API. Pulsa para cambiar la clave, el perfil o el tipo de fotografía." if key else
+            (larga + "\n" if larga else "") +
             "Imagen AI con su app (ImagenAI, con tu sesión iniciada) y Adobe Bridge: RawFlow las maneja por ti.\n"
             "Con una clave API iría sin abrir ventanas: pulsa para escribirla." if app else
             "Falta la app ImagenAI con Adobe Bridge, o una clave API: sin eso el evento se queda en los DNG.\n"
