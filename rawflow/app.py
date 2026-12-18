@@ -3950,6 +3950,8 @@ class MainWindow(QMainWindow):
             if not go_on:
                 self.status.setText(f"⚠ Falta espacio en {drive}: ~{core.human_size(want - free)}.")
                 return
+        if not self._imagen_trial_ok(len(files)):
+            return
         self._remember_name(self.name_edit.text())   # (4.81, mejora 5) para sugerirlo la próxima vez
         eject = [k for k, c in self.cards.items() if c.selected and k not in self.dropped   # carpetas: nunca
                  and not _inside(dest, k)]         # ni el disco donde se crea el evento (se quedaría sin destino)
@@ -3966,6 +3968,41 @@ class MainWindow(QMainWindow):
             self._run(d, g, ej, 0, copy_roots=roots)
             return
         self._run(dest, files, eject, 0, copy_roots=self._copy_roots(dest))
+
+    def _imagen_trial_ok(self, n_fotos: int) -> bool:
+        """(18-dic-2026, «prevenir errores») Imagen con su app y, según lo último que anotó, en PRUEBA sin fotos
+        suficientes para este evento: Imagen editaría todo y luego no dejaría descargar (el paso 4 se pararía tras
+        subir y editar). Se avisa antes de empezar y se ofrece «Editar con RawFlow». Solo avisa: el dato puede ser
+        viejo (si ya activaste un plan, «Seguir con Imagen»). True = se empieza."""
+        if (STEP_IMG in self.steps_off or editor() == "rawflow" or core.SYSTEM != "Windows" or self._imagen_key()
+                or not n_fotos):
+            return True
+        try:
+            from . import imagen_win
+            p = imagen_win.plan()
+        except Exception:  # noqa: BLE001
+            return True
+        if not p or not p.get("prueba") or p.get("quedan") is None or p["quedan"] >= n_fotos:
+            return True
+        self._stop_countdown()
+        from .ux_dialogos import choose
+        mil = lambda n: f"{n:,}".replace(",", ".")    # noqa: E731
+        tot = f" de {mil(p['total'])}" if p.get("total") else ""
+        r = choose(self, "Imagen AI: la prueba no alcanza",
+                   f"Según Imagen (el {p['cuando'].strftime('%d-%m %H:%M')}) tu cuenta está en PRUEBA y quedan "
+                   f"{mil(p['quedan'])}{tot} fotos; este evento trae {mil(n_fotos)} (algo menos tras la Selección "
+                   "IA).\n\n"
+                   "Imagen las editaría pero no dejaría descargarlas, y el evento se pararía en el paso 4.",
+                   yes="Editar con RawFlow", extra="Seguir con Imagen", no="No empezar", kind="warn",
+                   detail="«Seguir con Imagen» si ya activaste un plan: el dato se actualiza en la próxima descarga.")
+        if r == "yes":
+            self._menu_editor(True)
+            return True
+        if r == "extra":
+            self._log("Imagen en prueba sin fotos suficientes, según su último aviso: sigo con Imagen (elegido).")
+            return True
+        self.status.setText("Imagen AI: la prueba no alcanza para este evento. Activa un plan o usa «Editar con RawFlow».")
+        return False
 
     # ------------------------------------------------------------ solo Selección IA, en el sitio (7-dic-2026)
     def _cull_wanted(self) -> bool:

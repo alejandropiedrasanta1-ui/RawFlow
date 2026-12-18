@@ -1471,7 +1471,7 @@ class Pipeline(QThread):
                     raise
                 msg = str(e)
                 fatal = msg.startswith(("No encuentro", "RawFlow necesita permiso", "PureRAW no admite", "Adobe no deja usar",
-                                          "Luminar pide"))
+                                          "Luminar pide", "Imagen no deja descargar"))   # (18-dic: prueba agotada)
                 if fatal and core.SYSTEM == "Windows" and msg.startswith("No encuentro") and not msg.startswith((
                         "No encuentro la app", "No encuentro Adobe Bridge", "No encuentro DxO", "No encuentro Retouch4me",
                         "No encuentro el perfil", "No encuentro el proyecto")):

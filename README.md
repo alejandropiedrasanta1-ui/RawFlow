@@ -151,6 +151,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.35 (18-dic-2026): prueba de Imagen agotada, sin atascos (Windows)
+
+- **En el paso 4.** `imagen_win.trial_block(mark)`: tras abrir el diálogo de descarga (hasta 4 s, lo que tarda Imagen
+  en calcular el precio) y mientras espera la descarga, lee en el registro de Imagen `unified_download_blocked_by_trial`,
+  `bypass_download_blocked_by_trial` o `export_price_estimate` con `"exceeds_trial":true` y para con «Imagen no deja
+  descargar las ediciones: quedan 0 de 2.000 fotos de prueba y este proyecto tiene 1.044…». Ese mensaje es «fatal» en
+  `_with_retries` (no se reintenta): antes se volvía a pulsar, se reabría el diálogo y se reintentaba 4 veces.
+- **Antes de empezar.** `_imagen_trial_ok`: con Imagen (su app) y, según `imagen_win.plan()`, en prueba con menos fotos
+  que las del evento, aviso con «Editar con RawFlow» / «Seguir con Imagen» / «No empezar» (solo avisa: el dato puede
+  ser viejo). Con `RAWFLOW_SIN_APPS=1`, `plan()` no lee el registro real (un «Empezar» de las pruebas se colgaba en el
+  aviso). Prueba pa51.
+
 ## 5.34 (18-dic-2026): el plan de Imagen AI en su botón (Windows)
 
 - **Plan de Imagen.** La app de Imagen no guarda el plan en ningún archivo (ni `user.iai-db` ni Local Storage), pero

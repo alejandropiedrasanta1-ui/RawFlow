@@ -8546,7 +8546,9 @@ def pa50():
     prueba0 = '"images":1044,"cost":null,"trial":{"photos_for_trial":2000,"photos_left_before_export":0,' \
               '"photos_left_after_export":0,"exceeds_trial":true}'
     pago = '"images":322,"cost":null,"trial":null'
-    with mock.patch.dict(os.environ, {"APPDATA": str(d.parent.parent)}):
+    I._plan_cache.clear()
+    assert I.plan() is None                                               # en pruebas: nunca el registro real
+    with mock.patch.dict(os.environ, {"APPDATA": str(d.parent.parent)}), mock.patch.object(I, "no_apps", lambda: False):
         I._plan_cache.clear()
         assert I.plan() is None and I.plan_text(None)[0] == ""
         (d / "renderer.2026-12-17.log").write_text(linea("2026-12-17T06:48:08", "export_price_estimate", pago)
@@ -8596,6 +8598,95 @@ def pa50():
             w.deleteLater()
             app.processEvents()
         I._plan_cache.clear()
+
+
+@prueba("(18-dic-2026, «sigue puliendo y prevenir errores») Prueba de Imagen agotada: el registro de Imagen dice que "
+        "bloqueó la descarga (o que el precio se pasa de la prueba) y el paso 4 para AL MOMENTO con el motivo, sin "
+        "reintentos; antes de empezar, si lo último que dijo Imagen es que no alcanza, se avisa y se ofrece «Editar "
+        "con RawFlow» (o seguir con Imagen, o no empezar); con plan de pago o fotos de sobra, nada",
+        solo_win="la app de Imagen de Windows y su registro")
+def pa51():
+    from types import SimpleNamespace
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    from rawflow import imagen_win as I, pipeline as pl
+    d = td.fresh("pa51")
+    log = d / "renderer.2026-12-18.log"
+    log.write_text("[2026-12-18T18:30:00.000Z] info: app_open {}\n", "utf-8")
+    with mock.patch.object(I, "LOGS", d):
+        mark = I._log_mark()
+        assert I.trial_block(mark) is None
+        with open(log, "a", encoding="utf-8") as h:
+            h.write('[2026-12-18T18:31:19.657Z] info: export_price_estimate {"0":{"projectId":"1","images":322,'
+                    '"cost":null,"trial":null}}\n')
+        assert I.trial_block(mark) is None                                # de pago: el precio no se pasa
+        with open(log, "a", encoding="utf-8") as h:
+            h.write('[2026-12-18T18:31:20.000Z] info: export_price_estimate {"0":{"projectId":"271577","images":1044,'
+                    '"cost":null,"trial":{"photos_for_trial":2000,"photos_left_before_export":0,'
+                    '"photos_left_after_export":0,"exceeds_trial":true}}}\n')
+        msg = I.trial_block(mark)
+        assert msg and msg.startswith(I.TRIAL_ERR) and "quedan 0 de 2.000 fotos de prueba" in msg, msg
+        assert "1.044" in msg and "Editar con RawFlow" in msg, msg
+        mark2 = I._log_mark()
+        with open(log, "a", encoding="utf-8") as h:
+            h.write('[2026-12-18T18:31:25.922Z] warn: unified_download_blocked_by_trial {"0":{"method":"XMP",'
+                    '"deliverable":5,"trial":{"photos_for_trial":2000,"photos_left_before_export":3}}}\n')
+        assert "quedan 3 de 2.000" in I.trial_block(mark2) and "tiene 5" in I.trial_block(mark2)
+    # el evento: «Imagen no deja descargar…» para sin reintentar ni apartar fotos
+    p = SimpleNamespace(_stop=False, RETRIES={4: 4}, retried=set(), detail=SimpleNamespace(emit=lambda *a: None),
+                        _reset_app=lambda i: (_ for _ in ()).throw(AssertionError("no debe reintentar")),
+                        _salvage=lambda i, e: (_ for _ in ()).throw(AssertionError("no debe apartar")))
+    llamadas = []
+
+    def paso():
+        llamadas.append(1)
+        raise RuntimeError(msg + ".")
+    try:
+        pl.Pipeline._with_retries(p, 4, paso)
+        raise AssertionError("debía parar el evento")
+    except RuntimeError as e:
+        assert str(e).startswith(I.TRIAL_ERR)
+    assert len(llamadas) == 1
+    # antes de empezar
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra
+    import datetime
+    cuando = datetime.datetime(2026, 12, 18, 12, 31).astimezone()
+    plan = {"prueba": True, "quedan": 0, "total": 2000, "cuando": cuando}
+    elegido, vistos = ["no"], []
+
+    def falso_choose(*a, **k):
+        vistos.append(a[2])
+        return elegido[0]
+    w = ra.MainWindow()
+    w._imagen_key = lambda: ""
+    cambios = []
+    w._menu_editor = lambda on: cambios.append(on)
+    with mock.patch.object(I, "plan", lambda: plan), mock.patch.object(ra, "editor", lambda: "imagen"), \
+            mock.patch("rawflow.ux_dialogos.choose", falso_choose), mock.patch.object(ra.core, "SYSTEM", "Windows"):
+        steps_off = set(w.steps_off)
+        w.steps_off.discard(ra.STEP_IMG)
+        try:
+            assert w._imagen_trial_ok(1044) is False and "quedan 0 de 2.000" in vistos[-1] and "1.044" in vistos[-1]
+            elegido[0] = "yes"
+            assert w._imagen_trial_ok(1044) is True and cambios == [True]                 # → Editar con RawFlow
+            elegido[0] = "extra"
+            assert w._imagen_trial_ok(1044) is True and cambios == [True]                 # sigue con Imagen
+            n = len(vistos)
+            plan.update(quedan=1500)
+            assert w._imagen_trial_ok(1044) is True and len(vistos) == n                  # alcanza: ni se pregunta
+            plan.update(prueba=False, quedan=None)
+            assert w._imagen_trial_ok(1044) is True and len(vistos) == n                  # de pago: nada
+            plan.update(prueba=True, quedan=0)
+            w.steps_off.add(ra.STEP_IMG)
+            assert w._imagen_trial_ok(1044) is True and len(vistos) == n                  # paso de Imagen apagado
+        finally:
+            w.steps_off.clear()
+            w.steps_off.update(steps_off)
+    w.shutdown()
+    w.close()
+    w.deleteLater()
+    app.processEvents()
 
 
 if __name__ == "__main__":

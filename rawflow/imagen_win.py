@@ -141,6 +141,8 @@ def plan() -> Optional[dict]:
     registro). Solo lee sus registros, del más nuevo al más viejo (también los .gz)."""
     import datetime
     import gzip
+    if no_apps():                                      # (pruebas: nunca el registro de Imagen de este PC; con él, un
+        return None                                    # «Empezar» de test_duplicados abría el aviso de prueba y se colgaba)
     d = _imagen_logs()
     if d is None or not d.is_dir():
         return None
@@ -1741,6 +1743,33 @@ def download_result(mark, dng_dir: Path):
     return res
 
 
+# (18-dic-2026, «sigue puliendo y prevenir errores») Con la prueba de Imagen agotada, Imagen abre el diálogo de
+# descarga, calcula el precio («export_price_estimate» con "exceeds_trial":true) y al pulsar no baja nada
+# («unified_download_blocked_by_trial»; hoy, en un proyecto de 1.044 fotos con 0 de 2.000 de prueba). RawFlow lo
+# tomaba por «el clic no entró»: volvía a pulsar, reabría el diálogo y reintentaba el paso 4 veces, minutos para nada.
+# Ahora lo lee en el registro de Imagen y para al momento con el motivo (y sin reintentos: ver pipeline, «fatal»).
+TRIAL_BLOCK = ("unified_download_blocked_by_trial", "bypass_download_blocked_by_trial")
+TRIAL_CHECK = 4.0                                      # s que se espera el precio de Imagen tras abrir el diálogo
+TRIAL_ERR = "Imagen no deja descargar las ediciones"
+
+
+def trial_block(mark) -> Optional[str]:
+    """Si Imagen bloqueó (o va a bloquear) la descarga por la prueba agotada después de `mark`: el aviso para el
+    evento; si no, None."""
+    for line in reversed(_log_since(mark).splitlines()):
+        if any(k in line for k in TRIAL_BLOCK) or ("export_price_estimate" in line and '"exceeds_trial":true' in line):
+            q = re.search(r'"photos_left_before_export":(-?\d+)', line)
+            t = re.search(r'"photos_for_trial":(\d+)', line)
+            n = re.search(r'"(?:images|deliverable|billable)":(\d+)', line)
+            mil = lambda v: f"{int(v):,}".replace(",", ".")    # noqa: E731
+            quedan = (f"quedan {mil(max(0, int(q.group(1))))}" + (f" de {mil(t.group(1))}" if t else "")
+                      + " fotos de prueba") if q else "la prueba se agotó"
+            pide = f" y este proyecto tiene {mil(n.group(1))}" if n else ""
+            return (f"{TRIAL_ERR}: {quedan}{pide}. Activa un plan en la app de Imagen y pulsa Reintentar, o usa "
+                    "«Editar con RawFlow» (⚙) para este evento")
+    return None
+
+
 ORIGIN = ("Origen de las fotos", "Elige una carpeta")       # el diálogo de «de dónde son las fotos», no el de bajar
 ORIGIN_ERR = "Imagen pidió el origen de las fotos"
 
@@ -1861,6 +1890,12 @@ def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
             raise UIError("Cancelado.")
         done = _report_real(dngs, t0, len(dngs) - n0)
         res = download_result(mark, dng_dir) if mark[0] else None
+        if knows and res is None:                          # (18-dic-2026) pulsado, pero la prueba de Imagen se agotó
+            blk = trial_block(mark)
+            if blk:
+                diag(s, "prueba-agotada")
+                s.esc()
+                raise UIError(blk + ".")
         started = started or res is not None or len(dngs) - done < n0 or (knows and download_started(mark))
         # 25-nov-2026: el clic en «Descargar ediciones» no entró (otra ventana se puso delante), el diálogo siguió
         # abierto y RawFlow esperó 20 min una descarga que no había empezado. Si a los RETAP_AFTER s el botón sigue
@@ -1928,12 +1963,24 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
     while True:
         nostart = ""
         t_click, base = time.time(), len(dngs) - len(core.without_imagen(dngs))
+        mark0 = _log_mark()                               # (antes de abrir: el precio se anota al abrir el diálogo)
         try:
             _open_download_dialog(s, dng_dir, project)
         except UIError as e:
             if "Cancelado" in str(e) or "otra carpeta" in str(e) or ORIGIN_ERR in str(e):
                 raise                                     # (origen: reabrir la lista no sirve; reiniciar Imagen, sí)
             nostart = f"no se abrió el diálogo de descarga ({e})"
+        if not nostart and mark0[0] is not None:           # ¿prueba agotada? (Imagen lo dice ~1 s tras abrir)
+            t_e = time.time()
+            while time.time() - t_e < TRIAL_CHECK:
+                blk = trial_block(mark0)
+                if blk:
+                    diag(s, "prueba-agotada")
+                    s.esc()
+                    raise UIError(blk + ".")
+                if "export_price_estimate" in _log_since(mark0):   # precio ya calculado y sin pasarse: se sigue
+                    break
+                time.sleep(0.5)
         if not nostart:
             _prog(0.78)
             mark = _log_mark()
