@@ -5,8 +5,9 @@ siempre la misma secuencia (en ⚙ › Pasos de este evento se apaga un paso):
 
 1. **Mover** los RAW de la memoria (o de una carpeta arrastrada) a `Original` (copia nativa, verifica y borra de la
    memoria; varias memorias a la vez; al final las expulsa).
-2. **Selección IA** aparta las malas (desenfocadas, ojos cerrados, repetidas) en `Original/Fotos malas`, con su motivo.
-3. **DxO PureRAW** con el preajuste CINEMA → `Original/DNGs`.
+2. **DxO PureRAW** con el preajuste CINEMA → `Original/DNGs`.
+3. **Selección IA** aparta las malas (desenfocadas, ojos cerrados, repetidas) en `Original/Fotos malas`, con su motivo
+   (desde la 4.77 va después de DxO).
 4. **Imagen AI** edita los DNG; Bridge exporta JPEG calidad máxima → `Original/Imagen AI` (comprobadas foto a foto).
 5. **Retouch4me** (preajuste CINEMA, motor directo) → `Original/Retouch4me`.
 6. **Luminar Neo** («CINEMA») → **`Fotos finales`** (1.jpg, 2.jpg… en el orden en que se tomaron).
@@ -150,6 +151,170 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## 5.40 (21-dic-2026): más firme ante fallos y el código ordenado en carpetas (Windows)
+
+- **Disco lleno a mitad de la copia** de la memoria: las fotos que faltan no se intentan, ninguna se borra de la
+  memoria, la memoria no se expulsa y el paso 1 se para diciendo que el disco se llenó (antes: «no se pudieron leer de
+  la memoria», el evento seguía sin ellas y DxO fallaba después). «Reintentar» sigue donde se quedó.
+- **La IA local dice por qué no se usó**: etiquetas, nivelado con DINOv2 y Selección IA (CLIP) guardan el error del
+  proceso de la IA en vez de tirarlo («CLIP no contestó (RuntimeError: CUDA out of memory)»); sin ⚠ si simplemente no
+  está instalada. Una comprobación de paso que falla también queda en el registro.
+- **Ajustes**: buscador (Ctrl+F), Ctrl+1…4 para las pestañas, avisos en cada pestaña; «Buscar versión nueva» busca
+  aunque la búsqueda automática esté apagada y dice cómo acabó; los atajos de Soporte, completos (⌘ en el Mac).
+- **Cuentas**: un fallo de la bóveda de Windows ya no rompe la pestaña Programas ni el paso de Imagen; el correo se
+  enseña sin descifrar la contraseña.
+- «No cerrar estos programas» funciona en el Mac (iba con «.exe»); «Limpiar registro» borra también los videos de
+  diagnóstico y las capturas de cada paso; la comparación con el evento anterior mide igual los dos.
+- El código, ordenado en carpetas (ver «Estructura del código»); 4 fallos que dejó la reorganización, arreglados.
+- Programas: «qué se borraría» 4× más rápido (583 → 134 ms los 7).
+
+## Estructura del código (21-dic-2026)
+
+```
+rawflow/              el motor (plano a propósito: la IA local del Mac lleva una copia de estos .py, ver build_mac.sh)
+  core.py               unidades, RAW, copia y DxO
+  seleccion*.py, clip_win.py, gemma_win.py, ia_mac.py      la Selección IA
+  *_run.py, winlock.py, cineslide_run.py, r4m_worker.js     lo que corre como proceso aparte (se lanza por su ruta)
+  fondo/ fonts/ modelos/ preajustes_base/ RawFlow.ico       recursos (rawflow.RAIZ)
+  nucleo/     pipeline (la secuencia del evento), timing, live, problemas, informe, update, opciones…
+  pasos/      Imagen AI y Bridge, Retouch4me, Luminar, JPEGmini, CineSlide, etiquetas
+  edicion/    «Editar con RawFlow»: nivelar, balance y sus modelos
+  gestor/     ⚙ › Programas: programas, instalar/desinstalar desde la raíz, preajustes, cuentas, actualizaciones
+  ui/         app (ventana principal), runscreen, theme, ux, widgets, ventanas y animaciones
+  sistema/    Windows: winscreen (OCR, ventanas, monitores), winopt, inputlock
+  mac/        solo Mac: permisos, abrir sola, máquina virtual, diálogo de la IA local
+```
+
+Los nombres de siempre siguen valiendo (`from rawflow import pipeline`, `rawflow.app`): la tabla `NOMBRES` de
+`rawflow/__init__.py` los lleva al mismo módulo de su carpeta. Las compilaciones incluyen los subpaquetes con
+`--collect-submodules rawflow`; `RAWFLOW_AUTOPRUEBA=<archivo>` comprueba en la app compilada que carguen todos.
+
+## 5.39 (21-dic-2026, instalada en el PC sin publicar; va en la 5.40): Ajustes con pestañas y gestor de programas (Windows)
+
+- ⚙ Ajustes es un panel centrado con pestañas: **Pasos** (resumen, qué hace cada paso, «Encender todos»),
+  **General** (11 opciones nuevas en filas, `rawflow/opciones.py`), **Programas** y **Soporte** (registros, carpetas,
+  atajos, «Acerca de»).
+- **Programas** (`programas_admin.py`, `programas_ui.py`): los 7 programas con icono, versión, carpeta y tamaño; ficha
+  desplegable; «Desinstalar desde la raíz» con búsqueda a fondo en todo el registro y el disco, por pasos y con
+  informe; «Instalar» (instalador guardado o descarga oficial, firma comprobada, limpia restos antes); preajustes
+  «CINEMA» guardados antes de desinstalar y repuestos al reinstalar (`preajustes.py`).
+- Cuenta de Imagen AI guardada en la bóveda de Windows (`cuentas.py`): si Imagen pide iniciar sesión, RawFlow entra.
+
+## 5.38 (20-dic-2026, instalada en el PC sin publicar): MEJORAS-400 (Windows)
+
+- **Pedido**: «aplicar todo» de `MEJORAS-400.md` (400 propuestas). El estado de cada una va en ese mismo archivo;
+  cada mejora hecha tiene su prueba `m400_*` en `tests/pruebas_rawflow.py`.
+- **Pantalla de proceso** (`runscreen.py`): el renglón de estado se funde al cambiar (nº 1) y el nombre grande se
+  desliza de «Imagen AI» a «Adobe Bridge» (nº 2), con icono propio de Bridge (`stepicons.BRIDGE`, nº 3). La pastilla
+  de ritmo da los s/foto de los últimos 30 s y la media del paso (nº 126). Últimos 10 min: «faltan 8 min 42 s» (nº 21).
+- **«Empezar»** (`widgets.RippleButton`): al quedar listo, el color entra de izquierda a derecha en 380 ms (nº 41).
+- **Tiempos** (`timing.py`): Mover distingue tarjeta y disco (`core.source_is_disk`, se aprende aparte como
+  «move_disco»): «Boda - 19 dic» (697 RAW de D:, NVMe) se estimó en 14:34 y tardó 31 s (nº 101). «Quedan» solo con 3
+  fotos medidas (nº 193).
+- **Registro**: cada reintento, «↻ REINTENTO | paso | intento | s | causa» (nº 151); al final, «Resumen: fotos, tiempo,
+  fotos/min, reintentos y tiempo perdido» (nº 146, 149, 152); al empezar, versión, compilación y zona horaria (154, 196).
+- **Imagen y Bridge** (sin probar en vivo): botón rojo sin releer la ventana (nº 201); «Revisar Ediciones» por su
+  sitio a la primera si la fila dice «Lista» (nº 202); calidad 12 con una lectura ×3 si el evento anterior la dejó
+  así (`bridge-calidad-12`, nº 203).
+- **Luminar** (sin probar en vivo, nº 221): de los 4 reintentos de la prueba de 2 fotos, la búsqueda abierta tapando
+  el menú (el OCR leía «Buscar en sus fato!») y «Mis Preajustes» repulsado antes de abrirse. Acciones y Exportar: sin
+  causa visible en el diagnóstico.
+- **Selección IA**: quemado por canales (`quemado3` sin detalle, `quemado1` recuperable, nº 302); nitidez en los ojos
+  `nitojos` (medida, sin decidir aún, nº 341); informe por regla (`rule_report`, nº 387). Con los datos guardados:
+  movida 315 apartadas / 9 recuperadas (2,9 %), repetida 301 / 20 (6,6 %), ojos cerrados 25 / 4 (16 %). El motivo
+  de «movida» lleva la cifra (nº 355) y cada RAW apartado, un `.xmp` con el motivo y marcado como rechazado (se ve en
+  Bridge y Lightroom; nunca pisa uno propio y no viaja al recuperarla, nº 399).
+- **Avisos y datos**: «⚠ … lleva el doble de lo que suele tardar» una vez por paso (nº 172); si la hora del equipo
+  salta durante el evento, se avisa (`ClockWatch`, nº 164); cuándo se apagaron y encendieron los monitores, al
+  registro (nº 166); antes de empezar, para cuántas fotos más alcanza el disco después (nº 136); «de dónde sale» la
+  estimación de Mover incluye las copias desde disco.
+- **Prueba pa61** ya no falla con Luminar abierto (un evento real en marcha cambiaba su respuesta).
+- **Segunda tanda**: la pastilla de ritmo late si cambia >10 % y pasa a ámbar bajo la mitad de lo normal (nº 9 y 10);
+  «EN VIVO» con punto rojo a 1 Hz (nº 14); el paso que falla late 3 veces (nº 31); «ya estaba hecho» en gris (nº 37);
+  franja «Luminar Neo: intento 2 de 3 · N reintentos en este evento» (nº 39 y 145); cada paso dice a qué hora acaba
+  (nº 128); al retomar, los pasos hechos dicen lo que tardaron, leído del registro (`past_step_times`, nº 129);
+  «Exportar CSV…» en el historial (`ux.history_csv`, nº 171).
+- **Tercera tanda**: marca de lo estimado en la barra del paso (nº 7); «termina ≈» resalta si cambia 2 min o más
+  (nº 20); en ahorro el fondo se mueve cada 4 s (nº 24); al acabar, cascada de las barras o vibración del título de
+  error (nº 27, 30); «Apagar monitores» con cuenta 3-2-1 y fundido al encenderse (nº 33-35); franja «Retomado…» (nº 40);
+  horquilla «14-17 min» con pocas mediciones (`timing.approx_range`, nº 115); lo que falta se corrige con la desviación
+  del evento, a medias y con tope 0,8-1,25 (`TimePanel.drift`, nº 121); «151 de 479 retocadas (112 de antes + 39
+  ahora)» (nº 130); fecha de la toma y perfil de color de las finales (`core.finals_issues`; las 479 de «Boda - 19 dic»:
+  todas bien, 0,12 s, nº 158-159); aviso de RAM antes de DxO (nº 276); en el resumen, tiempo entre pasos, clics «por su
+  sitio» y comparación con el evento anterior del mismo tipo («Boda - 19 dic»: 2,9 fotos/min frente a 2,6, +12 %; nº
+  176, 183, 199); «EN VIVO» cada 5 s sin ventana del evento o en pasos largos (nº 255-256); RtkUWP: 12 s por evento
+  esperando una app que nunca se cierra; tras 2 eventos ya no se espera (`skip_stuck`, nº 249).
+- **Cuarta tanda**: captura de la pantalla de proceso al acabar cada paso en «diagnostico» (las 24 últimas, nº 168);
+  `timing.backtest` predice cada evento guardado solo con lo de antes (6 últimos: DxO 5,6 %, CineSlide 6,4 %, Bridge
+  10,8 %, JPEGmini 14,3 %, Retouch4me 17,2 %, Imagen 18,6 %, Luminar 21,2 %; la Selección no vale porque se anotan
+  análisis sacados de la caché, nº 180); `tiempos.csv` guarda la versión y `timing.regressions` avisa si una versión
+  hace un paso >15 % más lento (nº 300); fotos de la prueba de Imagen gastadas (nº 150); etiquetas en 4 hilos, de 10,8
+  a 7,1 ms por foto (nº 244).
+- **Quinta tanda**: ratón y teclado en manos de RawFlow, sumados en el resumen (`winscreen.busy_take`, nº 147);
+  engranaje que gira 60° al abrir el menú (`anim.spin_icon`, nº 52); contador de problemas que salta al sumar uno
+  (nº 66); palomita que se dibuja en «Todo listo» (`anim.draw_check`, nº 50).
+- **Las 400 revisadas** contra el código (cuatro revisiones de solo lectura, los «ya estaba» con su archivo:línea):
+  el estado de cada una va en `MEJORAS-400.md`.
+
+## 5.37 (20-dic-2026): Imagen con otra cuenta, actualizaciones de los programas y avisos emergentes (Windows)
+
+- **Pedido**: «prueba Imagen AI si tiene el perfil creado», «cada que arranque que verifique que no hay
+  actualizaciones en los programas», «soluciona errores de anuncios o pop ups… que impidan el paso a paso».
+- **Otra cuenta de Imagen** (`imagen_win.account`, `project_account`, `plan`): cada línea del registro de Imagen
+  lleva su `user_id`. El plan solo vale si es de la cuenta abierta, y un proyecto creado con otra cuenta se crea de
+  nuevo en esta (con la misma cuenta, nunca: se cobraría dos veces).
+- **Actualizaciones al arrancar** (`actualizaciones.py`): versión de cada .exe contra la del arranque anterior, lo
+  ya bajado en `<programa>-updater\pending` y lo que dice el actualizador de Imagen. Solo mira archivos.
+- **Avisos emergentes** (`imagen_win._close_popup`): actualización, novedades, recorrido o encuesta se cierran con
+  su botón de dejarlo para luego en Imagen, Bridge, DxO y Luminar. Actualización obligatoria de Imagen: el paso
+  para con el motivo («Imagen pide actualizarse»).
+- **Preajustes que faltan** (`preajustes.py`, carpeta `preajustes_base`): «verifica que los perfiles siempre estén y
+  si no están los creas». RawFlow lleva dentro una copia de «CINEMA» de DxO, Arams y Luminar y la crea si falta (al
+  arrancar y antes de su paso); uno que ya existe no se toca. El perfil de Imagen se elige en «Elegir perfil» y, si
+  no está en la cuenta, se añade desde Perfiles de IA › Biblioteca de perfiles (nunca la Tienda, que cobra).
+- **Cuenta nueva de Imagen, en vivo** (pruebas de 5 y de 2 fotos): «+ Nuevo proyecto» en el centro con la lista
+  vacía; proyectos en tarjetas → se pasa a lista; sin herramientas marcadas → se marcan las 5; asistente a medias,
+  «Volver a editar» y «¿Dónde quieres revisar?» abiertos → se cierran; «Siguiente» se pulsa por el color del botón
+  (`red_button`: el OCR lo daba 16 px más abajo y el clic caía fuera) y se repite si la página no cambia.
+- **«Apagar monitores»** («toqué el teclado, el mouse y nunca se encendieron»): solo valía Enter, mirado cada 30 ms;
+  con Bridge al 100 % la pulsación se perdía y, como «algo los despertó», se apagaban otra vez. Ahora cualquier tecla,
+  cualquier botón del ratón (también una pulsación corta entre dos miradas) o moverlo 40 px los enciende y termina
+  el modo (`_touched`); lo que manda RawFlow no cuenta. Se encienden con la orden de encender + 1 px de ratón.
+- **Paso 4, datos reales**: mientras Bridge exporta, el nombre grande es «Adobe Bridge» y el estado «Bridge
+  exportando 479 JPEG…» (`Pipeline._imagen_detail`); antes seguía «Imagen AI editando 479 fotos…» 11 minutos.
+  «Revisar Ediciones» se pulsa por su sitio tras 2 lecturas (no 6) y la calidad JPEG se desempata con una lectura ×3.
+- **Pantalla de proceso** (vista renderizada fuera de pantalla, con el evento real en marcha): bajo la barra del paso
+  en marcha, lo que LE FALTA al paso va en un segundo renglón («11:27» / «faltan 5 min»; antes no cabía y no salía);
+  al cambiar el mensaje de detalle, el anterior se va antes de que entre el nuevo (se leían uno encima del otro); el
+  anillo va tras el nombre que se ve. Medido: 2,3 ms por fotograma a 1920×1080 y 3,0 ms a 3440×1440 (60 fps de sobra).
+
+## 5.36 (20-dic-2026): tiempos estimados con el ritmo reciente y auditoría (Windows)
+
+- **Pedido**: «actualiza todas las librerías y haz auditoría», «sigue puliendo para que dé datos más precisos y compila
+  e instala».
+- **Tiempos estimados** (`timing.rate`): en un evento de verdad (> 30 fotos) el ritmo por foto de cada paso es la
+  mediana ponderada de los 8 últimos eventos de verdad (cada uno pesa un 30 % menos que el siguiente); antes, la recta
+  de las 30 últimas mediciones, que tardaba semanas en notar los cambios de ritmo (la nube de Imagen pasó de 0,2-0,5 a
+  1,1-1,3 s/foto con sus herramientas de IA; DxO, de 3,4-4,0 a ≈3,0). Medido prediciendo cada evento real de
+  `tiempos.csv` solo con lo medido antes: error medio por paso de 1,96 a 1,56 min (DxO 14 % → 6 %, nube 54 % → 33 %,
+  JPEGmini 16 % → 6 %, Bridge 12 % → 10 %; Luminar 13 % → 15 %), y lo que suman fuera de Retouch4me, de ±3,0 a
+  ±1,5 min. Retouch4me (≈70 % del evento) sigue con la mediana de sus 3 últimos. Al retomar un evento se usa el mismo
+  ritmo (antes, la recta). Prueba pa57.
+- **Librerías**: todas en la última (PySide6 6.12.1, numpy 2.5.5, OpenCV 5.1.0.95, PyInstaller 6.22.3, winrt 3231;
+  IA local: Python 3.15.3, PyTorch 2.16 cu132, transformers 5.27.1). uv de la IA local, 0.13.17 → 0.14.0 (probado
+  aparte: Python, PyTorch y transformers en 131 s y la GPU vista). Sin subir: tokenizers 1.0 (versión previa) y
+  cu134/cu135 (el mismo PyTorch con un controlador más nuevo).
+- **Auditoría** (ruff, basedpyright como Windows y como Mac, los registros de fallos y el historial):
+  - Las pruebas escribían en la caché real de la Selección y, con otra versión, la vaciaban: ahora usan su carpeta
+    temporal (pa52). Igual los diagnósticos de Imagen y Luminar del Mac (pa56).
+  - Luminar en el Mac: la exportación fallaba siempre con TypeError desde la 4.62 (una variable pisada) (pa53).
+  - Etiquetas: si Windows bloqueaba la foto un momento, quedaba un `.N.jpg.rawflow-tmp` en «Fotos finales»; ahora se
+    reintenta y nunca queda. Vertical u horizontal, con la orientación del EXIF; y el registro distingue «sin IA
+    local» de «la IA local falló» (pa54).
+  - El aviso de modelos que faltan mandaba a reinstalar CineCaptions o el Tráiler; el instalador (imagen lateral,
+    descripción y bienvenida) y este README decían la Selección IA antes que DxO (pa55).
+  - Limpieza: importaciones y variables sin uso, comentarios que aún hablaban de CineCaptions.
 
 ## 5.35 (18-dic-2026): prueba de Imagen agotada, sin atascos (Windows)
 

@@ -68,7 +68,9 @@ ANCHOS_LATERAL = (185, 247, 308, 369, 394, 457, 490)       # 100, 125, 150, 175,
 LADOS_ESQUINA = (58, 77, 97, 116, 124, 143, 159)
 
 
-PASOS = ("Mover", "Selección IA", "DxO PureRAW", "Imagen AI", "Retouch4me", "Luminar", "CineSlide", "JPEGmini")
+# (20-dic-2026, auditoría) en el orden de la app (pipeline.STEPS): desde la 4.77 (7-dic) DxO va ANTES de la Selección
+# IA, y la imagen del instalador seguía con el orden de antes (lo comprueba la prueba pa55)
+PASOS = ("Mover", "DxO PureRAW", "Selección IA", "Imagen AI", "Retouch4me", "Luminar", "CineSlide", "JPEGmini")
 
 
 def _fuentes():

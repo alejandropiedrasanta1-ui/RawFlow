@@ -14,7 +14,6 @@ import re
 import shutil
 import string
 import subprocess
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -334,6 +333,21 @@ def is_event_dir(name: str) -> bool:
     return any(n.startswith(e) for e in EVENT_DIRS)
 
 
+def source_is_disk(root: str, fstype: str = "carpeta") -> bool:
+    """(20-dic-2026, MEJORAS-400 nº 101) ¿Las fotos de `root` vienen de un DISCO (interno: SATA, NVMe…) y no de una
+    tarjeta o memoria USB? Las memorias que RawFlow detecta solas son siempre USB o tarjetas; una carpeta arrastrada
+    puede estar en cualquiera: se pregunta al controlador por dónde está conectado su disco (sin leerlo)."""
+    if fstype != "carpeta":
+        return False
+    if SYSTEM != "Windows":
+        return True                         # Mac: una carpeta arrastrada suele ser de un disco (interno o SSD)
+    try:
+        bus, _ = _win_probe(str(Path(root).anchor or root))
+    except Exception:  # noqa: BLE001
+        return False
+    return bus not in _WIN_BUS_EXTERNOS and bus != -1
+
+
 def folder_drive(path) -> "Drive":
     """Una carpeta arrastrada a RawFlow: se trata como una memoria más (pero nunca se expulsa)."""
     p = Path(path)
@@ -597,6 +611,17 @@ class CopyStats:
     failed: int = 0
     bytes_done: int = 0
     errors: List[str] = field(default_factory=list)
+    disk_full: bool = False   # (21-dic-2026) el disco del evento se llenó: las que faltan no se intentan
+
+
+def is_disk_full(e) -> bool:
+    """(21-dic-2026) ¿Es «no queda espacio en el disco»? (ENOSPC; en Windows, errores 112 y 39)."""
+    import errno
+    return isinstance(e, OSError) and (getattr(e, "errno", None) == errno.ENOSPC
+                                       or getattr(e, "winerror", None) in (112, 39))
+
+
+DISK_FULL_MSG = "no cabe: el disco del evento está lleno"
 
 
 def _same_content(a: str, b: Path) -> bool:
@@ -663,6 +688,11 @@ def copy_files(files: Iterable[RawFile], dest_dir: Path,
         if should_stop():
             break
         name = os.path.basename(f.path)
+        if stats.disk_full:                     # (21-dic-2026) lleno: las demás ni se intentan (siguen en la memoria)
+            stats.failed += 1
+            stats.bytes_done += f.size
+            stats.errors.append(f"{name}: {DISK_FULL_MSG}")
+            continue
         target, same = _unique_target(dest_dir, name, f.size, f.path)
         if same:
             stats.skipped += 1
@@ -700,7 +730,8 @@ def copy_files(files: Iterable[RawFile], dest_dir: Path,
         except Exception as e:  # noqa: BLE001
             tmp.unlink(missing_ok=True)
             stats.failed += 1
-            stats.errors.append(f"{name}: {e}")
+            stats.disk_full = stats.disk_full or is_disk_full(e)
+            stats.errors.append(f"{name}: {DISK_FULL_MSG if is_disk_full(e) else e}")
     return stats
 
 
@@ -758,7 +789,11 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
             Path(tmp).unlink(missing_ok=True)
         except OSError:                             # ni se puede quitar el resto: que no tumbe toda la memoria
             pass
-        done(f.size, name, "failed", str(e))
+        if is_disk_full(e):                         # (21-dic-2026) se llenó el disco: las que faltan ya no se intentan
+            stats.disk_full = True
+            done(f.size, name, "failed", DISK_FULL_MSG)
+        else:
+            done(f.size, name, "failed", str(e))
 
     def finish(f: RawFile, name: str, tmp: Path, target: Path, ok_list: list):
         """Cierra una copia (en otro hilo, mientras se lee la siguiente): a disco, misma hora, mismo tamaño."""
@@ -796,6 +831,9 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
                     if should_stop():
                         return
                     name = os.path.basename(f.path)
+                    if stats.disk_full:                 # (21-dic-2026) lleno: siguen en la memoria, sin intentarlas
+                        done(f.size, name, "failed", DISK_FULL_MSG)
+                        continue
                     target, same = pick(name, f.size, f.path)
                     if same:
                         done(f.size, name, "skipped")
@@ -1341,6 +1379,11 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
         raise RuntimeError("No encontré los preajustes de PureRAW (ProcessingPresets.json).")
     data = json.loads(path.read_text(encoding="utf-8"))
     match = next((x for x in data if x.get("name", "").strip().lower() == preset.strip().lower()), None)
+    if not match:                                     # (20-dic-2026) falta: RawFlow trae una copia y la crea
+        from . import preajustes
+        if preajustes.ensure_dxo(app_path, preset)[0]:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            match = next((x for x in data if x.get("name", "").strip().lower() == preset.strip().lower()), None)
     if not match:
         names = ", ".join(x.get("name", "") for x in data)
         raise RuntimeError(f"El preajuste «{preset}» no existe en PureRAW. Hay: {names}")
@@ -1400,6 +1443,77 @@ def start_pureraw_batch(app_path: str, raw_paths: List[str]) -> Path:
     else:
         subprocess.Popen([app_path, *args])
     return batch
+
+
+def jpeg_meta(path) -> dict:
+    """(20-dic-2026, MEJORAS-400 nº 158 y 159) De la cabecera de un JPEG (sin decodificarlo): {"fecha": hay fecha de la
+    toma (EXIF DateTimeOriginal), "orient": orientación EXIF (0 = no tiene), "icc": nombre corto del perfil de color
+    («sRGB», «Adobe RGB», «Display P3», «ProPhoto», «otro»; "" = sin perfil, que los visores toman como sRGB)}."""
+    import struct
+    out = {"jpeg": False, "fecha": False, "orient": 0, "icc": ""}
+    try:
+        with open(path, "rb") as f:
+            data = f.read(256 * 1024)
+    except OSError:
+        return out
+    if data[:2] != b"\xff\xd8":
+        return out
+    out["jpeg"] = True
+    i = 2
+    icc = b""
+    while i + 4 <= len(data) and data[i] == 0xFF:
+        mk = data[i + 1]
+        if mk in (0xD9, 0xDA):                       # fin o empiezan los datos de la imagen
+            break
+        ln = struct.unpack(">H", data[i + 2:i + 4])[0]
+        seg = data[i + 4:i + 2 + ln]
+        if mk == 0xE1 and seg[:6] == b"Exif\x00\x00":
+            t = seg[6:]
+            try:
+                e = "<" if t[:2] == b"II" else ">"
+                def ifd(off):
+                    n = struct.unpack(e + "H", t[off:off + 2])[0]
+                    for k in range(n):
+                        p = off + 2 + 12 * k
+                        tag, typ, cnt, val = struct.unpack(e + "HHII", t[p:p + 12])
+                        yield tag, typ, cnt, val, t[p + 8:p + 12]
+                ifd0 = struct.unpack(e + "I", t[4:8])[0]
+                for tag, typ, cnt, val, raw in ifd(ifd0):
+                    if tag == 0x0112:
+                        out["orient"] = struct.unpack(e + "H", raw[:2])[0]
+                    elif tag == 0x8769:
+                        for tag2, *_r in ifd(val):
+                            if tag2 == 0x9003:
+                                out["fecha"] = True
+            except (struct.error, IndexError):
+                pass
+        elif mk == 0xE2 and seg[:12] == b"ICC_PROFILE\x00":
+            icc += seg[14:]
+        i += 2 + ln
+    if icc:
+        low = icc[:4096].lower().replace(b"\x00", b"")
+        out["icc"] = ("sRGB" if b"srgb" in low else "Adobe RGB" if b"adobe rgb" in low else
+                      "Display P3" if b"p3" in low else "ProPhoto" if b"prophoto" in low else "otro")
+    return out
+
+
+def finals_issues(folder, limit: int = 0) -> str:
+    """(nº 158 y 159) Lo raro de las fotos finales, en una frase («3 sin fecha de la toma · 2 en Adobe RGB»; "" si
+    todo bien). Los perfiles que no son sRGB salen apagados en Instagram, WhatsApp y la mayoría de pantallas."""
+    from collections import Counter
+    fotos = sorted(q for q in Path(folder).glob("*.jp*g") if not q.name.startswith(".")) if Path(folder).is_dir() else []
+    if limit:
+        fotos = fotos[:limit]
+    sin_fecha, perfiles = 0, Counter()
+    for q in fotos:
+        m = jpeg_meta(q)
+        if not m["jpeg"]:                              # (lo que no es un JPEG de verdad no se juzga)
+            continue
+        sin_fecha += not m["fecha"]
+        if m["icc"] not in ("", "sRGB"):
+            perfiles[m["icc"]] += 1
+    parts = ([f"{sin_fecha} sin fecha de la toma"] if sin_fecha else []) + [f"{n} en {p}" for p, n in perfiles.items()]
+    return " · ".join(parts)
 
 
 def jpeg_cut(path) -> bool:

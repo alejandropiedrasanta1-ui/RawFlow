@@ -44,7 +44,8 @@ done
   --add-data "rawflow/fonts:rawflow/fonts" \
   $IA_PY \
   --add-data "rawflow/fondo:rawflow/fondo" \
-  --collect-data qtawesome --hidden-import qtawesome \
+  --add-data "rawflow/preajustes_base:rawflow/preajustes_base" \
+  --collect-data qtawesome --hidden-import qtawesome --collect-submodules rawflow \
   --osx-bundle-identifier com.rawflow.app RawFlow.py
 
 # Permiso para controlar UTM (botones de máquina virtual) y datos de versión

@@ -2315,7 +2315,8 @@ def lobby_nombre_tipo_y_engranaje():
         assert 5 in w.steps_off and "sin Luminar" in w.steps_note.text() and not w.steps_note.isHidden()
         w._open_menu()
         app.processEvents()
-        assert w.menu.isVisible() and w.menu.height() >= w.menu.layout().totalHeightForWidth(w.MENU_W)
+        assert w.menu.isVisible() and w.menu.height() <= w.MENU_H and w.menu.width() <= w.MENU_W
+        assert w.menu_tabs["pasos"][1].widget().sizeHint().height() > 300      # los 8 pasos, dentro de su pestaña
         w.menu.hide()
         w._menu_step(5, True)
         # (14-dic-2026) la nota se va con un fundido (`anim.conceal`): se espera a que acabe (≈0,22 s)
@@ -3107,11 +3108,13 @@ def ventana_481():
         print(f"      captura 1280×720: {_captura('inicio_1280x720', w.grab().toImage())}")
         w._open_menu()
         pump(0.5)
-        assert set(w.menu_sections) >= {"pasos", "ajustes"} and not {"mas", "carpeta"} & set(w.menu_sections)
-        w.menu_sections["ajustes"][0].setChecked(False)
-        assert "ajustes" in str(s.value("menu_plegado", ""))
-        w.menu_sections["ajustes"][0].setChecked(True)
-        assert "ajustes" not in str(s.value("menu_plegado", ""))
+        # (21-dic-2026) Ajustes es un panel de pestañas: se recuerda la última que se abrió
+        assert set(w.menu_tabs) == {"pasos", "ajustes", "programas", "soporte"}
+        w.menu_tabs["soporte"][0].click()
+        assert str(s.value("ajustes_pestana", "")) == "soporte"
+        assert w.menu_stack.currentWidget() is w.menu_tabs["soporte"][1]
+        w.menu_tabs["pasos"][0].click()
+        assert str(s.value("ajustes_pestana", "")) == "pasos"
         w.menu.hide()
         # nombre: fecha, sugerencias
         w.name_edit.setText("Boda - " + core.date_name() + " Ana y Luis")
@@ -3245,12 +3248,17 @@ def pantallas_sin_cortes():
         assert w.timepanel.rows_box.isHidden() and "Mover" in w.timepanel.total.toolTip()     # (720: solo el total)
         w._open_menu()
         pump(0.5)
-        gear = w.btn_gear.mapToGlobal(w.btn_gear.rect().bottomLeft()).y()
+        # (21-dic-2026) Ajustes es una página centrada sobre la ventana (antes, un menú bajo ⚙): entera en la pantalla,
+        # centrada en horizontal, con el fondo oscurecido detrás; al cerrarla, el fondo se va
         scr = w.screen().availableGeometry()
-        if scr.bottom() - gear > 380:
-            assert w.menu.y() >= gear, (w.menu.y(), gear)
-            assert w.menu.geometry().bottom() <= scr.bottom(), (w.menu.geometry(), scr)
-        w.menu.hide()
+        g, win = w.menu.geometry(), w.frameGeometry()
+        assert scr.contains(g), (g, scr)
+        assert abs(g.center().x() - win.intersected(scr).center().x()) <= 2, (g, win)
+        assert w.menu_scrim.isVisible() and w.menu_scrim.geometry() == w.centralWidget().rect()
+        assert w.menu_head.isVisible() and w.menu_close.isVisible()
+        w.menu_close.click()
+        pump(0.3)
+        assert not w.menu.isVisible() and not w.menu_scrim.isVisible()
         w._pick_date()
         pump(0.3)
         cal = w._cal

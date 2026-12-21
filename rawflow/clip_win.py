@@ -29,7 +29,8 @@ from typing import Callable, Dict, Optional
 LADO = 224
 REPO = "models--openai--clip-vit-large-patch14"
 ARCHIVOS = ("model.safetensors", "config.json", "tokenizer.json")
-# (7-dic-2026) SigLIP2 base (el de CineCaptions) para la cara a tamaño real; si no está, solo CLIP (como antes)
+# (7-dic-2026) SigLIP2 base (el mismo que trae CineCaptions; desde el 11-dic, la copia de RawFlow) para la cara a
+# tamaño real; si no está, solo CLIP (como antes)
 REPO_SIGLIP = "models--google--siglip2-base-patch16-224"
 # (7-dic-2026) SigLIP2 large 384 (descargado aparte, 3,5 GB) mira los OJOS de esa cara («ojos»); si no está, sin él
 REPO_SIGLIP_L = "models--google--siglip2-large-patch16-384"
@@ -61,14 +62,14 @@ def _modelo() -> Optional[str]:
 
 
 def _siglip() -> Optional[str]:
-    """La carpeta de SigLIP2 base 224 en la cache de Hugging Face (CineCaptions), o None."""
+    """La carpeta de SigLIP2 base 224 de la IA local (ver _snapshot: en Windows, solo la de RawFlow), o None."""
     if os.environ.get("RAWFLOW_SIGLIP") == "0":
         return None
     return _snapshot(REPO_SIGLIP)
 
 
 def _siglip_l() -> Optional[str]:
-    """La carpeta de SigLIP2 large 384 en la cache de Hugging Face, o None (RAWFLOW_SIGLIP=0 también lo apaga)."""
+    """La carpeta de SigLIP2 large 384 de la IA local (ver _snapshot), o None (RAWFLOW_SIGLIP=0 también lo apaga)."""
     if os.environ.get("RAWFLOW_SIGLIP") == "0" or os.environ.get("RAWFLOW_SIGLIP_L") == "0":
         return None
     return _snapshot(REPO_SIGLIP_L)
@@ -202,7 +203,18 @@ def crop_cara(big_bgr, caras, lado: int = LADO):
     return cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
 
 
+def _err_tail(f) -> str:
+    """(21-dic-2026) La última línea con texto de lo que CLIP escribió al fallar (su error de Python), o ""."""
+    try:
+        lines = [x.strip() for x in Path(f).read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+        return " ".join(lines[-1].split())[:180] if lines else ""
+    except (OSError, TypeError):
+        return ""
+
+
 class Clip:
+    errp: Optional[str] = None      # (21-dic-2026) archivo con lo que CLIP escribe al fallar (antes se tiraba)
+
     def __init__(self, proc: subprocess.Popen, log: Callable[[str], None]):
         self.p, self.log = proc, log
         self.q: "queue.Queue" = queue.Queue()
@@ -225,12 +237,32 @@ class Clip:
             args = ([_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
                     + (["--siglip_l", sigl] if sigl else []) + (["--dino", dino] if dino else [])
                     + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []))
-            p = subprocess.Popen(args, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=flags)
+            import tempfile
+            errf = tempfile.NamedTemporaryFile(prefix="rawflow-clip-", suffix=".txt", delete=False)
+            try:
+                p = subprocess.Popen(args, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=errf, env=env, creationflags=flags)
+            finally:
+                errf.close()
         except Exception as e:  # noqa: BLE001
-            log(f"Selección IA: CLIP no arrancó ({type(e).__name__}); sigo sin él")
+            log(f"Selección IA: CLIP no arrancó ({type(e).__name__}: {e}); sigo sin él")
             return None
-        return cls(p, log)
+        c = cls(p, log)
+        c.errp = errf.name
+        return c
+
+    def _why(self) -> str:
+        """« (RuntimeError: CUDA out of memory)» si CLIP dejó un error; si no, ""."""
+        t = _err_tail(self.errp) if self.errp else ""
+        return f" ({t})" if t else ""
+
+    def _drop_err(self) -> None:
+        if self.errp:
+            try:
+                os.unlink(self.errp)
+            except OSError:
+                pass
+            self.errp = None
 
     def add(self, i: int, rgb) -> None:
         """rgb: el recorte de crop(), o (crop(), crop_cara() o None[, crop_cara(…, LADO_L) o None[, crop_dino() o
@@ -288,17 +320,26 @@ class Clip:
         if not self.listo.wait(ESPERA_LISTO):
             self.log("Selección IA: CLIP tardó demasiado en cargar; sigo sin él")
         self.lector.join(ESPERA_FIN if self.listo.is_set() else 1.0)
+        crashed = self.p.poll() not in (None, 0)       # (21-dic-2026) se cayó solo (no lo cerramos nosotros)
         if self.p.poll() is None:
             self.p.kill()
+        try:
+            self.p.wait(10)                             # (que suelte el archivo de su error)
+        except Exception:  # noqa: BLE001
+            pass
         if self.res:
             self.log(f"Selección IA: CLIP ({getattr(self, 'disp', '?')}) miró {len(self.res)} fotos "
-                     f"en {time.monotonic() - self.t0:.0f} s")
+                     f"en {time.monotonic() - self.t0:.0f} s"
+                     + (f"; se cayó antes de terminar{self._why()}" if crashed else ""))
         else:
-            self.log("Selección IA: CLIP no contestó; sigo sin él")
+            self.log(f"Selección IA: CLIP no contestó{self._why()}; sigo sin él")
+        self._drop_err()
         return self.res
 
     def cancel(self) -> None:
         try:
             self.p.kill()
+            self.p.wait(10)
         except Exception:  # noqa: BLE001
             pass
+        self._drop_err()

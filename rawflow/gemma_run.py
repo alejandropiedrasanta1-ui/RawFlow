@@ -1,13 +1,14 @@
 """Ayudante de la Selección IA en Windows: Gemma 4 E4B (Google, Apache 2.0) mira cada foto ENTERA y dice qué le pasa,
-como un fotógrafo que revisa antes de entregar. Corre en la GPU con el Python de CineCaptions (motor_qwen: PyTorch +
-transformers) y la Gemma 4 E4B que ya está en la cache de Hugging Face (la de CineCaptions / Tráiler automático): no va
-dentro de RawFlow ni se descarga nada. Lo arranca rawflow/gemma_win.py.
+como un fotógrafo que revisa antes de entregar. Corre en la GPU con el Python y la Gemma 4 E4B de la IA local de
+RawFlow (rawflow/ia_mac.py; modelos en %LOCALAPPDATA%/RawFlow/modelos). Hasta el 11-dic-2026 usaba el Python y la
+cache de Hugging Face de CineCaptions / Tráiler automático; ya no. No va dentro de RawFlow.exe. Lo arranca
+rawflow/gemma_win.py.
 
     python gemma_run.py --modelo <carpeta de Gemma 4 E4B>
 
 Entrada (stdin, binario): por foto, 4 bytes (número) + 2 + 2 bytes (alto, ancho; little-endian) + alto×ancho×3 bytes
-RGB, YA del tamaño que pide Gemma (gemma_win.tamano: así el procesador no redimensiona y no hace falta Pillow, que el
-Python de CineCaptions no trae).
+RGB, YA del tamaño que pide Gemma (gemma_win.tamano: así el procesador no redimensiona y no hace falta Pillow, que la
+IA local no instala).
 Salida (stdout): «LISTO <dispositivo>» al cargar y luego una línea JSON por foto: {"i", "p": [A, B, C, D, E, F, G]},
 la probabilidad de cada letra de PREGUNTA en la primera palabra de la respuesta. Termina cuando RawFlow cierra la
 entrada. No lee ni escribe fotos.

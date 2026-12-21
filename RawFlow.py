@@ -28,7 +28,7 @@ if __name__ == "__main__":
         else:
             print(txt)
         sys.exit(0 if txt.startswith("OK") else 1)
-    if "--clip" in sys.argv:                    # Windows: ¿está el CLIP de Tráiler automático? (con una foto, la mide)
+    if "--clip" in sys.argv:                    # Windows: ¿está el CLIP de la IA local? (con una foto, la mide)
         i = sys.argv.index("--clip")
         try:
             from rawflow import clip_win

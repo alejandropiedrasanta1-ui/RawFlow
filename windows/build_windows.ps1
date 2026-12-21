@@ -23,7 +23,7 @@ $vpy = Join-Path $raiz '.venv-win\Scripts\python.exe'
 # Python 3.15 (30-nov-2026, a petición: «Python moderno»). Con 3.15 «from concurrent.futures import ThreadPoolExecutor»
 # llega perezoso y fallaba la Selección IA ('lazy_import' object is not callable): ahora se importa de
 # concurrent.futures.thread. Probado ese día con 3.15.2: las 48 + 96 pruebas, Boda/XV y la Selección IA con fotos reales.
-# (El Mac sigue con 3.14.)
+# (El Mac también, desde la 4.60: publicar.yml compila los dos con 3.15. Solo la IA local del Mac sigue en 3.14.)
 $pyv = '3.15'
 if ((Test-Path $vpy) -and ((& $vpy -c "import sys; print('%d.%d' % sys.version_info[:2])") -ne $pyv)) {
     Remove-Item -Recurse -Force (Join-Path $raiz '.venv-win')
@@ -86,8 +86,9 @@ $qm = Join-Path $raiz '.venv-win\Lib\site-packages\PySide6\translations\qtbase_e
     --add-data "$qm;PySide6/translations" `
     --add-data "$raiz\rawflow\fonts;rawflow/fonts" --collect-data qtawesome --hidden-import qtawesome `
     --add-data "$raiz\rawflow\fondo;rawflow/fondo" `
+    --add-data "$raiz\rawflow\preajustes_base;rawflow/preajustes_base" `
     --add-data "$raiz\rawflow\modelos;rawflow/modelos" --hidden-import cv2 --hidden-import numpy `
-    --collect-submodules winrt --collect-binaries winrt `
+    --collect-submodules rawflow --collect-submodules winrt --collect-binaries winrt `
     --exclude-module tkinter --exclude-module unittest --exclude-module pydoc `
     --exclude-module PySide6.QtOpenGL --exclude-module PySide6.QtOpenGLWidgets --exclude-module PySide6.QtDataVisualization `
     --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQml --exclude-module PySide6.QtPdf `

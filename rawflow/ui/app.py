@@ -1,0 +1,6293 @@
+"""Ventana principal de RawFlow: conectas la memoria, escribes el evento y pulsas Empezar."""
+from __future__ import annotations
+
+
+import math
+import os
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from PySide6.QtCore import (QByteArray, QDate, QEasingCurve, QEvent, QLocale, QPoint, QRectF, QSize, Qt, QThread,
+                            QTimer, QVariantAnimation, Signal, Slot)
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QTextCharFormat
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+                               QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget, QGridLayout)
+
+from rawflow import core
+from rawflow import theme as T
+from rawflow.core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
+from rawflow.pipeline import (PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, effective_off, event_root,
+                       editor, event_raws, folders, luminar_on, resume_step)
+from rawflow.timing import Estimator, approx, approx_range, end_phrase, fmt, fmt_est, left_header
+from rawflow import anim
+from rawflow import ux
+from rawflow.widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives, RippleButton,
+                      SlimProgress, StatusLabel, SwitchButton, app_icon, font, hide_from_capture, set_button_icon,
+                      tint_titlebar)
+
+APP_NAME = "RawFlow"
+_TEST_DIR = core.TEST_DIR            # pruebas: registro y ajustes en una carpeta temporal (ver core.user_settings)
+user_settings = core.user_settings
+
+
+# Espacio que ocupa un evento entero frente a sus RAW. Medido (26-nov-2026, «25 nov 2026»): 31,4 GB de RAW → 99,3 GB
+# de evento (3,17×: originales 1,1× · DNG 1,3× · Imagen 0,2× · finales 0,2× · Luminar 0,3× · videos), + margen.
+# (7-dic-2026) DNG comprimido (JPEG XL: 10 MB de un CR2 de 31 MB; se cuenta 0,6× por si otra cámara da más) para TODAS
+# las fotos (DxO va antes de la Selección): durante el evento ≈ 1,1 + 0,6 + 0,2 + 0,2 + 0,3 + videos. Al terminar se
+# borran los RAW originales, pero mientras tanto conviven.
+SPACE_FACTOR = 2.6
+SPACE_MARGIN = 10 * 1024 ** 3
+
+
+IMAGEN_APP = Path("/Applications/ImagenAI.app")
+ARAMS_APP = Path("/Applications/Retouch4me Arams.app")
+
+
+# ==========================================================================
+# Hilos
+# ==========================================================================
+class DriveWatcher(QThread):
+    """Vigila las memorias fuera de la interfaz (diskutil puede tardar y congelaría la ventana)."""
+    changed = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._stop = False
+        self._wake = threading.Event()
+        self._fast_until = 0.0
+
+    def stop(self):
+        self._stop = True
+        self._wake.set()
+
+    def poke(self):
+        """Windows avisó de un cambio de dispositivos (WM_DEVICECHANGE): mirar YA y, unos segundos, cada 0,25 s
+        (la letra sale antes de que se pueda leer la etiqueta). Antes se esperaba la siguiente vuelta (hasta 0,8 s)."""
+        self._fast_until = time.monotonic() + 4.0
+        self._wake.set()
+
+    def run(self):
+        last = None
+        while not self._stop:
+            try:
+                drives = core.list_drives()
+                if self._stop:                     # (4-dic-2026) parado mientras diskutil contestaba: ya no se avisa
+                    return                         # (en el Mac de GitHub ese aviso tardío borraba las memorias de p80)
+                keys = sorted(d.key for d in drives)
+                if keys != last:
+                    # olvidar la info de volúmenes que ya no están (otra tarjeta puede montarse igual)
+                    for k in list(core._MAC_INFO_CACHE):
+                        if k not in keys:
+                            core._MAC_INFO_CACHE.pop(k, None)
+                    last = keys
+                    self.changed.emit(drives)
+            except Exception:  # noqa: BLE001
+                pass
+            if self._stop:
+                return
+            self._wake.wait(0.25 if time.monotonic() < self._fast_until else 0.8)   # cortable y despertable
+            self._wake.clear()
+
+
+class UpdateWorker(QThread):
+    """Mira en GitHub si hay versión nueva (o la descarga), sin parar la interfaz."""
+    found = Signal(dict)                # hay una versión más nueva: sus datos
+    nothing = Signal(bool)              # (21-dic-2026) no hay nada nuevo: True = no se pudo llegar a GitHub
+    progress = Signal(float)            # 0..1 de la descarga
+    ready = Signal(str, str)            # (ruta del instalador, error)
+
+    def __init__(self, parent=None, info: dict = None, manual: bool = False):
+        super().__init__(parent)
+        self.info = info                # None = solo mirar; con datos = descargar esa versión
+        self.manual = manual            # (21-dic-2026) Soporte › «Buscar ahora»: aunque esté apagada en General
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        from rawflow import __version__, update
+        if self.info is None:
+            info = update.check(__version__, manual=self.manual)
+            if self._stop:
+                return
+            if info:
+                self.found.emit(info)
+            else:
+                self.nothing.emit(bool(update.NO_NET[0]))
+            return
+        try:
+            path = update.download(self.info, self.progress.emit, lambda: self._stop)
+            self.ready.emit(str(path), "")
+        except Exception as e:  # noqa: BLE001
+            self.ready.emit("", str(e))
+
+
+class ScanWorker(QThread):
+    progress = Signal(str, int, int)
+    counted = Signal(str, list)         # recorrida la memoria: ya se sabe cuántas fotos (antes de mirar horas y gente)
+    finished_scan = Signal(str, list)
+
+    def __init__(self, key: str, parent=None, paths=None):
+        super().__init__(parent)
+        self.key = key
+        self.paths = paths              # carpeta o fotos arrastradas (si no, la memoria `key`)
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        last = [0.0]
+
+        def prog(visited, found):
+            now = time.monotonic()
+            if now - last[0] > 0.08:
+                last[0] = now
+                self.progress.emit(self.key, visited, found)
+
+        if self.paths:
+            files = core.scan_paths(self.paths, self.key, prog, lambda: self._stop)
+        else:
+            # skip_events: en un disco externo de trabajo (que también sale como «memoria») jamás se entra en las
+            # carpetas de eventos ya hechos: sus RAW y sus DNG se movían al evento nuevo, vaciando los anteriores
+            files = core.scan_drive(self.key, prog, lambda: self._stop, skip_events=True)
+        if not self._stop:                        # la tarjeta ya enseña cuántas hay (lo de los eventos llega después)
+            self.counted.emit(self.key, files)
+        # la hora de cada TOMA (para ver si la memoria trae varios eventos): aquí, en segundo plano, y no al pintar el
+        # resumen. (4.26) Varias a la vez: 1.300 NEF 5,8 s → 0,6 s (el disco atiende varias lecturas pequeñas juntas)
+        from concurrent.futures.thread import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as ex:
+            for _ in ex.map(lambda f: None if self._stop else core.shot_time(f), files):
+                pass
+        if self._stop:
+            return
+        # ¿uno o varios eventos? En cada hueco de 4 h o más se mira si es la MISMA gente (≈8 s por hueco; solo si los
+        # hay). Lo usa el botón «2 eventos» (se ilumina si son dos claros) y dónde separar si lo pulsas.
+        if core.SYSTEM == "Windows" and os.environ.get("RAWFLOW_SIN_APPS") != "1":
+            try:
+                from rawflow import seleccion_win
+                for a, b in core.candidate_gaps(files):
+                    if self._stop:
+                        return
+                    seleccion_win.people_overlap(a, b, lambda: self._stop)
+            except Exception:  # noqa: BLE001  (sin caras: deciden las horas)
+                pass
+        if not self._stop:
+            self.finished_scan.emit(self.key, files)
+
+
+# ==========================================================================
+# Piezas
+# ==========================================================================
+# 4-dic-2026 · lobby (propuesta 2): nombre y tipo en UNA barra redonda; menú ⚙ con los pasos y los ajustes
+# 9-dic-2026 (propuesta 10, «teclas físicas»): Boda / XV años son teclas con relieve; la elegida queda hundida y en lima
+KIND_KEY_INK = "#B4B8C1"      # texto e icono de la tecla sin pulsar
+LOBBY_QSS = f"""
+QFrame#lobbyBar {{ background: {T.SURFACE_2}; border: 2px solid {T.BORDER}; border-radius: 42px; }}
+QFrame#lobbyBar[focus="true"] {{ border: 2px solid {T.ACCENT}; }}
+QLineEdit#lobbyName {{ background: transparent; border: none; padding: 0 4px; color: {T.TEXT};
+    font-size: 26px; font-weight: 600; }}
+QLineEdit#lobbyName:disabled {{ color: {T.MUTED}; }}
+QPushButton#kindPill {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2A2E38, stop:1 #1F222A);
+    border: 1px solid #30343E; border-bottom: 4px solid #0B0C0F; border-radius: 29px;
+    padding: 0 24px; color: {KIND_KEY_INK}; font-size: 15px; font-weight: 600; }}
+QPushButton#kindPill:hover:!checked {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #323743, stop:1 #252932);
+    color: {T.TEXT}; }}
+QPushButton#kindPill:focus {{ border-top-color: {T.MUTED}; border-left-color: {T.MUTED}; border-right-color: {T.MUTED}; }}
+QPushButton#kindPill:pressed, QPushButton#kindPill:checked {{ margin-top: 3px; border-bottom: 1px solid #0B0C0F; }}
+QPushButton#kindPill:checked {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E3FF7C, stop:1 #CDF43F);
+    border: 1px solid #B9DC3A; color: {T.ACCENT_INK}; }}
+QPushButton#kindPill:disabled {{ background: {T.SURFACE}; border-color: {T.BORDER}; color: {T.FAINT}; }}
+QPushButton#kindPill:checked:disabled {{ background: {T.ACCENT_DIM}; border-color: {T.ACCENT_DIM}; color: {T.ACCENT_INK}; }}
+QFrame#lobbyMenu {{ background: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; border-radius: {T.R_CARD + 2}px; }}
+QFrame#lobbyMenu QLabel {{ background: transparent; }}
+"""
+# (21-dic-2026) panel de Ajustes con pestañas: barra de pestañas a la izquierda, páginas con tarjetas a la derecha
+SETTINGS_QSS = f"""
+QFrame#setRail {{ background: {T.BG}; border-bottom-left-radius: {T.R_CARD + 2}px; }}
+QPushButton#setTab {{ background: transparent; border: none; border-radius: 10px; color: {T.MUTED}; text-align: left;
+    padding: 0 12px; font-size: 14px; font-weight: 600; }}
+QPushButton#setTab:hover {{ background: {T.SURFACE_HOVER}; color: {T.TEXT}; }}
+QPushButton#setTab:checked {{ background: {T.SURFACE_HOVER}; color: {T.TEXT}; border-left: 3px solid {T.ACCENT};
+    padding-left: 9px; }}
+QWidget#setPage {{ background: transparent; }}
+QLabel#setBadge {{ background: {T.SURFACE_HOVER}; border: 1px solid {T.BORDER_HI}; border-radius: 12px; }}
+QLabel#setTitle {{ color: {T.TEXT}; font-size: 20px; font-weight: 700; }}
+QLabel#setSub {{ color: {T.MUTED}; font-size: 13px; }}
+QLabel#setPageTitle {{ color: {T.TEXT}; font-size: 22px; font-weight: 700; }}
+QLabel#setPageSub {{ color: {T.MUTED}; font-size: 13px; }}
+QLabel#setGroup {{ color: {T.FAINT}; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; padding: 4px 2px 0 2px; }}
+QFrame#setCard {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 14px; }}
+QLabel#setRowTitle {{ color: {T.TEXT}; font-size: 14px; font-weight: 600; }}
+QLabel#setRowDesc {{ color: {T.MUTED}; font-size: 12px; }}
+QLabel#setStepNum {{ background: {T.SURFACE_HOVER}; border-radius: 13px; color: {T.MUTED}; font-size: 12px;
+    font-weight: 700; }}
+QLabel#setStepNum[on="true"] {{ background: rgba(215,255,79,0.14); color: {T.ACCENT}; }}
+QLabel#setStepIcon {{ background: {T.BG}; border: 1px solid {T.BORDER}; border-radius: 10px; }}
+QLabel#setTimePill {{ color: {T.MUTED}; font-size: 11px; font-weight: 700; border: 1px solid {T.BORDER};
+    border-radius: 8px; padding: 2px 8px; }}
+QFrame#setStat {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 12px; }}
+QFrame#setStat QLabel {{ background: transparent; }}
+QLabel#setStatNum {{ color: {T.TEXT}; font-size: 20px; font-weight: 700; }}
+QLabel#setStatLbl {{ color: {T.MUTED}; font-size: 11px; font-weight: 600; }}
+QWidget#setRow {{ border-radius: 10px; border: 1px solid transparent; }}
+QWidget#setRow:hover {{ background: rgba(255, 255, 255, 0.03); }}
+QWidget#setRow[hit="true"] {{ background: rgba(215, 255, 79, 0.06); border-color: rgba(215, 255, 79, 0.28); }}
+QLineEdit#setSearch {{ background: {T.BG}; border: 1px solid {T.BORDER_HI}; border-radius: 18px; padding: 7px 12px;
+    color: {T.TEXT}; font-size: 13px; }}
+QLineEdit#setSearch:focus {{ border-color: {T.ACCENT_DIM}; }}
+QLabel#setBadgeCount {{ background: {T.SURFACE_HOVER}; border-radius: 9px; color: {T.MUTED}; font-size: 11px;
+    font-weight: 700; padding: 1px 7px; }}
+QLabel#setBadgeCount[kind="warn"] {{ background: rgba(255, 181, 71, 0.14); color: {T.WARN}; }}
+QLabel#setBadgeCount[kind="hit"] {{ background: rgba(215, 255, 79, 0.16); color: {T.ACCENT}; }}
+QLabel#setKeyCap {{ background: {T.BG}; border: 1px solid {T.BORDER_HI}; border-bottom-width: 2px; border-radius: 6px;
+    color: {T.TEXT}; font-size: 12px; font-weight: 600; padding: 3px 8px; }}
+QComboBox#setCombo, QLineEdit#setInput {{ background: {T.BG}; border: 1px solid {T.BORDER_HI}; border-radius: 9px;
+    padding: 6px 10px; color: {T.TEXT}; font-size: 13px; }}
+QComboBox#setCombo:focus, QLineEdit#setInput:focus {{ border-color: {T.ACCENT_DIM}; }}
+QComboBox#setCombo QAbstractItemView {{ background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.BORDER_HI};
+    selection-background-color: {T.SURFACE_HOVER}; }}
+"""
+GEAR_QSS = f"""
+QPushButton#gearButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 20px; }}
+QPushButton#gearButton:hover {{ border-color: {T.BORDER_HI}; background: {T.SURFACE_HOVER}; }}
+"""
+
+
+def panel() -> QFrame:
+    f = QFrame()
+    f.setObjectName("panel")
+    return f
+
+
+def label(text: str, name: str = "") -> QLabel:
+    lb = QLabel(text)
+    if name:
+        lb.setObjectName(name)
+    return lb
+
+
+class Stat(QWidget):
+    def __init__(self, caption: str, reserve: str = ""):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.value = label("—", "bigNumber")
+        self.value.setFont(font(32, QFont.Weight.Bold, tnum=True))       # al contar, las cifras no bailan
+        if reserve:   # (4.26) al contar, el ancho cambiaba en cada cifra: las columnas bailaban y «102.2 MB» salía cortado
+            from PySide6.QtGui import QFontMetrics
+            self.value.setMinimumWidth(QFontMetrics(self.value.font()).horizontalAdvance(reserve) + 4)
+        lay.addWidget(self.value)
+        lay.addWidget(label(caption, "bigLabel"))
+        self._n, self._fmt = 0.0, None
+        self._a = QVariantAnimation(self, duration=520, easingCurve=QEasingCurve.Type.OutCubic)
+        self._a.valueChanged.connect(lambda v: self._fmt and self.value.setText(self._fmt(float(v))))
+
+    def set_number(self, n: float, fmt) -> None:
+        """Pone un número; si cambió y se ve, cuenta desde el anterior hasta el nuevo (no salta de golpe)."""
+        n = float(n)
+        self._fmt = fmt
+        if n == self._n or not self.isVisible() or T.reduce_motion():
+            self._a.stop()
+            self._n = n
+            self.value.setText(fmt(n))
+            return
+        start = float(self._a.currentValue()) if self._a.state() == QVariantAnimation.State.Running else self._n
+        self._a.stop()
+        self._n = n
+        self._a.setStartValue(start)
+        self._a.setEndValue(n)
+        self._a.start()
+
+
+def _qc(c: str) -> QColor:
+    """«#RRGGBB», «transparent» o «rgba(r,g,b,a)» → QColor (para animar los colores del tema)."""
+    c = c.strip()
+    if c.startswith("rgba("):
+        r, g, b, a = (float(x) for x in c[5:-1].split(","))
+        q = QColor(int(r), int(g), int(b))
+        q.setAlphaF(a)
+        return q
+    if c == "transparent":
+        q = QColor(0, 0, 0)
+        q.setAlphaF(0.0)
+        return q
+    return QColor(c)
+
+
+class BackupWorker(QThread):
+    """Copia carpetas enteras a `dest` (cada una con su nombre), en segundo plano. Lo que ya está con el mismo tamaño
+    se salta (si se repite, solo copia lo que falte); cada archivo se escribe aparte y se renombra al acabar."""
+    done = Signal(bool, str)
+
+    def __init__(self, srcs, dest: Path, parent=None):
+        super().__init__(parent)
+        self.srcs, self.dest = list(srcs), Path(dest)
+        self._stop = False
+
+    def stop(self):
+        self._stop = True                  # (al cerrar RawFlow: corta YA, también a mitad de un video; lo copiado vale)
+
+    def _copy(self, f: Path, tmp: Path) -> bool:
+        """Copia por trozos para poder cortar a mitad de un archivo grande (un video de 500 MB a un disco lento
+        tardaba más que lo que RawFlow espera al cerrarse). False si se cortó."""
+        with open(f, "rb") as a, open(tmp, "wb") as b:
+            while True:
+                if self._stop:
+                    return False
+                chunk = a.read(8 << 20)
+                if not chunk:
+                    return True
+                b.write(chunk)
+
+    def run(self):
+        n = skipped = 0
+        size = 0
+        tmp = None
+        try:
+            for src in self.srcs:
+                for f in sorted(p for p in Path(src).rglob("*") if p.is_file() and not p.name.startswith(".")):
+                    if self._stop:
+                        return
+                    out = self.dest / src.name / f.relative_to(src)
+                    st = f.stat()
+                    if out.exists() and out.stat().st_size == st.st_size:
+                        skipped += 1
+                        continue
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = out.with_name(out.name + ".copiando")
+                    if not self._copy(f, tmp):
+                        tmp.unlink(missing_ok=True)
+                        return
+                    if tmp.stat().st_size != st.st_size:
+                        raise OSError(f"{f.name} llegó incompleta")
+                    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+                    os.replace(tmp, out)
+                    tmp = None
+                    n += 1
+                    size += st.st_size
+        except Exception as e:  # noqa: BLE001
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.done.emit(False, f"La copia de seguridad en «{self.dest}» no se completó ({e}). Las fotos y los "
+                                  "videos siguen completos en la carpeta del evento.")
+            return
+        self.done.emit(True, f"Copia de seguridad hecha en «{self.dest}»: {n:,} archivos ({core.human_size(size)})"
+                       + (f", {skipped:,} ya estaban" if skipped else "") + ".")
+
+
+def _inside(path, root) -> bool:
+    """¿`path` está dentro de `root` (una unidad «X:\\» o un volumen «/Volumes/SD»)?"""
+    try:
+        a = os.path.normcase(os.path.abspath(str(path)))
+        b = os.path.normcase(os.path.abspath(str(root))).rstrip("\\/")
+        return a == b or a.startswith(b + os.sep)
+    except (OSError, ValueError):
+        return False
+
+
+def _mix(a: QColor, b: QColor, k: float) -> QColor:
+    return QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * k, a.greenF() + (b.greenF() - a.greenF()) * k,
+                           a.blueF() + (b.blueF() - a.blueF()) * k, a.alphaF() + (b.alphaF() - a.alphaF()) * k)
+
+
+STEP_ICONS = ("ph.download-simple", "ph.aperture", "ph.sparkle", "ph.magic-wand", "ph.user-focus", "ph.sun-horizon",
+              "ph.play-circle", "ph.arrows-in")      # uno por paso (4.24: faltaba el de Luminar y CineSlide se quedaba sin icono)
+
+
+class StepPill(QFrame):
+    """Un paso de la secuencia: número, nombre y su carpeta («→ Imagen AI»); al acabar, lo COMPROBADO
+    («✓ 597 con Imagen»). Cambia de color con una transición corta. Doble clic: activa o desactiva el paso
+    (Imagen AI, Retouch4me, CineSlide)."""
+    double_clicked = Signal(int)
+    COLORS = {"wait": (T.SURFACE_2, T.BORDER, T.FAINT), "run": ("rgba(215,255,79,0.10)", T.ACCENT, T.ACCENT),
+              "off": ("transparent", T.BORDER, T.FAINT),
+              "done": ("rgba(91,228,155,0.08)", "rgba(91,228,155,0.45)", T.OK),
+              "skip": ("rgba(91,228,155,0.08)", "rgba(91,228,155,0.45)", T.OK),
+              "error": ("rgba(255,107,107,0.10)", "rgba(255,107,107,0.5)", T.DANGER)}
+
+    WIDE = 150                                     # más estrecha que esto: sin icono (el texto tiene prioridad)
+    TIGHT = 118                                    # y más que esto: sin el círculo del número
+    ICON_IDLE = "#5B606B"                          # icono en espera: discreto pero visible (antes casi no se veía)
+
+    def __init__(self, n: int, title: str, sub: str):
+        super().__init__()
+        self.setObjectName("stepPill")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setMinimumHeight(52)                  # con la ventana baja, nombre y carpeta nunca se montan
+        self._compact = False
+        self.lay = lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 9, 6, 9)
+        lay.setSpacing(7)
+        self.num = QLabel(str(n))
+        self.num.setFixedSize(20, 20)
+        self.num.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.num.setFont(font(11, QFont.Weight.Bold))
+        lay.addWidget(self.num)
+        txt = QVBoxLayout()
+        txt.setSpacing(0)
+        self.title = ElidedLabel(title, mode=Qt.TextElideMode.ElideRight)   # estrecha: «Retouc…», no se corta a lo bruto
+        self.title.setFont(font(12, QFont.Weight.DemiBold))
+        self.sub = ElidedLabel(sub, mode=Qt.TextElideMode.ElideRight)   # si no cabe: «…» (y entero al pasar el ratón)
+        self.sub.setFont(font(11))
+        txt.addWidget(self.title)
+        txt.addWidget(self.sub)
+        lay.addLayout(txt, 1)
+        from rawflow.stepicons import StepIcon            # 29-nov-2026: icono propio de cada paso, que se mueve al trabajar
+        self.ico = StepIcon(n - 1, 22)             # (a la derecha; toma el color de su estado)
+        self._ico_name = STEP_ICONS[n - 1] if 0 < n <= len(STEP_ICONS) else ""
+        lay.addWidget(self.ico)
+        lay.addSpacing(4)
+        self.sub_text, self.off, self.state, self.note, self.note_state = sub, False, "wait", "", ""
+        self.unavail = ""                          # «Solo en Mac»: el paso no existe en este equipo (siempre apagado)
+        self._pm_ok = False
+        self.toggleable = (n - 1) in TOGGLEABLE
+        self._hover = False
+        bg, border, _ = self.COLORS["wait"]
+        self._from = self._to = (_qc(bg), _qc(border))
+        self._k, self._dash = 1.0, False
+        self._anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=280,
+                                       easingCurve=QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._anim_step)
+        # 29-nov-2026: mientras el paso trabaja, un brillo recorre su borde (y el fondo respira un poco)
+        import time as _time
+        self._clock = _time.monotonic
+        self._sweep = anim.frame_timer(self, 33, self.update)   # (de precisión en Windows: sin tironcitos)
+        # (14-dic-2026, «sigue puliendo») El ratón encima se funde (antes el borde saltaba) y el brillo del paso en
+        # marcha ENTRA y SE VA con un fundido (antes aparecía y desaparecía de golpe al empezar y al acabar el paso)
+        self._h, self._g = 0.0, 0.0
+        self._ha = QVariantAnimation(self, duration=140, easingCurve=QEasingCurve.Type.OutCubic)
+        self._ha.valueChanged.connect(lambda v: (setattr(self, "_h", float(v)), self.update()))
+        self._ga = QVariantAnimation(self, duration=360, easingCurve=QEasingCurve.Type.InOutQuad)
+        self._ga.valueChanged.connect(lambda v: setattr(self, "_g", float(v)))
+        self._ga.finished.connect(self._glow_done)
+        if self.toggleable:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip("Doble clic: activar o desactivar este paso")
+        else:
+            self.setToolTip("Este paso siempre se hace")
+        self.set("wait")
+
+    def _anim_step(self, v):
+        self._k = float(v)
+        self.update()
+
+    def _hover_to(self, on: bool) -> None:
+        self._ha.stop()
+        if T.reduce_motion() or not self.isVisible():
+            self._h = 1.0 if on else 0.0
+            self.update()
+            return
+        self._ha.setDuration(anim.dur(140 if on else 220))
+        self._ha.setStartValue(self._h)
+        self._ha.setEndValue(1.0 if on else 0.0)
+        self._ha.start()
+
+    def _glow_to(self, on: bool) -> None:
+        """El brillo del paso en marcha: entra (on) o se va (off) con un fundido; quieto, ni se pinta ni gira."""
+        to = 1.0 if on else 0.0
+        self._ga.stop()
+        if T.reduce_motion() or not self.isVisible():
+            self._g = 0.0 if T.reduce_motion() else to
+            self._glow_done()
+            return
+        if abs(self._g - to) < 1e-6:
+            self._glow_done()
+            return
+        self._sweep.start()                    # (también mientras se va: el brillo se apaga girando)
+        self._ga.setDuration(anim.dur(360 if on else 520))
+        self._ga.setStartValue(self._g)
+        self._ga.setEndValue(to)
+        self._ga.start()
+
+    def _glow_done(self) -> None:
+        if self._g <= 0.0 or self.state != "run" or T.reduce_motion() or not self.isVisible():
+            if self._ga.state() != QVariantAnimation.State.Running:
+                self._sweep.stop()
+        self.update()
+
+    def enterEvent(self, e):  # noqa: N802
+        self._hover = True
+        self._hover_to(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self._hover = False
+        self._hover_to(False)
+        super().leaveEvent(e)
+
+    def mouseDoubleClickEvent(self, e):  # noqa: N802
+        self.double_clicked.emit(int(self.property("n") or 0) - 1)
+        e.accept()
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self.ico.setVisible(self._pm_ok and self.width() >= self.WIDE)
+        compact = self.width() < self.WIDE
+        # 4-dic-2026 (8 pasos con JPEGmini): a 1280 cada paso mide ~99 px y se leía «Selecci…», «JPEGm…». Muy
+        # estrecho: sin el círculo del número (el orden ya se ve) y el nombre cabe entero.
+        self.num.setVisible(self.width() >= self.TIGHT)
+        if compact != self._compact:               # estrecha: menos margen y sin «→», así cabe «Fotos buenas»
+            self._compact = compact                # entero (antes «→ Fotos bue…» con la ventana a 1440)
+            self.lay.setContentsMargins(*((6, 9, 2, 9) if compact else (8, 9, 6, 9)))
+            self.lay.setSpacing(5 if compact else 7)
+            self.set(self.state)
+
+    def _sub_display(self, text: str) -> str:
+        return text[2:] if self._compact and text.startswith("→ ") else text
+
+    def set_unavailable(self, text: str, tip: str = ""):
+        """El paso no existe en este equipo (la Selección IA en Windows): apagado siempre, con `text` en vez de
+        «Desactivado», sin tachar y sin invitar al doble clic."""
+        self.unavail = text
+        self.toggleable = False
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if tip:
+            self.setToolTip(tip)
+        self.set_off(True)
+
+    def paintEvent(self, _):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bg = _mix(self._from[0], self._to[0], self._k)
+        border = _mix(self._from[1], self._to[1], self._k)
+        if self._h > 0.0 and self.toggleable and self.state in ("wait", "done", "skip", "error"):
+            border = _mix(border, QColor(T.ACCENT if self.state == "wait" and not self.off else T.BORDER_HI),
+                          0.55 * self._h)
+        pen = QPen(border, 1.0, Qt.PenStyle.CustomDashLine if self._dash else Qt.PenStyle.SolidLine)
+        if self._dash:
+            pen.setDashPattern([4, 3])
+        p.setPen(pen)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        gl = self._g
+        running = gl > 0.0 and self._sweep.isActive()
+        if running:                                # el fondo respira despacio
+            t = self._clock()
+            k = 0.5 + 0.5 * math.sin(t * 2.2)
+            bg = _mix(bg, QColor(215, 255, 79, 46), 0.35 * k * gl)
+        p.setBrush(bg)
+        p.drawRoundedRect(r, 12, 12)
+        if running:                                # brillo que recorre el borde (con su fundido de entrada y salida)
+            from PySide6.QtGui import QConicalGradient
+            ang = (t * 140) % 360
+            g = QConicalGradient(r.center(), -ang)
+            hi, lo = int(255 * gl), int(40 * gl)
+            g.setColorAt(0.0, QColor(215, 255, 79, hi))
+            g.setColorAt(0.10, QColor(215, 255, 79, lo))
+            g.setColorAt(0.5, QColor(215, 255, 79, 0))
+            g.setColorAt(0.90, QColor(215, 255, 79, lo))
+            g.setColorAt(1.0, QColor(215, 255, 79, hi))
+            p.setPen(QPen(g, 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 11.5, 11.5)
+
+    def set_off(self, off: bool):
+        """Paso desactivado: gris, «–» y «Desactivado» (se ve antes de empezar y durante el proceso)."""
+        self.off = off or bool(self.unavail)
+        self.set(self.state)
+
+    def set_note(self, state: str, text: str):
+        """Lo comprobado al acabar el paso («✓ 597 con Imagen»): en lugar de la carpeta, hasta el próximo evento."""
+        self.note, self.note_state = text, state
+        self.set(self.state)
+
+    def set(self, state: str):
+        self.state = state
+        if self.off and state == "wait":
+            state = "off"
+        bg, border, fg = self.COLORS.get(state, self.COLORS["wait"])
+        new = (_qc(bg), _qc(border))
+        if (new[0].rgba(), new[1].rgba()) != (self._to[0].rgba(), self._to[1].rgba()):
+            cur = (_mix(self._from[0], self._to[0], self._k), _mix(self._from[1], self._to[1], self._k))
+            self._from, self._to = cur, new
+            self._anim.stop()
+            if T.reduce_motion() or not self.isVisible():
+                self._k = 1.0
+            else:
+                self._k = 0.0
+                self._anim.start()
+        self._dash = state == "off"
+        mark = {"done": "✓", "skip": "✓", "error": "!", "off": "–"}.get(state)
+        old_num = self.num.text()
+        if mark:
+            self.num.setText(mark)
+        elif self.num.text() in ("✓", "!", "–"):
+            self.num.setText(str(self.property("n") or ""))
+        if self.num.text() != old_num and self.num.isVisible():
+            anim.fade_in(self.num, 240, start=0.15)     # (el «3» que pasa a «✓» se funde, no salta)
+        note = {"ok": "✓ ", "warn": "! ", "off": "– "}.get(self.note_state, "") + self.note if self.note else ""
+        self.sub.setText((self.unavail or "Desactivado") if state == "off" else (note or self._sub_display(self.sub_text)))
+        self.num.setStyleSheet(f"background:{border if state not in ('wait', 'off') else T.BORDER}; color:"
+                               f"{T.ACCENT_INK if state in ('run', 'done', 'skip') else T.TEXT}; border-radius:10px;")
+        self.title.setStyleSheet(f"color:{T.TEXT if state not in ('wait', 'off') else T.MUTED};"
+                                 + (" text-decoration: line-through;" if state == "off" and not self.unavail else ""))
+        note_col = {"ok": T.OK, "warn": T.DANGER}.get(self.note_state) if self.note and state != "off" else None
+        self.sub.setStyleSheet(f"color:{note_col or (fg if state != 'wait' else T.FAINT)};")
+        was = getattr(self, "_last_state", None)
+        self._last_state = state
+        self.ico.set_state(fg if state not in ("wait", "off") else self.ICON_IDLE, state == "run",
+                           pop=state in ("done", "skip") and was == "run")
+        self._pm_ok = True
+        self.ico.setVisible(self.width() >= self.WIDE)
+        # el brillo del borde solo se anima si la pastilla SE VE: durante el evento la ventana está oculta tras la
+        # pantalla de proceso y el temporizador giraba 30 veces por segundo durante horas para nada (ver showEvent)
+        self._glow_to(state == "run" and not T.reduce_motion())
+        self.update()
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if self.state == "run" and not T.reduce_motion():
+            if self._ga.state() != QVariantAnimation.State.Running:
+                self._g = 1.0
+            self._sweep.start()
+
+    def hideEvent(self, e):  # noqa: N802
+        super().hideEvent(e)
+        self._ga.stop()
+        self._g = 1.0 if self.state == "run" else 0.0      # (al volver a verse, como estaba; sin fundidos a medias)
+        self._sweep.stop()
+
+
+class CompareBar(QWidget):
+    """5-dic-2026 (4.65): al terminar, debajo de cada paso, lo que tardó de verdad frente a lo estimado. La barra es el
+    tiempo real (verde; ámbar si se pasó más de un 25 %) y la rayita blanca, lo estimado. Todas a la misma escala, así
+    se ve de un vistazo qué paso se llevó el evento. Siempre ocupa su sitio (vacía no pinta): la lista no salta."""
+    H = 4
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(self.H)
+        self.real = self.est = self.scale = 0.0
+
+    def set(self, real: float, est: float, scale: float):
+        self.real, self.est, self.scale = real, est, scale
+        self.update()
+
+    def clear(self):
+        if self.scale:
+            self.set(0.0, 0.0, 0.0)
+
+    def paintEvent(self, e):  # noqa: N802
+        if self.scale <= 0 or self.real <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        w, h = self.width(), self.height()
+        p.setBrush(QColor(255, 255, 255, 18))
+        p.drawRoundedRect(QRectF(0, 0, w, h), h / 2, h / 2)
+        over = self.est > 0 and self.real > self.est * 1.25
+        p.setBrush(QColor(T.WARN if over else T.OK))
+        p.drawRoundedRect(QRectF(0, 0, max(h, w * min(1.0, self.real / self.scale)), h), h / 2, h / 2)
+        if self.est > 0:
+            x = w * min(1.0, self.est / self.scale)
+            p.setBrush(QColor(255, 255, 255, 210))
+            p.drawRect(QRectF(max(0.0, x - 1), -1, 2, h + 2))
+        p.end()
+
+
+def compare_line(names: List[str], real: List[float | None], est: List[float]) -> str:
+    """Una línea para el registro: «Tiempos: DxO 38:11 (estimado 35:00) · …»; solo los pasos que trabajaron."""
+    parts = [f"{n} {fmt(r)} (estimado {fmt(e)})" for n, r, e in zip(names, real, est) if r and r >= 1 and e > 0]
+    return ("Tiempos: " + " · ".join(parts)) if parts else ""
+
+
+def event_summary_line(n: int, real: List[float | None], retries: List[dict] = (), gaps: float = 0.0,
+                       fallbacks: int = 0, busy: tuple = (0.0, 0)) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 146, 149 y 152) Resumen al final del registro: fotos, tiempo de trabajo, fotos por
+    minuto del evento entero y el tiempo perdido en reintentos (sumado de las líneas «↻ REINTENTO», nº 151)."""
+    work = sum(r for r in real if r and r >= 1)
+    if n <= 0 or work <= 0:
+        return ""
+    line = f"Resumen: {n:,} fotos en {fmt(work)} · {n / (work / 60):.1f} fotos/min".replace(".", ",")
+    retries = list(retries or ())
+    if retries:
+        lost = sum(float(r.get("segundos") or 0) for r in retries)
+        line += f" · {len(retries)} reintento{'s' if len(retries) != 1 else ''} ({fmt(lost)} perdidos)"
+    else:
+        line += " · sin reintentos"
+    if gaps >= 1:                                       # (20-dic-2026, nº 183) cerrar y abrir programas entre pasos
+        line += f" · {fmt(gaps)} entre pasos"
+    if busy and busy[0] >= 1:                           # (nº 147) lo que RawFlow tuvo el ratón y el teclado
+        line += f" · ratón y teclado ocupados {fmt(busy[0])} ({busy[1]} acciones)"
+    if fallbacks:                                       # (nº 176) rótulos que no se leyeron y se pulsaron por su sitio
+        line += f" · {fallbacks} clic{'s' if fallbacks != 1 else ''} por su sitio (sin leer el rótulo)"
+    return line
+
+
+def _busy_now() -> tuple:
+    """(nº 147) (segundos, acciones) con el ratón y el teclado en manos de RawFlow en este evento (solo Windows)."""
+    if sys.platform != "win32":
+        return (0.0, 0)
+    try:
+        from rawflow import winscreen
+        return winscreen.busy_take()
+    except Exception:  # noqa: BLE001
+        return (0.0, 0)
+
+
+def compare_previous(items: list, name: str, folder: str, n: int, secs: float) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 199) Este evento frente al anterior del MISMO tipo («Boda», «XV años»: la primera
+    palabra del nombre) que terminó bien y tenía más de 30 fotos: «Frente a «Boda - 5 dic 2026» (312 fotos, 2,1
+    fotos/min): este, 1,9 fotos/min (−10 %)». "" si no hay con qué comparar."""
+    kind = (name.split(" - ")[0] or name).strip().lower()
+    if not kind or n <= 0 or secs <= 0:
+        return ""
+    for it in reversed(items or []):
+        if (it.get("ok") and str(it.get("carpeta", "")) != str(folder) and int(it.get("fotos") or 0) > 30
+                and float(it.get("segundos") or 0) > 0
+                and str(it.get("nombre", "")).split(" - ")[0].strip().lower() == kind):
+            a = int(it["fotos"]) / (float(it["segundos"]) / 60)
+            b = n / (secs / 60)
+            d = (b / a - 1) * 100
+            return (f"Frente a «{it.get('nombre')}» ({int(it['fotos']):,} fotos, {a:.1f} fotos/min): este, "
+                    f"{b:.1f} fotos/min ({'+' if d >= 0 else '−'}{abs(d):.0f} %)").replace(".", ",").replace(",,", ",")
+    return ""
+
+
+def space_after(left: float, want: float, n: int) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 136) Tras este evento, para cuántas fotos más alcanza el disco (con lo que ocupa
+    cada foto de ESTE evento con todos sus pasos): «  ·  después, sitio para ~2.300 fotos más»."""
+    if n <= 0 or want <= 0 or left <= 0:
+        return ""
+    more = int(left / (want / n))
+    if more < 50:
+        return "  ·  después, casi lleno"
+    more = int(round(more, -2)) if more >= 1000 else int(round(more, -1))
+    cifra = f"{more:,}".replace(",", ".")
+    return f"  ·  después, sitio para ~{cifra} fotos más"
+
+
+STEP_SHOTS_KEEP = 24              # (nº 168) capturas de la pantalla de proceso que se guardan (3 eventos de 8 pasos)
+
+
+def save_step_shot(widget, folder: Path, i: int, state: str, side: int = 1280) -> Optional[Path]:
+    """(20-dic-2026, MEJORAS-400 nº 168) La pantalla de proceso al terminar el paso i, en «diagnostico»
+    («20261220-195737-paso8-done.jpg», 1280 px, ~150 KB): para ver luego qué decía en cada momento. Se quedan las
+    STEP_SHOTS_KEEP últimas."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    pm = widget.grab()
+    if pm.isNull():
+        return None
+    img = pm.toImage()
+    if img.width() > side:
+        img = img.scaledToWidth(side, Qt.TransformationMode.SmoothTransformation)
+    f = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-paso{i + 1}-{state}.jpg"
+    if not img.save(str(f), "JPG", 82):
+        return None
+    for old in sorted(folder.glob("*-paso*-*.jpg"))[:-STEP_SHOTS_KEEP]:
+        old.unlink(missing_ok=True)
+    return f
+
+
+def imagen_cost_line(before: dict, after: dict) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 150) Cuántas fotos de la prueba de Imagen gastó el evento: lo que quedaba al
+    empezar menos lo que queda al acabar, según el registro de Imagen («Imagen: este evento gastó 479 fotos de
+    prueba · quedan 1.521 de 2.000»). Con plan de pago, o si no se sabe, nada."""
+    if not before or not after or not before.get("prueba") or not after.get("prueba"):
+        return ""
+    q0, q1 = before.get("quedan"), after.get("quedan")
+    if q0 is None or q1 is None or q1 > q0 or after.get("cuando") == before.get("cuando"):
+        return ""
+    mil = lambda n: f"{n:,}".replace(",", ".")          # noqa: E731
+    tot = f" de {mil(after['total'])}" if after.get("total") else ""
+    return f"Imagen: este evento gastó {mil(q0 - q1)} fotos de prueba · quedan {mil(q1)}{tot}"
+
+
+def resumed_banner(start: int) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 40) Al retomar un evento, la franja de arriba lo dice unos segundos: «Retomado:
+    sigue desde el paso 5 (Retouch4me) · 4 pasos ya hechos». Desde el paso 1, nada."""
+    if not 0 < start < len(STEPS):
+        return ""
+    return (f"Retomado: sigue desde el paso {start + 1} ({STEPS[start][0]})  ·  {start} paso"
+            f"{'s' if start != 1 else ''} ya hecho{'s' if start != 1 else ''}")
+
+
+def retry_banner(line: str, total: int) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 39 y 145) De «↻ REINTENTO | paso 6 Luminar Neo | intento 1 de 3 | 40 s | causa: …»
+    (nº 151), la franja de la pantalla de proceso: «Luminar Neo: intento 2 de 3 · 1 reintento en este evento»."""
+    import re as _re
+    m = _re.match(r"↻ REINTENTO \| paso \d+ (.+?) \| intento (\d+) de (\d+) \|", line)
+    if not m:
+        return ""
+    return (f"{m.group(1)}: intento {int(m.group(2)) + 1} de {m.group(3)}  ·  {total} reintento"
+            f"{'s' if total != 1 else ''} en este evento")
+
+
+def past_step_times(log: Path, event: str, tail: int = 4_000_000) -> dict:
+    """(20-dic-2026, MEJORAS-400 nº 129) {paso: «12:05»} con lo que tardó cada paso de ESE evento la última vez que
+    trabajó de verdad (las líneas «[paso N …] done  en 12:05» del registro tras su «=== EVENTO»). Al retomar un
+    evento, los pasos ya hechos dicen su tiempo en vez de «—». Los «en 0 s» (ya estaba hecho) no cuentan."""
+    import os as _os
+    import re as _re
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - tail))
+            txt = f.read().decode("utf-8", "replace")
+    except OSError:
+        return {}
+    want = _os.path.normcase(str(event).rstrip("\\/"))
+    cur, out = None, {}
+    for line in txt.splitlines():
+        body = line[21:] if len(line) > 21 else ""
+        if body.startswith("=== EVENTO "):
+            cur = _os.path.normcase(body[len("=== EVENTO "):].split("  (")[0].strip().rstrip("\\/"))
+            continue
+        if cur != want:
+            continue
+        m = _re.match(r"\[paso (\d+) [^\]]*\] done\s+en (.+?)(?: \(estimado|$)", body)
+        if m and m.group(2).strip() not in ("0 s", "1 s"):
+            out[int(m.group(1)) - 1] = m.group(2).strip()
+    return out
+
+
+def step_line(el: float, rem: float, now: float = None) -> str:
+    """El tiempo del paso en marcha: «11:27  ·  faltan 25 min  ·  acaba 7:33 PM». (20-dic-2026, MEJORAS-400 nº 128) la
+    hora en que acaba ESTE paso, no solo el evento; con menos de 2 min, sin hora (cambiaría a cada momento)."""
+    if rem <= 1:
+        return f"{fmt(el)}  ·  casi"
+    line = f"{fmt(el)}  ·  faltan {fmt_est(rem)}"
+    if rem >= 120:
+        from rawflow.timing import clock
+        line += f"  ·  acaba {clock((time.time() if now is None else now) + rem)}"
+    return line
+
+
+def double_warning(name: str, elapsed: float, est: float) -> str:
+    """(20-dic-2026, MEJORAS-400 nº 172) Aviso cuando un paso lleva el DOBLE de lo que suele tardar (su estimación sale
+    del ritmo de los últimos eventos): algo lo frena (otra app usando la tarjeta, un aviso tapando el programa…).
+    Solo pasos de 2 min o más (en los cortos, el doble es ruido)."""
+    if est < 120 or elapsed < 2 * est:
+        return ""
+    return f"⚠ {name} lleva {fmt(elapsed)}, el doble de lo que suele tardar ({fmt(est)}): algo lo está frenando."
+
+
+class ClockWatch:
+    """(20-dic-2026, MEJORAS-400 nº 164) ¿Cambió la hora del sistema durante el evento (ajuste a mano, cambio de zona
+    al viajar, sincronización)? Se compara lo que avanzó el reloj de la pared con lo que avanzó el reloj monotónico
+    (el que usan todas las mediciones de RawFlow, nº 181): si difieren más de `limit` s, las horas del registro y la
+    «hora de fin» saltan aunque los tiempos medidos sigan bien. Devuelve el salto (s) la primera vez; luego, 0."""
+
+    def __init__(self, limit: float = 60.0, wall=None, mono=None):
+        self.limit = limit
+        self.wall, self.mono = wall or time.time, mono or time.monotonic
+        self.w0, self.m0 = self.wall(), self.mono()
+
+    def jump(self) -> float:
+        w, m = self.wall(), self.mono()
+        d = (w - self.w0) - (m - self.m0)
+        if abs(d) > self.limit:
+            self.w0, self.m0 = w, m                   # (un solo aviso por salto)
+            return d
+        return 0.0
+
+
+def key_label(combo: str, mac: Optional[bool] = None) -> str:
+    """(21-dic-2026) «Ctrl+F» como se pulsa en este equipo: en el Mac «⌘F» (Qt pone Ctrl = ⌘ allí)."""
+    mac = sys.platform == "darwin" if mac is None else mac
+    return combo.replace("Ctrl+", "⌘") if mac else combo
+
+
+def shortcut_help(mac: Optional[bool] = None) -> List[Tuple[str, str]]:
+    """Los atajos que enseña Soporte › Ayuda: los de la ventana (_shortcuts) y los del panel de Ajustes."""
+    return [(key_label(c, mac), w) for c, w in (
+        ("Ctrl+,", "Ajustes"), ("Ctrl+N", "Evento nuevo"), ("Ctrl+O", "Abrir carpeta"),
+        ("Ctrl+L", "Registro"), ("Ctrl+H", "Historial"), ("F1", "Recorrido"),
+        ("Ctrl+F", "Buscar un ajuste"), ("Ctrl+1…4", "Pestañas de Ajustes"))]
+
+
+def run_stamp() -> str:
+    """(20-dic-2026, MEJORAS-400 nº 154 y 196) Al empezar cada evento: versión exacta, cuándo se compiló y la zona
+    horaria (un evento de viaje no se confunde con las horas del registro)."""
+    import sys as _s
+    from rawflow import __version__
+    try:
+        src = Path(_s.executable) if getattr(_s, "frozen", False) else Path(__file__)
+        built = time.strftime("%Y-%m-%d %H:%M", time.localtime(src.stat().st_mtime))
+    except OSError:
+        built = "?"
+    z = time.strftime("%z")
+    zona = f"UTC{z[:3]}:{z[3:]}" if len(z) == 5 else (z or "?")
+    return f"RawFlow {__version__} · compilado {built} · hora local {zona}"
+
+
+class TimePanel(QFrame):
+    """Tiempos de cada paso: estimado antes de empezar; transcurrido y restante durante."""
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.title = label("TIEMPO ESTIMADO", "sectionTitle")
+        lay.addWidget(self.title)
+        lay.addSpacing(10)
+        self.rows = []
+        self.bars: List[CompareBar] = []
+        # (8-dic-2026) los 8 pasos van en una caja que se esconde en pantallas bajas (set_compact): a 1280×720 o
+        # 1366×768 ocupaban el panel y la tarjeta de la memoria salía cortada
+        self.rows_box = QWidget()
+        rbl = QVBoxLayout(self.rows_box)
+        rbl.setContentsMargins(0, 0, 0, 0)
+        rbl.setSpacing(0)
+        lay.addWidget(self.rows_box)
+        for i, (t, _) in enumerate(STEPS, 1):
+            r = QHBoxLayout()
+            r.setContentsMargins(0, 7, 0, 7 - CompareBar.H)        # (la barra de abajo ocupa lo que se quita)
+            name = QLabel(f"<span style='color:{T.FAINT}'>{i}</span>&nbsp;&nbsp;&nbsp;{t}")   # número atenuado
+            name.setFont(font(13, QFont.Weight.DemiBold, tnum=True))
+            val = QLabel("—")
+            val.setFont(font(13, QFont.Weight.Medium, tnum=True))      # misma letra que el resto, cifras alineadas
+            val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            r.addWidget(name, 1)
+            r.addWidget(val)
+            rbl.addLayout(r)
+            bar = CompareBar()
+            rbl.addWidget(bar)
+            self.bars.append(bar)
+            self.rows.append((name, val))
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background:{T.BORDER};")
+        lay.addSpacing(6)
+        lay.addWidget(line)
+        lay.addSpacing(10)
+        tr = QHBoxLayout()
+        self.total_name = QLabel("Total")
+        self.total_name.setFont(font(15, QFont.Weight.Bold))
+        self.total = QLabel("—")
+        self.total.setFont(font(22, QFont.Weight.Bold))
+        self.total.setStyleSheet(f"color:{T.ACCENT};")
+        self.total.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        tr.addWidget(self.total_name, 1)
+        tr.addWidget(self.total)
+        lay.addLayout(tr)
+        self.foot = label("", "faint")
+        self.foot.setAlignment(Qt.AlignmentFlag.AlignRight)
+        lay.addSpacing(4)
+        lay.addWidget(self.foot)
+        self.basis = label("", "faint")             # en qué se basa la estimación («según 43 mediciones reales»)
+        self.basis.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.basis.setStyleSheet(f"color:{T.FAINT}; font-size:11px;")
+        self.basis.hide()
+        lay.addWidget(self.basis)
+        self.est = [0.0] * len(STEPS)
+        self.start = [0.0] * len(STEPS)
+        self.dur: List[float | None] = [None] * len(STEPS)
+        self.cur = -1
+        self.t0 = 0.0
+        self.frac = -1.0
+        self.off: set = set()
+        self.unavailable: Dict[int, str] = {}       # pasos que no existen en este equipo: {paso: «solo en Mac»}
+
+    def set_compact(self, on: bool) -> None:
+        """(8-dic-2026) En pantallas bajas, solo el total (los pasos, al pasar el ratón por él)."""
+        if self.rows_box.isHidden() == on:
+            return
+        self.rows_box.setVisible(not on)
+        self._total_tip()
+
+    def _total_tip(self) -> None:
+        tip = "\n".join(f"{i}. {STEPS[i - 1][0]}: {v.text()}" for i, (_, v) in enumerate(self.rows, 1)) \
+            if self.rows_box.isHidden() else ""
+        self.total.setToolTip(tip)
+        self.total_name.setToolTip(tip)
+
+    @staticmethod
+    def _put(lbl: QLabel, text: str):
+        """Cambia un valor con un fundido corto (no salta de golpe); si no cambió, nada. (14-dic-2026) Un reloj que
+        avanza («0:02», «0:03»…) cambia sin fundido: antes volvía a fundirse desde el 20 % cada segundo."""
+        old = lbl.text()
+        if old != text:
+            lbl.setText(text)
+            from rawflow.widgets import _shape
+            if _shape(old) != _shape(text):
+                anim.fade_in(lbl, 260, start=0.2)
+
+    def _style(self, i: int, state: str):
+        name, val = self.rows[i]
+        col = {"wait": T.MUTED, "run": T.ACCENT, "done": T.OK, "error": T.DANGER, "off": T.FAINT}[state]
+        # apagado: atenuado (antes salía en blanco, más visible que los pasos que sí se van a hacer)
+        anim.tint(name, {'wait': T.MUTED, 'off': T.FAINT}.get(state, T.TEXT))     # (con fundido, no de golpe)
+        anim.tint(val, col)
+
+    def show_estimate(self, est: List[float]):
+        self.title.setText("TIEMPO ESTIMADO")
+        for b in self.bars:
+            b.clear()
+        self.est = list(est)
+        for i, e in enumerate(est):
+            if i in self.unavailable:
+                self.rows[i][1].setText(self.unavailable[i])
+                self._style(i, "off")
+            elif i in self.off and i != STEP_IMG:         # Imagen desactivado aún tiene Bridge: su tiempo cuenta
+                self.rows[i][1].setText("desactivado")
+                self._style(i, "off")
+            else:
+                self._put(self.rows[i][1], approx(e) + ("  · solo Bridge" if i in self.off else ""))
+                self._style(i, "wait")
+        self.total_name.setText("Total")
+        self._put(self.total, approx(sum(est)))
+        self.foot.setText(f"Si empiezas ahora, termina {end_phrase(sum(est))}")
+        self._total_tip()
+
+    def set_basis(self, per_step: List[str], summary: str):
+        """De dónde sale cada tiempo (30-nov-2026, «datos más reales»): al pasar el ratón por un paso, cuántas veces se
+        midió en este equipo y cómo fue la última; debajo del total, cuántas mediciones reales hay detrás."""
+        for (name, val), tip in zip(self.rows, per_step):
+            name.setToolTip(tip)
+            val.setToolTip(tip)
+        self.basis.setText(summary[:1].upper() + summary[1:] + " en este equipo" if summary else "")
+        self.basis.setVisible(bool(summary))
+
+    def begin_run(self, est: List[float], start_at: int, past: dict = None):
+        self.basis.hide()                           # durante el proceso mandan los tiempos reales de cada paso
+        for b in self.bars:
+            b.clear()
+        self.title.setText("TIEMPO DEL PROCESO")
+        self._frac0 = None                          # (21-dic-2026, revisión) el avance de partida es de ESTE arranque
+        self.est = (list(est) + [0.0] * len(STEPS))[:len(STEPS)]   # (una estimación de antes, con un paso menos, no falla)
+        self.dur = [0.0 if i < start_at else None for i in range(len(STEPS))]
+        # cada evento mide desde cero: con las horas de inicio del evento anterior, al reintentar los pasos ya hechos
+        # salían con «✓ 15:00» (el rato desde entonces) y ese tiempo falso se guardaba como medición real
+        self.start = [0.0] * len(STEPS)
+        self.gaps, self._last_end = 0.0, 0.0           # (nº 183) tiempo entre pasos de este arranque
+        self.cur, self.t0, self.frac = -1, time.monotonic(), -1.0
+        for i in range(len(STEPS)):
+            if i in self.unavailable:
+                self._style(i, "off")
+                self.rows[i][1].setText(self.unavailable[i])
+            elif i >= start_at and i in self.off and i != STEP_IMG:
+                self._style(i, "off")
+                self.rows[i][1].setText("desactivado")
+            else:
+                self._style(i, "done" if i < start_at else "wait")
+                # (20-dic-2026, nº 129) lo que tardó de verdad en el intento anterior (del registro), no «—»
+                self.rows[i][1].setText((f"✓ {past[i]} (antes)" if past and i in past else "—") if i < start_at
+                                        else approx(self.est[i]))
+        self.tick()
+
+    def step(self, i: int, state: str):
+        now = time.monotonic()
+        if state == "run":
+            self.cur, self.frac = i, -1.0
+            self.start[i] = now
+            # (21-dic-2026, revisión) al reintentar un paso a medias, el avance de partida del intento anterior no
+            # vale: «faltan» salía casi en cero (contaba lo ya hecho como hecho en este rato)
+            self._frac0 = None
+            last = getattr(self, "_last_end", 0.0)      # (20-dic-2026, nº 183) cerrar uno y abrir el siguiente
+            if last and now > last:
+                self.gaps = getattr(self, "gaps", 0.0) + (now - last)
+            self._last_end = 0.0
+            self._style(i, "run")
+        elif state == "off":
+            self.dur[i] = (now - self.start[i]) if self.start[i] else 0.0
+            self._style(i, "off")
+            self.rows[i][1].setText(self.unavailable.get(i) or
+                                    ("desactivado" + (f"  · {fmt(self.dur[i])}" if self.dur[i] >= 1 else "")))
+            if i == self.cur:
+                self.cur = -1
+        elif state in ("done", "skip", "error") and self.start[i]:
+            self.dur[i] = now - self.start[i]
+            self._last_end = now
+            self._style(i, "error" if state == "error" else "done")
+            self._put(self.rows[i][1], ("✗ " if state == "error" else "✓ ") + fmt(self.dur[i]))
+            if i == self.cur:
+                self.cur = -1
+        self.tick()
+
+    def remaining_current(self) -> float:
+        if self.cur < 0:
+            return 0.0
+        el = time.monotonic() - self.start[self.cur]
+        from rawflow import live
+        own = live.eta(self.cur, max_age=300)      # el propio paso sabe en qué fase va y a qué ritmo real
+        if own is not None:
+            return own
+        model = max(0.0, self.est[self.cur] - el)
+        if 0.02 <= self.frac < 1 and el > 3:
+            # (20-dic-2026, evento retomado con 112 de 479 ya hechas: «faltan 30 min» el primer minuto; eran 1 h 23)
+            # El avance con el que EMPIEZA el paso (lo ya hecho en un intento anterior) no se hizo en este rato: el
+            # ritmo real sale solo de lo avanzado DESDE entonces; hasta que avance algo, manda la estimación.
+            f0 = getattr(self, "_frac0", None)
+            if f0 is None or f0[0] != self.cur or self.frac < f0[1]:
+                f0 = self._frac0 = (self.cur, self.frac if el < 20 else 0.0)
+            gained = self.frac - f0[1]
+            if gained < 0.01:
+                return model
+            seen = el * (1 - self.frac) / gained       # lo que dice el avance real de este paso
+            w = min(1.0, 0.35 + gained * 1.3)          # cuanto más avanza, más manda lo real
+            return w * seen + (1 - w) * model
+        if self.frac >= 1:
+            return 0.0
+        return model
+
+    def left_seconds(self) -> float:
+        return self.remaining_current() + self._future_left()
+
+    DRIFT_MIN_S = 300.0                 # (nº 121) con menos de 5 min estimados ya hechos, no se corrige nada
+    DRIFT_CLAMP = (0.8, 1.25)
+
+    def drift(self) -> float:
+        """(20-dic-2026, MEJORAS-400 nº 121) Cuánto se está desviando ESTE evento de lo estimado (real / estimado de los
+        pasos ya hechos en este arranque), a medias y con tope: si DxO tardó un 6 % más, lo que falta se alarga un 3 %.
+        El equipo (temperatura, otra app abierta, el límite de 65 W) suele afectar a todos los pasos a la vez."""
+        rows = [(d, e) for _i, d, e in self.compared() if e and e >= 60 and d >= 60]
+        est = sum(e for _, e in rows)
+        if est < self.DRIFT_MIN_S:
+            return 1.0
+        ratio = sum(d for d, _ in rows) / est
+        return max(self.DRIFT_CLAMP[0], min(self.DRIFT_CLAMP[1], 1.0 + 0.5 * (ratio - 1.0)))
+
+    def _future_left(self) -> float:
+        """Lo estimado de los pasos que aún no empezaron, corregido por la desviación del evento (nº 121)."""
+        k = self.drift()
+        return k * sum(self.est[j] for j in range(len(STEPS)) if self.dur[j] is None and j != self.cur)
+
+    def tick(self):
+        if self.cur >= 0:
+            el = time.monotonic() - self.start[self.cur]
+            rem = self.remaining_current()
+            self.rows[self.cur][1].setText(step_line(el, rem))
+        left = self.remaining_current() + self._future_left()
+        if self.t0:
+            el_total = time.monotonic() - self.t0
+            self.total_name.setText(f"Total&nbsp;&nbsp;<span style='color:{T.MUTED}; font-weight:500'>"
+                                    f"{fmt(el_total)}</span>")
+            self.total.setText(f"faltan {fmt_est(left)}" if left > 1 else "terminando…")
+            self.foot.setText(f"Termina {end_phrase(left)}")
+
+    def finish(self, ok: bool):
+        el = time.monotonic() - self.t0 if self.t0 else 0
+        self.cur = -1
+        self.total_name.setText("Total")
+        self.total.setText(fmt(el))
+        self.foot.setText("Terminado ✓" if ok else "Se detuvo")
+        self.t0 = 0.0
+        self.show_compare(ok)
+
+    def compared(self) -> List[tuple]:
+        """[(paso, real, estimado)] de los pasos que trabajaron en ESTE arranque (no los ya hechos ni los apagados)."""
+        out = []
+        for i, d in enumerate(self.dur):
+            if d is None or d < 1 or i in self.unavailable or (i in self.off and i != STEP_IMG):
+                continue
+            out.append((i, d, self.est[i] if i < len(self.est) else 0.0))
+        return out
+
+    def show_compare(self, ok: bool):
+        """(4.65) Lo real frente a lo estimado, paso a paso (barras) y en total (debajo del total)."""
+        rows = self.compared()
+        if not rows:
+            return
+        scale = max(max(r, e) for _, r, e in rows)
+        for i, real, est in rows:
+            self.bars[i].set(real, est, scale)
+            if est > 0:
+                d = real - est
+                tip = (f"Tardó {fmt(real)} · estimado {fmt(est)} · "
+                       + (f"{fmt(abs(d))} {'más' if d > 0 else 'menos'} ({100 * d / est:+.0f} %)" if abs(d) >= 30
+                          else "justo lo estimado"))
+                for w in self.rows[i]:
+                    w.setToolTip(tip)
+        real_t, est_t = sum(r for _, r, _ in rows), sum(e for _, _, e in rows)
+        if ok and est_t > 0 and abs(real_t - est_t) >= 60:
+            d = real_t - est_t
+            self.foot.setText(f"Terminado ✓ · {fmt_est(abs(d))} {'más' if d > 0 else 'menos'} de lo estimado")
+
+
+class MainWindow(QMainWindow):
+    kind_found = Signal(tuple, dict)      # (tarjetas, resultado de tipo_evento.detect): Boda / XV años, en su hilo
+    sel_checked = Signal(str)             # el motor de la Selección IA, comprobado de verdad (OpenCV cargado), en su hilo
+    thumb_ready = Signal(str, object)     # (4.81, mejora 11) miniatura de una memoria, leída en otro hilo
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
+        self.resize(1180, 800)
+        self.setMinimumSize(1060, 720)
+
+        self.settings = user_settings()
+        try:                                      # (21-dic-2026) las opciones de ⚙ › General que se cambiaron alguna vez
+            from rawflow import opciones
+            opciones.apply(self.settings)
+        except Exception:  # noqa: BLE001           # (nunca para el arranque)
+            pass
+        self.base_dir = self.settings.value("dest_base_v2", core.default_base_dir())
+        apps = [a for a in core.find_dxo_apps() if core.is_pureraw(a)] or core.find_dxo_apps()
+        saved = self.settings.value("dxo_path", "")
+        self.dxo_path = saved if saved and os.path.exists(saved) else (apps[0] if apps else "")
+        self.preset = self.settings.value("dxo_preset", core.DEFAULT_PRESET)
+        self.steps_off = self._load_steps_off()
+        # Ganchos de PRUEBA, solo para este arranque: nada se guarda en tus ajustes (README, «Prueba con memoria falsa»):
+        #   open --env RAWFLOW_SIMULAR_USB=PRUEBA_SD --env "RAWFLOW_EVENTO=…" --env RAWFLOW_AUTOEJECUTAR=1
+        #        --env RAWFLOW_PASOS=todos -a /Applications/RawFlow.app
+        self.steps_test = os.environ.get("RAWFLOW_PASOS", "").strip().lower() == "todos"
+        if self.steps_test:
+            self.steps_off = set()                      # los 6 pasos, sin tocar «pasos_apagados»
+        if any(os.environ.get(k) for k in ("RAWFLOW_SIMULAR_USB", "RAWFLOW_EVENTO", "RAWFLOW_AUTOEJECUTAR", "RAWFLOW_PASOS")):
+            self.setWindowTitle(f"{APP_NAME} · PRUEBA")  # que se vea que este arranque es de prueba
+
+        self.cards: Dict[str, DriveCard] = {}
+        self.dropped: Dict[str, List[str]] = {}    # carpetas / fotos ARRASTRADAS: como memorias, nunca se expulsan
+        self._drop_n = 0
+        self.setAcceptDrops(True)
+        self.drop_overlay = None                   # «Suelta para añadir» (se crea con la ventana)
+        self.results: Dict[str, List[core.RawFile]] = {}
+        self.scanners: Dict[str, ScanWorker] = {}
+        self.hidden: Dict[str, DriveCard] = {}     # memorias revisándose que aún no enseñan RAW (no se ven)
+        self.no_raw: set = set()                   # memorias puestas sin ningún RAW (no se enseñan)
+        self.backups: set = set()                  # copias de seguridad en marcha (BackupWorker)
+        self.pipe: Pipeline | None = None
+        self.last_event: Path | None = None
+        self.failed_step = 0
+        self.perm_dialog = None
+        self.vm_install_dialog = None
+        self.estimator = Estimator(self.settings)
+        self.run_n, self.run_bytes = 0, 0
+        self.clock = QTimer(self, interval=1000, timeout=lambda: (self.timepanel.tick(), self._run_tick()))
+        self.power_timer = QTimer(self, interval=5000)       # ¿sin cargador durante el evento? → avisar
+        self.power_timer.timeout.connect(self._power_tick)
+        self.power_note = {"warned": False, "level": -1, "last": 0.0}
+        self.sampler = None
+        self.countdown_left = 0
+        self.autorun_keys = ()
+        from rawflow.overlays import Curtain, MiniPanel
+        self.mini = MiniPanel()
+        self.curtain = Curtain()
+        self.mirrored = False
+        from rawflow.runscreen import FolderButton, MonitorsButton, RunScreen, StopButton
+        from rawflow.inputlock import InputLock
+        self.runscreen = RunScreen(STEPS)
+        self.stopbtn = StopButton()                 # «Parar», siempre a mano durante el evento
+        self.monbtn = MonitorsButton()              # «Apagar monitores» (abajo a la derecha; Enter para encenderlos)
+        self.stopbtn.stop.connect(self._stop_clicked)
+        self.folderbtn = FolderButton()             # (4.81, mejora 39) «Ver carpeta» del evento, sin pararlo
+        self.folderbtn.clicked.connect(lambda: self.last_event and core.reveal_in_file_manager(Path(self.last_event)))
+        self._banner_t = QTimer(self, singleShot=True, interval=25_000,     # (mejora 56) el aviso ⚠ se va solo
+                                timeout=lambda: self.runscreen.set_banner(""))
+        self.inputlock = InputLock(self)
+        self.inputlock.cancel.connect(self._lock_cancel)
+        self.inputlock.state.connect(self._lock_state)
+
+        from rawflow.pipeline import restore_stage_manager
+        restore_stage_manager()                 # por si RawFlow se cerró a mitad de un evento
+        self._build()
+        self._refresh_ready()
+        # programas instalados DESPUÉS de abrir RawFlow (p. ej. en un PC nuevo): se detectan solos, sin reiniciar
+        self.ready_timer = QTimer(self, interval=15000)
+        self.ready_timer.timeout.connect(self._refresh_ready_idle)
+        self.ready_timer.start()
+        ev, desde = os.environ.get("RAWFLOW_PRUEBA_EVENTO"), os.environ.get("RAWFLOW_PRUEBA_DESDE")
+        if ev and desde and Path(ev).is_dir():   # solo pruebas: reintentar un evento desde el paso N
+            QTimer.singleShot(1500, self, lambda: self._run(Path(ev), [], [], int(desde) - 1))
+        else:
+            self._offer_pending()               # un evento que quedó a medias (aunque RawFlow se cerrara)
+        self._update_summary()
+        self._shortcuts()                          # (4.81, mejoras 30 y 82) Ctrl+, Ctrl+N, Ctrl+O, F1, Ctrl+L, Ctrl+H
+        self.thumb_ready.connect(self._on_thumb)
+        QTimer.singleShot(400, self._focus_name)   # (4.81, mejora 4) se puede escribir el nombre sin pulsar antes
+        QTimer.singleShot(1800, self._maybe_news_or_tour)   # (4.81, mejoras 90 y 99)
+
+        if core.SYSTEM == "Darwin" and getattr(sys, "frozen", False):
+            try:                                   # abrir RawFlow sola al conectar una memoria con RAW
+                from rawflow import autostart
+                autostart.install()
+            except Exception:  # noqa: BLE001
+                pass
+        self.kind_found.connect(self._on_kind_found)
+        self.sel_checked.connect(self._on_sel_checked)
+        import threading                            # el modelo de caras, cargado ya (Boda / XV al conectar la memoria)
+        threading.Thread(target=self._warm, daemon=True, name="tipo-de-evento-modelo").start()
+        self.watcher = DriveWatcher(self)
+        self.watcher.changed.connect(self._drives_changed)
+        self.watcher.start()
+        if core.SYSTEM == "Darwin" and getattr(sys, "frozen", False) \
+                and not self.settings.value("perms_shown_v2", False, type=bool):
+            self.settings.setValue("perms_shown_v2", True)
+            QTimer.singleShot(900, self._show_permissions)
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        root = QWidget(objectName="root")
+        self.setCentralWidget(root)
+        # 5-dic-2026 (propuesta 1 «Muro inclinado», elegida): detrás de todo, un muro de fotos inclinado que se mueve
+        # despacio; el contenido del lobby va encima, en un panel de cristal. Quieto durante el evento y al fondo.
+        from rawflow.muro import Muro
+        self.muro = Muro(root, content=self._lobby_rect, busy=lambda: bool(self.pipe and self.pipe.isRunning()))
+        from rawflow.problemas import ProblemsButton, seed
+        if seed(self.LOG.with_name("problemas.log"), self.LOG):       # historial: lo de antes del último evento, visto
+            old = ""
+            try:
+                for ln in self.LOG.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if ln[21:].startswith("=== EVENTO"):
+                        old = ln[:19]
+            except OSError:
+                pass
+            from rawflow.problemas import is_capture, read_lines
+            self.settings.setValue("problemas_vistos", sum(1 for x in read_lines(self.LOG.with_name("problemas.log"))
+                                                           if not is_capture(x)
+                                                           if x[:19] < old))
+        self.probbtn = ProblemsButton(self.LOG.with_name("problemas.log"), self.settings, root)   # abajo a la derecha
+        self.probbtn.clicked.connect(self._problems_open)
+        self.probbtn.setAccessibleName("Problemas y avisos")           # (4.81, mejora 85)
+        QTimer.singleShot(0, self._place_probbtn)
+        outer = self._outer = QVBoxLayout(root)
+        outer.setContentsMargins(28, 22, 28, 58)   # (abajo: el icono de problemas)
+        outer.setSpacing(18)
+
+        head = QHBoxLayout()
+        # (9-dic-2026, «el icono aún sigue sin aparecer») el icono de RawFlow delante de la marca (antes un punto lima):
+        # sin la barra de título de Windows, era el único sitio donde se veía dentro del programa
+        from rawflow.widgets import icon_pixmap
+        dot = QLabel()
+        dot.setFixedSize(30, 30)
+        dpr = 3.0
+        pm = icon_pixmap(int(30 * dpr))
+        pm.setDevicePixelRatio(dpr)
+        dot.setPixmap(pm)
+        dot.setAccessibleName("RawFlow")
+        word = label("RAWFLOW", "wordmark")
+        word.setFont(font(21, QFont.Weight.ExtraBold))
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+        sh = QGraphicsDropShadowEffect(word)       # (4.81, mejora 76) se lee también sobre una foto clara del muro
+        sh.setOffset(0, 1)
+        sh.setBlurRadius(16)
+        sh.setColor(QColor(0, 0, 0, 200))
+        word.setGraphicsEffect(sh)
+        head.setSpacing(8)                         # (sin esto heredaba los 18 px de la ventana: todo muy separado)
+        head.addWidget(dot)
+        head.addSpacing(6)                         # el icono va pegado a la marca: es parte del logotipo
+        head.addWidget(word)
+        from rawflow import __version__
+        ver = label(f"v{__version__}", "faint")
+        ver.setFont(font(11, QFont.Weight.DemiBold))
+        ver.setStyleSheet(f"color:{T.MUTED}; border:1px solid {T.BORDER}; border-radius:7px; padding:1px 6px;")
+        head.addSpacing(2)
+        head.addWidget(ver, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addSpacing(16)
+        head.addStretch(1)
+        # a la derecha, todo con la misma pastilla (28 px de alto): estado, interruptor y botones secundarios
+        self.btn_update = QPushButton("", objectName="chipButton")   # aparece solo si hay una versión nueva en GitHub
+        self.btn_update.setProperty("tone", "accent")
+        self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update.clicked.connect(self._update_now)
+        self.btn_update.hide()
+        head.addWidget(self.btn_update)
+        self.ready_chip = label("", "chip")
+        head.addWidget(self.ready_chip)
+        self.btn_auto = SwitchButton("Autoejecutar")
+        self.btn_auto.setToolTip("Al conectar una memoria con RAW, RawFlow empieza sola (con cuenta atrás de 3 s).")
+        self.btn_auto.setChecked(self.settings.value("autorun", True, type=bool))
+        if os.environ.get("RAWFLOW_AUTOEJECUTAR") == "1":      # prueba: encendido en este arranque (no se guarda)
+            self.btn_auto.setChecked(True)
+        self.btn_auto.toggled.connect(self._auto_toggled)
+        self._auto_style()
+        # 30-nov-2026: «Mover mis ventanas» (apagado): durante el evento, ¿llevar al monitor libre las ventanas TUYAS
+        # que caigan en el de trabajo? Apagado, RawFlow no toca ninguna ventana tuya.
+        self.btn_mine = SwitchButton("Mover mis ventanas")
+        self.btn_mine.setToolTip("Encendido: durante el evento, tus ventanas (Chrome, carpetas…) que caigan en el monitor "
+                                 "de trabajo se llevan al otro. Apagado: RawFlow no toca ninguna ventana tuya.")
+        # (9-dic-2026, el usuario: «que ningún programa que abra o use vaya al monitor izquierdo… solo los programas
+        # que usa RawFlow») ahora viene ENCENDIDO; clave nueva para que no valga el «apagado» guardado de antes
+        # (18-dic-2026, el usuario: «quita y déjalo por default») fuera del menú y SIEMPRE encendido: no vale un
+        # «apagado» guardado de antes
+        self.btn_mine.setChecked(True)
+        self.btn_mine.toggled.connect(self._mine_toggled)
+        # (9-dic-2026) solo hide(), NUNCA setVisible(True): un widget sin padre que se «enseña» sale un instante como
+        # ventana suelta al abrir RawFlow (el «cuadro» que aparecía antes de la ventana)
+        self.btn_mine.hide()
+        self._mine_toggled(self.btn_mine.isChecked())
+        # 7-dic-2026 (pedido): «Modo selección»: sin nombre ni Empezar; arrastras una carpeta y se analiza en su sitio
+        # (las malas a «Descartadas», dentro de esa misma carpeta)
+        self.btn_sel = SwitchButton("Modo selección")
+        self.btn_sel.setToolTip("Encendido: solo arrastras una carpeta y RawFlow separa sus fotos en buenas y malas ahí "
+                                "mismo (las malas, a «Descartadas»). Sin evento, sin DxO ni lo demás.")
+        self.btn_sel.setChecked(self.settings.value("modo_seleccion", False, type=bool))
+        self.btn_sel.toggled.connect(self._sel_mode_toggled)
+        # 7-dic-2026 (el usuario: «agrega otra IA local para que analice más las tomas»): Gemma 4 revisa cada foto
+        # entera en la Selección IA (rawflow/gemma_win.py). Encendido por defecto; apagado, la selección va más rápida
+        self.btn_gemma = SwitchButton("Análisis profundo")
+        self.btn_gemma.setToolTip("Encendido: además de medir cada foto, una IA local (Gemma 4) la mira entera como un "
+                                  "fotógrafo y aparta las movidas o desenfocadas que se colaban. Tarda unos 0,3 s más "
+                                  "por foto en Windows (mientras se copia la memoria, casi nada); en el Mac, más.")
+        self.btn_gemma.setChecked(self.settings.value("seleccion_gemma", True, type=bool))
+        self.btn_gemma.toggled.connect(self._gemma_toggled)
+        if not self._gemma_here():                 # (5.01) también en el Mac, con la IA local instalada
+            self.btn_gemma.hide()
+        self._gemma_toggled(self.btn_gemma.isChecked(), quiet=True)
+        # (5.01, «que el Mac tenga lo mismo que Windows»): CLIP, SigLIP2 y Gemma en el Mac (rawflow/ia_mac.py)
+        self.btn_ia_mac = QPushButton("IA local", objectName="chipButton")
+        self.btn_ia_mac.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ia_mac.setToolTip("Instala en este Mac las IAs que usa la Selección en Windows (CLIP, SigLIP2 y, si "
+                                   "quieres, Gemma 4) para apartar mejor las fotos movidas o desenfocadas.")
+        self.btn_ia_mac.clicked.connect(self._ia_mac)
+        self.ia_mac_dialog = None
+        self.btn_ia_mac.hide()                           # (18-dic-2026, «elimina eso») fuera del menú del engranaje
+        self.btn_perms = QPushButton("Permisos", objectName="chipButton")
+        self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_perms.clicked.connect(self._show_permissions)
+        if core.SYSTEM != "Darwin":
+            self.btn_perms.hide()
+        self.btn_vm = QPushButton("Instalar máquina virtual", objectName="chipButton")   # secundario: el lima es de «Empezar»
+        self.btn_vm.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_vm.clicked.connect(self._install_vm)
+        if core.SYSTEM != "Darwin":
+            self.btn_vm.hide()
+        for b in (self.btn_auto, self.btn_mine, self.btn_sel, self.btn_gemma, self.btn_ia_mac, self.btn_perms, self.btn_vm):
+            b.setMinimumWidth(b.sizeHint().width())
+        # Imagen AI: su app con Bridge, o una clave API; aquí se escribe la clave y se eligen el perfil y el tipo de
+        # foto (Mac y Windows)
+        self.btn_imagen = QPushButton("Imagen AI", objectName="chipButton")
+        self.btn_imagen.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_imagen.clicked.connect(self._config_imagen)
+        # (4-dic-2026) si algo falla (sobre todo en el Mac): un .zip con todo para arreglarlo sin estar delante
+        self.btn_report = QPushButton("Crear informe para soporte", objectName="chipButton")
+        self.btn_report.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_report.setToolTip("Deja en el Escritorio un .zip con los registros, las capturas de los fallos y los "
+                                   "datos del equipo (sin fotos ni claves). Mándalo a quien te ayuda con RawFlow.")
+        self.btn_report.clicked.connect(self._make_report)
+        # (5.00, «mejora los logs para solo copiarlos y mandarte el reporte») el reporte en texto, para pegarlo
+        self.btn_copy_report = QPushButton("Copiar reporte", objectName="chipButton")
+        self.btn_copy_report.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy_report.setToolTip("Copia un reporte en texto (equipo, programas, lo que falla, errores, "
+                                        "diagnósticos y el final del registro; sin fotos ni claves) para pegarlo "
+                                        "en el chat con quien te ayuda con RawFlow.")
+        self.btn_copy_report.clicked.connect(self._copy_report)
+        for w in (self.btn_update, self.ready_chip, self.btn_auto, self.btn_perms, self.btn_vm, self.btn_ia_mac, self.btn_imagen,
+                  self.btn_report, self.btn_copy_report):
+            w.setFixedHeight(T.CHIP_H)             # (4.81, mejora 87) 32 px: más fáciles de pulsar
+        # 4-dic-2026 (lobby, propuesta 2): los ajustes y los pasos van al menú del engranaje; aquí solo el aviso de
+        # pasos apagados («7 pasos · sin Luminar», para que no se olvide) y el botón ⚙.
+        self.steps_note = label("", "faint")
+        self.steps_note.setStyleSheet(f"color:{T.ACCENT}; font-size:12px; font-weight:600;")
+        self.steps_note.hide()
+        head.addWidget(self.steps_note)
+        head.addSpacing(4)
+        self.btn_gear = QPushButton("", objectName="gearButton")
+        self.btn_gear.setFixedSize(40, 40)
+        self.btn_gear.setStyleSheet(GEAR_QSS)
+        self.btn_gear.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_gear.setToolTip("Pasos de este evento y ajustes  (Ctrl+,)")
+        self.btn_gear.setAccessibleName("Pasos y ajustes")
+        set_button_icon(self.btn_gear, "ph.gear-six", T.TEXT, 20)
+        self.btn_gear.clicked.connect(self._open_menu)
+        head.addWidget(self.btn_gear)
+        # (9-dic-2026, «mételo adentro del programa») Windows: — ▢ ✕ dentro de RawFlow, a la altura del ⚙, pegados al
+        # borde derecho; si el contenido llega hasta ahí (ventana estrecha), la fila de arriba les deja sitio
+        from rawflow import titlebar
+        self.winbtns = titlebar.WindowButtons(self, root) if titlebar.ON else None
+        self._head_pad = QWidget()
+        self._head_pad.setFixedWidth(0)
+        head.addWidget(self._head_pad)
+        outer.addLayout(head)
+
+        body = QHBoxLayout()
+        body.setSpacing(20)
+        outer.addLayout(body, 1)
+
+        # --- memorias
+        left = panel()
+        left.setFixedWidth(320)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(20, 20, 20, 20)
+        ll.setSpacing(14)
+        self.drive_head = QWidget()
+        lh = QHBoxLayout(self.drive_head)
+        lh.setContentsMargins(0, 0, 0, 0)
+        lh.addWidget(label("MEMORIAS Y CARPETAS", "sectionTitle"))
+        lh.addStretch(1)
+        self.drive_count = label("", "faint")
+        lh.addWidget(self.drive_count)
+        ll.addWidget(self.drive_head)
+        self.empty = EmptyDrives()
+        ll.addWidget(self.empty, 1)
+        self.cards_scroll = QScrollArea()
+        self.cards_scroll.setWidgetResizable(True)
+        self.cards_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        holder = QWidget()
+        self.cards_lay = QVBoxLayout(holder)
+        self.cards_lay.setContentsMargins(0, 0, 6, 0)
+        self.cards_lay.setSpacing(10)
+        self.cards_lay.addStretch(1)
+        self.cards_scroll.setWidget(holder)
+        self.cards_scroll.hide()
+        ll.addWidget(self.cards_scroll, 1)
+        self.cards_hint = label("Haz clic en una tarjeta para incluirla o excluirla.", "faint")
+        ll.addWidget(self.cards_hint)
+        self.time_sep = QFrame()
+        self.time_sep.setFixedHeight(1)
+        self.time_sep.setStyleSheet(f"background:{T.BORDER};")
+        ll.addWidget(self.time_sep)
+        self.timepanel = TimePanel()
+        ll.addWidget(self.timepanel)
+        self.time_fill = QWidget()                 # empuja los tiempos arriba durante el proceso
+        ll.addWidget(self.time_fill, 1)
+        self.time_fill.hide()
+        self.time_sep.hide()
+        self.timepanel.hide()
+        self.left_panel = left                     # (lobby) solo a la vista con 2 o más memorias: para elegir cuáles
+        left.hide()
+        body.addWidget(left)
+
+        # 4-dic-2026 · LOBBY (propuesta 2 elegida por el usuario): solo la pregunta, el nombre con el tipo de evento a la
+        # par en UNA barra, y Empezar. Los pasos y los ajustes van al menú ⚙ (arriba); durante el evento manda la
+        # pantalla de proceso (número gigante). Lo de antes (resumen, pastillas, actividad) sigue vivo pero oculto
+        # en self._legacy: el resto del programa lo sigue usando igual.
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        body.addLayout(right, 1)
+        self._legacy = QWidget(root)
+        self._legacy.hide()
+        leg = QVBoxLayout(self._legacy)
+        right.addStretch(3)
+        self.lobby_title = title = QLabel(self.LOBBY_TITLE)
+        title.setFont(font(36, QFont.Weight.Bold))
+        title.setStyleSheet(f"color:{T.TEXT}; font-size:38px; font-weight:700; background:transparent;")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)                     # un nombre de evento largo no ensancha la ventana
+        right.addWidget(title)
+        right.addSpacing(6)
+        self.lobby_sub = sub = label(self.LOBBY_SUB, "muted")
+        sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(sub)
+        from rawflow.ux_dialogos import ResultStrip       # (4.81, mejoras 41 y 42) al terminar: las fotos finales
+        self.result_strip = ResultStrip()
+        self.result_strip.clicked_photo.connect(lambda p: core.reveal_in_file_manager(Path(p)))
+        right.addWidget(self.result_strip, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addSpacing(30)
+        from rawflow.cullview import CullView                 # (7-dic-2026) Modo selección: las fotos y la decisión, animadas
+        self.cullview = CullView()
+        self.cullview.hide()
+        right.addWidget(self.cullview)
+
+        self.lobby_bar = QFrame(objectName="lobbyBar")
+        self.lobby_bar.setFixedHeight(84)
+        self.lobby_bar.setMaximumWidth(1040)
+        self.lobby_bar.setStyleSheet(LOBBY_QSS)
+        bl = QHBoxLayout(self.lobby_bar)
+        bl.setContentsMargins(30, 11, 11, 11)
+        bl.setSpacing(6)
+        self.name_edit = QLineEdit(core.date_name() + " ")
+        self.name_edit.setObjectName("lobbyName")
+        self.name_edit.setFont(font(26, QFont.Weight.DemiBold))
+        self.name_edit.setAcceptDrops(False)        # soltar una carpeta encima no escribe su ruta en el nombre
+        self.auto_name = core.date_name()          # se actualiza solo si cambia el día y no lo editaste
+        self.name_edit.setPlaceholderText(core.date_name())
+        self.name_edit.setToolTip("Ya lleva la fecha de hoy. Puedes añadir algo (ej. «Ana y Luis») o empezar así.")
+        if os.environ.get("RAWFLOW_EVENTO", "").strip():          # prueba: nombre del evento (no se guarda)
+            self.name_edit.setText(os.environ["RAWFLOW_EVENTO"].strip())
+        self.name_edit.textChanged.connect(self._sync_kind)
+        self.name_edit.returnPressed.connect(lambda: self.go.isEnabled() and self._start())
+        self.name_edit.installEventFilter(self)    # la barra se ilumina mientras se escribe (ver eventFilter)
+        self.name_edit.setAccessibleName("Nombre del evento")
+        # (4.81, mejora 5) los nombres que ya usaste («Ana y Luis»…) se sugieren al escribir tras la fecha
+        from PySide6.QtCore import QStringListModel
+        from PySide6.QtWidgets import QCompleter
+        self._name_model = QStringListModel(self)
+        comp = QCompleter(self._name_model, self)
+        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchFlag.MatchStartsWith)
+        comp.popup().setObjectName("rfCompleter")
+        comp.popup().setStyleSheet(
+            f"QListView#rfCompleter {{ background:{T.SURFACE_2}; border:1px solid {T.BORDER_HI}; border-radius:10px; "
+            f"padding:0px; font-size:15px; color:{T.TEXT}; }} QListView#rfCompleter::item {{ padding:6px 10px; }}"
+            f"QListView#rfCompleter::item:selected {{ background:rgba(215,255,79,0.14); color:{T.ACCENT}; }}")
+        self.name_edit.setCompleter(comp)
+        self.name_edit.textEdited.connect(self._name_typed)
+        self._calm_t = QTimer(self, singleShot=True, interval=1800, timeout=lambda: self._muro_calm(False))
+        bl.addWidget(self.name_edit, 1)
+        # (4.81, mejora 80) el evento fue otro día: la fecha del nombre se elige en un calendario
+        self.date_btn = QPushButton("", objectName="dateBtn")
+        self.date_btn.setFixedSize(40, 40)
+        self.date_btn.setProperty("noveil", True)
+        self.date_btn.setStyleSheet("QPushButton#dateBtn { background: transparent; border: none; border-radius: 10px; }"
+                                    "QPushButton#dateBtn:hover { background: rgba(255,255,255,0.07); }")
+        set_button_icon(self.date_btn, "ph.calendar-blank", T.MUTED, 19)
+        self.date_btn.setToolTip("Cambiar la fecha del nombre (si el evento fue otro día)")
+        self.date_btn.setAccessibleName("Elegir la fecha del evento")
+        self.date_btn.clicked.connect(self._pick_date)
+        bl.addWidget(self.date_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        div = QFrame()
+        div.setFixedSize(1, 46)
+        div.setStyleSheet(f"background:{T.BORDER};")
+        bl.addWidget(div, 0, Qt.AlignmentFlag.AlignVCenter)
+        bl.addSpacing(6)
+        # 29-nov-2026 (pedido): «Boda» / «XV años» ponen el tipo delante («Boda - 29 nov 2026») y así se llama también
+        # la carpeta. (9-dic-2026: sin «Otro»; un segundo clic en el elegido lo quita y el evento queda sin tipo)
+        self.kind_btns = {}
+        # (9-dic-2026, propuesta 10) teclas: la elegida se hunde y se pone lima (antes, una pieza lima que se deslizaba)
+        for kind in ("Boda", "XV años"):                 # (9-dic-2026, el usuario: «elimina eso») sin «Otro»
+            b = QPushButton("  " + kind, objectName="kindPill")      # (aire entre el icono y el nombre)
+            b.setCheckable(True)
+            b.setFixedHeight(62)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFont(font(15, QFont.Weight.DemiBold))
+            set_button_icon(b, self.KIND_ICONS[kind], KIND_KEY_INK, 16, box=21)   # hueco fijo: el saltito no mueve el texto
+            b.setToolTip(f"Pone «{kind} - » delante del nombre (y de la carpeta del evento). "
+                         "Otro clic lo quita.")
+            b.clicked.connect(lambda _on, k=kind: self._kind_clicked(k))
+            bl.addWidget(b)
+            self.kind_btns[kind] = b
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self.lobby_bar, 12)
+        row.addStretch(1)
+        right.addLayout(row)
+        # Botón sutil «2 eventos» (pedido del usuario): sin pulsarlo, todo es UN evento. Pulsado, RawFlow separa y
+        # la detección (horas + caras) dice DÓNDE. Si la detección ve dos eventos claros, se ilumina: «¿2 eventos?».
+        self.multi_event = False
+        self.btn_events = QPushButton("2 eventos", objectName="chipButton")
+        self.btn_events.setCheckable(True)
+        self.btn_events.setFixedHeight(30)
+        self.btn_events.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_button_icon(self.btn_events, "ph.copy-simple", T.MUTED, 14)
+        self.btn_events.setToolTip("¿La memoria trae dos eventos (p. ej. una boda y unos XV)? Púlsalo y cada uno irá a "
+                                   "su carpeta. Si no lo pulsas, todo es un solo evento.")
+        self.btn_events.toggled.connect(self._events_toggled)
+        self.btn_events.hide()
+        right.addSpacing(12)
+        right.addWidget(self.btn_events, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addSpacing(22)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(10)
+        brow.addStretch(1)
+        self.run_spacer = QWidget(self._legacy)    # (de antes: durante el proceso ya no hace falta)
+        self.run_spacer.hide()
+        self.go = RippleButton("Empezar", objectName="primary")      # con onda al pulsar
+        self.go.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.go.setMinimumHeight(64)
+        self.go.setMinimumWidth(380)
+        self.go.setStyleSheet("font-size:17px; font-weight:700;")
+        # (14-dic-2026, «hay botones que tiemblan… Empezar») cifras de igual ancho: al leer la memoria el texto
+        # («Empezar · 1,111 fotos» → «1,184») va centrado y con cifras normales se corría de lado con cada número
+        self.go.setFont(font(17, QFont.Weight.Bold, tnum=True))
+        self.go.clicked.connect(self._start)
+        self.go_glow = anim.Glow(self.go)
+        brow.addWidget(self.go)
+        self.retry = QPushButton("Reintentar")
+        set_button_icon(self.retry, "ph.arrow-counter-clockwise", T.TEXT, 16)
+        self.retry.setMinimumHeight(64)
+        self.retry.clicked.connect(self._retry)
+        self.retry.hide()
+        self.retry.installEventFilter(self)        # al salir o irse, el lobby se recoloca (_sync_actions)
+        brow.addWidget(self.retry)
+        # (11-dic-2026, el usuario: «a la par de reintentar el paso haya un botón de proyecto nuevo… lo está guardando
+        # en el D: y con un nombre que no escogí»). Arrastró «D: PEPI», que traía dentro «1 Original» (copiada de un
+        # Mac): RawFlow la tomó por un evento suyo y lo siguió AHÍ, en D: y con ese nombre. Este botón, siempre al lado
+        # de Reintentar/Seguir/Revisar: esas fotos como un proyecto NUEVO (tu nombre, tu carpeta de siempre; la carpeta
+        # de origen no se toca), o —con un evento que quedó a medias— olvidarlo (sin borrar nada) y empezar otro.
+        self.new_btn = QPushButton("Proyecto nuevo")
+        set_button_icon(self.new_btn, "ph.plus", T.TEXT, 16)
+        self.new_btn.setMinimumHeight(64)
+        self.new_btn.setToolTip("Empezar un proyecto nuevo, con el nombre que tú escribas, en vez de seguir este")
+        self.new_btn.clicked.connect(self._new_project)
+        self.new_btn.hide()
+        brow.addWidget(self.new_btn)
+        self.open_btn = QPushButton("Abrir carpeta")
+        set_button_icon(self.open_btn, "ph.folder-open", T.TEXT, 16)
+        self.open_btn.setMinimumHeight(64)
+        self.open_btn.clicked.connect(lambda: (getattr(self, "_open_target", None) or self.last_event)
+                                      and core.reveal_in_file_manager(getattr(self, "_open_target", None) or self.last_event))
+        self.open_btn.hide()
+        self.open_btn.installEventFilter(self)
+        brow.addWidget(self.open_btn)
+        self.bad_btn = QPushButton("Fotos malas")               # ver lo que apartó la Selección IA y recuperar
+        set_button_icon(self.bad_btn, "ph.image", T.TEXT, 16)
+        self.bad_btn.setMinimumHeight(64)
+        self.bad_btn.clicked.connect(self._review_bad)
+        self.bad_btn.hide()
+        brow.addWidget(self.bad_btn)
+        self.cancel = QPushButton("Cancelar", objectName="danger")
+        set_button_icon(self.cancel, "ph.x", T.DANGER, 15)
+        self.cancel.setMinimumHeight(64)
+        self.cancel.setMinimumWidth(150)
+        self.cancel.clicked.connect(self._cancel)
+        self.cancel.hide()
+        brow.addWidget(self.cancel)
+        brow.addStretch(1)
+        right.addLayout(brow)
+        # (4.81, mejoras 43, 44 y 48) al terminar bien: la presentación, antes y después, copiar la ruta y otro evento
+        self.after_row = QWidget()
+        ar = QHBoxLayout(self.after_row)
+        ar.setContentsMargins(0, 12, 0, 0)
+        ar.setSpacing(8)
+        ar.addStretch(1)
+        self.after_btns = {}
+        for key, txt, ic, tip in (("pres", "Presentación", "ph.monitor-play", "Abrir la carpeta de la presentación"),
+                                  ("ba", "Antes y después", "ph.split-horizontal", "Comparar una foto: el DNG y la final"),
+                                  ("copy", "Copiar ruta", "ph.copy", "Copiar la ruta de las fotos finales"),
+                                  ("new", "Nuevo evento", "ph.plus", "Dejar todo listo para otro evento  (Ctrl+N)")):
+            b = QPushButton(txt, objectName="chipButton")
+            b.setFixedHeight(T.CHIP_H)
+            set_button_icon(b, ic, T.MUTED, 14)
+            b.setToolTip(tip)
+            ar.addWidget(b)
+            self.after_btns[key] = b
+        ar.addStretch(1)
+        self.after_btns["pres"].clicked.connect(self._open_pres)
+        self.after_btns["ba"].clicked.connect(self._before_after)
+        self.after_btns["copy"].clicked.connect(self._copy_path)
+        self.after_btns["new"].clicked.connect(self._new_event)
+        self.after_row.hide()
+        right.addWidget(self.after_row)
+        right.addSpacing(16)
+        # (9-dic-2026, el usuario: «elimina eso») sin texto de espera: el recuadro de arriba ya dice qué hacer
+        self.status = StatusLabel("")
+        self.status.setObjectName("muted")
+        self.status.setStyleSheet("font-size:14px;")
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.fade_changes = True            # cada mensaje nuevo entra con un fundido corto
+        right.addWidget(self.status)
+        self.detail = ElidedLabel("", mode=Qt.TextElideMode.ElideRight)
+        self.detail.setStyleSheet(f"color:{T.MUTED}; font-weight:600; padding-top:4px;")   # lobby: secundario
+        self.detail.setFont(font(13, QFont.Weight.DemiBold, tnum=True))
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(self.detail)
+        self.space_line = QLabel("")               # (4.81, mejoras 17 y 57) el disco de destino, ANTES de empezar
+        self.space_line.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.space_line.hide()
+        right.addWidget(self.space_line)
+        right.addSpacing(8)
+        self.progress = SlimProgress()
+        self.progress.setFixedWidth(380)
+        self.progress.hide_idle = True             # vacía no se ve (antes quedaba una pista gris bajo Empezar)
+        right.addWidget(self.progress, 0, Qt.AlignmentFlag.AlignHCenter)
+        right.addStretch(4)
+
+        # --- lo de antes, oculto (lo siguen usando la estimación, los registros y las pruebas)
+        self.st_count = Stat("fotos RAW", reserve="8,888")
+        self.st_size = Stat("en total", reserve="888.8 MB")
+        self.st_days = Stat("fecha", reserve="88 sep")
+        for w in (self.st_count, self.st_size, self.st_days):
+            leg.addWidget(w)
+        fmt_box = QWidget()
+        self.fmt_row = QHBoxLayout(fmt_box)
+        self.fmt_row.addStretch(1)
+        leg.addWidget(fmt_box)
+        self.pills: List[StepPill] = []
+        for i, (t, sub_) in enumerate(STEPS, 1):
+            p = StepPill(i, t, sub_)
+            p.setProperty("n", i)
+            p.double_clicked.connect(self._toggle_step)
+            p.set_off(i - 1 in effective_off(self.steps_off))   # (7-dic-2026) sin DxO, los de después también
+            self.pills.append(p)
+            leg.addWidget(p)
+        from rawflow import seleccion
+        self.sel_engine = seleccion.engine(quick=True)   # «mac» (IA de Apple), «win» (OpenCV, dentro de RawFlow) o «»
+        self._sel_unavailable()                          # (OpenCV se carga de verdad en segundo plano: _check_sel)
+        self.activity = ActivityView()             # lo que RawFlow va haciendo (también en registro.log)
+        leg.addWidget(self.activity)
+        self._build_menu()
+        self._sync_kind(self.name_edit.text())
+        self._sync_menu()
+
+    def _sel_unavailable(self):
+        """Este equipo no puede analizar las fotos: se dice en su paso, no «≈ 0 s»."""
+        if not self.sel_engine:
+            self.pills[STEP_SEL].set_unavailable("No disponible", "La Selección IA no puede analizar las fotos en este "
+                                                 "equipo (falta su motor): todas las fotos pasan a DxO.")
+            self.timepanel.unavailable = {STEP_SEL: "no disponible"}
+
+    def _warm(self):
+        """En segundo plano al abrir: OpenCV cargado de verdad (¿hay Selección IA?) y el modelo de caras listo."""
+        from rawflow import seleccion, tipo_evento
+        try:
+            self.sel_checked.emit(seleccion.engine())
+        except RuntimeError:                         # la ventana ya se cerró
+            return
+        tipo_evento.warm()
+
+    @Slot(str)
+    def _on_sel_checked(self, eng: str):
+        if eng == self.sel_engine:
+            return
+        self.sel_engine = eng
+        if not eng:
+            self._log("⚠ Selección IA: OpenCV no carga en este equipo; todas las fotos pasan a DxO.")
+        self._sel_unavailable()
+        self._sync_menu()
+
+    def _lobby_rect(self):
+        """El rectángulo del contenido del lobby (pregunta, barra, botones, estado), con margen: ahí va el cristal del
+        muro de fotos (muro.py) para que el texto se lea bien encima de las fotos."""
+        from PySide6.QtCore import QRect
+        root = self.centralWidget()
+        wide, top, bottom = QRect(), None, None
+        for name in ("lobby_title", "lobby_sub", "result_strip", "cullview", "lobby_bar", "btn_events", "go", "retry", "new_btn",
+                     "open_btn", "bad_btn", "after_row", "cancel", "status", "detail", "space_line"):
+            w = getattr(self, name, None)
+            if w is None or not w.isVisibleTo(root) or w.height() <= 1 or (name == "detail" and not w.full()):
+                continue
+            g = QRect(w.mapTo(root, w.rect().topLeft()), w.size())
+            top = g.top() if top is None else min(top, g.top())
+            bottom = g.bottom() if bottom is None else max(bottom, g.bottom())
+            if name not in ("lobby_title", "lobby_sub", "status", "detail", "space_line", "after_row"):   # (todo el ancho)
+                wide = wide.united(g)
+        if top is not None and not wide.isValid() and self.sel_mode():   # (7-dic-2026) solo el título: cristal de 900 px
+            wide = QRect(root.width() // 2 - 450, top, 900, 1)
+        if top is None or not wide.isValid():
+            return None
+        return QRect(wide.left() - 48, top - 34, wide.width() + 96, bottom - top + 34 + 28)
+
+    def _scene_fade(self) -> None:
+        """(14-dic-2026) Antes de un cambio grande del lobby (Modo selección, «Empezar» ↔ «Reintentar»/«Abrir
+        carpeta», empezar a analizar): lo de antes se desvanece encima de lo nuevo en vez de saltar todo de sitio.
+        Solo el panel (el cristal): el muro de fuera sigue moviéndose sin quedarse congelado en la foto."""
+        root = self.centralWidget()
+        if root is None or not self.isVisible():
+            return
+        r = self._lobby_rect()
+        anim.crossfade(root, r.adjusted(-4, -4, 4, 4) if r is not None else None)
+
+    KIND_ICONS = {"Boda": "ph.heart", "XV años": "ph.crown-simple"}
+    LOBBY_TITLE = "¿Cómo se llama el evento?"
+    LOBBY_SUB = "Así se llamará la carpeta"
+    SEL_TITLE = "Arrastra tu carpeta"
+    SEL_SUB = "Modo selección: se separan en buenas y malas ahí mismo (las malas, a «Descartadas»)"
+
+    def _sync_actions(self):
+        """(4-dic-2026) Con un evento de RawFlow delante (arrastrado, fallado o recién terminado) la acción es
+        «Seguir / Revisar / Reintentar» o, si terminó bien, «Abrir carpeta»: ese botón ocupa el sitio de Empezar (que
+        no sirve) y el título dice qué evento es, en vez de pedir un nombre que no se va a usar. Con fotos nuevas que
+        empezar, vuelve el lobby normal."""
+        if self.pipe is not None and self.pipe.isRunning():
+            return                                  # durante el proceso manda la pantalla de proceso
+        if self.sel_mode():                         # (7-dic-2026) Modo selección: solo «arrastra tu carpeta»
+            cv = self.cullview
+            if (any(w.isVisible() for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn,
+                                            self.bad_btn)) or cv.isVisibleTo(self) != bool(cv.phase)):
+                self._scene_fade()                  # (14-dic-2026) cambia la escena: fundido, no salto
+            for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.bad_btn):
+                w.setVisible(False)
+            cv.setVisible(bool(cv.phase))
+            self.lobby_title.setText(f"Analizando «{cv.label}»" if cv.phase == "scan" else
+                                     f"«{cv.label}»" if cv.phase == "result" else self.SEL_TITLE)
+            self.lobby_sub.setText("Las malas van a «Descartadas», dentro de esa misma carpeta" if cv.phase == "scan" else
+                                   "Arrastra otra carpeta cuando quieras" if cv.phase == "result" else self.SEL_SUB)
+            self.lobby_sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
+            return
+        import re
+        self.new_btn.setVisible(self.retry.isVisibleTo(self))      # siempre a la par de Reintentar/Seguir/Revisar
+        prim = (self.retry if self.retry.isVisibleTo(self) else
+                self.open_btn if self.open_btn.isVisibleTo(self) else None)
+        scanning = any(self.cards[k].selected for k in getattr(self, "scanners", {}) if k in self.cards)
+        ev_mode = prim is not None and not self.go.isEnabled() and not scanning   # (leyendo una memoria: sin parpadeo)
+        if self.go.isVisibleTo(self) == ev_mode or self.lobby_bar.isVisibleTo(self) == ev_mode:
+            self._scene_fade()                      # (14-dic-2026) Empezar ↔ Reintentar/Abrir carpeta: fundido
+        self.go.setVisible(not ev_mode)
+        self.lobby_bar.setVisible(not ev_mode)
+        icons = {self.retry: "ph.arrow-counter-clockwise", self.new_btn: "ph.plus", self.open_btn: "ph.folder-open",
+                 self.bad_btn: "ph.image"}
+        for b in (self.retry, self.new_btn, self.open_btn, self.bad_btn):
+            main = ev_mode and b is prim
+            b.setObjectName("primary" if main else "")
+            b.setMinimumWidth(380 if main else 0)
+            b.setStyleSheet("font-size:17px; font-weight:700;" if main else
+                            "font-size:14px; font-weight:600;" if ev_mode else "")
+            set_button_icon(b, icons[b], T.ACCENT_INK if main else T.TEXT, 17 if main else 16)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        if ev_mode and prim is self.retry:          # el nombre ya está en el título: «Revisar», «Seguir desde el paso 5»
+            full = self.retry.text()
+            short = re.sub(r"\s*«[^»]*»", "", full)
+            if short != full:
+                self.retry.setText(short)
+                self.retry.setToolTip(full)
+                self._retry_full = (short, full)
+        elif getattr(self, "_retry_full", None):   # al lado de Empezar vuelve a decir de qué evento es
+            short, full = self._retry_full
+            if self.retry.text() == short:
+                self.retry.setText(full)
+            self._retry_full = None
+        ev = getattr(self, "last_event", None)
+        if ev_mode and ev:
+            self.lobby_title.setText(f"«{Path(ev).name}»")
+            done = prim is self.open_btn
+            self.lobby_sub.setText("✓ Terminado" if done else "Evento de RawFlow")
+            self.lobby_sub.setStyleSheet(f"color:{T.ACCENT if done else T.MUTED}; font-size:15px; "
+                                         f"font-weight:{600 if done else 400}; background:transparent;")
+        else:
+            self.lobby_title.setText(self.LOBBY_TITLE)
+            self.lobby_sub.setText(self.LOBBY_SUB)
+            self.lobby_sub.setStyleSheet(f"color:{T.MUTED}; font-size:15px; background:transparent;")
+
+    # ------------------------------------------------------------ menú ⚙: pasos y ajustes (4-dic-2026)
+    STEP_ICONS = ["ph.download-simple", "ph.aperture", "ph.sparkle", "ph.magic-wand", "ph.user-focus", "ph.sun-horizon",
+                  "ph.monitor-play", "ph.arrows-in-simple"]
+    # (21-dic-2026, «pule todos sus pasos») qué hace cada paso, en una línea (la carpeta donde deja las fotos va detrás)
+    STEP_DESC = ["Copia los RAW de la memoria a la carpeta del evento",
+                 "Revela los RAW y les quita el ruido",
+                 "Aparta las repetidas, movidas, negras y con ojos cerrados",
+                 "Edita cada foto con tu perfil",
+                 "Retoca pieles y rostros",
+                 "Aplica el preajuste final «CINEMA»",
+                 "Arma la presentación de fotos",
+                 "Aligera las fotos finales sin perder calidad"]
+
+    def _build_menu(self):
+        """⚙ Ajustes: panel de pestañas centrado sobre RawFlow, con el resto de la ventana oscurecido detrás.
+        (21-dic-2026, el usuario: «pop up completo de la página de ajustes», «interfaz más profesional», «haz que
+        Ajustes sea un panel de pestañas», «que diga PROGRAMAS y salgan todos los programas instalados»). A la izquierda
+        las pestañas (Pasos, General, Programas, Soporte; se recuerda la última), a la derecha su página, que se
+        desplaza si no cabe. Esc, la ✕ o un clic fuera la cierran. Lo de dentro es lo mismo que antes tenía el menú:
+        los pasos de este evento (interruptores; Mover, siempre) y los ajustes."""
+        m = self.menu = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        ml = QVBoxLayout(m)
+        ml.setContentsMargins(0, 0, 0, 0)
+        box = QFrame(objectName="lobbyMenu")
+        box.setStyleSheet(LOBBY_QSS + SETTINGS_QSS)
+        ml.addWidget(box)
+        bx = QVBoxLayout(box)
+        bx.setContentsMargins(0, 0, 0, 0)
+        bx.setSpacing(0)
+        import qtawesome as qta
+        from rawflow import __version__
+
+        # --- cabecera: icono, «Ajustes», subtítulo y ✕
+        hd = self.menu_head = QWidget()
+        hl = QHBoxLayout(hd)
+        hl.setContentsMargins(26, 20, 18, 16)
+        hl.setSpacing(14)
+        hic = QLabel(objectName="setBadge")
+        hic.setFixedSize(40, 40)
+        hic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hic.setPixmap(qta.icon("ph.gear-six", color=T.ACCENT).pixmap(22, 22))
+        hl.addWidget(hic, 0, Qt.AlignmentFlag.AlignVCenter)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(1)
+        ttl = QLabel("Ajustes", objectName="setTitle")
+        tcol.addWidget(ttl)
+        self.menu_sub = QLabel("", objectName="setSub")
+        tcol.addWidget(self.menu_sub)
+        hl.addLayout(tcol, 1)
+        # (21-dic-2026) buscador: filtra las filas de todas las pestañas a la vez (Ctrl+F)
+        self.menu_search = QLineEdit(objectName="setSearch")
+        self.menu_search.setPlaceholderText("Buscar un ajuste…   " + key_label("Ctrl+F"))
+        self.menu_search.setClearButtonEnabled(True)
+        self.menu_search.setFixedWidth(280)
+        self.menu_search.setAccessibleName("Buscar en Ajustes")
+        self.menu_search.addAction(qta.icon("ph.magnifying-glass", color=T.MUTED), QLineEdit.ActionPosition.LeadingPosition)
+        self.menu_search.textChanged.connect(self._menu_search)
+        hl.addWidget(self.menu_search, 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addSpacing(6)
+        self.menu_close = QPushButton("", objectName="gearButton")
+        self.menu_close.setFixedSize(36, 36)
+        self.menu_close.setStyleSheet(GEAR_QSS.replace("20px", "18px"))
+        self.menu_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.menu_close.setToolTip("Cerrar  (Esc)")
+        self.menu_close.setAccessibleName("Cerrar ajustes")
+        set_button_icon(self.menu_close, "ph.x", T.MUTED, 18)
+        self.menu_close.clicked.connect(m.hide)
+        hl.addWidget(self.menu_close, 0, Qt.AlignmentFlag.AlignVCenter)
+        bx.addWidget(hd)
+        hr = QFrame()
+        hr.setFixedHeight(1)
+        hr.setStyleSheet(f"background:{T.BORDER};")
+        bx.addWidget(hr)
+
+        # el fondo oscurecido detrás del panel (sobre la ventana de RawFlow; se va al cerrarlo)
+        self.menu_scrim = QWidget(self.centralWidget() or self)
+        self.menu_scrim.setStyleSheet("background: rgba(0, 0, 0, 130);")
+        self.menu_scrim.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.menu_scrim.hide()
+
+        def _closed():
+            try:                                        # (al cerrar RawFlow el ⚙ ya puede estar borrado)
+                anim.spin_icon(self.btn_gear, 0)
+                self.menu_scrim.hide()
+            except RuntimeError:
+                pass
+        anim.on_hide(m, _closed)
+
+        # --- cuerpo: pestañas a la izquierda, su página a la derecha
+        body = QWidget()
+        bl = QHBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(0)
+        rail = QFrame(objectName="setRail")
+        rail.setFixedWidth(206)
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(14, 16, 14, 16)
+        rl.setSpacing(4)
+        bl.addWidget(rail)
+        vr = QFrame()
+        vr.setFixedWidth(1)
+        vr.setStyleSheet(f"background:{T.BORDER};")
+        bl.addWidget(vr)
+        stack = self.menu_stack = QStackedWidget()
+        bl.addWidget(stack, 1)
+        bx.addWidget(body, 1)
+        from PySide6.QtWidgets import QButtonGroup
+        group = QButtonGroup(rail)
+        group.setExclusive(True)
+        self.menu_tabs = {}
+
+        # (21-dic-2026, «sigue puliendo la página de ajustes y todas sus pestañas») cada fila se apunta en un índice
+        # (pestaña, texto, fila, tarjeta) para el buscador de la cabecera; cada pestaña lleva su aviso en la barra
+        self.menu_index, self.menu_cards, self.menu_badges, self.menu_empty = [], {}, {}, {}
+        cur = {"tab": "", "card": None}
+
+        def page(key: str, icon: str, title: str, sub: str) -> QVBoxLayout:
+            cur["tab"] = key
+            self.menu_cards[key] = []
+            b = QPushButton(f"  {title}", objectName="setTab")
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setProperty("noveil", True)
+            b.setMinimumHeight(40)
+            b.setIconSize(QSize(18, 18))
+            b.setIcon(qta.icon(icon, color=T.MUTED, color_active=T.TEXT, color_on=T.ACCENT))
+            b.setAccessibleName(f"Pestaña {title}")
+            bh = QHBoxLayout(b)                      # su aviso, a la derecha («7/8», «2», resultados del buscador)
+            bh.setContentsMargins(0, 0, 10, 0)
+            bh.addStretch(1)
+            badge = QLabel("", objectName="setBadgeCount")
+            badge.setFixedHeight(20)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.hide()
+            bh.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.menu_badges[key] = badge
+            group.addButton(b)
+            rl.addWidget(b)
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sc.setFrameShape(QFrame.Shape.NoFrame)
+            sc.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+            inner = QWidget(objectName="setPage")
+            sc.setWidget(inner)
+            sc.viewport().setAutoFillBackground(False)
+            lay = QVBoxLayout(inner)
+            lay.setContentsMargins(30, 24, 30, 26)
+            lay.setSpacing(10)
+            h = QLabel(title, objectName="setPageTitle")
+            lay.addWidget(h)
+            s = QLabel(sub, objectName="setPageSub")
+            s.setWordWrap(True)
+            lay.addWidget(s)
+            lay.addSpacing(8)
+            emp = QLabel("Nada de esta pestaña coincide con la búsqueda.", objectName="setPageSub")
+            emp.hide()
+            lay.addWidget(emp)
+            self.menu_empty[key] = emp
+            stack.addWidget(sc)
+            self.menu_tabs[key] = (b, sc)
+            b.clicked.connect(lambda _=False, k=key: self._menu_tab(k))
+            return lay
+
+        def card(lay: QVBoxLayout, title: str = "") -> QVBoxLayout:
+            t = None
+            if title:
+                t = QLabel(title.upper(), objectName="setGroup")
+                lay.addWidget(t)
+            f = QFrame(objectName="setCard")
+            cl = QVBoxLayout(f)
+            cl.setContentsMargins(10, 8, 10, 8)
+            cl.setSpacing(4)
+            lay.addWidget(f)
+            lay.addSpacing(6)
+            cur["card"] = {"frame": f, "title": t, "rows": [], "seps": []}
+            self.menu_cards[cur["tab"]].append(cur["card"])
+            return cl
+
+        def index_row(w: QWidget, text: str) -> None:
+            w.setObjectName("setRow")
+            w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            e = {"tab": cur["tab"], "text": text.lower(), "w": w, "card": cur["card"]}
+            self.menu_index.append(e)
+            if cur["card"] is not None:
+                cur["card"]["rows"].append(e)
+
+        def row(cl: QVBoxLayout, title: str, desc: str, control: QWidget, extra: QWidget = None) -> QWidget:
+            box = QWidget()
+            r = QHBoxLayout(box)
+            r.setContentsMargins(10, 8, 10, 8)
+            r.setSpacing(16)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            a = QLabel(title, objectName="setRowTitle")
+            col.addWidget(a)
+            if desc:
+                d = QLabel(desc, objectName="setRowDesc")
+                d.setWordWrap(True)
+                col.addWidget(d)
+            if extra is not None:
+                col.addWidget(extra)
+            r.addLayout(col, 1)
+            r.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+            cl.addWidget(box)
+            index_row(box, f"{title} {desc} {control.toolTip()}")
+            return box
+
+        def stat(parent_lay: QHBoxLayout, icon: str, label_: str) -> QLabel:
+            """Una cifra con su icono y su rótulo (como el resumen de Programas)."""
+            f = QFrame(objectName="setStat")
+            h = QHBoxLayout(f)
+            h.setContentsMargins(14, 10, 14, 10)
+            h.setSpacing(12)
+            ic_ = QLabel()
+            ic_.setPixmap(qta.icon(icon, color=T.ACCENT).pixmap(22, 22))
+            h.addWidget(ic_)
+            v = QVBoxLayout()
+            v.setSpacing(0)
+            num_ = QLabel("—", objectName="setStatNum")
+            v.addWidget(num_)
+            v.addWidget(QLabel(label_.upper(), objectName="setStatLbl"))
+            h.addLayout(v, 1)
+            parent_lay.addWidget(f, 1)
+            return num_
+
+        def sep(cl: QVBoxLayout) -> None:
+            s_ = QFrame()
+            s_.setFixedHeight(1)
+            s_.setStyleSheet(f"background:{T.BORDER}; margin: 0 10px;")
+            cl.addWidget(s_)
+            if cur["card"] is not None:
+                cur["card"]["seps"].append(s_)
+
+        def action(text: str, icon: str, slot, tip: str = "") -> QPushButton:
+            b = QPushButton(text, objectName="chipButton")
+            b.setIcon(qta.icon(icon, color=T.TEXT))
+            b.setIconSize(QSize(15, 15))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFixedHeight(T.CHIP_H)
+            if tip:
+                b.setToolTip(tip)
+            b.clicked.connect(slot)
+            return b
+
+        def as_switch(b) -> QWidget:
+            """Los interruptores de antes (con su texto) como interruptor de fila: sin texto, 52×28."""
+            b.setText("")
+            b.setMinimumWidth(0)
+            b.soft = True
+            b.setFixedSize(52, 28)
+            return b
+
+        # --- PASOS
+        # (21-dic-2026, «pule todos sus pasos para que todo se vea bonito y profesional») arriba, el resumen (pasos
+        # activos, tiempo estimado, quién edita); cada paso con su número, su icono en un recuadro, para qué sirve, lo
+        # que suma de tiempo y su interruptor; abajo, «Encender todos».
+        lay = page("pasos", "ph.checks", "Pasos", "Lo que hace RawFlow en cada evento, en orden. Apaga los que no "
+                   "quieras: los demás siguen igual y en su sitio.")
+        srow = QHBoxLayout()
+        srow.setSpacing(10)
+        self.steps_stat_on = stat(srow, "ph.check-circle", "Pasos activos")
+        self.steps_stat_time = stat(srow, "ph.timer", "Tiempo estimado")
+        self.steps_stat_editor = stat(srow, "ph.magic-wand", "Edita el paso 4")
+        lay.addLayout(srow)
+        lay.addSpacing(4)
+        cl = card(lay, "Orden de los pasos")
+        self.menu_switches = {}
+        self.menu_times = {}
+        self.menu_icons = {}
+        self.menu_nums = {}
+        for i, (name, sub_) in enumerate(STEPS):
+            if i:
+                sep(cl)
+            rw = QWidget()
+            rw.setToolTip(sub_)                        # (4.81, mejora 83) qué hace el paso, al pasar el ratón
+            r = QHBoxLayout(rw)
+            r.setContentsMargins(10, 6, 10, 6)
+            r.setSpacing(14)
+            num = QLabel(str(i + 1), objectName="setStepNum")   # el número del paso, como en la pantalla de proceso
+            num.setFixedSize(26, 26)
+            num.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.menu_nums[i] = num
+            r.addWidget(num)
+            ic = QLabel(objectName="setStepIcon")      # (4.81, mejora 24) su icono, en su recuadro
+            ic.setFixedSize(38, 38)
+            ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.menu_icons[i] = ic
+            r.addWidget(ic)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            n = QLabel(name)
+            n.setFont(font(14, QFont.Weight.DemiBold))
+            col.addWidget(n)
+            what_ = self.STEP_DESC[i] if i < len(self.STEP_DESC) else ""
+            dsc = QLabel(f"{what_}  ·  {sub_}" if what_ else sub_, objectName="setRowDesc")
+            dsc.setWordWrap(True)
+            col.addWidget(dsc)
+            r.addLayout(col, 1)
+            tl = QLabel("", objectName="setTimePill")  # (4.81, mejora 25) lo que suma de tiempo
+            self.menu_times[i] = tl
+            r.addWidget(tl, 0, Qt.AlignmentFlag.AlignVCenter)
+            if i in TOGGLEABLE:
+                sw = SwitchButton("")
+                sw.soft = True                         # (4.81, mejora 75) lima apagado: el vivo es de Empezar
+                sw.setFixedSize(52, 28)
+                sw.setAccessibleName(f"Paso {i + 1}: {name}")
+                sw.toggled.connect(lambda on, k=i: self._menu_step(k, on))
+                r.addWidget(sw, 0, Qt.AlignmentFlag.AlignVCenter)
+                self.menu_switches[i] = (sw, n)
+            else:
+                al = QLabel("siempre", objectName="setTimePill")
+                al.setMinimumWidth(64)
+                al.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                r.addWidget(al, 0, Qt.AlignmentFlag.AlignVCenter)
+            cl.addWidget(rw)
+            index_row(rw, f"paso {i + 1} {name} {sub_} {self.STEP_DESC[i] if i < len(self.STEP_DESC) else ''}")
+        foot_ = QHBoxLayout()
+        self.menu_sum = label("", "faint")
+        self.menu_sum.setStyleSheet("font-weight:600;")
+        foot_.addWidget(self.menu_sum, 1)
+        self.btn_steps_all = action("Encender todos", "ph.check-square", self._steps_all_on,
+                                    "Vuelve a encender los pasos apagados (los que este equipo puede hacer).")
+        foot_.addWidget(self.btn_steps_all)
+        lay.addLayout(foot_)
+        lay.addStretch(1)
+
+        # --- GENERAL
+        # (21-dic-2026, «mejora la página general para que tenga más opciones y ajustes») por tarjetas, cada opción
+        # en su fila (título, qué hace y su control). Las nuevas (rawflow/opciones.py) encienden o apagan algo que el
+        # código ya hacía; todas vienen como hasta hoy. «Restablecer» las deja de fábrica.
+        from rawflow import opciones
+        lay = page("ajustes", "ph.sliders-horizontal", "General", "Cómo trabaja RawFlow en cada evento. Todo viene "
+                   "encendido como siempre: apaga solo lo que no quieras.")
+        cl = card(lay, "Edición")
+        # (8-dic-2026, «Deja en ajustes la opción de reemplazar Imagen AI por la mía así no se rompe el flujo de los
+        # pasos») quién edita en el paso 4: Imagen AI o RawFlow. El paso sigue en su sitio, con su carpeta.
+        self.editor_note = label("", "faint")
+        self.editor_note.setWordWrap(True)
+        self.editor_switch = SwitchButton("")
+        self.editor_switch.soft = True
+        self.editor_switch.setFixedSize(52, 28)
+        self.editor_switch.setAccessibleName("Editar con RawFlow en vez de Imagen AI")
+        self.editor_switch.setToolTip("Encendido: el paso «Imagen AI» lo hace RawFlow (sin internet, gratis). "
+                                      "Apagado: lo hace Imagen AI, como siempre.")
+        self.editor_switch.toggled.connect(self._menu_editor)
+        row(cl, "Editar con RawFlow en vez de Imagen AI", "", self.editor_switch, extra=self.editor_note)
+        sep(cl)
+        row(cl, "Imagen AI: perfil, tipo de foto y clave", "Cómo trabaja Imagen AI (su app con Bridge, o una clave API).",
+            self.btn_imagen)
+        if core.SYSTEM == "Darwin":
+            for b in (self.btn_perms, self.btn_vm):
+                sep(cl)
+                row(cl, b.text(), "", b)
+        self.opt_widgets = {}
+
+        def option_row(cl_: QVBoxLayout, o) -> None:
+            if o.kind == "switch":
+                w = SwitchButton("")
+                w.soft = True
+                w.setFixedSize(52, 28)
+                w.setChecked(opciones.is_on(self.settings, o))
+                w.setAccessibleName(o.title)
+                w.toggled.connect(lambda on, k=o.key: self._option_switch(k, on))
+            elif o.kind == "choice":
+                from PySide6.QtWidgets import QComboBox
+                w = QComboBox(objectName="setCombo")
+                for t_, v_ in o.choices:
+                    w.addItem(t_, v_)
+                cur = opciones.value(self.settings, o)
+                w.setCurrentIndex(max(0, w.findData(cur)))
+                w.setFixedWidth(140)
+                w.setAccessibleName(o.title)
+                w.currentIndexChanged.connect(lambda _i, k=o.key, ww=w: self._option_value(k, ww.currentData()))
+            else:
+                w = QLineEdit(objectName="setInput")
+                w.setText(", ".join(x[:-4] if x.lower().endswith(".exe") else x
+                                    for x in opciones.value(self.settings, o).split(",") if x))
+                w.setPlaceholderText("Ninguno")
+                w.setFixedWidth(240)
+                w.setAccessibleName(o.title)
+                w.editingFinished.connect(lambda k=o.key, ww=w: self._option_value(k, ww.text()))
+            self.opt_widgets[o.key] = w
+            row(cl_, o.title, o.desc, w)
+
+        for gkey, gtitle in opciones.GROUPS:
+            cl = card(lay, gtitle)
+            first = True
+            if gkey == "memoria":                       # los interruptores de siempre, en su fila
+                row(cl, "Empezar sola al conectar una memoria", "Con una cuenta atrás de 3 s que puedes parar.",
+                    as_switch(self.btn_auto))
+                first = False
+            if gkey == "seleccion":
+                row(cl, "Modo selección", "Sin evento: arrastras una carpeta y separa sus fotos en buenas y malas ahí "
+                    "mismo.", as_switch(self.btn_sel))
+                if self._gemma_here():
+                    sep(cl)
+                    row(cl, "Análisis profundo", "Una IA local (Gemma) mira cada foto entera y aparta las movidas o "
+                        "desenfocadas que se colaban.", as_switch(self.btn_gemma))
+                first = False
+            for o in [o for o in opciones.OPCIONES if o.group == gkey]:
+                if not first:
+                    sep(cl)
+                first = False
+                option_row(cl, o)
+        rrow = QHBoxLayout()
+        rrow.addStretch(1)
+        rrow.addWidget(action("Restablecer opciones", "ph.arrow-counter-clockwise", self._options_reset,
+                              "Deja las opciones de esta página como vienen de fábrica (todo encendido)."))
+        lay.addLayout(rrow)
+        # (9-dic-2026, el usuario: «elimina eso, deja todo por default») sin «Animaciones», «Tamaño del texto» ni
+        # «Sonido al terminar»; sin «CARPETA DEL EVENTO» (dónde se crea y la copia de seguridad siguen como estaban).
+        lay.addStretch(1)
+
+        # --- PROGRAMAS
+        lay = page("programas", "ph.squares-four", "Programas", "Los programas que usa RawFlow en este equipo. "
+                   "Clic derecho en uno: descargarlo, verificar actualizaciones o desinstalarlo desde la raíz.")
+        self.programs_page = None
+        self._programs_lay = lay                       # (se llena al abrir la pestaña: mira el registro de Windows)
+
+        # --- SOPORTE
+        # (21-dic-2026, «mejora la página de soporte») reportes, registros y carpetas, ayuda con sus atajos y «Acerca de»
+        lay = page("soporte", "ph.lifebuoy", "Soporte", "Si algo falla, manda el reporte: lleva el registro, los avisos "
+                   "y las capturas del último evento (sin fotos ni contraseñas).")
+        cl = card(lay, "Reportes")
+        row(cl, "Copiar reporte", "Lo deja en el portapapeles para pegarlo en el chat con quien te ayuda.",
+            self.btn_copy_report)
+        sep(cl)
+        row(cl, "Crear informe para soporte", "Un .zip en el Escritorio con todo lo necesario para arreglarlo.",
+            self.btn_report)
+        cl = card(lay, "Registros y diagnóstico")
+        diag_dir = self.LOG.parent / "diagnostico"
+        for title_, desc_, btn_ in (
+                ("Registro de RawFlow", "Todo lo que hizo, paso a paso (Ctrl+L).",
+                 action("Ver registro", "ph.list-bullets", self._show_log)),
+                ("Historial de eventos", "Los eventos procesados, con sus tiempos y resultados (Ctrl+H).",
+                 action("Ver historial", "ph.clock-counter-clockwise", self._show_history)),
+                ("Problemas", "Reintentos, fallos y avisos de los últimos eventos.",
+                 action("Ver problemas", "ph.warning", self._problems_open)),
+                ("Capturas de diagnóstico", "Lo que se veía en pantalla cuando algo falló (e informes de Programas).",
+                 action("Abrir carpeta", "ph.folder-open", lambda: self._open_path(diag_dir))),
+                ("Datos de RawFlow", "Registros, historial y ajustes de este equipo.",
+                 action("Abrir carpeta", "ph.folder-open", lambda: self._open_path(self.LOG.parent)))):
+            if title_ != "Registro de RawFlow":
+                sep(cl)
+            row(cl, title_, desc_, btn_)
+        cl = card(lay, "Ayuda")
+        row(cl, "Recorrido de RawFlow", "Un repaso corto de cómo se usa (F1).",
+            action("Empezar recorrido", "ph.compass", self._show_tour))
+        sep(cl)
+        keys = QGridLayout()
+        keys.setHorizontalSpacing(10)
+        keys.setVerticalSpacing(6)
+        # (21-dic-2026) también los del panel (Ctrl+F, Ctrl+1…4), y en el Mac con ⌘ (Qt ya los pone en ⌘ allí)
+        for k_i, (combo, what) in enumerate(shortcut_help()):
+            kc = QLabel(combo, objectName="setKeyCap")
+            kc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            kc.setMinimumWidth(64)
+            keys.addWidget(kc, k_i // 3, (k_i % 3) * 2)
+            keys.addWidget(QLabel(what, objectName="setRowDesc"), k_i // 3, (k_i % 3) * 2 + 1)
+        kt = QLabel("Atajos de teclado", objectName="setRowTitle")
+        kbox = QWidget()                               # (21-dic-2026) con el mismo margen que las filas (10 px)
+        kl = QVBoxLayout(kbox)
+        kl.setContentsMargins(10, 6, 10, 8)
+        kl.setSpacing(6)
+        kl.addWidget(kt)
+        kl.addLayout(keys)
+        cl.addWidget(kbox)
+        cl = card(lay, "Acerca de")
+        self.about_line = QLabel(run_stamp(), objectName="setRowDesc")
+        self.about_line.setWordWrap(True)
+        self.about_line.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.about_line.setContentsMargins(10, 0, 10, 6)
+        row(cl, f"RawFlow {__version__}", "", action("Buscar versión nueva", "ph.arrow-circle-up",
+                                                    self._check_update_now))
+        cl.addWidget(self.about_line)
+        lay.addStretch(1)
+
+        rl.addStretch(1)
+        foot = QLabel(f"RawFlow {__version__}", objectName="setRowDesc")
+        foot.setContentsMargins(10, 0, 0, 0)
+        rl.addWidget(foot)
+        last = str(self.settings.value("ajustes_pestana", "pasos") or "pasos")
+        self._menu_tab(last if last in self.menu_tabs else "pasos", save=False)
+        # (21-dic-2026) Ctrl+1…4: cada pestaña; Ctrl+F: el buscador
+        from PySide6.QtGui import QKeySequence, QShortcut
+        for n_, key_ in enumerate(self.menu_tabs, 1):
+            sc_ = QShortcut(QKeySequence(f"Ctrl+{n_}"), m)
+            sc_.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc_.activated.connect(lambda k=key_: self._menu_tab(k))
+            self.menu_tabs[key_][0].setToolTip(f"Ctrl+{n_}")
+        sc_ = QShortcut(QKeySequence("Ctrl+F"), m)
+        sc_.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_.activated.connect(lambda: (self.menu_search.setFocus(), self.menu_search.selectAll()))
+        m.setFixedWidth(self.MENU_W)
+
+    MENU_W = 1040                                   # (21-dic-2026) panel de Ajustes con pestañas (antes, menú de 480)
+    MENU_H = 720
+
+    def _menu_tab(self, key: str, save: bool = True) -> None:
+        """Enseña la pestaña `key` (pasos, ajustes, programas, soporte) y la recuerda para la próxima vez."""
+        b, sc = self.menu_tabs[key]
+        b.setChecked(True)
+        if key == "programas":
+            self._ensure_programs()
+        if self.menu_stack.currentWidget() is not sc:
+            self.menu_stack.setCurrentWidget(sc)
+            if self.menu.isVisible():
+                anim.fade_in(sc.widget(), anim.ENTER_MS)
+        self.menu_sub.setText({"pasos": "Pasos de este evento", "ajustes": "Opciones de RawFlow",
+                               "programas": "Programas instalados que usa RawFlow",
+                               "soporte": "Ayuda y reportes"}.get(key, ""))
+        if save:
+            self.settings.setValue("ajustes_pestana", key)
+
+    def _ensure_programs(self):
+        """La pestaña Programas se arma la primera vez que hace falta (mira el registro de Windows)."""
+        if self.programs_page is None:
+            from rawflow.programas_ui import ProgramsPage
+            self.programs_page = ProgramsPage(log=self._log, busy=lambda: bool(self.pipe and self.pipe.isRunning()))
+            lay = self._programs_lay
+            lay.insertWidget(lay.count(), self.programs_page)
+            lay.addStretch(1)
+        return self.programs_page
+
+    def _menu_search(self, text: str) -> Dict[str, int]:
+        """(21-dic-2026) Filtra las filas de todas las pestañas: se ven las que tienen todas las palabras, marcadas;
+        cada pestaña dice cuántas tiene y, si la que está abierta no tiene ninguna, se pasa a la primera que sí.
+        → {pestaña: coincidencias}."""
+        import unicodedata
+
+        def fold(t: str) -> str:
+            return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
+        words = fold(text).split()
+        counts = {k: 0 for k in self.menu_tabs}
+        for e in self.menu_index:
+            hit = all(w in fold(e["text"]) for w in words)
+            e["w"].setVisible(hit or not words)
+            if bool(e["w"].property("hit")) != bool(words and hit):
+                e["w"].setProperty("hit", bool(words and hit))
+                e["w"].style().unpolish(e["w"])
+                e["w"].style().polish(e["w"])
+            counts[e["tab"]] += bool(words and hit)
+        for cards in self.menu_cards.values():
+            for c in cards:
+                show = not words or any(all(w in fold(r["text"]) for w in words) for r in c["rows"])
+                c["frame"].setVisible(show)
+                if c["title"] is not None:
+                    c["title"].setVisible(show)
+                for s_ in c["seps"]:
+                    s_.setVisible(not words)
+        if words or self.programs_page is not None:
+            pp = self._ensure_programs()
+            for t in pp.tiles.values():
+                hit = all(w in fold(f"{t.st.prog.name} {t.st.prog.what}") for w in words)
+                t.setVisible(hit or not words)
+                counts["programas"] += bool(words and hit)
+        for k, emp in self.menu_empty.items():
+            emp.setVisible(bool(words) and counts[k] == 0)
+        for k in ("pasos", "ajustes", "soporte"):            # (los resúmenes y botones sueltos, solo sin buscar)
+            sc = self.menu_tabs[k][1].widget()
+            for f in sc.findChildren(QFrame, "setStat"):
+                f.setVisible(not words)
+        if hasattr(self, "btn_steps_all"):
+            self.btn_steps_all.setVisible(not words)
+            self.menu_sum.setVisible(not words)
+        self._menu_badges(counts if words else None)
+        if words:
+            now = next((k for k, (b, sc) in self.menu_tabs.items() if self.menu_stack.currentWidget() is sc), "")
+            if not counts.get(now) and any(counts.values()):
+                self._menu_tab(next(k for k in self.menu_tabs if counts[k]), save=False)
+        return counts
+
+    def _menu_badges(self, counts: Optional[Dict[str, int]] = None) -> None:
+        """El aviso de cada pestaña: con búsqueda, cuántas coincidencias; sin ella, «7/8» si hay pasos apagados y en
+        Programas cuántos piden atención (sin instalar, con restos, sin su preajuste o con actualización)."""
+        def show(k, text, kind=""):
+            b = self.menu_badges.get(k)
+            if b is None:
+                return
+            b.setText(text)
+            b.setVisible(bool(text))
+            if b.property("kind") != kind:
+                b.setProperty("kind", kind)
+                b.style().unpolish(b)
+                b.style().polish(b)
+        if counts is not None:
+            for k, n in counts.items():
+                show(k, str(n) if n else "", "hit")
+            return
+        off = len(self.steps_off)
+        show("pasos", f"{len(STEPS) - off}/{len(STEPS)}" if off else "", "warn")
+        show("ajustes", "")
+        show("soporte", "")
+        show("programas", str(self._programs_attention) if getattr(self, "_programs_attention", 0) else "", "warn")
+
+    def _programs_check(self):
+        """Cuántos programas piden atención (para su aviso en la barra); se mira al abrir Ajustes."""
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1" and self.programs_page is None:
+            n = 0
+        else:
+            try:
+                from rawflow import preajustes, programas_admin as pa
+                n = 0
+                for st in pa.status_all():
+                    if not st.installed or st.rest:
+                        n += 1
+                    elif preajustes.status(st.prog.key)[0] in ("falta", "sin_datos"):
+                        n += 1
+            except Exception:  # noqa: BLE001
+                n = 0
+        self._programs_attention = n
+        if not self.menu_search.text().strip():
+            self._menu_badges()
+
+    def _fit_menu(self, keep_pos: bool = False) -> None:
+        """Tamaño del panel: MENU_W × MENU_H, sin pasar de la ventana ni de la pantalla (entonces la página se
+        desplaza por dentro)."""
+        m = self.menu
+        top, room = self._menu_room()
+        area = self._menu_area()
+        m.setFixedWidth(min(self.MENU_W, max(560, area.width())))
+        h = min(self.MENU_H, room)
+        m.setFixedHeight(h)
+        if keep_pos:
+            m.move(m.x(), max(area.top(), area.y() + (area.height() - h) // 2))
+
+    def _menu_area(self):
+        """(21-dic-2026) Donde va el panel de Ajustes: sobre la ventana de RawFlow, sin salirse de la pantalla."""
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        win = self.frameGeometry() if self.isVisible() else scr
+        area = win.intersected(scr) if win.intersects(scr) else scr
+        return area.adjusted(24, 24, -24, -24)
+
+    def _menu_room(self):
+        """(arriba, alto) que tiene el panel de Ajustes: centrado sobre la ventana; nunca menos de 360 px (ventana muy
+        baja: usa la pantalla)."""
+        area = self._menu_area()
+        if area.height() < 360:
+            area = (self.screen() or QApplication.primaryScreen()).availableGeometry().adjusted(8, 8, -8, -8)
+        return area.top(), area.height()
+
+    def _open_menu(self, tab: Optional[str] = None):
+        self._sync_menu()
+        if self.menu_search.text():
+            self.menu_search.clear()
+        self._menu_badges()
+        QTimer.singleShot(0, self, self._programs_check)
+        if tab:
+            self._menu_tab(tab)
+        elif self.menu_stack.currentWidget() is self.menu_tabs.get("programas", (None, None))[1] \
+                and self.programs_page is not None:
+            self.programs_page.refresh()                # (por si se instaló o quitó algo mientras estaba cerrado)
+        m = self.menu
+        anim.spin_icon(self.btn_gear, 60)               # (20-dic-2026, nº 52) gira 60° al abrir y vuelve al cerrar
+        self._fit_menu()
+        area = self._menu_area()
+        x = area.x() + (area.width() - m.width()) // 2
+        y = max(self._menu_room()[0], area.y() + (area.height() - m.height()) // 2)
+        cw = self.centralWidget()                       # el resto de RawFlow, oscurecido detrás
+        if cw is not None and self.isVisible():
+            self.menu_scrim.setGeometry(cw.rect())
+            self.menu_scrim.raise_()
+            self.menu_scrim.show()
+            anim.fade_in(self.menu_scrim, anim.ENTER_MS)
+        # (4.81, mejora 29) aparece con un fundido y subiendo 12 px (Esc, la ✕ o un clic fuera lo cierran)
+        if T.decorative():
+            from PySide6.QtCore import QPropertyAnimation
+            m.move(x, y + 12)
+            a = QPropertyAnimation(m, b"pos", m)
+            a.setDuration(anim.dur(anim.ENTER_MS))
+            a.setStartValue(QPoint(x, y + 12))
+            a.setEndValue(QPoint(x, y))
+            a.setEasingCurve(anim.EASE_ENTER)
+            m.show()
+            a.start()
+        else:
+            m.move(x, y)
+            m.show()
+        anim.fade_in_window(m, anim.ENTER_MS)
+
+    def _steps_all_on(self):
+        """(21-dic-2026) «Encender todos»: los pasos apagados vuelven (los que este equipo puede hacer)."""
+        if self.pipe is not None and self.pipe.isRunning():
+            return
+        for i in sorted(self.steps_off):
+            if i in TOGGLEABLE:
+                self._menu_step(i, True)
+        self._sync_menu()
+
+    def _option_switch(self, key: str, on: bool):
+        from rawflow import opciones
+        opciones.set_switch(self.settings, key, on)
+        self._log(f"Ajustes: «{opciones.BY_KEY[key].title}» {'encendido' if on else 'apagado'}.")
+
+    def _option_value(self, key: str, value):
+        from rawflow import opciones
+        o = opciones.BY_KEY[key]
+        if str(opciones.value(self.settings, o)) == str(value or "") and o.kind != "text":
+            return
+        opciones.set_value(self.settings, key, str(value or ""))
+        shown = str(value or "").strip() or ("Automático" if o.kind == "choice" else "ninguno")
+        self._log(f"Ajustes: «{o.title}»: {shown}.")
+
+    def _options_reset(self):
+        from rawflow import opciones
+        opciones.reset(self.settings)
+        for key, w in getattr(self, "opt_widgets", {}).items():
+            w.blockSignals(True)
+            if isinstance(w, SwitchButton):
+                w.setChecked(True)
+                w._step(1.0)
+            elif hasattr(w, "setCurrentIndex"):
+                w.setCurrentIndex(0)
+            else:
+                w.clear()
+            w.blockSignals(False)
+        self._log("Ajustes: opciones de «General» como de fábrica.")
+        ux.toast(self.centralWidget(), "Opciones como de fábrica: todo encendido.", "ok")
+
+    def _open_path(self, path):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        try:
+            Path(path).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _check_update_now(self):
+        """Soporte › «Buscar ahora»: busca aunque la automática esté apagada, y dice qué encontró."""
+        if not self._check_update(manual=True):
+            ux.toast(self.centralWidget(), "Ya estoy mirando si hay una versión nueva…", "ok")
+            return
+        ux.toast(self.centralWidget(), "Buscando una versión nueva de RawFlow…", "ok")
+
+    def _menu_editor(self, on: bool):
+        """⚙ › «Editar con RawFlow en vez de Imagen AI»: el mismo ajuste que «Editar con» en Configurar Imagen. Solo
+        cambia quién hace el paso 4; los pasos, su orden y sus carpetas siguen igual."""
+        if self.pipe is not None and self.pipe.isRunning():
+            self._sync_menu()                      # mientras trabaja no se cambia (el interruptor vuelve a su sitio)
+            return
+        if (editor() == "rawflow") != on:
+            self.settings.setValue("editor", "rawflow" if on else "imagen")
+            self.settings.sync()
+            self._log("Paso 4 (Imagen AI): " + ("lo hace RawFlow, sin Imagen AI." if on else "lo hace Imagen AI."))
+            self.status.setText("Edita RawFlow: el paso de Imagen AI lo hace RawFlow, sin internet. Los demás pasos "
+                                "siguen igual." if on else "Edita Imagen AI, como siempre.")
+            ux.toast(self.centralWidget(), "Edita RawFlow: sin internet ni Imagen AI." if on else
+                     "Edita Imagen AI, como siempre.", "ok")
+        self._refresh_ready()
+        try:
+            self._update_summary()
+        except Exception:  # noqa: BLE001
+            pass
+        self._sync_menu()
+
+    def _menu_step(self, i: int, on: bool):
+        if (i in self.steps_off) == on:            # el interruptor y lo guardado no coinciden: se cambia el paso
+            self._toggle_step(i)
+        self._sync_menu()
+
+    def _off_names(self) -> List[str]:
+        return [STEPS[k][0] for k in sorted(self.steps_off)]
+
+    def _copy_report(self):
+        from rawflow.problemas import copy_report
+        n = copy_report(self)
+        self._log("Reporte copiado: pégalo en el chat." if n else "⚠ No se pudo copiar el reporte.")
+        ux.toast(self.centralWidget(), "Reporte copiado: pégalo en el chat." if n else
+                 "No se pudo copiar el reporte.", "ok" if n else "error")
+        if n:
+            self.btn_copy_report.setText("✓ Reporte copiado")
+            QTimer.singleShot(5000, self.btn_copy_report, lambda: self.btn_copy_report.setText("Copiar reporte"))
+
+    def _make_report(self):
+        from rawflow.problemas import make_report
+        p = make_report(self)
+        self._log(f"Informe para soporte: «{p}»" if p else "⚠ No se pudo crear el informe para soporte.")
+        if p:
+            ux.toast(self.centralWidget(), "Informe para soporte en el Escritorio.", "ok")
+            self.btn_report.setText("✓ Informe en el Escritorio")
+            QTimer.singleShot(5000, self.btn_report, lambda: self.btn_report.setText("Crear informe para soporte"))
+
+    def _sync_menu(self):
+        """Interruptores = pasos guardados; resumen en el menú y aviso junto al engranaje si hay alguno apagado."""
+        running = bool(self.pipe and self.pipe.isRunning())
+        for i, (sw, n) in getattr(self, "menu_switches", {}).items():
+            sw.blockSignals(True)
+            sw.setChecked(i not in self.steps_off)
+            sw._step(1.0 if i not in self.steps_off else 0.0)
+            sw.blockSignals(False)
+            gone = ((i == STEP_SEL and not getattr(self, "sel_engine", "x"))  # este equipo no puede (falta su motor)
+                    or (i == STEP_LUM and core.SYSTEM == "Darwin" and not luminar_on()))   # Mac sin Luminar
+            if gone:
+                sw.blockSignals(True)
+                sw.setChecked(False)
+                sw._step(0.0)
+                sw.blockSignals(False)
+            sw.setEnabled(not running and not gone)
+            n.setText(STEPS[i][0] + ("  · no disponible aquí" if gone else
+                                     "  · lo hace RawFlow" if i == STEP_IMG and editor() == "rawflow" else ""))
+            self._fade_color(n, T.FAINT if i in self.steps_off or gone else T.TEXT)   # (4.81, mejora 26) suave
+        est = getattr(self, "_lobby_est", None) or []
+        for i, tl in getattr(self, "menu_times", {}).items():      # (4.81, mejoras 24 y 25) icono y tiempo de cada paso
+            off_i = i in self.steps_off
+            ic = self.menu_icons.get(i)
+            want = (self.STEP_ICONS[i], off_i)
+            if ic is not None and getattr(ic, "_rf_icon", None) != want:
+                ic._rf_icon = want
+                try:
+                    import qtawesome as qta
+                    ic.setPixmap(qta.icon(self.STEP_ICONS[i], color=T.FAINT if off_i else T.MUTED).pixmap(18, 18))
+                except Exception:  # noqa: BLE001
+                    pass
+            secs = est[i] if i < len(est) else 0
+            tl.setText(f"+{self._short_time(secs)}" if secs >= 20 and not off_i else "")
+            tl.setVisible(bool(tl.text()))
+            num_ = getattr(self, "menu_nums", {}).get(i)
+            if num_ is not None and num_.property("on") != (not off_i):
+                num_.setProperty("on", not off_i)
+                num_.style().unpolish(num_)
+                num_.style().polish(num_)
+        if hasattr(self, "editor_switch"):
+            rf = editor() == "rawflow"
+            self.editor_switch.blockSignals(True)
+            self.editor_switch.setChecked(rf)
+            self.editor_switch._step(1.0 if rf else 0.0)
+            self.editor_switch.blockSignals(False)
+            self.editor_switch.setEnabled(not running)
+            self.editor_note.setText(
+                "El paso «Imagen AI» lo hace RawFlow, sin internet y sin pagar por foto. Los demás pasos siguen "
+                "igual." if rf else
+                "Ahora edita Imagen AI (en la nube, cobra por foto). Enciéndelo y ese paso lo hace RawFlow.")
+        off = self._off_names()
+        n_on = len(STEPS) - len(off)
+        note = f"{n_on} pasos · sin {', '.join(off)}" if off else ""
+        if hasattr(self, "steps_note"):
+            fm = self.steps_note.fontMetrics()      # junto al ⚙: nunca ensancha la barra de arriba
+            self.steps_note.setText(fm.elidedText(note, Qt.TextElideMode.ElideRight, 320))
+            self.steps_note.setToolTip(note)
+            if bool(off) != (self.steps_note.isVisibleTo(self) and not anim.leaving(self.steps_note)):
+                # (14-dic-2026, «sigue puliendo») junto al ⚙: entra y se va con un fundido (antes, de golpe)
+                anim.reveal(self.steps_note) if off else anim.conceal(self.steps_note)
+        if hasattr(self, "menu_sum"):
+            tot = getattr(self, "_lobby_total", 0.0)
+            txt = (note or f"Los {len(STEPS)} pasos") + (f"  ·  {approx(tot)}" if tot else "")
+            if txt != self.menu_sum.text() and self.menu.isVisible():
+                anim.fade_in(self.menu_sum, anim.ENTER_MS, start=0.25)   # (4.81, mejora 26) el contador no salta
+            self.menu_sum.setText(txt)
+            self.menu_sum.setStyleSheet(f"color:{T.ACCENT if off else T.MUTED}; font-weight:600;")
+        if hasattr(self, "menu_badges") and not self.menu_search.text().strip():
+            self._menu_badges()
+        if hasattr(self, "steps_stat_on"):
+            tot = getattr(self, "_lobby_total", 0.0)
+            self.steps_stat_on.setText(f"{len(STEPS) - len(off)} de {len(STEPS)}")
+            self.steps_stat_time.setText(approx(tot) if tot else "—")
+            self.steps_stat_editor.setText("RawFlow" if editor() == "rawflow" else "Imagen AI")
+            if hasattr(self, "btn_steps_all"):
+                self.btn_steps_all.setEnabled(bool(off) and not running)
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if obj in (getattr(self, "retry", None), getattr(self, "open_btn", None)) and ev.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            QTimer.singleShot(0, self, self._sync_actions)
+        if obj is getattr(self, "name_edit", None) and ev.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            if ev.type() == QEvent.Type.FocusOut:
+                self._muro_calm(False)
+            self.lobby_bar.setProperty("focus", ev.type() == QEvent.Type.FocusIn)
+            self.lobby_bar.style().unpolish(self.lobby_bar)
+            self.lobby_bar.style().polish(self.lobby_bar)
+        return super().eventFilter(obj, ev)
+
+    # ------------------------------------------------------------ 4.81: las 100 mejoras de interfaz (8-dic-2026)
+    def _shortcuts(self):
+        """(mejoras 30 y 82) Ctrl+, ajustes · Ctrl+N nuevo evento · Ctrl+O abrir carpeta · F1 recorrido · Ctrl+L
+        registro · Ctrl+H historial (en el Mac, ⌘ en vez de Ctrl). Enter = Empezar, desde el nombre."""
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self._sc = []
+        for keys, fn in (("Ctrl+,", self._open_menu), ("Ctrl+N", self._new_event), ("Ctrl+O", self._open_folder_dialog),
+                         ("F1", self._show_tour), ("Ctrl+L", self._show_log), ("Ctrl+H", self._show_history)):
+            sc = QShortcut(QKeySequence(keys), self)
+            sc.activated.connect(fn)
+            self._sc.append(sc)
+
+    def _busy(self) -> bool:
+        return bool(self.pipe is not None and self.pipe.isRunning())
+
+    def _focus_name(self):
+        """(mejora 4) El cursor ya está en el nombre, al final: se escribe sin pulsar antes."""
+        try:
+            if self.name_edit.isVisible() and self.name_edit.isEnabled() and not self._busy():
+                self.name_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+                self.name_edit.end(False)
+        except RuntimeError:
+            pass
+
+    def _maybe_news_or_tour(self):
+        """(mejoras 90 y 99) Primera vez en este equipo: el recorrido de 3 pantallas. Tras actualizar: las novedades
+        en 3 líneas (una sola vez por versión)."""
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1" or self._busy():
+            return
+        from rawflow import __version__
+        s = self.settings
+        seen = str(s.value("version_vista", "") or "")
+        veteran = bool(seen) or len([k for k in s.allKeys() if k not in ("version_vista", "tour_visto")]) >= 6
+        s.setValue("version_vista", __version__)
+        if not veteran and not s.value("tour_visto", False, type=bool):
+            s.setValue("tour_visto", True)
+            self._show_tour()
+            return
+        news = ux.news_for(__version__)
+        if news and seen != __version__:
+            ux.toast(self.centralWidget(), f"Novedades de la {__version__}:  " + "  ·  ".join(news), "info",
+                     ms=12000, icon="ph.sparkle")
+
+    def _show_tour(self):
+        from rawflow.ux_dialogos import TourDialog
+        self._tour = TourDialog(self)
+        self._tour.open()
+
+    def _show_log(self):
+        from rawflow.ux_dialogos import LogDialog
+        self._logdlg = LogDialog(self, self.LOG)
+        self._logdlg.open()
+
+    def _show_history(self):
+        from rawflow.ux_dialogos import HistoryDialog
+        self._histdlg = HistoryDialog(self, ux.history_load(self.LOG))
+        self._histdlg.open()
+
+
+
+    def _new_event(self):
+        """(mejoras 43 y 82) Todo listo para otro evento: fuera lo del anterior, el nombre con la fecha de hoy."""
+        if self._busy():
+            return
+        self._hide_result()
+        self.open_btn.hide()
+        self.bad_btn.hide()
+        self.name_edit.setText(core.date_name() + " ")
+        self._update_summary()
+        self._sync_actions()
+        self._focus_name()
+
+    def _new_project(self):
+        """Botón «Proyecto nuevo» (al lado de Reintentar/Seguir). Se olvida el evento ofrecido —sin borrar nada— y
+        queda todo listo para uno nuevo con tu nombre. Si era una carpeta arrastrada que parecía un evento, sus fotos
+        originales quedan cargadas como fotos sueltas del proyecto nuevo (se COPIAN o mueven a la carpeta nueva
+        como siempre; DNG y archivos de paso de la carpeta de origen no se usan)."""
+        if self._busy():
+            return
+        ev, drop = self.last_event, getattr(self, "_offered_drop", None)
+        try:
+            if ev is not None and str(self.settings.value("pendiente_evento", "") or "") == str(ev):
+                self.settings.remove("pendiente_evento")
+                self.settings.remove("pendiente_paso")
+        except Exception:  # noqa: BLE001
+            pass
+        self.pending_msg = ""
+        self._retry_full = None
+        self.retry.hide()
+        self.new_btn.hide()
+        self.last_event, self.failed_step, self._offered_drop = None, 0, None
+        self._move_job = None
+        self._new_event()
+        raws = event_raws(drop) if drop is not None else []
+        if raws:
+            self._add_dropped(raws)
+            n = len(raws)
+            self.status.setText(f"Proyecto nuevo con las {n} foto{'s' if n != 1 else ''} de «{drop.name}»: escribe el "
+                                "nombre y pulsa Empezar. La carpeta de origen no se toca.")
+            self._log(f"Proyecto nuevo con las {n} fotos de {drop} (en vez de seguirlo ahí)")
+        else:
+            self.status.setText("Listo para un proyecto nuevo: mete la memoria o arrastra las fotos.")
+            if ev is not None:
+                self._log(f"Proyecto nuevo: se deja «{ev}» como estaba (no se borra nada)")
+        self._sync_actions()
+
+    def _open_folder_dialog(self):
+        if self._busy():
+            return
+        d = QFileDialog.getExistingDirectory(self, "Elegir una carpeta de fotos", str(Path.home()))
+        if d:
+            self._add_dropped([Path(d)])
+
+    import re as _re
+    DATE_RE = _re.compile(r"^\s*\d{1,2} [^\W\d_]+\.? \d{4}")
+    del _re
+
+    def _recent_names(self) -> list:
+        v = self.settings.value("nombres_recientes", [])
+        if isinstance(v, str):
+            v = [v] if v else []
+        return [str(x) for x in (v or []) if str(x).strip()]
+
+    def _remember_name(self, text: str) -> None:
+        """(mejora 5) Lo que va tras la fecha («Ana y Luis») se guarda para sugerirlo la próxima vez."""
+        _, rest = self._split_kind(text)
+        m = self.DATE_RE.match(rest)
+        suffix = (rest[m.end():] if m else rest).strip(" -")
+        if not suffix or suffix == core.date_name():
+            return
+        lst = [suffix] + [x for x in self._recent_names() if x.lower() != suffix.lower()]
+        self.settings.setValue("nombres_recientes", lst[:30])
+
+    def _name_typed(self, text: str) -> None:
+        self._muro_calm(True)                      # (mejora 10) el muro se calma mientras escribes
+        self._calm_t.start()
+        kind, rest = self._split_kind(text)
+        m = self.DATE_RE.match(rest)
+        if not m:
+            return
+        prefix = text[:len(text) - len(rest)] + m.group(0).strip() + " "
+        self._name_model.setStringList([prefix + n for n in self._recent_names()])
+
+    def _muro_calm(self, on: bool) -> None:
+        f = getattr(getattr(self, "muro", None), "calm", None)
+        if callable(f):
+            try:
+                f(bool(on))
+            except Exception:  # noqa: BLE001
+                pass
+
+    _CAL_WD = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+    _CAL_MES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+    def _build_date_popup(self) -> None:
+        """(9-dic-2026, propuesta 3 «Atajos primero») Encima del mes, tres botones para los casos de siempre:
+        Ayer, Sábado y Domingo (los últimos antes de hoy). Hoy no lleva botón: ya sale elegido al abrir."""
+        from PySide6.QtWidgets import QCalendarWidget
+        pop = self._cal_pop = QFrame(self, objectName="calPop")
+        pop.setWindowFlags(Qt.WindowType.Popup)
+        pop.setStyleSheet(f"""
+            QFrame#calPop {{ background-color: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; }}
+            QPushButton#calQuick {{ background-color: {T.SURFACE}; border: 1px solid {T.BORDER_HI};
+                border-radius: {T.R_BTN}px; }}
+            QPushButton#calQuick:focus {{ border-color: {T.ACCENT}; }}
+            QLabel#calQuickTop {{ color: {T.TEXT}; font-size: 13px; font-weight: 600; background: transparent; }}
+            QLabel#calQuickSub {{ color: {T.MUTED}; font-size: 12px; background: transparent; }}
+            QFrame#calSep {{ background-color: {T.BORDER}; border: none; }}
+        """)
+        lay = QVBoxLayout(pop)
+        lay.setContentsMargins(12, 12, 12, 4)
+        lay.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self._cal_quick = []
+        for title in ("Ayer", "Sábado", "Domingo"):
+            b = QPushButton("", objectName="calQuick")
+            b.setFixedHeight(48)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bl = QVBoxLayout(b)
+            bl.setContentsMargins(4, 5, 4, 5)
+            bl.setSpacing(0)
+            top = QLabel(title, objectName="calQuickTop")
+            sub = QLabel("", objectName="calQuickSub")
+            for lbl in (top, sub):
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                bl.addWidget(lbl)
+            b.clicked.connect(lambda _=False, btn=b: self._date_chosen(btn._rf_date))
+            row.addWidget(b, 1)
+            self._cal_quick.append((b, title, sub))
+        lay.addLayout(row)
+        sep = QFrame(objectName="calSep")
+        sep.setFixedHeight(1)
+        lay.addWidget(sep)
+        cal = self._cal = QCalendarWidget(pop)
+        cal.setGridVisible(False)
+        cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        cal.clicked.connect(self._date_chosen)
+        cal.activated.connect(self._date_chosen)
+        self._style_calendar(cal)
+        lay.addWidget(cal)
+
+    def _quick_dates(self, today: QDate) -> None:
+        """Pone fecha y texto a Ayer / Sábado / Domingo: siempre los últimos ANTES de hoy (hoy domingo: «Domingo» es
+        el de hace una semana). Si la fecha cae en otro mes, lleva el mes («sáb 28 nov»)."""
+        back = {"Ayer": 1, "Sábado": (today.dayOfWeek() - 6) % 7 or 7, "Domingo": (today.dayOfWeek() - 7) % 7 or 7}
+        for b, title, sub in self._cal_quick:
+            d = today.addDays(-back[title])
+            txt = f"{self._CAL_WD[d.dayOfWeek() - 1]} {d.day()}"
+            if d.month() != today.month():
+                txt += f" {self._CAL_MES[d.month() - 1]}"
+            b._rf_date = d
+            sub.setText(txt)
+            b.setAccessibleName(f"{title}, {txt}")
+
+    def _pick_date(self):
+        """(mejora 80) La fecha del nombre, en un calendario (hasta hoy), con atajos Ayer / Sábado / Domingo."""
+        if getattr(self, "_cal_pop", None) is None:
+            self._build_date_popup()
+        pop, cal = self._cal_pop, self._cal
+        today = QDate.currentDate()
+        self._quick_dates(today)
+        cal.setMaximumDate(today)
+        cal.setDateTextFormat(QDate(), QTextCharFormat())            # (los días de después de hoy, apagados)
+        off = QTextCharFormat()
+        off.setForeground(QColor(self.CAL_OFF))
+        for k in range(1, 46):
+            cal.setDateTextFormat(today.addDays(k), off)
+        cal.setSelectedDate(today)
+        pop.adjustSize()
+        g = self.date_btn.mapToGlobal(self.date_btn.rect().bottomLeft())
+        scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        x = max(scr.left() + 8, min(g.x() - pop.width() // 2 + 20, scr.right() - pop.width() - 8))
+        y = g.y() + 6 if g.y() + 6 + pop.height() <= scr.bottom() - 8 else \
+            self.date_btn.mapToGlobal(self.date_btn.rect().topLeft()).y() - pop.height() - 6
+        pop.move(x, max(scr.top() + 8, y))                          # (dentro de la pantalla, aunque la ventana no)
+        pop.show()
+        cal.setFocus()
+        anim.fade_in_window(pop, anim.ENTER_MS)
+
+    CAL_OFF = "#4C515D"        # días que no se pueden elegir (después de hoy) y los de otro mes
+
+    def _style_calendar(self, cal) -> None:
+        """(8-dic-2026) El calendario salía con el estilo de Windows: la fila de los días en blanco, sábados y domingos
+        en rojo y los días de después de hoy igual que los demás. Ahora, oscuro como el resto de RawFlow."""
+        cal.setStyleSheet(f"""
+            QCalendarWidget {{ background-color: {T.SURFACE_2}; border: none; }}
+            QCalendarWidget QWidget#qt_calendar_navigationbar {{ background-color: {T.SURFACE_2};
+                border-bottom: 1px solid {T.BORDER}; padding: 4px; }}
+            QCalendarWidget QToolButton {{ color: {T.TEXT}; background: transparent; border: none;
+                border-radius: 6px; padding: 4px 8px; font-weight: 600; }}
+            QCalendarWidget QToolButton:hover {{ background-color: {T.SURFACE_HOVER}; }}
+            QCalendarWidget QToolButton:disabled {{ color: {self.CAL_OFF}; }}
+            QCalendarWidget QToolButton::menu-indicator {{ image: none; width: 0; }}
+            QCalendarWidget QSpinBox {{ color: {T.TEXT}; background-color: {T.SURFACE}; border: 1px solid {T.BORDER};
+                border-radius: 6px; padding: 2px 6px; selection-background-color: {T.ACCENT};
+                selection-color: {T.ACCENT_INK}; }}
+            QCalendarWidget QAbstractItemView {{ color: {T.TEXT}; background-color: {T.SURFACE_2};
+                alternate-background-color: {T.SURFACE_2}; selection-background-color: {T.ACCENT};
+                selection-color: {T.ACCENT_INK}; outline: 0; border: none; font-size: 14px; }}
+            QCalendarWidget QAbstractItemView:disabled {{ color: {self.CAL_OFF}; }}
+            QCalendarWidget QMenu {{ background-color: {T.SURFACE_2}; color: {T.TEXT}; border: 1px solid {T.BORDER_HI}; }}
+            QCalendarWidget QMenu::item:selected {{ background-color: {T.SURFACE_HOVER}; }}
+        """)
+        head = QTextCharFormat()
+        head.setForeground(QColor(T.MUTED))
+        head.setBackground(QColor(T.SURFACE_2))
+        cal.setHeaderTextFormat(head)
+        for d in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):      # (sin rojo: un formato vacío deja el de todos)
+            cal.setWeekdayTextFormat(d, QTextCharFormat())
+        cal.setMinimumSize(340, 270)                                # (a 1080 salía de 275×160, con letra diminuta)
+
+    def _date_chosen(self, qd):
+        import datetime as _dt
+        if getattr(self, "_cal_pop", None) is not None:
+            self._cal_pop.hide()
+        new = core.date_name(_dt.date(qd.year(), qd.month(), qd.day()))
+        kind, rest = self._split_kind(self.name_edit.text())
+        m = self.DATE_RE.match(rest)
+        rest2 = (new + rest[m.end():]) if m else (new + " " + rest.lstrip())
+        if rest2.strip() == new:
+            rest2 = new + " "
+        self.name_edit.setText(f"{kind} - {rest2}" if kind else rest2)
+        self.name_edit.setFocus()
+        self.name_edit.end(False)
+
+    def _fade_color(self, lbl, color: str) -> None:
+        """(mejora 26) El color de un texto cambia con una transición corta (no de golpe)."""
+        cur = getattr(lbl, "_rf_col", None)
+        if cur == color:
+            return
+        lbl._rf_col = color
+        if cur is None or T.reduce_motion() or not lbl.isVisible():
+            lbl.setStyleSheet(f"color:{color};")
+            return
+        from PySide6.QtCore import QAbstractAnimation, QVariantAnimation
+        a = QVariantAnimation(lbl, duration=anim.dur(180), startValue=QColor(cur), endValue=QColor(color))
+        a.valueChanged.connect(lambda c, w=lbl: w.setStyleSheet(f"color:{QColor(c).name()};"))
+        a.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    @staticmethod
+    def _short_time(sec: float) -> str:
+        s = int(round(sec or 0))
+        if s < 60:
+            return f"{s} s"
+        m = int(round(s / 60))
+        if m < 60:
+            return f"{m} min"
+        h, mm = divmod(m, 60)
+        return f"{h} h {mm:02d}"
+
+    def _card_extras(self, key: str, files) -> None:
+        """(mejoras 11, 13, 14, 15 y 18) La tarjeta dice sus días, sus cámaras, cuántas ya pasaron por RawFlow y
+        cuánto tardará; y enseña 4 miniaturas (leídas en otro hilo, de lo que lleva dentro cada RAW)."""
+        card = self.cards.get(key)
+        if card is None or not files:
+            return
+        try:
+            days, cams = ux.card_info(files)
+            res = core.ScanResult(files)
+            est = sum(self._apply_off(self.estimator.estimate(
+                len(files), res.total_bytes, move_bytes=self._copy_bytes(files), disk_bytes=self._disk_bytes(files),
+                review=self._review_expected()), len(files)))
+            card.set_info(days, cams, ux.imported_count(self.LOG, files), approx(est))
+        except Exception as e:  # noqa: BLE001
+            self._log(f"    (datos de la tarjeta: {type(e).__name__}: {e})")
+        if card.thumbs or getattr(card, "_thumbs_asked", False):
+            return
+        card._thumbs_asked = True
+        n = len(files)
+        picks = [files[int(i * (n - 1) / 3)] for i in range(4)] if n >= 4 else list(files)
+        paths = [f.path for f in picks]
+
+        def work():
+            for pth in paths:
+                img = ux.raw_thumb(pth, 160)
+                if img is None:
+                    continue
+                try:
+                    self.thumb_ready.emit(key, img)
+                except RuntimeError:
+                    return
+        threading.Thread(target=work, daemon=True, name="miniaturas-memoria").start()
+
+    @Slot(str, object)
+    def _on_thumb(self, key: str, img) -> None:
+        card = self.cards.get(key) or self.hidden.get(key)
+        if card is not None:
+            card.add_thumb(img)
+
+    def _space_text(self, need: int, n: int = 0) -> None:
+        """(mejoras 17 y 57) Antes de empezar: el disco de destino, en verde (sobra), ámbar (justo) o rojo (falta)."""
+        lbl = getattr(self, "space_line", None)
+        if lbl is None:
+            return
+        if not need or self._busy():
+            anim.conceal(lbl)                      # (14-dic-2026) se encoge y se va: lo de alrededor no salta
+            return
+        probe = self._dest()
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            free = shutil.disk_usage(probe).free
+        except OSError:
+            lbl.setText(f"⚠ No encuentro el disco de destino ({self.base_dir}): conéctalo")
+            lbl.setStyleSheet(f"color:{T.DANGER}; font-size:{T.FS['base']}px; font-weight:600; background:transparent;")
+            anim.reveal(lbl)
+            return
+        want = need * SPACE_FACTOR + SPACE_MARGIN
+        drive = str(probe.anchor or probe).rstrip("\\/") or str(probe)
+        col = T.OK if free >= want * 1.5 else T.WARN if free >= want else T.DANGER
+        txt = f"Destino {drive}  ·  {core.human_size(free)} libres  ·  el evento ocupará ~{core.human_size(want)}"
+        if free < want:
+            txt += f"  ·  faltan ~{core.human_size(want - free)}"
+        else:
+            txt += space_after(free - want, want, n)     # (20-dic-2026, nº 136)
+        lbl.setText(txt)
+        lbl.setStyleSheet(f"color:{col}; font-size:{T.FS['base']}px; font-weight:600; background:transparent;")
+        if not lbl.isVisible() or anim.leaving(lbl):
+            anim.reveal(lbl)
+
+    @staticmethod
+    def _drop_count(paths) -> str:
+        """(mejora 9) Cuántas fotos RAW trae lo que se arrastra, mirado en 0,15 s como mucho («Más de N…» si no da)."""
+        import time as _t
+        exts = core.RAW_EXTENSIONS
+        n, t0, more, stack = 0, _t.monotonic(), False, []
+        for p in paths:
+            try:
+                if p.is_dir():
+                    stack.append(str(p))
+                elif p.suffix.lower() in exts:
+                    n += 1
+            except OSError:
+                pass
+        while stack:
+            if _t.monotonic() - t0 > 0.15:
+                more = True
+                break
+            d = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        elif os.path.splitext(e.name)[1].lower() in exts:
+                            n += 1
+            except OSError:
+                pass
+        if not n and not more:
+            return ""
+        txt = f"Más de {n:,} fotos RAW…" if more else f"{n:,} foto{'s' if n != 1 else ''} RAW"
+        return txt.replace(",", ".")
+
+    def _open_pres(self):
+        ev = self.last_event
+        if ev and (Path(ev) / PRES_DIR).is_dir():
+            core.reveal_in_file_manager(Path(ev) / PRES_DIR)
+
+    def _before_after(self):
+        """(mejora 44) Antes (el DNG de DxO) y después (la foto final), con un deslizador."""
+        from rawflow.ux_dialogos import BeforeAfterDialog, find_pair
+        ev = self.last_event
+        pair = find_pair(Path(ev), getattr(self, "_open_target", None)) if ev else None
+        if not pair:
+            ux.toast(self.centralWidget(), "No encontré una foto final con su DNG para comparar.", "warn")
+            return
+        self._badlg = BeforeAfterDialog(self, *pair)
+        self._badlg.open()
+
+    def _copy_path(self):
+        t = getattr(self, "_open_target", None) or self.last_event
+        if t:
+            QApplication.clipboard().setText(str(t))
+            ux.toast(self.centralWidget(), f"Ruta copiada: {ux.friendly_path(t)}", "ok")
+
+    def _hide_result(self):
+        if hasattr(self, "result_strip"):
+            self.result_strip.set_folder(None)
+            anim.conceal(self.after_row)           # (14-dic-2026) se encoge y se va, sin saltos
+        self._open_target = None
+        if hasattr(self, "open_btn") and self.open_btn.text() == "Fotos finales":
+            self.open_btn.setText("Abrir carpeta")
+
+    def _app_ic(self):
+        ic = getattr(self, "_app_icon_c", None)
+        if ic is None:
+            ic = self._app_icon_c = app_icon()
+        return ic
+
+    def _ensure_tray(self):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        tray = getattr(self, "_tray", None)
+        if tray is None:
+            tray = self._tray = QSystemTrayIcon(self._app_ic(), self)
+            tray.setToolTip(APP_NAME)
+            tray.messageClicked.connect(lambda: (self.showNormal(), self.raise_(), self.activateWindow()))
+        return tray
+
+    def _progress_start(self):
+        """(mejoras 40, 97 y 98) El avance del evento en la barra de tareas (Windows) o el Dock (Mac) y en el icono de
+        la bandeja / barra de menús, con un anillo que se llena."""
+        try:
+            self._tbp = ux.TaskbarProgress(self.runscreen)
+            self._tbp.set(0.0)
+        except Exception:  # noqa: BLE001
+            self._tbp = None
+        self._tray_k = -1
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        try:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                t = self._ensure_tray()
+                t.setIcon(ux.progress_icon(self._app_ic(), 0.0))
+                t.show()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _progress_tick(self, frac: float, left: float):
+        tb = getattr(self, "_tbp", None)
+        if tb is not None:
+            tb.set(frac)
+        t = getattr(self, "_tray", None)
+        if t is not None and t.isVisible():
+            k = int(max(0.0, min(1.0, frac)) * 100)
+            if k != getattr(self, "_tray_k", -1):
+                self._tray_k = k
+                t.setIcon(ux.progress_icon(self._app_ic(), frac))
+            t.setToolTip(f"{APP_NAME} · {getattr(self, '_run_name', '')} · {k} % · termina {end_phrase(left)}")
+
+    def _progress_end(self, ok: bool):
+        tb = getattr(self, "_tbp", None)
+        if tb is not None:
+            tb.set(1.0, ux.TaskbarProgress.NORMAL if ok else ux.TaskbarProgress.ERROR)
+            QTimer.singleShot(6000, tb.close)
+            self._tbp = None
+        t = getattr(self, "_tray", None)
+        if t is not None:
+            t.setIcon(self._app_ic())
+            t.setToolTip(APP_NAME)
+            QTimer.singleShot(60_000, t.hide)
+
+    def _vs_estimate(self) -> str:
+        """(mejora 45) «7 min antes de lo previsto» / «5 min más de lo previsto» / «justo a tiempo»."""
+        est, t0 = getattr(self, "_run_est", 0.0), getattr(self, "_run_t0", None)
+        if not est or not t0:
+            return ""
+        d = est - (time.time() - t0)
+        if abs(d) < max(60.0, 0.05 * est):
+            return "justo a tiempo"
+        return f"{self._short_time(abs(d))} {'antes' if d > 0 else 'más'} de lo previsto"
+
+    def _record_history(self, ev: Path, err: str) -> None:
+        """(mejoras 15 y 49) El evento al historial; si terminó bien, sus fotos a «ya copiadas»."""
+        try:
+            import datetime as _dt
+            t0 = getattr(self, "_run_t0", None)
+            n = 0
+            if not err:
+                try:
+                    n = len(list(deliver_dir(ev, self.steps_off).glob("*.jp*g")))
+                except OSError:
+                    n = 0
+                files = getattr(self, "_run_files", None)
+                if files:
+                    ux.imported_add(self.LOG, files)
+            ux.history_add(self.LOG, {"fecha": _dt.datetime.now().isoformat(timespec="minutes"), "nombre": ev.name,
+                                      "carpeta": str(ev), "fotos": n or self.run_n,
+                                      "segundos": int(time.time() - t0) if t0 else None, "ok": not err,
+                                      "error": err.splitlines()[0][:80] if err else ""})
+        except Exception as e:  # noqa: BLE001
+            self._log(f"    (historial: {type(e).__name__}: {e})")
+
+    def _closing_soon(self, names: str):
+        """(4.81, mejora 54) En la pantalla de proceso: «Cierro Chrome y Word en 6 s…», contando, con «No cerrar»."""
+        from rawflow.pipeline import CLOSE_GRACE
+        pipe = self.pipe
+        lst = [n for n in names.split(", ") if n]
+        txt = ", ".join(lst[:4]) + (f" y {len(lst) - 4} más" if len(lst) > 4 else "")
+
+        def keep():
+            if pipe is not None:
+                pipe.keep_apps = True
+            self._log(f"    «No cerrar»: {names} siguen abiertos en este evento.")
+        host = self.runscreen if self.runscreen.isVisible() else self.centralWidget()
+        t = ux.toast(host, f"Cierro {txt} en {int(CLOSE_GRACE)} s para que RawFlow tenga el equipo libre.", "warn",
+                     ms=int(CLOSE_GRACE * 1000) + 400, action=("No cerrar", keep), icon="ph.timer")
+        if t is None:
+            return
+        end = time.monotonic() + CLOSE_GRACE
+
+        def tick():
+            try:
+                left = max(0, int(round(end - time.monotonic())))
+                t.lbl.setText(f"Cierro {txt} en {left} s para que RawFlow tenga el equipo libre." if left else
+                              f"Cerrando {txt}…")
+                if left:
+                    QTimer.singleShot(250, tick)
+            except RuntimeError:
+                pass
+        tick()
+
+    def _final_thumb_icon(self):
+        """(mejora 46) Una foto final del evento, para la notificación."""
+        try:
+            from PySide6.QtGui import QIcon, QPixmap
+            from rawflow.ux_dialogos import load_scaled
+            final = deliver_dir(Path(self.last_event), self.steps_off)
+            js = sorted(q for q in final.glob("*.jp*g") if not q.name.startswith("."))
+            img = load_scaled(js[0], 256) if js else None
+            return QIcon(QPixmap.fromImage(img)) if img is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ------------------------------------------------------------ apps necesarias
+    def _imagen_key(self, fresh: bool = False) -> bool:
+        """¿Hay clave API de Imagen? Se mira al abrir y al guardar «Configurar Imagen», no en cada repaso de 15 s
+        (4-dic-2026: en el Mac cada consulta es un proceso del llavero, `security`, en el hilo de la ventana)."""
+        if fresh or getattr(self, "_has_imagen_key", None) is None:
+            from rawflow import imagen
+            self._has_imagen_key = bool(imagen.get_api_key())
+        return self._has_imagen_key
+
+    def _missing_apps(self) -> List[str]:
+        """Programas que faltan, en Mac y en Windows (un equipo con todo instalado se detecta solo)."""
+        from rawflow import programas
+        miss = programas.missing(api_key=self._imagen_key())
+        if editor() == "rawflow":                     # (8-dic-2026) sin Imagen: edita RawFlow, solo hace falta Bridge
+            miss = [m for m in miss if m not in ("Imagen AI", "Adobe Bridge")]
+            if not programas.found().get("Adobe Bridge"):
+                miss.append("Adobe Bridge")
+        if not (self.dxo_path and core.is_pureraw(self.dxo_path)):
+            miss = ["DxO PureRAW"] + [m for m in miss if m != "DxO PureRAW"]
+        return miss
+
+    @Slot()
+    def _refresh_ready_idle(self):
+        """Cada 15 s, sin evento en marcha: ¿se instaló o se quitó algún programa? (si cambia DxO, se toma el nuevo)"""
+        if self.pipe is not None and self.pipe.isRunning():
+            return
+        from rawflow import programas
+        d = programas.dxo()
+        if d and not (self.dxo_path and core.is_pureraw(self.dxo_path) and os.path.exists(self.dxo_path)):
+            self.dxo_path = d
+        before = self.ready_chip.text()
+        self._refresh_ready()
+        if self.ready_chip.text() != before:
+            self._refresh_ready_changed()
+
+    def _refresh_ready_changed(self):
+        """Algo cambió (p. ej. acabas de instalar DxO): se vuelve a mirar si ya se puede empezar."""
+        try:
+            self._update_summary()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ------------------------------------------------------------ telemetrías de Windows (una vez por equipo)
+    def offer_telemetry_off(self):
+        """Si este Windows tiene las telemetrías activas, se pregunta UNA vez y se desactivan con el permiso de
+        administrador (el aviso de Windows). La respuesta se recuerda: no vuelve a preguntar."""
+        if core.SYSTEM != "Windows" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        if self.settings.value("telemetria_preguntada", False, type=bool):
+            return
+        if self.pipe is not None and self.pipe.isRunning():
+            QTimer.singleShot(60_000, self.offer_telemetry_off)       # con un evento en marcha, luego
+            return
+        from rawflow import winopt
+        try:
+            if winopt.disabled():
+                self.settings.setValue("telemetria_preguntada", True)
+                return
+        except Exception:  # noqa: BLE001
+            return
+        from rawflow.ux_dialogos import ask
+        yes = ask(self, "¿Desactivo las telemetrías de Windows?",
+                  "Para que RawFlow vaya más fluido. Windows pedirá permiso de administrador una sola vez.",
+                  yes="Desactivarlas", no="Ahora no",
+                  detail="Quedan desactivadas para siempre (servicio de telemetría y tareas que recogen datos). "
+                         "Se puede deshacer.")
+        self.settings.setValue("telemetria_preguntada", True)
+        if not yes:
+            return
+        ok = winopt.run_elevated()
+        self._log("Telemetrías de Windows: " + ("desactivadas." if ok else "no se desactivaron (¿dijiste «No» en el "
+                                                                         "aviso de Windows?)."))
+        self.status.setText("✓  Telemetrías de Windows desactivadas en este equipo." if ok else
+                            "No se desactivaron las telemetrías de Windows.")
+
+    # ------------------------------------------------------------ actualizaciones
+    def start_update_check(self):
+        """Al abrir (y cada 6 horas): ¿hay una versión nueva publicada? Si la hay, aparece su botón arriba."""
+        from rawflow import update
+        if not update.enabled():
+            return
+        self.update_info = None
+        self._upd_worker = None
+        self._upd_timer = QTimer(self, interval=6 * 3600 * 1000, timeout=self._check_update)
+        self._upd_timer.start()
+        QTimer.singleShot(4000, self._check_update)
+
+    def start_programs_check(self):
+        """(20-dic-2026, «cada que arranque que verifique que no hay actualizaciones en los programas») Al abrir: ¿DxO,
+        Imagen, Bridge, Retouch4me o Luminar tienen una actualización esperando, o se actualizaron desde la última
+        vez? Solo mira archivos (no abre ningún programa) y lo dice en el registro y con un aviso."""
+        from rawflow import actualizaciones
+        if actualizaciones.enabled():
+            QTimer.singleShot(5000, self, self._check_programs)
+
+    def _check_programs(self):
+        from rawflow import actualizaciones
+        try:
+            pend, hechas = actualizaciones.check(self.LOG.parent / "programas_versiones.json")
+        except Exception:  # noqa: BLE001              # (mirar versiones nunca para la ventana)
+            return
+        for t in pend + hechas:
+            self._log("⚠ " + t)
+        if pend or hechas:
+            ux.toast(self.centralWidget(), (pend + hechas)[0] + (f"  (+{len(pend + hechas) - 1} más en el registro)"
+                                                                 if len(pend + hechas) > 1 else ""), "warn", ms=15000)
+        else:
+            self._log("Programas: sin actualizaciones pendientes ni cambios de versión.")
+        # (20-dic-2026) …y que cada programa tenga su preajuste «CINEMA»: el que falte se crea aquí, no a medio evento
+        try:
+            from rawflow import preajustes
+            made, bad = preajustes.check(getattr(self, "dxo_path", "") or "")
+        except Exception:  # noqa: BLE001
+            return
+        for t in made:
+            self._log("✓ " + t + ".")
+        for t in bad:
+            self._log("⚠ Preajustes · " + t + ".")
+        if bad:
+            ux.toast(self.centralWidget(), "Preajustes · " + bad[0], "warn", ms=15000)
+        elif not made:
+            self._log("Preajustes «CINEMA»: están en DxO, Retouch4me y Luminar.")
+
+    def _check_update(self, manual: bool = False) -> bool:
+        """Mira si hay versión nueva (en otro hilo). → False si ya se estaba mirando."""
+        w = getattr(self, "_upd_worker", None)
+        if w is not None and w.isRunning():
+            return False
+        self._upd_worker = UpdateWorker(self, manual=manual)
+        self._upd_worker.found.connect(self._update_found)
+        if manual:
+            self._upd_worker.nothing.connect(self._update_nothing)
+        self._upd_worker.start()
+        return True
+
+    def _update_nothing(self, no_net: bool):
+        """(21-dic-2026) Al buscar a mano y no haber nada: decirlo (antes no se sabía si había terminado)."""
+        from rawflow import __version__
+        if no_net:
+            ux.toast(self.centralWidget(), "No pude mirar si hay versión nueva: sin conexión con GitHub.", "error")
+            self._log("Buscar versión nueva: sin conexión con GitHub.")
+        else:
+            ux.toast(self.centralWidget(), f"Tienes la última versión de RawFlow ({__version__}).", "ok")
+            self._log(f"Buscar versión nueva: ya tienes la última ({__version__}).")
+
+    def _update_found(self, info: dict):
+        self.update_info = info
+        self.btn_update.setText(f"Actualizar a {info['version']}")
+        set_button_icon(self.btn_update, "ph.arrow-circle-up", T.ACCENT, 16)
+        self.btn_update.setToolTip(f"Hay una versión nueva de RawFlow ({info['version']}). Se descarga, se instala y "
+                                   "RawFlow se abre otra vez sola. Tus ajustes y tus eventos no se tocan.")
+        if not self.btn_update.isVisible():
+            self.btn_update.show()
+            anim.fade_in(self.btn_update, 400)
+        self._log(f"Hay una versión nueva de RawFlow: {info['version']}")
+        from rawflow import update
+        if update.enabled():                       # (21-dic-2026) con la búsqueda automática apagada (⚙ › General),
+            self._auto_download(info)              # lo encontrado a mano se queda en el botón: no se baja sola
+
+    # ---- actualización automática: se baja sola y se instala cuando RawFlow está quieto
+    AUTO_WAIT = 30                             # s de aviso antes de instalar (cualquier actividad lo cancela)
+
+    def _auto_download(self, info: dict):
+        """Se baja en segundo plano, sin preguntar ni bloquear nada (los eventos siguen pudiendo empezar)."""
+        done = getattr(self, "_upd_path", None)
+        if done and done[0] == info["version"]:
+            return
+        w = getattr(self, "_upd_auto", None)
+        try:
+            if w is not None and w.isRunning():
+                return
+        except RuntimeError:
+            pass
+        w = self._upd_auto = UpdateWorker(self, info)
+        w.ready.connect(lambda path, err, v=info["version"]: self._auto_ready(v, path, err))
+        w.start()
+
+    def _auto_ready(self, version: str, path: str, err: str):
+        if err or not path:
+            self._upd_now = False
+            self.btn_update.setEnabled(True)
+            self.btn_update.setText(f"Actualizar a {version}")
+            self._log(f"⚠ Actualización automática: {err or 'no se pudo descargar'} (queda el botón para hacerlo a mano)")
+            return
+        self._upd_path = (version, path)
+        self._log(f"Actualización {version} descargada: se instala sola cuando RawFlow esté libre.")
+        if getattr(self, "_upd_now", False):       # la pediste con el botón mientras se bajaba
+            self._upd_now = False
+            self.btn_update.setEnabled(True)
+            if not (self.pipe is not None and self.pipe.isRunning()):
+                self._install_downloaded()
+                return
+        if getattr(self, "_upd_idle", None) is None:
+            self._upd_idle = QTimer(self, interval=20_000, timeout=self._auto_tick)
+            self._upd_idle.start()
+        QTimer.singleShot(1500, self._auto_tick)
+
+    def _idle_for_update(self) -> bool:
+        """¿Se puede cerrar RawFlow para instalar? Sin evento, sin cuenta atrás, sin memorias ni carpetas puestas, sin
+        ninguna ventana abierta encima y sin descargas a mano."""
+        if self.pipe is not None and self.pipe.isRunning():
+            return False
+        if self.countdown_left or self.cards or self._updating():
+            return False
+        return QApplication.activeModalWidget() is None
+
+    def _auto_tick(self):
+        if not getattr(self, "_upd_path", None) or getattr(self, "_upd_count", 0):
+            return
+        if not self._idle_for_update():
+            return
+        self._upd_count = self.AUTO_WAIT
+        self._upd_cd = QTimer(self, interval=1000, timeout=self._auto_count)
+        self._upd_cd.start()
+        self._auto_count(first=True)
+
+    def _auto_count(self, first: bool = False):
+        v = self._upd_path[0]
+        if not self._idle_for_update():            # pusiste una memoria, empezó algo…: se espera a otro momento
+            self._upd_cd.stop()
+            self._upd_count = 0
+            self.btn_update.setText(f"Actualizar a {v}")
+            self._update_summary()
+            return
+        if not first:
+            self._upd_count -= 1
+        if self._upd_count <= 0:
+            self._upd_cd.stop()
+            self._install_downloaded()
+            return
+        self.btn_update.setText(f"Actualizar ya  ·  sola en {self._upd_count} s")
+        self.status.setText(f"RawFlow {v} está lista: se instala sola en {self._upd_count} s y se abre otra vez "
+                            "(tus ajustes y eventos no se tocan). Si pones una memoria, espera a que termines.")
+
+    def _install_downloaded(self):
+        v, path = self._upd_path
+        from rawflow import update
+        try:
+            update.install(Path(path))
+        except Exception as e:  # noqa: BLE001
+            self._upd_count = 0
+            self._upd_path = None                  # se vuelve a bajar en la próxima comprobación
+            self.btn_update.setText(f"Actualizar a {v}")
+            self.status.setText(f"No se pudo abrir el instalador: {e}")
+            self._log(f"⚠ Actualización: no se pudo abrir el instalador: {e}")
+            return
+        self._log(f"Instalando RawFlow {v}: RawFlow se cierra y se abre actualizada.")
+        self.status.setText("Instalando… RawFlow se abrirá sola en un momento.")
+        QTimer.singleShot(600, self.close)
+
+    def _update_now(self):
+        info = getattr(self, "update_info", None)
+        if not info:
+            return
+        if self.pipe is not None and self.pipe.isRunning():
+            ux.toast(self.centralWidget(), "Hay un evento en marcha: actualiza cuando termine.", "warn")
+            return
+        done = getattr(self, "_upd_path", None)
+        if done and done[0] == info["version"] and Path(done[1]).exists():   # ya bajada: se instala ahora
+            if getattr(self, "_upd_count", 0):
+                self._upd_cd.stop()
+            self._install_downloaded()
+            return
+        w = getattr(self, "_upd_auto", None)
+        try:
+            bajando = w is not None and w.isRunning()
+        except RuntimeError:
+            bajando = False
+        if bajando:                                # la automática ya la está bajando: se instala en cuanto acabe
+            self._upd_now = True
+            self.btn_update.setEnabled(False)
+            self.btn_update.setText("Descargando… se instala al terminar")
+            return
+        mb = info["size"] / 1e6 if info.get("size") else 0
+        from rawflow.ux_dialogos import ask
+        news = ux.news_for(str(info["version"]))
+        if not ask(self, f"¿Actualizar RawFlow a la versión {info['version']}?",
+                   f"Se descarga{f' ({mb:.0f} MB)' if mb else ''}, se instala y RawFlow se abre otra vez. "
+                   "Tus ajustes y tus eventos no se tocan.", yes="Actualizar", no="Ahora no",
+                   detail=("Novedades: " + " ".join(news)) if news else ""):
+            return
+        self.btn_update.setEnabled(False)
+        self.go.setEnabled(False)
+        self.status.setText("Descargando la actualización…")
+        self.progress.setIndeterminate(False)
+        w = self._upd_dl = UpdateWorker(self, info)
+        w.progress.connect(lambda f: (self.progress.setValue(f), self.btn_update.setText(f"Descargando… {int(f * 100)} %")))
+        w.ready.connect(self._update_ready)
+        w.start()
+
+    def _update_ready(self, path: str, err: str):
+        info = getattr(self, "update_info", None) or {}
+        self._upd_dl = None                    # la descarga ya terminó (su hilo sigue vivo colgado de la ventana)
+        if err or not path:
+            self.btn_update.setEnabled(True)
+            self.btn_update.setText(f"Actualizar a {info.get('version', '')}")
+            self.status.setText(f"No se pudo actualizar: {err}")
+            self._log(f"⚠ Actualización: {err}")
+            self._update_summary()
+            return
+        if self.pipe is not None and self.pipe.isRunning():   # jamás instalar (y cerrar RawFlow) con un evento en marcha
+            self.btn_update.setEnabled(True)
+            self.btn_update.setText(f"Actualizar a {info.get('version', '')}")
+            self._log("    Actualización descargada, pero hay un evento en marcha: se instala cuando la pidas otra vez.")
+            return
+        from rawflow import update
+        try:
+            update.install(Path(path))
+        except Exception as e:  # noqa: BLE001
+            self.btn_update.setEnabled(True)
+            self.btn_update.setText(f"Actualizar a {info.get('version', '')}")
+            self._update_summary()             # «Empezar» vuelve a estar disponible (se había apagado al descargar)
+            self.status.setText(f"No se pudo abrir el instalador: {e}")
+            self._log(f"⚠ Actualización: no se pudo abrir el instalador: {e}")
+            return
+        self._log(f"Instalando RawFlow {info.get('version', '')}: RawFlow se cierra y se abre actualizada.")
+        self.status.setText("Instalando… RawFlow se abrirá sola en un momento.")
+        QTimer.singleShot(600, self.close)
+
+    def _config_imagen(self):
+        """«Configurar Imagen»: clave API, perfil y tipo de fotografía."""
+        if self.pipe is not None and self.pipe.isRunning():
+            return
+        from rawflow.imagen_dialog import ImagenDialog
+        ImagenDialog(self.settings, self).exec()
+        self._imagen_key(fresh=True)
+        self._refresh_ready()
+
+    def _imagen_button(self):
+        """El botón dice si hay clave: sin ella, el paso de Imagen (y con él Retouch4me y CineSlide) se omite.
+        (4-dic-2026) También en el Mac: allí no salía y no se podía poner la clave, el perfil ni el tipo de foto."""
+        key = self._imagen_key()
+        pills = getattr(self, "pills", None)
+        if pills and len(pills) > STEP_IMG:           # (8-dic-2026) la pastilla del paso 4 dice quién edita
+            want = "RawFlow" if editor() == "rawflow" else STEPS[STEP_IMG][0]   # (corto: «Edita RawFlow» salía «Edit…»)
+            if getattr(pills[STEP_IMG].title, "_full", None) != want:   # (text() es lo que se ve, quizá con «…»)
+                pills[STEP_IMG].title.setText(want)
+        if editor() == "rawflow":                     # (8-dic-2026) sin Imagen: edita RawFlow, solo hace falta Bridge
+            if core.SYSTEM == "Darwin":
+                from rawflow import programas
+                ok = bool(programas.bridge())
+            else:
+                from rawflow import imagen_win
+                ok = imagen_win.bridge_path() is not None
+            self.btn_imagen.setText("Edita RawFlow" if ok else "Edita RawFlow · falta Bridge")
+            set_button_icon(self.btn_imagen, "ph.check-circle" if ok else "ph.warning-circle", T.OK if ok else T.DANGER, 15)
+            self.btn_imagen.setProperty("tone", "" if ok else "bad")
+            self.btn_imagen.style().unpolish(self.btn_imagen)
+            self.btn_imagen.style().polish(self.btn_imagen)
+            self.btn_imagen.setToolTip("Edita RawFlow, sin Imagen: nivela la exposición de cada foto como Imagen, sin "
+                                       "internet. Bridge exporta los JPEG.\nPulsa para volver a Imagen AI.")
+            return
+        if core.SYSTEM == "Darwin":
+            from rawflow import programas
+            app = bool(programas.imagen()) and bool(programas.bridge())
+        else:
+            from rawflow import imagen_win
+            app = imagen_win.available() and imagen_win.bridge_path() is not None
+        # (18-dic-2026, «dime aquí cuántas fotos puedo editar en Imagen AI y si tengo plan activo o de prueba») con su
+        # app en Windows, el plan que anotó Imagen en su registro (imagen_win.plan): «plan de pago» o «prueba: 0 de 2.000»
+        corto, larga, agotado = "", "", False
+        if app and not key and core.SYSTEM == "Windows":
+            try:
+                corto, larga, agotado = imagen_win.plan_text(imagen_win.plan())
+            except Exception:  # noqa: BLE001         # (leer el registro de Imagen nunca para la ventana)
+                corto, larga, agotado = "", "", False
+        self.btn_imagen.setText("Imagen AI · clave API" if key else
+                                (f"Imagen AI · {corto}" if corto else "Imagen AI · con su app") if app
+                                else "Imagen AI · falta")
+        ok = bool(key or app) and not agotado
+        set_button_icon(self.btn_imagen, "ph.check-circle" if ok else "ph.warning-circle", T.OK if ok else T.DANGER, 15)
+        self.btn_imagen.setProperty("tone", "" if ok else "bad")
+        self.btn_imagen.style().unpolish(self.btn_imagen)
+        self.btn_imagen.style().polish(self.btn_imagen)
+        self.btn_imagen.setToolTip(
+            "Imagen AI con tu clave API. Pulsa para cambiar la clave, el perfil o el tipo de fotografía." if key else
+            (larga + "\n" if larga else "") +
+            "Imagen AI con su app (ImagenAI, con tu sesión iniciada) y Adobe Bridge: RawFlow las maneja por ti.\n"
+            "Con una clave API iría sin abrir ventanas: pulsa para escribirla." if app else
+            "Falta la app ImagenAI con Adobe Bridge, o una clave API: sin eso el evento se queda en los DNG.\n"
+            "Pulsa para escribir tu clave.")
+
+    def _refresh_ready(self):
+        self._imagen_button()
+        miss = self._missing_apps()
+        was_ok = self.ready_chip.objectName() == "chipOk"
+        if miss:
+            self.ready_chip.setObjectName("chipWarn")
+            self.ready_chip.setText("●  Falta: " + ", ".join(miss))
+            anim.draw_check(self.ready_chip, None)
+        else:
+            self.ready_chip.setObjectName("chipOk")
+            # (20-dic-2026, MEJORAS-400 nº 50) al pasar a verde, una palomita que se dibuja en el sitio del punto
+            self.ready_chip.setText("●  Todo listo" if not T.decorative() else "    Todo listo")
+            if T.decorative():
+                anim.draw_check(self.ready_chip, T.OK, animate=not was_ok)
+        self.ready_chip.setToolTip("DxO · Imagen · Bridge · Retouch4me · CineSlide" + (" — falta: " + ", ".join(miss)
+                                   if miss else " listos") + (f"\n{self.dxo_path}" if self.dxo_path else ""))
+        self.ready_chip.style().unpolish(self.ready_chip)
+        self.ready_chip.style().polish(self.ready_chip)
+
+    # ------------------------------------------------------------ memorias
+    def _drives_changed(self, drives: list):
+        if self.pipe and self.pipe.isRunning():
+            return                      # mientras se mueven fotos no tocamos las tarjetas
+        now = {d.key: d for d in drives}
+        for key in list(self.cards):
+            if key not in now and key not in self.dropped:     # lo arrastrado no es una memoria: se queda
+                self._remove_drive(key)
+        for key in list(self.hidden):                          # aún revisándose (sin RAW vistos) y ya la quitaron
+            if key not in now:
+                self._forget_hidden(key)
+        self.no_raw &= set(now)                                # una que se quitó: si vuelve, se revisa otra vez
+        for key, d in now.items():
+            if key not in self.cards and key not in self.hidden and key not in self.no_raw:
+                self._add_drive(d)
+        n = len(self.cards)
+        self.drive_count.setText(f"{n} detectada{'s' if n != 1 else ''}" if n else "")
+        if n:
+            self.showing_result = False
+        self._update_summary()
+
+    def _clear_result(self):
+        """Llega otra memoria o carpeta: lo del evento anterior (pasos en verde con lo comprobado, barra llena, el
+        detalle de sus carpetas) se va, para que no parezca del evento nuevo."""
+        if not getattr(self, "_result_shown", False):
+            return
+        self._result_shown = False
+        self._hide_result()                        # (4.81) el mosaico y los botones del evento anterior se van
+        for p in self.pills:
+            p.set_note("", "")
+            p.set("wait")
+        self.progress.setValue(0.0, animate=False)
+        self.detail.setText("")
+
+    def _add_drive(self, d: core.Drive):
+        card = DriveCard(d)
+        card.toggled.connect(lambda *_: self._update_summary())
+        if d.key in self.dropped:                  # carpeta o fotos arrastradas: se enseñan ya (las pusiste tú)
+            self._show_card(d.key, card)
+        else:
+            # 26-nov-2026, el usuario: «debe detectar SOLO memorias que tengan imágenes RAW». La memoria se revisa
+            # escondida y su tarjeta sale (con su animación) al encontrar el primer RAW; sin ninguno, ni aparece.
+            self.hidden[d.key] = card
+        w = ScanWorker(d.key, self, paths=self.dropped.get(d.key))
+        w.progress.connect(self._scan_progress)
+        w.counted.connect(self._scan_counted)
+        w.finished_scan.connect(self._scan_done)
+        w.finished.connect(w.deleteLater)
+        self.scanners[d.key] = w
+        w.start()
+
+    def _show_card(self, key: str, card) -> None:
+        self._clear_result()
+        self.cards[key] = card
+        self.cards_lay.insertWidget(0, card)       # (4.81, mejora 20) la recién llegada, arriba
+        card._born = card._now()                   # las ondas de «¡encontré una!» empiezan al aparecer
+        anim.slide_in(card)                        # la tarjeta entra deslizándose y aparece
+        n = len(self.cards)
+        self.drive_count.setText(f"{n} detectada{'s' if n != 1 else ''}")
+        self.showing_result = False
+        self._update_summary()
+
+    def _reveal(self, key: str) -> None:
+        """La memoria tiene RAW: su tarjeta aparece."""
+        card = self.hidden.pop(key, None)
+        if card is not None:
+            self._show_card(key, card)
+
+    def _forget_hidden(self, key: str, no_raw: bool = False) -> None:
+        """Memoria sin RAW (o quitada mientras se revisaba): no se enseña ni cuenta para nada."""
+        card = self.hidden.pop(key, None)
+        if card is not None:
+            card.deleteLater()
+        if no_raw:
+            self.no_raw.add(key)
+        else:
+            w = self.scanners.pop(key, None)
+            if w:
+                w.stop()
+
+    def _remove_drive(self, key: str):
+        self.autorun_keys = tuple(k for k in self.autorun_keys if k != key)
+        if key in self.cards and self.countdown_left:
+            self._stop_countdown()
+        w = self.scanners.pop(key, None)
+        if w:
+            w.stop()
+        self.dropped.pop(key, None)
+        card = self.cards.pop(key)
+        card.setEnabled(False)                       # ya no cuenta: sale encogiéndose y se quita al terminar
+        self._leaving = getattr(self, "_leaving", 0) + 1
+
+        def gone(c=card):
+            c.setParent(None)
+            c.deleteLater()
+            self._leaving = max(0, getattr(self, "_leaving", 1) - 1)
+            if not self.cards and not self._leaving and self.drive_head.isVisible():
+                self._left_mode("cards")             # ya salió la última: ahora sí, «Conecta una memoria»
+        anim.slide_out(card, gone)
+        self.results.pop(key, None)
+
+    def _stale(self, key) -> bool:
+        """¿Aviso de una revisión VIEJA? (memoria quitada y vuelta a poner mientras se revisaba: la revisión anterior,
+        ya parada, aún mandaba sus avisos y podía dar la memoria por «sin RAW» o quitar de la lista la nueva).
+        Revisión 26-nov-2026."""
+        w = self.sender()
+        return isinstance(w, ScanWorker) and self.scanners.get(key) is not w
+
+    def _scan_progress(self, key, visited, found):
+        if self._stale(key):
+            return
+        if key in self.hidden and found > 0:
+            self._reveal(key)
+        if key in self.cards:
+            self.cards[key].set_scanning(visited, found)
+
+    def _scan_counted(self, key, files):
+        """Ya se sabe cuántas fotos trae: la tarjeta lo enseña (con su animación) sin esperar a lo de los eventos."""
+        if self._stale(key):
+            return
+        if key in self.hidden:
+            if not files:                          # ni un RAW: esta memoria no es de fotos, no aparece
+                self._forget_hidden(key, no_raw=True)
+                return
+            self._reveal(key)
+        if key in self.cards and key not in self.results:
+            res = core.ScanResult(files)
+            self.cards[key].set_done(len(files), res.total_bytes, [f for f, _ in res.by_format().most_common()])
+
+    def _scan_done(self, key, files):
+        if self._stale(key):
+            return
+        if key in self.hidden:                     # (si no llegó «counted»; ANTES de quitarla de la lista: si no,
+            self._scan_counted(key, files)         # _stale la tomaría por una revisión vieja)
+        self.scanners.pop(key, None)
+        if key not in self.cards:
+            return
+        self.results[key] = files
+        res = core.ScanResult(files)
+        self.cards[key].set_done(len(files), res.total_bytes, [f for f, _ in res.by_format().most_common()])
+        self._card_extras(key, files)              # (4.81, mejoras 11, 13, 14, 15 y 18)
+        self._update_summary()
+
+    # ------------------------------------------------------------ ¿uno o varios eventos? (botón «2 eventos»)
+    @staticmethod
+    def _people(before, after):
+        """La gente que se repite entre dos tramos, ya medida al analizar la memoria (nunca se mide aquí: la ventana
+        no espera). None si no se midió o no hay caras claras."""
+        try:
+            from rawflow import seleccion_win
+            return seleccion_win.people_cached(before, after)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _events_toggled(self, on: bool):
+        self.multi_event = bool(on)
+        self._groups_key = None
+        self._update_summary()
+
+    # ------------------------------------------------------------ resumen
+    def _selected_files(self) -> List[core.RawFile]:
+        out: List[core.RawFile] = []
+        for key, card in self.cards.items():
+            if card.selected:
+                out += self.results.get(key, [])
+        out.sort(key=lambda f: f.mtime)
+        return out
+
+    def _update_summary(self):
+        files = self._selected_files()
+        res = core.ScanResult(files)
+        scanning = any(self.cards[k].selected for k in self.scanners if k in self.cards)
+        self._lobby_total = 0.0                    # (lo pone abajo el resumen de UN evento; si no, el menú no da hora)
+        self.st_count.set_number(len(files), lambda v: f"{int(round(v)):,}")
+        self.st_size.set_number(res.total_bytes if files else 0, lambda v: core.human_size(int(v)) if v >= 1 else "—")
+        a, b = self._shot_dates(files)             # el día de las TOMAS (EXIF), no el del archivo
+        fmt = lambda d: QLocale().toString(QDate(d.year, d.month, d.day), "dd MMM")  # noqa: E731
+        days = (fmt(a) if a == b else f"{fmt(a)} – {fmt(b)}") if a else "—"
+        if days != self.st_days.value.text():
+            self.st_days.value.setText(days)
+            anim.fade_in(self.st_days.value, 240, start=0.2)     # como los demás números: no cambia de golpe
+        fmts = res.by_format().most_common()
+        if fmts != getattr(self, "_fmts", None):           # solo si cambian: rehacerlas siempre las hacía parpadear
+            self._fmts = fmts
+            while self.fmt_row.count() > 1:
+                it = self.fmt_row.takeAt(0)
+                if it.widget():
+                    it.widget().hide()                     # fuera ya: no se queda pintada hasta que Qt la borre
+                    it.widget().deleteLater()
+            for k, (ext, n) in enumerate(fmts):
+                chip = label(f"{ext}  {n:,}", "formatChip")
+                self.fmt_row.insertWidget(self.fmt_row.count() - 1, chip)
+                chip.show()
+                anim.fade_in(chip, 260, delay=40 * k)      # entran una tras otra
+
+        today = core.date_name()
+        if today != self.auto_name:                # cambió el día con la app abierta
+            kind, rest = self._split_kind(self.name_edit.text())
+            if rest.strip() == self.auto_name:       # (también con «Boda - » o «XV años - » delante)
+                self.name_edit.setText((f"{kind} - " if kind else "") + today + " ")
+            self.auto_name = today
+            self.name_edit.setPlaceholderText(today)
+        if self.pipe and self.pipe.isRunning():
+            return
+        if scanning:
+            self.status.setText("Analizando memorias…")
+            self.progress.setIndeterminate(True)
+        else:
+            self.progress.setIndeterminate(False)
+            if not self.cards:
+                self.status.setText(getattr(self, "pending_msg", "") or (
+                    "Suelta aquí la carpeta: las malas van a «Descartadas», dentro de ella." if self.sel_mode() else ""))
+            elif not files:
+                self.status.setText("No hay fotos RAW en las memorias seleccionadas.")
+            else:
+                groups = self._event_groups(files) if not scanning else []
+                if len(groups) > 1:
+                    fmt_d = lambda f: core.date_name(core.dt.date.fromtimestamp(core.shot_time(f)))  # noqa: E731
+                    self.status.setText(
+                        f"{len(groups)} eventos → {len(groups)} carpetas:  " + "  ·  ".join(
+                            f"Evento {i}: {fmt_d(g[0])}, {len(g):,} fotos" for i, g in enumerate(groups, 1)))
+                    self.status.setToolTip("La memoria trae varios eventos (hay horas sin fotos entre ellos): cada "
+                                           "uno va a su carpeta y se hacen uno detrás de otro.")
+                else:
+                    tot = sum(self._apply_off(self.estimator.estimate(
+                        len(files), res.total_bytes, move_bytes=self._copy_bytes(files), disk_bytes=self._disk_bytes(files),
+                        review=self._review_expected()), len(files)))
+                    self._lobby_total = tot
+                    self._lobby_est = self._apply_off(self.estimator.estimate(
+                        len(files), res.total_bytes, move_bytes=self._copy_bytes(files), disk_bytes=self._disk_bytes(files),
+                        review=self._review_expected()), len(files))
+                    src = (" + ".join(c.drive.label or c.drive.mountpoint for c in self.cards.values() if c.selected)
+                           if len(self.cards) <= 2 else f"{len(self.cards)} memorias")
+                    self.status.setText(f"{src}  ·  {len(files):,} fotos  ·  {core.human_size(res.total_bytes)}  ·  "
+                                        f"{approx_range(tot, self.estimator.confidence_n(effective_off(self.steps_off), editor() == 'rawflow'))}")   # (nº 115)
+                    self.status.setToolTip("Escribe el nombre del evento, elige el tipo y pulsa Empezar.")
+        if hasattr(self, "btn_events"):
+            if not self.cards and self.btn_events.isChecked():   # sin memorias: la próxima empieza como UN evento
+                self.btn_events.blockSignals(True)
+                self.btn_events.setChecked(False)
+                self.btn_events.blockSignals(False)
+                self.multi_event = False
+            show = bool(files) and not scanning and not (self.pipe and self.pipe.isRunning())
+            if show:
+                self._event_groups(files)
+                self._paint_events_button()
+            anim.reveal(self.btn_events) if show else anim.conceal(self.btn_events)   # (14-dic-2026: sin saltos)
+        updating = self._updating()
+        self.go.setEnabled(bool(files) and not scanning and not updating)
+        en = self.go.isEnabled()                   # (4.81, mejora 3) al quedar listo, un brillo cruza Empezar
+        if en and not getattr(self, "_go_was", False):
+            # (14-dic-2026) atado al botón: si Empezar ya no existe, no se dispara (antes «RippleButton already deleted»)
+            QTimer.singleShot(160, self.go, lambda: self.go.isVisible() and anim.sheen(self.go, 14))
+        self._go_was = en
+        self._space_text(res.total_bytes if files and not scanning else 0, len(files) if files else 0)
+        if files and not scanning:
+            if getattr(self, "showing_result", False):          # otro evento: las comprobaciones del anterior se van
+                for p in self.pills:
+                    p.set_note("", "")
+            self.showing_result = False
+            self.timepanel.off = effective_off(self.steps_off)
+            est = self.estimator.estimate(len(files), res.total_bytes, move_bytes=self._copy_bytes(files), disk_bytes=self._disk_bytes(files),
+                                          review=self._review_expected())
+            self.timepanel.show_estimate(self._apply_off(est, len(files)))
+            self.timepanel.set_basis(self.estimator.basis(), self.estimator.explain())
+        if not files:
+            self._lobby_total = 0.0
+            self._lobby_est = []
+        self._sync_menu()
+        QTimer.singleShot(0, self, self._sync_actions)   # (Empezar se enciende/apaga más abajo)
+        if getattr(self, "showing_result", False) and not self.cards:
+            self._left_mode("result")          # deja a la vista los tiempos del último evento
+        else:
+            self._left_mode("cards")
+            self.timepanel.setVisible(bool(files) and not scanning)
+            self.time_sep.setVisible(self.timepanel.isVisible())
+        if not self.countdown_left:
+            n_ev = len(self._event_groups(files)) if files and not scanning else 1
+            self.go.setText((f"Empezar  ·  {n_ev} eventos  ·  {len(files):,} fotos" if n_ev > 1 else
+                             f"Empezar  ·  {len(files):,} fotos") if files else "Empezar")
+            if files and self._cull_wanted():      # (7-dic-2026) solo Selección: se analiza en su carpeta
+                self.go.setText(f"Seleccionar en su carpeta  ·  {len(files):,} fotos")
+        keys = tuple(sorted(k for k, c in self.cards.items() if c.selected and self.results.get(k)))
+        if files and not scanning and keys:
+            self._detect_kind(keys, files)
+        if (self.btn_auto.isChecked() and files and not scanning and not self.countdown_left and not updating
+                and keys and keys != self.autorun_keys and not self.sel_mode()):
+            self.autorun_keys = keys
+            self._begin_countdown()
+
+    # ------------------------------------------------------------ revisión antes de empezar (30-nov-2026)
+    def _precheck(self) -> None:
+        """Lo que se sabe ANTES de empezar y antes se descubría horas después: apps pesadas en la tarjeta gráfica
+        (DaVinci Resolve apareció 8 veces en «problemas.log»: Retouch4me pasa de ~23 s a ~98 s por foto). Solo avisa
+        (en el registro, en «Problemas» y en la barra de estado): no se cierra nada de la persona sin preguntar."""
+        if core.SYSTEM != "Windows" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        import threading
+
+        def work():
+            try:
+                from rawflow import retouch_engine
+                hogs = [a for a, _ in retouch_engine.gpu_hogs() if a != "CineSlide"]
+                # (5.25) 16-dic «Boda - 12 dic 2026»: el aviso pedía cerrar un DaVinci que no tenía ventana (el que el
+                # Tráiler automático deja escondido): no hay nada que cerrar a mano. Si sigue en el paso 5, se cierra solo.
+                rc = retouch_engine._resolve_cmdlines() if "DaVinci Resolve" in hogs else []
+                if rc and all(retouch_engine._headless(c) for _, c in rc):
+                    hogs.remove("DaVinci Resolve")
+                    self._log("    Antes de empezar: DaVinci Resolve está abierto sin ventana (lo usa el Tráiler "
+                              "automático). Si sigue abierto al llegar a Retouch4me, RawFlow lo cierra solo.")
+            except Exception:  # noqa: BLE001
+                hogs = []
+            if hogs:
+                self._log(f"    ⚠ Antes de empezar: {' y '.join(hogs)} {'está' if len(hogs) == 1 else 'están'} abierto "
+                          "y usa la tarjeta gráfica: Retouch4me irá hasta 4 veces más lento. Ciérralo antes del paso 5.")
+            for letter, label, _health in core.failing_drives():    # (9-dic-2026) una memoria USB que falla
+                name = f"{letter}: «{label}»" if label else f"{letter}:"
+                self._log(f"    ⚠ Antes de empezar: la unidad {name} da errores de lectura (Windows la marca con "
+                          "avería). Desconéctala: con ella conectada, Luminar se quedó en blanco y Retouch4me se cayó. "
+                          "Si tiene fotos de un cliente, cópialas a otro disco cuanto antes.")
+        threading.Thread(target=work, daemon=True, name="revision-previa").start()
+
+    # ------------------------------------------------------------ ¿Boda o XV años? (30-nov-2026)
+    def _detect_kind(self, keys: tuple, files) -> None:
+        """Al conectar la memoria (con autoejecutar no da tiempo a elegirlo): mira unas fotos en segundo plano y pone
+        «Boda» o «XV años» delante del nombre. Solo si aún no lleva ninguno (si lo eligió la persona, no se toca) y
+        una vez por memoria. Dudoso: no pone nada."""
+        if keys == getattr(self, "_kind_keys", None) or self._split_kind(self.name_edit.text())[0]:
+            return
+        self._kind_keys = keys
+        self._kind_busy = keys
+        paths = [f.path for f in files]
+        import threading
+
+        def work():
+            try:
+                from rawflow import tipo_evento
+                r = tipo_evento.detect(paths)
+            except Exception as e:  # noqa: BLE001
+                r = {"kind": "", "error": str(e)}
+            try:                                    # (14-dic-2026) la ventana pudo cerrarse mientras miraba
+                self.kind_found.emit(keys, r)
+            except RuntimeError:
+                pass
+        threading.Thread(target=work, daemon=True, name="tipo-de-evento").start()
+
+    def _on_kind_found(self, keys: tuple, r: dict) -> None:
+        self._kind_busy = None
+        if keys != getattr(self, "_kind_keys", None) or (self.pipe and self.pipe.isRunning()):
+            return                                          # otra memoria, o el evento ya empezó (la carpeta ya existe)
+        kind = r.get("kind", "")
+        self._log(f"    Tipo de evento: {kind or 'sin decidir'}  (de blanco en {r.get('ratio', 0):.0%} de "
+                  f"{r.get('faces', 0)} fotos con caras · {r.get('photos', 0)} miradas · {r.get('secs', 0)} s)")
+        if kind and not self._split_kind(self.name_edit.text())[0]:
+            focused = self.name_edit.hasFocus()
+            _, rest = self._split_kind(self.name_edit.text())
+            rest = rest if rest.strip() else core.date_name() + " "
+            self.name_edit.setText(f"{kind} - {rest}")
+            if not focused:
+                self.name_edit.clearFocus()
+
+    # ------------------------------------------------------------ autoejecutar
+    def _auto_style(self):
+        # interruptor (estado), no un botón de acción: lo dibuja SwitchButton; el único relleno en lima es «Empezar»
+        on = self.btn_auto.isChecked()
+        self.btn_auto.setAccessibleName("Autoejecutar: " + ("sí" if on else "no"))
+
+    def _mine_toggled(self, on: bool):
+        self.settings.setValue("mover_mis_ventanas_2", bool(on))
+        if core.SYSTEM == "Windows":
+            try:
+                from rawflow import winscreen
+                winscreen.MOVE_USERS[0] = bool(on)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _gemma_here() -> bool:
+        """¿Está Gemma 4 (la de la IA local de RawFlow) en este equipo? (sin el interruptor RAWFLOW_GEMMA)"""
+        try:
+            from rawflow import gemma_win
+            return bool(gemma_win.clip_win._python() and gemma_win._modelo() and gemma_win._script())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _gemma_toggled(self, on: bool, quiet: bool = False):
+        """(7-dic-2026) «Análisis profundo»: Gemma en la Selección IA (gemma_win.available mira RAWFLOW_GEMMA)."""
+        self.settings.setValue("seleccion_gemma", bool(on))
+        if on:
+            os.environ.pop("RAWFLOW_GEMMA", None)
+        else:
+            os.environ["RAWFLOW_GEMMA"] = "0"
+        if not quiet:
+            self._log(f"Análisis profundo (Gemma): {'encendido' if on else 'apagado'}")
+            self.status.setText("Análisis profundo encendido: una IA local revisa cada foto entera y aparta las movidas."
+                                if on else "Análisis profundo apagado: la selección va más rápida, sin Gemma.")
+
+    def sel_mode(self) -> bool:
+        b = self.__dict__.get("btn_sel")
+        return bool(b is not None and b.isChecked())
+
+    def _sel_mode_toggled(self, on: bool):
+        """(7-dic-2026) Modo selección: el centro dice «Arrastra tu carpeta»; al soltarla se analiza en su sitio."""
+        self.settings.setValue("modo_seleccion", bool(on))
+        self._log(f"Modo selección: {'encendido' if on else 'apagado'}")
+        self._scene_fade()                         # (14-dic-2026) el lobby cambia entero: fundido, no salto
+        if on:
+            self._stop_countdown()
+            self.status.setText("Modo selección: arrastra una carpeta de fotos y se separan en buenas y malas ahí mismo.")
+        else:
+            self.status.setText("Modo selección apagado: el evento normal (nombre, Empezar y todos los pasos).")
+            self.cullview.clear()
+            self.cullview.hide()
+            self.go.show()
+            self.lobby_bar.show()
+        self._update_summary()
+        self._sync_actions()
+
+    def _auto_toggled(self, on: bool):
+        self.settings.setValue("autorun", on)
+        self._auto_style()
+        if not on:
+            self._stop_countdown()
+
+    def _begin_countdown(self):
+        self.countdown_left = 3
+        self._countdown_id = getattr(self, "_countdown_id", 0) + 1     # cada cuenta atrás, la suya
+        self.cancel.show()
+        self.cancel.setText("No empezar")
+        self.raise_()
+        self.activateWindow()
+        self._countdown_tick(self._countdown_id)
+
+    def _countdown_tick(self, cid: int = None):
+        # un «tic» que quedó pendiente de una cuenta atrás cancelada no cuenta en la siguiente (iba al doble de rápido)
+        if not self.countdown_left or (cid is not None and cid != getattr(self, "_countdown_id", cid)):
+            return
+        n = self._selected_files()
+        if not n:                                  # desmarcaste las tarjetas durante la cuenta atrás: no hay nada que empezar
+            self._stop_countdown()
+            return
+        self.go.setText(f"Empieza solo en {self.countdown_left}…  ·  {len(n):,} fotos")
+        self.status.setText("Autoejecutar: memoria con RAW detectada. Empieza sola.")
+        QTimer.singleShot(1000, self, lambda: self._countdown_next(cid))
+
+    def _countdown_next(self, cid: int = None):
+        """Pasó un segundo entero: 3 → 2 → 1 → empieza (antes el «1» no llegaba a verse: empezaba a los 2 s)."""
+        if not self.countdown_left or (cid is not None and cid != getattr(self, "_countdown_id", cid)):
+            return
+        self.countdown_left -= 1
+        if self.countdown_left > 0:
+            self._countdown_tick(cid)
+            return
+        # ¿Boda o XV? todavía mirando: se espera un poco (máx. 2 s) para que la carpeta nazca con su nombre
+        if getattr(self, "_kind_busy", None) and getattr(self, "_kind_wait", 0) < 8:
+            self._kind_wait = getattr(self, "_kind_wait", 0) + 1
+            self.countdown_left = 1
+            self.go.setText("Mirando si es boda o XV…")
+            QTimer.singleShot(250, self, lambda: self._countdown_next(cid))
+            return
+        self._kind_wait = 0
+        self.countdown_left = 0
+        self.cancel.setText("Cancelar")
+        self.cancel.hide()
+        n = len(self._selected_files())
+        self.go.setText(f"Empezar  ·  {n:,} fotos" if n else "Empezar")
+        self._start()
+
+    def _stop_countdown(self):
+        if self.countdown_left:
+            self.countdown_left = 0
+            self.cancel.setText("Cancelar")
+            self.cancel.hide()
+            self._update_summary()
+
+    # ------------------------------------------------------------ siempre delante
+    def _pin(self, on: bool):
+        """on: RawFlow por encima de todo (barra de menús y Dock incluidos), con el fondo que tapa las demás apps."""
+        from rawflow.overlays import LEVEL_MAIN, set_level
+        if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) != on:
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on)
+        if on:
+            self.curtain.cover()
+        else:
+            self.curtain.hide()
+        self.show()
+        set_level(self, LEVEL_MAIN if on else 0)
+        self.raise_()
+        self.activateWindow()
+
+    def _mini_mode(self, on: bool):
+        """Pasos 3-4 (manejan otras apps): RawFlow pasa a un panel compacto flotante encima de todo."""
+        if on == self.mirrored:
+            return
+        self.mirrored = on
+        if on:                 # la ventana se oculta (no roba el foco a la app que se maneja) y el fondo la pinta
+            self.curtain.mirror(self, "RawFlow está manejando Imagen AI, Bridge y Retouch4me por debajo: "
+                                      "no toques el ratón ni el teclado hasta que termine.")
+            self.hide()
+        else:
+            self.curtain.mirror(None)
+            self._pin(bool(self.pipe and self.pipe.isRunning()))
+
+    def _mini_tick(self):
+        if self.mini.isVisible():
+            tp = self.timepanel
+            left = tp.total.text()
+            self.mini.set(right=left, frac=tp.frac if 0 <= tp.frac <= 1 else -1)
+
+    # ------------------------------------------------------------ destino
+    def _dest(self) -> Path:
+        """Escritorio/<nombre> (por defecto la fecha de hoy); si ya existe: «… 2», «… 3»."""
+        name = core.clean_name(self.name_edit.text()) or core.date_name()
+        return core.unique_folder(Path(self.base_dir) / name)
+
+    def _event_groups(self, files) -> list:
+        """Los eventos que trae lo seleccionado (core.split_events), recordado mientras no cambien las fotos."""
+        multi = getattr(self, "multi_event", False)
+        key = (len(files), files[0].path if files else "", files[-1].path if files else "", multi)
+        if getattr(self, "_groups_key", None) != key:
+            self._groups_key = key
+            # lo que ve la detección (horas + caras), para iluminar el botón si hay dos eventos claros
+            self._suggested = core.split_events(files, people=self._people) if files else []
+            if not files:
+                self._groups = []
+            elif not multi:                        # sin pulsar «2 eventos»: un solo evento, siempre
+                self._groups = [sorted(files, key=core.shot_time)]
+            else:                                  # pulsado: separa, y la detección dice dónde
+                g = core.split_events(files, people=self._people, doubtful=lambda a, b, s: True)
+                self._groups = g if len(g) > 1 else core.split_in_two(files)
+            for k, card in self.cards.items():     # la memoria dice cuántos eventos lleva (solo si son varios)
+                try:
+                    card.set_events(len(self._groups) if len(self._groups) > 1 and card.selected else 0)
+                except AttributeError:
+                    pass
+            self._paint_events_button()
+        return self._groups
+
+    def _paint_events_button(self):
+        b = getattr(self, "btn_events", None)
+        if b is None:
+            return
+        n_sug = len(getattr(self, "_suggested", []) or [])
+        # estilo propio en cada estado (el «:checked» de Windows lo pintaba azul y el tono no se aplicaba al cambiar)
+        pill = "border-radius: 14px; padding: 0 12px; font-size: 12px; font-weight: 600;"
+        if self.multi_event:
+            n = len(self._groups)
+            b.setText(f"{n} eventos" if n > 1 else "2 eventos")
+            b.setStyleSheet(f"QPushButton {{ {pill} background: {T.ACCENT}; color: {T.ACCENT_INK}; "
+                            f"border: 1px solid {T.ACCENT}; }}")
+            set_button_icon(b, "ph.copy-simple", T.ACCENT_INK, 14)
+            b.setToolTip("Cada evento irá a su carpeta. Púlsalo otra vez para que sea uno solo.")
+        elif n_sug > 1:
+            b.setText(f"¿{n_sug} eventos?")
+            b.setStyleSheet(f"QPushButton {{ {pill} background: rgba(215,255,79,0.08); color: {T.ACCENT}; "
+                            f"border: 1px solid rgba(215,255,79,0.45); }} QPushButton:hover {{ border-color: {T.ACCENT}; }}")
+            set_button_icon(b, "ph.copy-simple", T.ACCENT, 14)
+            b.setToolTip(f"Parece que la memoria trae {n_sug} eventos (horas sin fotos y gente distinta). Púlsalo y "
+                         "cada uno irá a su carpeta. Si no, todo es un solo evento.")
+        else:
+            b.setText("2 eventos")
+            b.setStyleSheet("")
+            set_button_icon(b, "ph.copy-simple", T.MUTED, 14)
+            b.setToolTip("¿La memoria trae dos eventos (p. ej. una boda y unos XV)? Púlsalo y cada uno irá a su "
+                         "carpeta. Si no lo pulsas, todo es un solo evento.")
+
+    def _dests(self, n: int) -> List[Path]:
+        """Una carpeta por evento: «<nombre> - Evento 1», «<nombre> - Evento 2»… (sin pisar ninguna que ya exista)."""
+        name = core.clean_name(self.name_edit.text()) or core.date_name()
+        out: List[Path] = []
+        for i in range(1, n + 1):
+            p = core.unique_folder(Path(self.base_dir) / f"{name} - Evento {i}")
+            out.append(p)
+        return out
+
+    KINDS = ("Boda", "XV años")
+
+    def _split_kind(self, text: str):
+        """(«Boda» / «XV años» / «», el resto del nombre)."""
+        t = text.lstrip()
+        for k in self.KINDS:
+            for sep in (" - ", " -", " "):
+                if t.lower().startswith((k + sep).lower()):
+                    return k, t[len(k + sep):].lstrip(" -")
+            if t.lower() == k.lower():
+                return k, ""
+        return "", text
+
+    def _kind_clicked(self, kind: str):
+        """Clic en Boda / XV años: ese tipo delante del nombre. (9-dic-2026, sin «Otro») un clic en el que ya está
+        puesto lo quita: el evento queda sin tipo."""
+        was = self._split_kind(self.name_edit.text())[0]
+        self._set_kind("" if kind == was else kind)
+        self._sync_kind(self.name_edit.text())
+        if kind != was and kind in getattr(self, "kind_btns", {}):
+            anim.bounce_icon(self.kind_btns[kind], 16, 21)     # (4.81, mejora 6)
+
+    def _set_kind(self, kind: str):
+        _, rest = self._split_kind(self.name_edit.text())
+        rest = rest if rest.strip() else core.date_name() + " "
+        self.name_edit.setText(f"{kind} - {rest}" if kind else rest)
+        self.name_edit.setFocus()
+        self.name_edit.end(False)
+
+    def _sync_kind(self, text: str):
+        """El botón encendido es el que está escrito delante del nombre (si lo escribes o lo borras a mano, también)."""
+        kind, _ = self._split_kind(text)
+        for k, b in getattr(self, "kind_btns", {}).items():
+            on = k == kind
+            if b.isChecked() != on:
+                b.setChecked(on)
+            if b.property("lit") != on:
+                self._kind_lit(b, on)
+
+    def _kind_lit(self, b, lit: bool):
+        """Tecla hundida (lima): icono en oscuro; sin pulsar, en gris claro."""
+        b.setProperty("lit", lit)
+        k = next((k for k, x in self.kind_btns.items() if x is b), "")
+        if k:
+            set_button_icon(b, self.KIND_ICONS[k], T.ACCENT_INK if lit else KIND_KEY_INK, 16, box=21)
+
+    # ------------------------------------------------------------ copia de seguridad de lo que se entrega
+    def _backup_dir(self) -> str:
+        """La copia de seguridad guardada (ya no se elige en ⚙: 9-dic-2026). Vacío = sin copia."""
+        return str(self.settings.value("copia_destino", "") or "")
+
+    def _start_backup(self, ev: Path):
+        """Evento terminado bien: copia en segundo plano lo que se entrega (fotos finales —las de Luminar si las hay—
+        y los videos) a <copia>/<evento>/. No para nada ni retrasa el siguiente evento."""
+        d = self._backup_dir()
+        if not d:
+            return
+        from rawflow.pipeline import deliver_dir
+        srcs = [deliver_dir(ev, self.steps_off), ev / PRES_DIR]
+        w = BackupWorker([s for s in srcs if s.is_dir()], Path(d) / ev.name, self)
+        w.done.connect(self._backup_done)
+        self.backups.add(w)                        # (todas: con autoejecutar puede haber dos copiando a la vez)
+        w.finished.connect(lambda w=w: (self.backups.discard(w), w.deleteLater()))
+        self._log(f"Copia de seguridad de «{ev.name}» → {Path(d) / ev.name}…")
+        w.start()
+
+    @Slot(bool, str)
+    def _backup_done(self, ok: bool, msg: str):
+        self._log(("✓ " if ok else "⚠ ") + msg)
+        if not (self.pipe and self.pipe.isRunning()):
+            self.status.setText(("✓ " if ok else "⚠ ") + msg)
+        if not ok:
+            self._notify_done(False, "Copia de seguridad", msg)
+
+    # ------------------------------------------------------------ apagar la PC al terminar (30-nov-2026)
+    def _shutdown_when_idle(self, waited: int = 0):
+        """Espera a que acabe la copia de seguridad (y a que no empiece otro evento) y apaga la PC con 60 s de aviso de
+        Windows. «Cancelar el apagado» lo anula (shutdown /a)."""
+        import subprocess
+        if self.pipe and self.pipe.isRunning():
+            self._log(f"    «Apagar {self.monbtn.PC} al terminar»: empezó otro evento; no se apaga.")
+            return
+        if self.backups and waited < 4 * 3600:
+            if waited == 0:
+                self._log(f"    «Apagar {self.monbtn.PC} al terminar»: espero a que acabe la copia de seguridad…")
+            QTimer.singleShot(5000, self, lambda: self._shutdown_when_idle(waited + 5))
+            return
+        if sys.platform not in ("win32", "darwin") or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        mac = sys.platform == "darwin"                 # (4-dic-2026) también el Mac: antes el interruptor no hacía nada
+        quien = "el Mac" if mac else "la PC"
+        self._log(f"    Evento terminado: {quien} se apaga en 60 s (pulsa «Cancelar el apagado» para que no).")
+        if mac:                                        # 60 s de RawFlow y luego «shut down» de System Events (el
+            self._mac_off = QTimer(self, singleShot=True, interval=60_000)   # permiso para controlarlo ya lo tiene)
+            self._mac_off.timeout.connect(self._mac_shutdown_now)
+            self._mac_off.start()
+        else:
+            try:
+                subprocess.run(["shutdown", "/s", "/t", "60", "/c",
+                                "RawFlow terminó el evento: la PC se apaga en 60 s."],
+                               capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError) as e:
+                self._log(f"    ⚠ No pude programar el apagado: {e}")
+                return
+        from rawflow.ux_dialogos import CardDialog       # (4.81, mejoras 51 y 54) tarjeta con la cuenta atrás, en vivo
+        quien_m = quien[0].upper() + quien[1:]
+        box = CardDialog(self, "El evento terminó bien", f"{quien_m} se apagará en 60 s.", "warn",
+                         yes="Cancelar el apagado")
+        box.setModal(False)
+        end = time.monotonic() + 60
+
+        def tick():
+            try:
+                left = max(0, int(round(end - time.monotonic())))
+                box.body.setText(f"{quien_m} se apagará en {left} s." if left else f"Apagando {quien}…")
+                if left and box.isVisible():
+                    QTimer.singleShot(500, tick)
+            except RuntimeError:
+                pass
+
+        def on_cancel():
+            if mac:
+                self._mac_off.stop()
+            else:
+                subprocess.run(["shutdown", "/a"], capture_output=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self._log("    Apagado cancelado.")
+            self.status.setText("Apagado cancelado.")
+            ux.toast(self.centralWidget(), "Apagado cancelado.", "ok")
+        box.accepted.connect(on_cancel)
+        self._off_box = box
+        self.showNormal()
+        self.raise_()
+        box.show()
+        tick()
+
+    def _mac_shutdown_now(self):
+        """Mac: apaga como «Apagar…» del menú Apple (los programas se cierran; si uno no quiere, macOS no apaga)."""
+        import subprocess
+        if self.pipe and self.pipe.isRunning():
+            self._log("    «Apagar el Mac al terminar»: empezó otro evento; no se apaga.")
+            return
+        try:
+            r = subprocess.run(["osascript", "-e", 'tell application "System Events" to shut down'],
+                               capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                self._log(f"    ⚠ No pude apagar el Mac: {(r.stderr or '').strip()[:200]}")
+        except (OSError, subprocess.SubprocessError) as e:
+            self._log(f"    ⚠ No pude apagar el Mac: {e}")
+
+    # ------------------------------------------------------------ arrastrar carpetas y fotos (sin excepción)
+    def _overlay(self, on: bool):
+        from rawflow.widgets import DropOverlay
+        if self.drop_overlay is None and on:
+            self.drop_overlay = DropOverlay(self.centralWidget())
+        if self.drop_overlay is not None:
+            self.drop_overlay.show_over(on)
+
+    def dragEnterEvent(self, e):  # noqa: N802
+        if e.mimeData().hasUrls() and any(u.isLocalFile() for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+            if not (self.pipe is not None and self.pipe.isRunning()):
+                self.status.setText("Suelta aquí: se separan en buenas y malas en esa misma carpeta."
+                                    if self.sel_mode() else
+                                    "Suelta aquí: carpetas de fotos, fotos sueltas o un evento de RawFlow.")
+                self._overlay(True)
+                if self.drop_overlay is not None:      # (4.81, mejora 9) cuántas fotos trae, antes de soltar
+                    self.drop_overlay.count_text = self._drop_count(
+                        [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()])
+                    self.drop_overlay.update()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):  # noqa: N802
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):  # noqa: N802
+        self._overlay(False)
+        self._update_summary()
+
+    def dropEvent(self, e):  # noqa: N802
+        paths = [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
+        e.acceptProposedAction()
+        self._overlay(False)
+        self._add_dropped(paths)
+
+    def _add_dropped(self, paths: List[Path]):
+        """Lo que se suelta en RawFlow: cada carpeta (con sus subcarpetas) es una tarjeta más, como una memoria; las
+        fotos sueltas van juntas en otra; un evento de RawFlow se ofrece para seguir (o revisar) donde se quedó."""
+        cull = getattr(self, "cull", None)
+        if (self.pipe is not None and self.pipe.isRunning()) or (cull is not None and cull.isRunning()):
+            self.status.setText("Mientras trabaja no se pueden añadir fotos: espera a que termine.")
+            return
+        if MainWindow.sel_mode(self):              # (7-dic-2026) Modo selección: se analiza ya, sin tarjeta ni Empezar
+            self._log(f"Arrastrado a RawFlow (modo selección): {', '.join(str(p) for p in paths)[:300]}")
+            self._start_cull({str(p): [str(p)] for p in paths if p.exists()})
+            return
+        sueltas, nuevas = [], 0
+        for p in paths:
+            if p.is_dir():
+                ev = event_root(p)
+                if ev is not None:
+                    self._offer_event(ev)
+                    continue
+                key = str(p)
+                if key not in self.cards:
+                    self.dropped[key] = [key]
+                    self._add_drive(core.folder_drive(p))
+                    nuevas += 1
+            elif p.is_file():
+                sueltas.append(str(p))
+        if sueltas:
+            self._drop_n += 1
+            n = len(sueltas)
+            key = f"arrastradas-{self._drop_n}"
+            self.dropped[key] = sueltas
+            self._add_drive(core.Drive(mountpoint=key, label=f"{n} foto{'s' if n != 1 else ''} sueltas",
+                                       fstype="sueltas", total=0, used=0, removable=False))
+            nuevas += 1
+        if nuevas:
+            self.showing_result = False
+            n = len(self.cards)
+            self.drive_count.setText(f"{n} detectada{'s' if n != 1 else ''}" if n else "")
+            self._log(f"Arrastrado a RawFlow: {', '.join(str(p) for p in paths)[:300]}")
+            self._update_summary()
+
+    def _offer_event(self, ev: Path):
+        """Un evento de RawFlow arrastrado: botón para seguir desde el paso que le falta (o revisarlo entero)."""
+        r = resume_step(ev, self.steps_off)
+        if r is None:
+            self.status.setText(f"«{ev.name}» no tiene fotos en «{core.RAW_SUBFOLDER}».")
+            return
+        step, falta = r
+        self.last_event, self.failed_step = ev, step
+        self._offered_drop = ev                    # (para «Proyecto nuevo»: sus fotos como proyecto nuevo)
+        if falta:
+            self.retry.setText(f"Seguir «{ev.name}» desde el paso {step + 1}")
+            self.status.setText(f"«{ev.name}»: le falta {falta}. Pulsa «Seguir» y sigue desde el paso {step + 1} "
+                                f"({STEPS[step][0]}).")
+        else:
+            self.retry.setText(f"Revisar «{ev.name}»")
+            self.status.setText(f"«{ev.name}» está terminado. «Revisar» comprueba foto a foto que todo lleve Imagen "
+                                "y rehace solo lo que no esté bien.")
+        anim.reveal(self.retry)
+        self._retry_full = None                    # texto nuevo: nada que devolver del evento de antes
+        self._show_bad_btn(ev)
+        self._sync_actions()                       # otro evento arrastrado encima: título y botón, del nuevo
+        self._log(f"Evento arrastrado: {ev} → paso {step + 1}" + (f" (falta {falta})" if falta else " (revisar)"))
+
+    # ------------------------------------------------------------ fotos malas (Selección IA)
+    def _show_bad_btn(self, ev: Path):
+        from rawflow import seleccion
+        self._cull_folders = []                    # (el botón vuelve a ser el del evento)
+        try:
+            n = len(seleccion.bad_photos(Path(ev) / core.RAW_SUBFOLDER))
+        except OSError:
+            n = 0
+        self.bad_btn.setText(f"Fotos malas ({n})")
+        anim.reveal(self.bad_btn) if n > 0 else self.bad_btn.hide()
+
+    def _review_during_event(self, ev: str):
+        """29-nov-2026: tras la Selección IA, la ventana «Fotos malas» se abre sola (en tu monitor, no en el de
+        trabajo) para recuperar lo que valga antes de DxO; sin tocarla, a los 2 min se cierra y el evento sigue."""
+        pipe = self.pipe
+        from rawflow.malas_dialog import MalasDialog
+        try:
+            dlg = MalasDialog(Path(ev), self, auto=MalasDialog.AUTO)
+            dlg.setWindowModality(Qt.WindowModality.NonModal)
+            work = getattr(self.runscreen, "target", None)
+            free = [s for s in QApplication.screens() if s is not work]
+            scr = free[0] if free else QApplication.primaryScreen()
+            g = scr.availableGeometry()
+            dlg.resize(min(1200, g.width() - 80), min(820, g.height() - 80))
+            dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+
+            def closed(_r=0):
+                if dlg.restored:
+                    self._log(f"Fotos malas: {dlg.restored} recuperada(s) durante el evento")
+                if pipe is not None:
+                    pipe.review_done.set()
+            dlg.finished.connect(closed)
+            self._review_dlg = dlg
+            dlg.show()
+            dlg.raise_()
+        except Exception as e:  # noqa: BLE001  (nunca para el evento)
+            self._log(f"    ⚠ No se pudo abrir la revisión de «Fotos malas»: {e}")
+            if pipe is not None:
+                pipe.review_done.set()
+
+    def _review_bad(self):
+        """Ventana con lo apartado; si recuperas alguna, «Seguir» la procesa desde la Selección IA (solo esas)."""
+        if getattr(self, "_cull_folders", None):  # (7-dic-2026) tras el Modo selección: sus «Descartadas»
+            from rawflow.malas_dialog import MalasDialog
+            total = 0
+            for f in list(self._cull_folders):
+                dlg = MalasDialog(None, self, folder=f)
+                dlg.exec()
+                total += dlg.restored
+            if total:
+                self.status.setText(f"✓ {total} foto{'s' if total != 1 else ''} devuelta{'s' if total != 1 else ''} a su "
+                                    "carpeta: no se vuelven a apartar.")
+                self._log(f"Descartadas: {total} recuperada(s) (Modo selección)")
+            return
+        if not self.last_event:
+            return
+        from rawflow.malas_dialog import MalasDialog
+        dlg = MalasDialog(Path(self.last_event), self)
+        dlg.exec()
+        self._show_bad_btn(Path(self.last_event))
+        if dlg.restored:
+            self.failed_step = STEP_SEL
+            self.retry.setText(f"Procesar {dlg.restored} recuperada{'s' if dlg.restored != 1 else ''}")
+            anim.reveal(self.retry)
+            self.status.setText(f"{dlg.restored} foto(s) recuperada(s) en «Original/Fotos buenas». Pulsa «Procesar» "
+                                "y pasan por DxO, Imagen y Retouch4me (solo esas); no se vuelven a apartar.")
+            self._log(f"Fotos malas: {dlg.restored} recuperada(s) en «{self.last_event}»")
+        self._sync_actions()                       # el botón grande y el título, con el texto nuevo
+
+    # ------------------------------------------------------------ pasos activados / desactivados (doble clic)
+    def _load_steps_off(self) -> set:
+        """Pasos desactivados, guardados por NOMBRE («Imagen AI», …): así añadir un paso no cambia cuáles están
+        apagados. Los de antes de la Selección IA (por número, y su interruptor) se pasan una sola vez."""
+        names_by_step = {t: i for i, (t, _) in enumerate(STEPS)}
+        raw = self.settings.value("pasos_apagados", None)
+        if raw is None:                                   # primera vez con 6 pasos: lo de antes, por nombre
+            old = str(self.settings.value("pasos_desactivados", "") or "")
+            viejos = {2: "Imagen AI", 3: "Retouch4me", 4: "CineSlide"}
+            names = [viejos[int(x)] for x in old.split(",") if x.strip().isdigit() and int(x) in viejos]
+            if not self.settings.value("seleccion_ia", True, type=bool):
+                names.append("Selección IA")
+            raw = ",".join(names)
+            self.settings.setValue("pasos_apagados", raw)
+            try:                                          # evento a medias guardado con la numeración de 5 pasos
+                if int(self.settings.value("pasos_version", 1) or 1) < 2:
+                    st = self.settings.value("pendiente_paso", None)
+                    if st is not None and int(st) >= 1:
+                        self.settings.setValue("pendiente_paso", int(st) + 1)
+                    self.settings.setValue("pasos_version", 2)
+            except (TypeError, ValueError):
+                pass
+        return {names_by_step[n] for n in str(raw).split(",") if n in names_by_step and names_by_step[n] in TOGGLEABLE}
+
+    STEP_OFF_TXT = {STEP_SEL: "Selección IA desactivada: todas las fotos pasan por Imagen y Retouch4me.",
+                    # (7-dic-2026) pedido: «que DxO se pueda desactivar»
+                    STEP_DXO: "DxO desactivado: sin DNG no se hacen Imagen, Retouch4me, Luminar, CineSlide ni JPEGmini. "
+                              "Con la Selección IA encendida, una carpeta arrastrada se analiza en su sitio (las malas, a «Descartadas»).",
+                    STEP_IMG: "Imagen AI desactivado: Bridge exporta los JPEG sin Imagen (a «Original/JPEG sin Imagen»).",
+                    STEP_RET: "Retouch4me desactivado: las fotos finales salen de Imagen sin retocar.",
+                    # (30-nov-2026) faltaba Luminar: su doble clic fallaba (KeyError: 5 en fallos.log) y el paso quedaba
+                    # apagado en la memoria pero encendido en pantalla y sin guardarse
+                    STEP_LUM: "Luminar desactivado: se entregan las fotos de Retouch4me, sin el ajuste «CINEMA» de Luminar.",
+                    STEP_PRES: "CineSlide desactivado: el evento va sin presentación.",
+                    STEP_MINI: "JPEGmini desactivado: las fotos finales se entregan a tamaño completo."}
+
+    def _toggle_step(self, i: int):
+        """Doble clic en un paso: lo activa o lo desactiva (se recuerda para los próximos eventos)."""
+        if self.pipe is not None and self.pipe.isRunning():
+            self.status.setText("Mientras trabaja no se pueden cambiar los pasos: espera a que termine.")
+            return
+        if i not in TOGGLEABLE:
+            self.status.setText(f"«{STEPS[i][0]}» siempre se hace: sin él no hay "
+                                + ("fotos en la carpeta del evento." if i == 0 else "DNG para los demás pasos."))
+            return
+        if i in self.steps_off:
+            self.steps_off.discard(i)
+            msg = f"{STEPS[i][0]} activado otra vez."
+        else:
+            self.steps_off.add(i)
+            msg = self.STEP_OFF_TXT.get(i) or f"{STEPS[i][0]} desactivado."   # (un paso nuevo sin su frase no falla)
+        if not getattr(self, "steps_test", False):       # en una prueba con RAWFLOW_PASOS no se guarda nada
+            self.settings.setValue("pasos_apagados", ",".join(STEPS[k][0] for k in sorted(self.steps_off)))
+        eff = effective_off(self.steps_off)              # (7-dic-2026) DxO arrastra a los de después
+        for k, pill in enumerate(self.pills):
+            pill.set_off(k in eff)
+        self._log(f"Paso {i + 1} ({STEPS[i][0]}): {'desactivado' if i in self.steps_off else 'activado'}")
+        self._update_summary()
+        if i == STEP_SEL and not getattr(self, "sel_engine", "x"):   # aquí no hay motor: se recuerda igual, pero se dice
+            msg = "La Selección IA no está disponible en este equipo: todas las fotos pasan a DxO."
+        self.status.setText(msg)
+
+    def _apply_off(self, est: List[float], n: int) -> List[float]:
+        """Tiempo estimado sin los pasos desactivados (Imagen desactivado = solo Bridge)."""
+        est = list(est)
+        if STEP_SEL in self.steps_off or not getattr(self, "sel_engine", "x"):
+            est[STEP_SEL] = 0.0
+        if STEP_IMG in self.steps_off and est[STEP_IMG] > 0:
+            from rawflow import timing
+            f, spp, _ = timing.model("bridge")
+            est[STEP_IMG] = f + spp * n
+        if STEP_RET in self.steps_off:
+            est[STEP_RET] = min(est[STEP_RET], 2.0 + 0.05 * n)   # solo copiar las fotos
+        if not luminar_on(self.steps_off):   # (Mac sin Luminar) (30-nov-2026) apagado seguía sumando: 838 fotos, 30 min de más en el
+            est[STEP_LUM] = 0.0                   # total y en «termina a las…»
+        if STEP_PRES in self.steps_off:
+            est[STEP_PRES] = 0.0
+        if STEP_MINI in self.steps_off and len(est) > STEP_MINI:
+            est[STEP_MINI] = 0.0
+        if STEP_DXO in self.steps_off:                   # (7-dic-2026) sin DxO no se hace nada de ahí en adelante
+            for k in range(STEP_DXO, len(est)):        # (la Selección IA, ahora después de DxO, sí se hace)
+                if k != STEP_SEL:
+                    est[k] = 0.0
+        from rawflow.timing import overlap_mini
+        return overlap_mini(est, n)
+
+    # ------------------------------------------------------------ datos reales para la estimación (30-nov-2026)
+    def _copy_bytes(self, files) -> int:
+        """Lo que de verdad hay que COPIAR desde otro disco o memoria. Las fotos que ya están en el disco donde se crea
+        el evento (una carpeta arrastrada del mismo disco, un disco de trabajo) solo cambian de carpeta: al momento.
+        Se mira una vez por memoria/carpeta (no por foto) y se recuerda."""
+        from rawflow.pipeline import _device_of
+        dev = _device_of(self.base_dir)
+        far = self.__dict__.setdefault("_far_roots", {})
+        total = 0
+        for f in files:
+            k = (f.drive, str(self.base_dir))
+            if k not in far:
+                far[k] = dev is None or _device_of(f.path) != dev
+            if far[k]:
+                total += f.size
+        return total
+
+    def _disk_bytes(self, files) -> int:
+        """(20-dic-2026, MEJORAS-400 nº 101) De lo que hay que copiar, lo que viene de un DISCO (otra unidad interna,
+        una carpeta arrastrada) y no de una tarjeta o memoria USB: va a otro ritmo (1 GB/s contra 40-90 MB/s).
+        Se mira una vez por memoria/carpeta y se recuerda."""
+        self._copy_bytes(files)                    # (rellena qué memorias están en otro disco)
+        far = self.__dict__.get("_far_roots", {})
+        kind = self.__dict__.setdefault("_disk_roots", {})
+        total = 0
+        for f in files:
+            if not far.get((f.drive, str(self.base_dir))):
+                continue
+            if f.drive not in kind:
+                d = (self.cards.get(f.drive) or getattr(self, "hidden", {}).get(f.drive)) if hasattr(self, "cards") else None
+                d = getattr(d, "drive", d)
+                kind[f.drive] = core.source_is_disk(f.drive, getattr(d, "fstype", "carpeta"))
+            if kind[f.drive]:
+                total += f.size
+        return total
+
+    def _review_expected(self) -> bool:
+        """¿Se abrirá la ventana «Fotos malas» tras la Selección IA? (su pausa cuenta en el tiempo del paso 2)"""
+        return STEP_SEL not in self.steps_off and bool(getattr(self, "sel_engine", ""))
+
+    @staticmethod
+    def _shot_dates(files):
+        """(primer día, último día) de las TOMAS: la hora que guardó la cámara (ya leída al analizar la memoria); la
+        fecha del archivo solo si esa foto no la trae. Antes el resumen enseñaba la fecha del archivo: fotos copiadas
+        o tocadas después salían con el día de la copia, no el del evento."""
+        import datetime as _dt
+        if not files:
+            return None, None
+        cache = core._SHOT_CACHE
+        ts = [cache.get((f.path, f.size, f.mtime), f.mtime) for f in files]
+        try:
+            return _dt.date.fromtimestamp(min(ts)), _dt.date.fromtimestamp(max(ts))
+        except (OverflowError, OSError, ValueError):       # una hora imposible en el EXIF: la del archivo
+            ts = [f.mtime for f in files]
+            return _dt.date.fromtimestamp(min(ts)), _dt.date.fromtimestamp(max(ts))
+
+    # ------------------------------------------------------------ secuencia
+    def _updating(self) -> bool:
+        """¿Se está descargando una actualización? Mientras, no se empieza un evento (al acabar la descarga RawFlow se
+        cierra para instalarse)."""
+        w = getattr(self, "_upd_dl", None)
+        try:
+            return w is not None and w.isRunning()
+        except RuntimeError:
+            return False
+
+    def _start(self):
+        files = self._selected_files()
+        if not files or self._updating():
+            return
+        if self._cull_wanted():                    # (7-dic-2026) solo Selección + carpeta arrastrada: en su sitio
+            self._start_cull()
+            return
+        miss = [] if STEP_DXO in self.steps_off else self._missing_apps()   # sin DxO: solo Mover y Selección
+        if miss:
+            from rawflow.ux_dialogos import tell
+            tell(self, "Faltan programas", "Para la secuencia completa falta:\n\n• " + "\n• ".join(miss),
+                 "warn", detail="Instálalos y RawFlow los detecta sola, sin reiniciar.")
+            return
+        self._precheck()
+        if core.SYSTEM == "Darwin" and IMAGEN_APP.exists():
+            from rawflow import imagen, imagen_ui
+            if not imagen.get_api_key() and imagen_ui.check_permissions():
+                from rawflow.ux_dialogos import tell
+                tell(self, "Faltan permisos", "RawFlow necesita los permisos de Accesibilidad y "
+                     "Grabación de pantalla para manejar Imagen, Bridge y Retouch4me.", "warn",
+                     button="Abrir permisos")
+                self._show_permissions()
+                return
+        dest = self._dest()
+        need = sum(f.size for f in files)
+        probe = dest
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            free = shutil.disk_usage(probe).free
+        except OSError:                    # el disco de destino no está (p. ej. un disco externo sin conectar):
+            self._stop_countdown()         # antes «Empezar» no hacía nada, sin decir por qué
+            self.status.setText(f"⚠ No encuentro el disco de «{self.base_dir}»: conéctalo.")
+            from rawflow.ux_dialogos import tell
+            tell(self, "No encuentro el disco de destino", f"No se puede crear la carpeta del evento en:\n\n"
+                 f"{self.base_dir}", "error",
+                 detail="Ese disco no está conectado: conéctalo (RawFlow crea ahí los eventos).")   # (21-dic-2026: «Cambiar», ⚙ › Carpeta, ya no existe)
+            return
+        want = need * SPACE_FACTOR + SPACE_MARGIN
+        if free < want:
+            self._stop_countdown()         # (con autoejecutar: no arranca sola un evento que se quedaría sin espacio)
+            drive = str(probe.anchor or probe)
+            from rawflow.ux_dialogos import ask
+            go_on = ask(self, f"No hay espacio suficiente en {drive}",
+                        f"Fotos RAW: {core.human_size(need)}  ·  el evento entero ocupará ~{core.human_size(want)}\n"
+                        f"(originales, DNG, JPEG de Imagen, finales, Luminar y videos)\n"
+                        f"Libre ahora: {core.human_size(free)}  ·  faltan ~{core.human_size(want - free)}",
+                        yes="Empezar igualmente", no="No empezar", kind="warn",
+                        detail="Libera espacio en ese disco: por ejemplo, pasa a otro disco los eventos ya "
+                               "entregados.")
+            if not go_on:
+                self.status.setText(f"⚠ Falta espacio en {drive}: ~{core.human_size(want - free)}.")
+                return
+        if not self._imagen_trial_ok(len(files)):
+            return
+        self._remember_name(self.name_edit.text())   # (4.81, mejora 5) para sugerirlo la próxima vez
+        eject = [k for k, c in self.cards.items() if c.selected and k not in self.dropped   # carpetas: nunca
+                 and not _inside(dest, k)]         # ni el disco donde se crea el evento (se quedaría sin destino)
+        groups = self._event_groups(files)
+        self._event_queue = []
+        if len(groups) > 1:                        # la memoria trae varios eventos: cada uno en su carpeta, en orden,
+            dests = self._dests(len(groups))       # y la memoria se expulsa al terminar el ÚLTIMO
+            jobs = [(d, g, eject if i == len(groups) - 1 else [], self._copy_roots(d))
+                    for i, (d, g) in enumerate(zip(dests, groups))]
+            self._event_queue, self._event_total = jobs[1:], len(jobs)
+            self._log(f"La memoria trae {len(jobs)} eventos: " + " · ".join(f"«{d.name}» ({len(g):,} fotos)"
+                                                                           for d, g, _, _ in jobs))
+            d, g, ej, roots = jobs[0]
+            self._run(d, g, ej, 0, copy_roots=roots)
+            return
+        self._run(dest, files, eject, 0, copy_roots=self._copy_roots(dest))
+
+    def _imagen_trial_ok(self, n_fotos: int) -> bool:
+        """(18-dic-2026, «prevenir errores») Imagen con su app y, según lo último que anotó, en PRUEBA sin fotos
+        suficientes para este evento: Imagen editaría todo y luego no dejaría descargar (el paso 4 se pararía tras
+        subir y editar). Se avisa antes de empezar y se ofrece «Editar con RawFlow». Solo avisa: el dato puede ser
+        viejo (si ya activaste un plan, «Seguir con Imagen»). True = se empieza."""
+        if (STEP_IMG in self.steps_off or editor() == "rawflow" or core.SYSTEM != "Windows" or self._imagen_key()
+                or not n_fotos):
+            return True
+        try:
+            from rawflow import imagen_win
+            p = imagen_win.plan()
+        except Exception:  # noqa: BLE001
+            return True
+        if not p or not p.get("prueba") or p.get("quedan") is None or p["quedan"] >= n_fotos:
+            return True
+        self._stop_countdown()
+        from rawflow.ux_dialogos import choose
+        mil = lambda n: f"{n:,}".replace(",", ".")    # noqa: E731
+        tot = f" de {mil(p['total'])}" if p.get("total") else ""
+        r = choose(self, "Imagen AI: la prueba no alcanza",
+                   f"Según Imagen (el {p['cuando'].strftime('%d-%m %H:%M')}) tu cuenta está en PRUEBA y quedan "
+                   f"{mil(p['quedan'])}{tot} fotos; este evento trae {mil(n_fotos)} (algo menos tras la Selección "
+                   "IA).\n\n"
+                   "Imagen las editaría pero no dejaría descargarlas, y el evento se pararía en el paso 4.",
+                   yes="Editar con RawFlow", extra="Seguir con Imagen", no="No empezar", kind="warn",
+                   detail="«Seguir con Imagen» si ya activaste un plan: el dato se actualiza en la próxima descarga.")
+        if r == "yes":
+            self._menu_editor(True)
+            return True
+        if r == "extra":
+            self._log("Imagen en prueba sin fotos suficientes, según su último aviso: sigo con Imagen (elegido).")
+            return True
+        self.status.setText("Imagen AI: la prueba no alcanza para este evento. Activa un plan o usa «Editar con RawFlow».")
+        return False
+
+    # ------------------------------------------------------------ solo Selección IA, en el sitio (7-dic-2026)
+    def _cull_wanted(self) -> bool:
+        """Selección encendida, DxO apagado y TODO lo elegido arrastrado (carpetas o fotos sueltas): se analiza donde
+        está, sin carpeta de evento. Con una memoria elegida, el evento normal (Mover + Selección)."""
+        from rawflow import descartar
+        keys = [k for k, c in self.cards.items() if c.selected]
+        return (bool(keys) and all(k in self.dropped for k in keys)
+                and descartar.only_selection(self.steps_off, bool(getattr(self, "sel_engine", "x"))))
+
+    def _start_cull(self, sel=None):
+        from rawflow import descartar, seleccion
+        cull = getattr(self, "cull", None)
+        if cull is not None and cull.isRunning():
+            return
+        self._stop_countdown()
+        if sel is None:
+            sel = {k: self.dropped[k] for k, c in self.cards.items() if c.selected and k in self.dropped}
+        if not seleccion.engine(quick=True):
+            self.status.setText("La Selección IA no está disponible en este equipo.")
+            return
+        n = descartar.count(sel)
+        if not n:
+            self.status.setText("No hay fotos (RAW o JPG) en lo arrastrado.")
+            return
+        self._log(f"=== SOLO SELECCIÓN IA en el sitio ({n} fotos): " + " · ".join(sel)[:300])
+        self._scene_fade()                         # (14-dic-2026) del lobby al análisis: fundido, no salto
+        self.cull = descartar.CullWorker(sel, self)
+        self.cull.status.connect(self.status.setText)
+        self.cull.status.connect(self._log_status)
+        self.cull.progress.connect(self.cullview.set_progress)
+        self.cull.begin.connect(self.cullview.start)
+        self.cull.begin.connect(lambda *_: self._sync_actions())
+        self.cull.seen.connect(self.cullview.add)
+        self.cull.finished_cull.connect(self._cull_done)
+        for w in (self.go, self.retry, self.new_btn, self.open_btn, self.bad_btn):
+            w.hide()
+        self.cancel.setText("Cancelar")
+        self.cancel.show()
+        self.status.setText(f"Selección IA: analizando {n:,} fotos en su carpeta…")
+        self.detail.setText("")
+        self.cull.start()
+
+    def _cull_done(self, res: dict, err: str):
+        from rawflow import descartar, seleccion
+        self.cullview.finish(res, err)
+        self.cancel.hide()
+        self.go.setVisible(not self.sel_mode())
+        for key in list(self.dropped):             # hecho: sus tarjetas sobran (si vuelves a arrastrar, no repite)
+            if key in self.cards and self.cards[key].selected and not err:
+                self.dropped.pop(key, None)
+                self._remove_drive(key)
+        self._update_summary()                     # (antes del resultado: si no, lo tapaba «Conecta una memoria…»)
+        lines = [f"«{Path(f).name}»: {b:,} buenas · {d:,} a «{descartar.DIR_NAME}»" for f, b, d in res.get("carpetas", [])]
+        for ln in lines:
+            self._log("    " + ln)
+        b, d = res.get("buenas", 0), res.get("descartadas", 0)
+        if err:
+            self._log(f"    Selección IA en el sitio: {err}")
+            self.status.setText(("Cancelado. " if err == "Cancelado." else f"⚠ {err} · ")
+                                + (f"Hechas: {b:,} buenas · {d:,} descartadas." if lines else "No se movió ninguna foto."))
+        else:
+            self.status.setText(f"✓ Selección IA: {b:,} buenas · {d:,} en «{descartar.DIR_NAME}»"
+                                + (f" ({seleccion.summary(res.get('motivos', {}))})" if d else "")
+                                + f" · {res.get('segundos', 0) / 60:.1f} min")
+        self.detail.setText("  ·  ".join(lines)[:400] + ("  ·  Ninguna se borra: el motivo de cada una está en "
+                                                          "«motivos.txt»." if d else ""))
+        if d and not err:                          # se abre la «Descartadas» (la primera, si hay varias)
+            for f, _b, dd in res.get("carpetas", []):
+                if dd:
+                    core.reveal_in_file_manager(Path(f) / descartar.DIR_NAME)
+                    break
+        # (7-dic-2026, «aplica todo», mejora 5) «Revisar descartadas»: cada una al lado de la buena de su momento
+        self._cull_folders = [Path(f) for f, _b, dd in res.get("carpetas", []) if dd]
+        if self._cull_folders:
+            self.bad_btn.setText(f"Revisar descartadas ({d:,})")
+            anim.reveal(self.bad_btn)
+
+    def _retry(self):
+        if not self.last_event:
+            return
+        job = getattr(self, "_move_job", None)
+        if self.failed_step == 0 and job and job[0] == self.last_event:
+            # Se detuvo (o lo cancelaste) MOVIENDO: seguir con las fotos que aún están en la memoria o en la carpeta.
+            # Antes el reintento daba el paso 1 por hecho con las que ya había y el evento seguía con la mitad.
+            ev, files, eject, roots = job
+            left = [f for f in files if os.path.exists(f.path)]
+            if left:
+                self._run(ev, left, [m for m in eject if os.path.exists(m)], 0, copy_roots=roots)
+                return
+        self._run(self.last_event, [], [], self.failed_step)
+
+    # ------------------------------------------------------------ evento a medias
+    def _remember_pending(self, ev: Path, step):
+        """Guarda el evento que se detuvo (y en qué paso) para poder retomarlo aunque RawFlow se cierre;
+        si ese evento termina bien, se olvida."""
+        self.pending_msg = ""
+        try:
+            if step is None:
+                if self.settings.value("pendiente_evento", "") == str(ev):
+                    self.settings.remove("pendiente_evento")
+                    self.settings.remove("pendiente_paso")
+            else:
+                self.settings.setValue("pendiente_evento", str(ev))
+                self.settings.setValue("pendiente_paso", int(step))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _offer_pending(self):
+        """Al abrir RawFlow: si un evento quedó a medias, botón «Reintentar «evento» desde el paso N»."""
+        try:
+            ev = Path(str(self.settings.value("pendiente_evento", "") or ""))
+            step = int(self.settings.value("pendiente_paso", 0) or 0)
+        except (TypeError, ValueError):
+            return
+        if not str(ev) or str(ev) == "." or not ev.is_dir() or not (0 <= step < len(STEPS)):
+            return
+        try:                                              # (7-dic-2026) guardado con Selección 2 · DxO 3: desde DxO
+            if int(self.settings.value("pasos_version", 2) or 2) < 3:
+                if step == STEP_SEL:
+                    step = STEP_DXO
+                    self.settings.setValue("pendiente_paso", step)
+                self.settings.setValue("pasos_version", 3)
+        except (TypeError, ValueError):
+            pass
+        self.last_event, self.failed_step = ev, step
+        self._offered_drop = None
+        self.retry.setText(f"Reintentar «{ev.name}» desde el paso {step + 1}")
+        anim.reveal(self.retry)
+        self.pending_msg = (f"«{ev.name}» quedó a medias en «{STEPS[step][0]}». "
+                            "Pulsa Reintentar para seguir donde se quedó.")
+        self.status.setText(self.pending_msg)
+
+    def _copy_roots(self, dest: Path) -> set:
+        """Carpetas arrastradas de OTRO disco: sus fotos se COPIAN (el original se queda donde estaba). Las del mismo
+        disco se mueven (instantáneo, sin ocupar el doble)."""
+        probe = Path(dest)
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            dev = os.stat(probe).st_dev
+        except OSError:
+            return set(self.dropped)
+        out = set()
+        for key, paths in self.dropped.items():
+            try:
+                if any(os.stat(x).st_dev != dev for x in paths):
+                    out.add(key)
+            except OSError:
+                out.add(key)
+        return out
+
+    def _run(self, event: Path, files, eject, start: int, copy_roots=(), premoved: bool = False):
+        if self.pipe is not None and self.pipe.isRunning():   # un doble clic no arranca el mismo evento dos veces
+            return
+        self.last_event = event
+        self._offered_drop = None
+        if event.is_dir():
+            core.migrate_event_layout(event)           # evento de antes de 4.15: carpetas 1-5 (solo renombra)
+        if files:
+            self.run_n, self.run_bytes = len(files), sum(f.size for f in files)
+            self._move_job = (event, list(files), list(eject), set(copy_roots))   # por si se para moviendo (_retry)
+            try:                            # reintento del paso 1: las que ya se movieron antes también son del evento
+                raw = folders(event)[0]
+                if raw.is_dir():
+                    names = {os.path.basename(f.path).lower() for f in files}
+                    ya = [p for p in raw.iterdir()
+                          if p.suffix.lower() in core.RAW_EXTENSIONS and p.name.lower() not in names]
+                    self.run_n += len(ya)
+                    self.run_bytes += sum(p.stat().st_size for p in ya)
+            except OSError:
+                pass
+        else:                               # reintento: contar lo que ya está en la carpeta
+            rs = core.good_raws(event)      # sueltas en «1 Original» o ya en «Fotos buenas» (si no, salían «0 fotos»)
+            self.run_n, self.run_bytes = len(rs), 0
+            for p in rs:
+                try:
+                    self.run_bytes += p.stat().st_size
+                except OSError:
+                    pass
+        # (20-dic-2026, nº 101) ¿el paso 1 copia de un disco y no de una tarjeta? Se aprende aparte al terminar
+        self._run_disk = bool(files) and self._disk_bytes(files) * 2 > max(1, self._copy_bytes(files))
+        est = self.estimator.estimate_event(event if not files else None, self.run_n, self.run_bytes, start,
+                                            move_bytes=self._copy_bytes(files) if files else None,
+                                            disk_bytes=self._disk_bytes(files) if files else 0,
+                                            review=self._review_expected(), off=set(self.steps_off))
+        est = self._apply_off(est, self.run_n)
+        self._left_mode("run")
+        self.timepanel.off = effective_off(self.steps_off)
+        try:                                           # (20-dic-2026, nº 129) los pasos ya hechos, con su tiempo
+            past = past_step_times(self.LOG, str(event)) if start else {}
+        except Exception:  # noqa: BLE001
+            past = {}
+        self.timepanel.begin_run(est, start, past)
+        self.clock.start()
+        for i, p in enumerate(self.pills):
+            p.set_note("", "")
+            p.set("done" if i < start else "wait")
+        from rawflow import live as _live
+        _live.clear_checks()                      # el panel COMPROBADO empieza limpio en cada evento
+        if self.steps_off:
+            self._log("    Pasos desactivados: " + ", ".join(STEPS[k][0] for k in sorted(self.steps_off)))
+        self._run_start = start                    # (21-dic-2026) desde qué paso empezó (para comparar con el anterior)
+        self.pipe = Pipeline(event, files, self.dxo_path, self.preset, eject, start, self, off=self.steps_off,
+                             copy_roots=copy_roots)
+        self.pipe.premoved = premoved                  # (4.65) su paso 1 ya se hizo mientras iba el evento anterior
+        self.pipe.step.connect(self._on_step)
+        self.pipe.status.connect(self.status.setText)
+        self.pipe.detail.connect(self.detail.setText)
+        self.pipe.progress.connect(self._on_progress)
+        self.pipe.finished_all.connect(self._on_finished)
+        self.pipe.ejected.connect(self._eject_toast)
+        self.pipe.check.connect(self._on_check)
+        self.pipe.review.connect(self._review_during_event)
+        self.pipe.closing_soon.connect(self._closing_soon)   # (4.81, mejora 54) aviso antes de cerrar tus programas
+        self.pipe.review_ui = True
+        self.pipe.status.connect(self.runscreen.set_status)
+        self.pipe.detail.connect(self.runscreen.set_detail)
+        self.pipe.progress.connect(self.runscreen.set_step_frac)
+        self.pipe.status.connect(self._log_status)
+        self.pipe.detail.connect(self._log_detail)
+        self.pipe.detail.connect(self._banner_from_detail)
+        self.pipe.step.connect(self._log_step)
+        self.pipe.finished_all.connect(self._log_end)
+        self._log(f"=== EVENTO {event}  ({self.run_n} fotos, desde el paso {start + 1})")
+        try:
+            self._log("    " + run_stamp())             # (20-dic-2026, nº 154 y 196)
+        except Exception:  # noqa: BLE001
+            pass
+        # pantalla completa de proceso (el ratón y el teclado ya NO se bloquean: solo se escucha Esc ×3 para cancelar)
+        self.runscreen.target = self._work_screen()            # la pantalla de proceso (Windows con 2+: la izquierda)
+        self.runscreen.problems_path = self.LOG.with_name("problemas.log")   # sus problemas, en vivo (30-nov-2026)
+        # (8-dic-2026) editando RawFlow (sin Imagen), su paso se ve como lo que es
+        self.runscreen.steps = [("Nivelar · RawFlow" if i == STEP_IMG and editor() == "rawflow" else n, s)
+                                for i, (n, s) in enumerate(STEPS)]
+        self.runscreen.open(event.name, f"{self.run_n:,} fotos  ·  {event}", start)
+        if core.SYSTEM == "Windows":                       # (20-dic-2026, nº 147) ratón ocupado: desde cero
+            try:
+                from rawflow import winscreen as _ws
+                _ws.busy_take()
+            except Exception:  # noqa: BLE001
+                pass
+        self._img_plan0 = None                             # (20-dic-2026, nº 150) la prueba de Imagen al empezar
+        if core.SYSTEM == "Windows" and STEP_IMG not in self.steps_off and editor() != "rawflow":
+            try:
+                from rawflow import imagen_win
+                self._img_plan0 = imagen_win.plan()
+            except Exception:  # noqa: BLE001
+                pass
+        msg = resumed_banner(start)                        # (20-dic-2026, nº 40) «Retomado: sigue desde el paso 5…»
+        if msg:
+            self.runscreen.set_banner(msg, "info")
+            # (se va sola a los 8 s; si para entonces hay otro aviso, ese se queda: su propio reloj lo quita)
+            QTimer.singleShot(8_000, self, lambda m=msg: self.runscreen._banner_txt == m and self.runscreen.set_banner(""))
+        self.stopbtn.open(self.runscreen.target)
+        self.monbtn.open(self.runscreen.target)
+        self.folderbtn.open(self.runscreen.target)
+        self.runscreen.set_event_dir(event)       # (4.81, mejora 33) la última foto terminada, en pequeño
+        self.runscreen.set_banner("")
+        self._late = set()
+        for w in (self.runscreen, self.mini, self.curtain, self.stopbtn, self.monbtn, self.folderbtn):
+            hide_from_capture(w)
+        for k in effective_off(self.steps_off):
+            if k >= start:
+                self.runscreen.set_step(k, "off")
+        self.runscreen.set_texts(status="Empezando…", detail="")
+        self.hide()
+        self.runscreen.esc = False
+        if os.environ.get("RAWFLOW_SIN_BLOQUEO") != "1":       # (pruebas: sin lanzar el ayudante que escucha el teclado)
+            self.runscreen.esc = self.inputlock.listen()       # Esc ×3 para cancelar; ratón y teclado quedan LIBRES
+        from rawflow import live, metrics                 # mediciones en vivo (programas, MB/s, CPU/GPU) y batería
+        live.reset()
+        self.runscreen.set_power("")
+        self.power_note = {"warned": False, "level": -1, "last": 0.0}
+        self.sampler = metrics.Sampler(every=3.0)
+        self.sampler.start()
+        self.power_timer.start()
+        self._run_t0 = time.time()                 # (4.81, mejora 45) para decir «7 min antes de lo previsto»
+        self._run_est = sum(est[start:]) if est else 0.0
+        self._run_files = list(files or [])        # (4.81, mejora 15) se apuntan al terminar bien
+        self._run_name = event.name
+        self._progress_start()                     # (4.81, mejoras 40, 97 y 98) avance en la bandeja y la barra
+        self._run_tick()
+        for w in (self.go, self.retry, self.new_btn, self.open_btn, self.bad_btn):
+            w.hide()
+        self.run_spacer.show()
+        self.cancel.show()
+        self.name_edit.setEnabled(False)
+        for b in getattr(self, "kind_btns", {}).values():
+            b.setEnabled(False)
+        self.detail.setText("")
+        self.pipe.start()
+
+    def _left_mode(self, mode: str):
+        """cards: memorias (+ estimación abajo) · run/result: solo los tiempos, arriba."""
+        cards = mode == "cards"
+        n = len(self.cards)
+        leaving = cards and n == 0 and getattr(self, "_leaving", 0) > 0 and self.cards_scroll.isVisible()
+        self.drive_head.setVisible(cards)
+        # (4.26) la última memoria se iba de golpe: la lista se ocultaba antes de que su tarjeta se encogiera. Ahora
+        # la lista sigue hasta que acaba de salir y el «Conecta una memoria» entra con un fundido.
+        show_empty = cards and n == 0 and not leaving
+        if show_empty and not self.empty.isVisible():
+            self.empty.setVisible(True)
+            anim.fade_in(self.empty, 320, start=0.0)
+        else:
+            self.empty.setVisible(show_empty)
+        self.cards_scroll.setVisible(cards and (n > 0 or leaving))
+        self.cards_hint.setVisible(cards and n > 1)
+        self.time_sep.setVisible(False)
+        was = self.time_fill.isVisible()
+        self.time_fill.setVisible(not cards)
+        if not cards:
+            self.timepanel.show()
+        if was != (not cards):                     # la columna cambia de forma: entra con un fundido, no de golpe
+            anim.fade_in(self.timepanel, 280, start=0.15)
+        # 4-dic-2026 (lobby): la columna de memorias solo sale con 2 o más (para elegir cuáles); con una o ninguna, el
+        # lobby va solo. Durante y después del evento, los tiempos los da la pantalla de proceso.
+        if hasattr(self, "left_panel"):
+            off_card = any(not c.selected for c in self.cards.values())
+            want = cards and (n > 1 or off_card)
+            if want != self.left_panel.isVisibleTo(self) and self.isVisible():
+                # (14-dic-2026, «sigue puliendo») La columna de memorias entra o se va con la 2.ª memoria y el lobby se
+                # mueve de lado: antes todo saltaba en un fotograma; ahora lo de antes se desvanece encima (como
+                # `_scene_fade`, pero con la columna: del borde izquierdo al final del lobby)
+                root = self.centralWidget()
+                r = self._lobby_rect()
+                if root is not None:
+                    from PySide6.QtCore import QRect
+                    area = QRect(0, 0, root.width() if r is None else r.right() + 8, root.height())
+                    if self.left_panel.isVisibleTo(self):
+                        lp = self.left_panel
+                        area = area.united(QRect(lp.mapTo(root, lp.rect().topLeft()), lp.size()))
+                    anim.crossfade(root, area)
+            self.left_panel.setVisible(want)
+
+    @Slot(str)
+    def _eject_toast(self, data: str):
+        """Aviso «Ya puedes retirar la memoria»: se queda hasta que la sacas de verdad."""
+        import json
+        from rawflow.overlays import EjectToast
+        from rawflow.overlays import LEVEL_TOAST, set_level
+        try:
+            items = json.loads(data)
+        except ValueError:
+            items = data                       # solo nombres
+        old = getattr(self, "toast", None)
+        try:
+            if old is not None and old.isVisible() and not old._closing and isinstance(items, list):
+                old.add(items)                 # ya hay un aviso esperando otra memoria: se suma
+                return
+        except RuntimeError:                   # el aviso anterior ya se cerró (objeto de Qt borrado)
+            pass
+        self.toast = EjectToast(items)
+        self.toast.target = getattr(self.runscreen, "target", None)   # en la pantalla donde está la de proceso
+        self.toast.popup()
+        set_level(self.toast, LEVEL_TOAST)
+        hide_from_capture(self.toast)          # Windows: se queda hasta sacar la memoria; que no tape lo que se lee
+
+    def _premove_start(self) -> None:
+        """5-dic-2026 (4.65, mejora 7): la memoria traía VARIOS eventos. En cuanto el primero termina de copiar (paso
+        1), las fotos de los siguientes se pasan YA a «1 Original» de SU carpeta, en segundo plano, mientras el
+        primero sigue con DxO, Imagen… (copiar es la tarjeta y el disco, no la tarjeta gráfica). Cuando le toque al
+        siguiente, su paso 1 ya está hecho (o solo copia lo que faltara). Como el paso 1: cada foto se borra de la
+        memoria solo si su copia quedó completa. La memoria se sigue expulsando al acabar el último paso 1."""
+        queue = getattr(self, "_event_queue", None)
+        if not queue or getattr(self, "_premove", None) is not None or os.environ.get("RAWFLOW_COPIAR_ANTES") == "0":
+            return
+        jobs = [(d, [f for f in g if f.drive not in roots and os.path.exists(f.path)]) for d, g, _ej, roots in queue]
+        jobs = [(d, g) for d, g in jobs if g]
+        if not jobs:
+            return
+        state = {"stop": False, "done": False, "moved": {}, "failed": 0, "t0": time.monotonic()}
+
+        def work():
+            try:
+                for d, g in jobs:
+                    if state["stop"]:
+                        break
+                    st = core.move_files_parallel(g, folders(d)[0], None, lambda: state["stop"], move=True)
+                    state["moved"][str(d)] = st.copied + st.skipped
+                    state["failed"] += st.failed
+            except Exception as e:  # noqa: BLE001  (lo que falte lo copia el paso 1 de ese evento, como siempre)
+                state["error"] = str(e)
+            finally:
+                state["done"] = True
+        self._premove = (threading.Thread(target=work, daemon=True, name="copiar-siguientes-eventos"), state)
+        self._premove[0].start()
+        n = sum(len(g) for _, g in jobs)
+        self._log(f"    Copiando ya las {n:,} fotos de {'los siguientes eventos' if len(jobs) > 1 else 'el siguiente evento'}"
+                  " de la memoria (a la vez que este evento sigue)")
+
+    def _premove_wait(self, then) -> None:
+        """Antes de empezar el siguiente evento: que la copia adelantada haya terminado (sin congelar la ventana)."""
+        pm = getattr(self, "_premove", None)
+        if pm is None or pm[1]["done"]:
+            self._premoved_any = False
+            if pm is not None:
+                st = pm[1]
+                moved = sum(st["moved"].values())
+                self._premoved_any = moved > 0
+                if moved:
+                    self._log(f"    Copia adelantada: {moved:,} fotos en {fmt(time.monotonic() - st['t0'])}"
+                              + (f" · {st['failed']} no se pudieron leer (las intenta otra vez su paso 1)"
+                                 if st["failed"] else ""))
+            self._premove = None
+            then()
+            return
+        self.status.setText("Terminando de copiar la memoria del siguiente evento…")
+        QTimer.singleShot(500, self, lambda: self._premove_wait(then))
+
+    def _premove_stop(self) -> None:
+        pm = getattr(self, "_premove", None)
+        if pm is not None:
+            pm[1]["stop"] = True
+            pm[0].join(10)
+
+    def _on_step(self, i: int, state: str):
+        if not 0 <= i < len(self.pills):          # (un índice fuera de los 7 pasos jamás debe tumbar la interfaz)
+            return
+        if i == 0 and state in ("done", "skip"):
+            try:
+                self._premove_start()             # (4.65) la memoria trae más eventos: copiarlos ya
+            except Exception:  # noqa: BLE001
+                pass
+        self.pills[i].set(state)
+        if state in ("done", "error") and self.runscreen.isVisible():   # (20-dic-2026, nº 168) antes de pasar al
+            try:                                                        # siguiente: cómo quedó la pantalla de este
+                # (21-dic-2026, revisión) en su propia subcarpeta: en «diagnostico» ocupaban el sitio de las capturas
+                # de fallos (Imagen y el Mac guardan solo las más nuevas de esa carpeta) y estas se borraban antes
+                save_step_shot(self.runscreen, self.LOG.parent / "diagnostico" / "pasos", i, state)
+            except Exception:  # noqa: BLE001
+                pass
+        self.runscreen.set_step(i, state)
+        if state == "run":                       # pasos que usan GPU / Neural Engine a tope: pantalla en ahorro
+            self.runscreen.set_eco(i >= 1)         # todo el procesado: no calentar el Mac ni quitar GPU
+        if state == "run":
+            self.status.setText(f"Paso {i + 1} de {len(STEPS)} · {STEPS[i][0]}…")
+            if getattr(self, "last_event", None):       # si RawFlow se cierra de golpe (o se va la luz), al abrirlo
+                self._remember_pending(self.last_event, i)   # ofrece seguir desde ESTE paso, no desde cero
+        self.timepanel.step(i, state)
+        self._run_tick()
+        retried = bool(self.pipe and (i in getattr(self.pipe, "retried", set())
+                                      or i in getattr(self.pipe, "no_learn", set())))   # reintentos o tandas
+        if state == "done" and self.timepanel.dur[i] and not retried:   # con reintentos no es un tiempo normal
+            # lo que el paso hizo DE VERDAD (al reanudar, DxO o Retouch4me solo hacen las que faltaban)
+            n, nb = getattr(self.pipe, "work", {}).get(i, (self.run_n, self.run_bytes))
+            if n > 0:
+                self.estimator.learn(i, self.timepanel.dur[i], n, nb, disk=i == 0 and getattr(self, "_run_disk", False))
+
+    @Slot(int, str, str, str)
+    def _on_check(self, i: int, state: str, text: str, short: str):
+        """Lo comprobado de cada paso: en su pastilla («✓ 597 con Imagen») y en el registro."""
+        if 0 <= i < len(self.pills):
+            self.pills[i].set_note(state, short)
+        self._log(f"    ✓ comprobado · {('paso ' + str(i + 1)) if i < STEP_FINAL else 'revisión final'}: {text}"
+                  if state == "ok" else f"    {'⚠' if state == 'warn' else '–'} paso {i + 1}: {text}")
+
+    def _on_progress(self, f: float):
+        self.timepanel.frac = f
+        if f < 0:
+            self.progress.setIndeterminate(True)
+        else:
+            self.progress.setIndeterminate(False)
+            self.progress.setValue(f)
+
+    def _cancel(self):
+        if self.countdown_left:
+            self._stop_countdown()
+            self.status.setText("Autoejecutar cancelado para esta memoria. Pulsa Empezar cuando quieras.")
+            return
+        if self.pipe:
+            self.pipe.stop()
+            self.status.setText("Cancelando…")
+        cull = getattr(self, "cull", None)
+        if cull is not None and cull.isRunning():
+            cull.stop()
+            self.status.setText("Cancelando… (no se mueve ninguna foto de la carpeta que se esté analizando)")
+
+    # ------------------------------------------------------------ registro (registro.log)
+    LOG = (Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow/registro.log" if sys.platform == "win32"
+           else Path.home() / "Library/Application Support/RawFlow/registro.log")
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":     # pruebas: nunca en el registro de verdad (26-nov-2026: al
+        LOG = _TEST_DIR / "registro.log"              # compilar salían «Paso 4 desactivado» de las pruebas en el tuyo)
+
+    def _log(self, text: str):
+        if text.startswith("=== EVENTO"):
+            self._fallback_n = 0                       # (20-dic-2026, nº 176) por evento
+        elif "por su sitio" in text:
+            self._fallback_n = getattr(self, "_fallback_n", 0) + 1
+        try:
+            self.LOG.parent.mkdir(parents=True, exist_ok=True)
+            if self.LOG.exists() and self.LOG.stat().st_size > 3_000_000:
+                self.LOG.replace(self.LOG.with_suffix(".anterior.log"))
+            with open(self.LOG, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + text + "\n")
+        except OSError:
+            pass
+        rec = self.__dict__.get("_prob_rec")
+        if rec is None:                            # problemas.log: solo reintentos, fallos y avisos (icono abajo a la der.)
+            from rawflow.problemas import Recorder
+            rec = self.__dict__["_prob_rec"] = Recorder(self.LOG.with_name("problemas.log"))
+        rec.feed(text)
+        act = getattr(self, "activity", None)
+        if act is not None:
+            act.add(text)                          # vale desde cualquier hilo (el panel lo recoge en el suyo)
+
+    def _problems_open(self):
+        """Icono de abajo a la derecha: la lista de problemas; al abrirla quedan vistos."""
+        from rawflow.problemas import ProblemsDialog
+        d = ProblemsDialog(self.LOG.with_name("problemas.log"), self.LOG, self.LOG.parent / "diagnostico", self)
+        self.probbtn.mark_seen()
+        d.exec()
+        self.probbtn.refresh()
+
+    def _place_probbtn(self):
+        b = getattr(self, "probbtn", None)
+        if b is not None:
+            cw = self.centralWidget()
+            b.move(cw.width() - b.width() - 12, cw.height() - b.height() - 2)
+            b.raise_()
+
+    @Slot(str)
+    def _log_status(self, t: str):
+        self._log("· " + t)
+
+    @Slot(str)
+    def _log_detail(self, t: str):
+        self._log("    " + t)
+
+    @Slot(int, str)
+    def _log_step(self, i: int, st: str):
+        if not 0 <= i < len(STEPS):
+            return
+        extra = ""
+        if st == "run":
+            extra = f"  (estimado {fmt(self.timepanel.est[i])}; total que falta {fmt(self.timepanel.left_seconds())})"
+        elif st in ("done", "skip") and self.timepanel.dur[i] is not None:
+            extra = f"  en {fmt(self.timepanel.dur[i])} (estimado {fmt(self.timepanel.est[i])})"
+        self._log(f"[paso {i + 1} {STEPS[i][0]}] {st}{extra}")
+
+    @Slot(str, str)
+    def _log_end(self, ev: str, err: str):
+        self._log("=== FIN " + ("OK" if not err else "ERROR: " + err.replace("\n", " | ")))
+
+    def _run_tick(self):
+        """Pasa los tiempos a la pantalla de proceso."""
+        if not self.runscreen.isVisible() or self.runscreen.fin:
+            return
+        tp = self.timepanel
+        el = time.monotonic() - tp.t0 if tp.t0 else 0.0
+        left = tp.left_seconds()
+        self.runscreen.set_times([v.text() for _, v in tp.rows], fmt(el),
+                                 left_header(left), f"termina {end_phrase(left)}",     # (nº 21: últimos 10 min, con s)
+                                 el / (el + left) if el + left > 0 else 0.0)
+        self._progress_tick(el / (el + left) if el + left > 0 else 0.0, left)
+        self._late_tick()
+
+    def _late_tick(self):
+        """(4.81, mejora 38) El paso que va bastante más lento de lo estimado (+25 % y al menos 2 min) se pone ámbar
+        en vivo en la pantalla de proceso; los demás, lima."""
+        tp = self.timepanel
+        late = set()
+        if 0 <= tp.cur < len(STEPS) and tp.start[tp.cur] and tp.est[tp.cur] > 0:
+            el = time.monotonic() - tp.start[tp.cur]
+            if el > max(tp.est[tp.cur] * 1.25, tp.est[tp.cur] + 120):
+                late.add(tp.cur)
+            cw = getattr(self, "_clock", None)
+            if cw is None or getattr(self, "_clock_ev", None) != getattr(self, "last_event", None):
+                self._clock, self._clock_ev = ClockWatch(), getattr(self, "last_event", None)
+            else:
+                d = cw.jump()
+                if d:                                  # (nº 164)
+                    self._log(f"    ⚠ La hora del equipo cambió {fmt(abs(d))} "
+                              f"{'adelante' if d > 0 else 'atrás'} durante el evento: los tiempos medidos siguen bien, "
+                              "pero las horas del registro saltan.")
+            if sys.platform == "win32":                # (20-dic-2026, nº 166) cuándo se apagaron y encendieron
+                from rawflow import winscreen as _ws
+                for hora, que in _ws.drain_mon_events():
+                    self._log(f"    Monitores {que} ({hora})")
+                    if que == "encendidos":            # (nº 35) la pantalla de proceso entra fundida
+                        self.runscreen.wake_fade()
+            msg = double_warning(STEPS[tp.cur][0], el, tp.est[tp.cur])
+            key = (getattr(self, "last_event", None), tp.cur, tp.start[tp.cur])
+            if msg and getattr(self, "_double_said", None) != key:     # (20-dic-2026, nº 172) una vez por paso
+                self._double_said = key
+                self._log("    " + msg)
+        old = getattr(self, "_late", set())
+        for i in old ^ late:
+            self.runscreen.set_late(i, i in late)
+        self._late = late
+        # (20-dic-2026, nº 7) dónde debería ir la barra del paso a esta hora según su estimación
+        if 0 <= tp.cur < len(STEPS) and tp.start[tp.cur] and tp.est[tp.cur] > 0:
+            self.runscreen.set_expect((time.monotonic() - tp.start[tp.cur]) / tp.est[tp.cur])
+        else:
+            self.runscreen.set_expect(-1.0)
+
+    @Slot(str)
+    def _banner_from_detail(self, t: str):
+        """(4.81, mejora 56) Un aviso («⚠ …»: algo no salió perfecto, el evento sigue) también en la franja de arriba de
+        la pantalla de proceso, 25 s."""
+        if t.startswith("⚠") and self.runscreen.isVisible():
+            self.runscreen.set_banner(t.lstrip("⚠ ").strip(), "warn")
+            self._banner_t.start()
+        elif t.startswith("↻ REINTENTO"):              # (20-dic-2026, MEJORAS-400 nº 39 y 145)
+            ev = getattr(self, "last_event", None)
+            if getattr(self, "_retry_ev", None) != ev:
+                self._retry_ev, self._retry_n = ev, 0
+            self._retry_n += 1
+            msg = retry_banner(t, self._retry_n)
+            if msg and self.runscreen.isVisible():
+                self.runscreen.set_banner(msg, "warn")
+                self._banner_t.start()
+
+    LOW_POWER_TXT = ("Modo de bajo consumo activado: todo va más lento  ·  desactívalo en Ajustes del Sistema → Batería"
+                     if sys.platform == "darwin" else                # en Windows es el plan de energía, no «Ajustes del Sistema»
+                     "Plan de energía en «Ahorro»: todo va más lento  ·  cámbialo en Configuración → Sistema → Energía")
+
+    def _low_power_tick(self):
+        """Con el cargador puesto: si el modo de bajo consumo está activado (macOS frena CPU y GPU), aviso en la
+        pantalla del proceso y notificación; se quita sola al desactivarlo. Se mira cada 30 s."""
+        pn = self.power_note
+        now = time.monotonic()
+        if now - pn.get("lp_t", -1e9) < 30:
+            return
+        pn["lp_t"] = now
+        on = core.low_power_mode()
+        if on and not pn.get("lp"):
+            pn["lp"] = True
+            self.runscreen.set_power(self.LOW_POWER_TXT)
+            self._log("    ⚠ " + self.LOW_POWER_TXT)
+            core.alert("RawFlow: modo de bajo consumo", self.LOW_POWER_TXT, "")
+        elif not on and pn.get("lp"):
+            pn["lp"] = False
+            self.runscreen.set_power("")
+            self._log("    ✓ Modo de bajo consumo desactivado: a toda velocidad.")
+
+    @Slot()
+    def _power_tick(self):
+        """Sin cargador durante el evento: aviso rojo en la pantalla, sonido y notificación; con poca batería
+        también voz. (El 21-nov-2026 el Mac se quedó sin batería en la última foto y durmió 24 h.)"""
+        from rawflow import live
+        pw = live.metrics().get("power")
+        if not pw or self.pipe is None:
+            return
+        ac, pct, mins = pw
+        pn = self.power_note
+        if ac or pct is None:
+            if pn["warned"]:
+                pn.update(warned=False, level=-1)
+                self.runscreen.set_power("")
+                self._log("    ✓ Cargador conectado otra vez.")
+            self._low_power_tick()
+            return
+        left = self.timepanel.left_seconds()
+        txt = f"Conecta el cargador  ·  batería {pct} %"
+        if mins:
+            txt += f"  ·  da para ≈ {fmt(mins * 60)}" + (f" y faltan {fmt(left)}" if left > mins * 60 else "")
+        self.runscreen.set_power(txt)
+        level = 3 if pct <= 8 else 2 if pct <= 15 else 1 if pct <= 30 else 0
+        now = time.monotonic()
+        if not pn["warned"] or level > pn["level"] or now - pn["last"] >= (600, 300, 120, 60)[level]:
+            first = not pn["warned"]
+            pn.update(warned=True, level=level, last=now)
+            self._log(f"    ⚠ Sin cargador: batería {pct} %" + (f" (da para ≈ {fmt(mins * 60)})" if mins else ""))
+            speak = (f"Batería al {pct} por ciento. Conecta el cargador para que RawFlow no se detenga."
+                     if first or level >= 2 else "")
+            core.alert("RawFlow: conecta el cargador", txt, speak)
+
+    @Slot(bool)
+    def _lock_state(self, on: bool):
+        """La escucha de Esc ×3 empezó o terminó: la pantalla de proceso solo enseña «para cancelar, pulsa Esc tres
+        veces» mientras de verdad funciona."""
+        self.runscreen.esc = bool(on) and self.pipe is not None
+        self.runscreen.update()
+
+    @Slot()
+    def _lock_cancel(self):
+        """Esc ×3 durante el proceso: cancelar."""
+        self.runscreen.esc = False
+        self.runscreen.set_texts(status="Cancelando…", detail="Esc pulsado tres veces")
+        if self.pipe:
+            self.pipe.stop()
+
+    @Slot()
+    def _stop_clicked(self):
+        """Botón «Parar» de la pantalla de proceso (dos clics): cancelar, como Esc ×3."""
+        self.runscreen.esc = False
+        self.runscreen.set_texts(status="Cancelando…", detail="Botón «Parar» pulsado")
+        if self.pipe:
+            self.pipe.stop()
+
+    def _on_finished(self, event: str, err: str):
+        summary = self.pipe.summary if self.pipe else {}
+        self.pipe = None
+        self.stopbtn.hide()
+        self.folderbtn.hide()
+        self._banner_t.stop()
+        self.runscreen.set_banner("")
+        self.runscreen.set_event_dir(None)
+        shutdown = self.monbtn.shutdown_after()        # «Apagar la PC al terminar» (se lee antes de cerrar la ventanita)
+        self.monbtn.close_all()                        # (si estaban «apagados», siguen así hasta tu Enter)
+        if shutdown:
+            if err:
+                self._log(f"    ⚠ «Apagar {self.monbtn.PC} al terminar»: NO se apaga porque el evento se paró "
+                          + ("(lo cancelaste)." if err == "Cancelado." else "con un error: así puedes reintentar."))
+            else:
+                QTimer.singleShot(4000, self._shutdown_when_idle)    # (tras la pantalla final y la copia de seguridad)
+        if sys.platform == "win32":                    # fin del modo tranquilo: el ratón y el teclado, como siempre
+            try:
+                from rawflow import winscreen
+                winscreen.set_work(None, quiet=False)
+            except Exception:  # noqa: BLE001
+                pass
+        self.clock.stop()
+        self.inputlock.release()
+        self.runscreen.esc = False
+        self.power_timer.stop()
+        self.runscreen.set_power("")
+        if self.sampler is not None:
+            self.sampler.stop()
+            self.sampler = None
+        self.timepanel.finish(not err)
+        try:                                           # (4.65) lo real frente a lo estimado, también en el registro
+            tp = self.timepanel
+            line = compare_line([STEPS[i][0] for i, _, _ in tp.compared()], [r for _, r, _ in tp.compared()],
+                                [e for _, _, e in tp.compared()])
+            if line:
+                self._log("    " + line)
+            res = event_summary_line(getattr(self, "run_n", 0), [r for _, r, _ in tp.compared()],
+                                     (getattr(self.pipe, "summary", None) or {}).get("reintentos", ()),
+                                     getattr(tp, "gaps", 0.0), getattr(self, "_fallback_n", 0), _busy_now())
+            if res:                                    # (20-dic-2026, nº 146/149/152)
+                self._log("    " + res)
+            if not err and not getattr(self, "_run_start", 0):   # (nº 199) frente al anterior del mismo tipo
+                # (21-dic-2026, revisión) lo MISMO que guarda el historial: fotos finales y tiempo total desde que
+                # empezó (antes, aquí RAW y la suma de los pasos sin huecos: el de ahora siempre salía «más rápido»;
+                # y un evento retomado no se compara: solo cuenta lo de este arranque)
+                try:
+                    n_final = len(list(deliver_dir(Path(event), self.steps_off).glob("*.jp*g")))
+                except OSError:
+                    n_final = 0
+                t0_ = getattr(self, "_run_t0", None)
+                wall = (time.time() - t0_) if t0_ else 0.0
+                cmp_ = compare_previous(ux.history_load(self.LOG), Path(event).name, str(event),
+                                        n_final or getattr(self, "run_n", 0), wall)
+                if cmp_:
+                    self._log("    " + cmp_)
+                p0 = getattr(self, "_img_plan0", None)  # (nº 150) lo que gastó de la prueba de Imagen
+                if p0:
+                    from rawflow import imagen_win
+                    cost = imagen_cost_line(p0, imagen_win.plan())
+                    if cost:
+                        self._log("    " + cost)
+                from rawflow.timing import regressions        # (nº 300) ¿la versión nueva hace algún paso más lento?
+                for r in regressions():
+                    self._log(f"    ⚠ Más lento con esta versión: {r}")
+        except Exception:  # noqa: BLE001
+            pass
+        ev = Path(event)
+        # (30-nov-2026) Pase lo que pase al redactar el resumen (un disco que ya no está, un dato inesperado), la
+        # pantalla de proceso SIEMPRE se cierra: si esto fallaba a medias se quedaba puesta, tapándolo todo, sin evento.
+        title, text = ("¡Listo!", ev.name) if not err else ("Se detuvo", err.splitlines()[0][:120] if err else "")
+        try:
+            if err:
+                fs = summary.get("failed_step", 0)
+                step = STEPS[fs if isinstance(fs, int) and 0 <= fs < len(STEPS) else len(STEPS) - 1][0]
+                title, text = (("Cancelado", "Puedes reintentar desde donde se quedó.") if err == "Cancelado."
+                               else (f"Se detuvo en «{step}»", err.splitlines()[0][:120]))
+            else:
+                n = len(list(deliver_dir(ev, self.steps_off).glob("*.jp*g")))
+                avisos = summary.get("avisos", [])
+                title = "¡Listo!" if not avisos else "¡Listo, con avisos!"
+                pres = "" if (summary.get("sin_presentacion") or STEP_PRES in getattr(self, "steps_off", ())) else " y la presentación"
+                con_imagen = (summary.get("checks", {}).get(STEP_FINAL, ("", ""))[0] == "ok" and STEP_IMG not in self.steps_off)
+                k = summary.get("descartadas", 0)
+                text = (f"{n:,} fotos finales" + (", todas con Imagen," if con_imagen else "")
+                        + f"{pres} en «{ev.name}»  ·  {self.timepanel.total.text()}"
+                        + (f"  ·  {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''}" if k else ""))
+                jm = summary.get("jpegmini") or {}
+                if jm.get("bytes_in") and jm.get("bytes_out", 0) < jm["bytes_in"]:   # (4-dic-2026) cuánto se ahorró
+                    text += f"  ·  −{100 * (1 - jm['bytes_out'] / jm['bytes_in']):.0f} % de peso con JPEGmini"
+                if avisos:
+                    text += f"  ·  {len(avisos)} aviso{'s' if len(avisos) > 1 else ''}"
+                for a in avisos:
+                    self._log("    ⚠ AVISO: " + a)
+                phrase = self._vs_estimate()               # (4.81, mejora 45) «7 min antes de lo previsto»
+                if phrase:
+                    text += f"  ·  {phrase}"
+                self._final_total = n
+            if err != "Cancelado.":                          # (al cancelar tú, no hace falta avisar)
+                self._notify_done(not err, f"{ev.name}: {title}", text)
+            if not err:
+                try:
+                    self._start_backup(ev)
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"⚠ No se pudo empezar la copia de seguridad ({e})")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"    ⚠ No pude redactar el resumen del evento ({type(e).__name__}: {e}); el evento sí terminó.")
+        self._record_history(ev, err)             # (4.81, mejoras 15 y 49)
+        self._progress_end(not err)
+        total = getattr(self, "_final_total", 0) if not err else 0
+        self._final_total = 0
+        try:                                       # (4.81, mejora 64) el número gigante acaba en las fotos finales
+            self.runscreen.finish(not err, title, text, lambda: self._after_finish(event, err, summary),
+                                  hold=2.8 if not err else 2.0, total=total)
+        except TypeError:
+            self.runscreen.finish(not err, title, text, lambda: self._after_finish(event, err, summary),
+                                  hold=2.8 if not err else 2.0)
+
+    def _work_screen(self):
+        """26-nov-2026, el usuario: «usa el monitor del lado izquierdo… todo abajo de la pantalla de proceso… y el otro
+        monitor libre». Windows con dos o más monitores: la pantalla de proceso va al de la IZQUIERDA y las apps que
+        maneja RawFlow trabajan debajo de ella (winscreen, modo tranquilo). Con uno solo, como siempre."""
+        scr = self.screen()
+        try:
+            from rawflow import winscreen
+        except Exception:  # noqa: BLE001
+            return scr
+        screens = QApplication.screens()
+        if sys.platform != "win32" or len(screens) < 2 or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            try:
+                winscreen.set_work(None, quiet=False)
+            except Exception:  # noqa: BLE001
+                pass
+            return scr
+        left = min(screens, key=lambda s: (s.geometry().x(), s.geometry().y()))
+        try:
+            mons = winscreen.monitors()
+            winscreen.set_work(mons[0] if mons else None, quiet=True)      # el de más a la izquierda (píxeles reales)
+            self._log(f"    Modo tranquilo: todo en el monitor de la izquierda ({left.name()}); el otro queda libre")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"    (modo tranquilo no disponible: {e})")
+        return left
+
+    def _notify_done(self, ok: bool, title: str, text: str) -> None:
+        """26-nov-2026: aviso al terminar (o pararse) el evento, para no tener que estar mirando: sonido del sistema,
+        notificación de Windows con el resumen y el icono de RawFlow parpadeando en la barra de tareas."""
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        ux.chime(ok)                               # (9-dic-2026) siempre: ya no se apaga en ⚙
+        try:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                tray = getattr(self, "_tray", None)
+                if tray is None:
+                    tray = self._ensure_tray()
+                tray.show()
+                thumb = self._final_thumb_icon() if ok else None     # (4.81, mejora 46) con una foto del evento
+                if thumb is not None:
+                    tray.showMessage(title, text, thumb, 20000)
+                else:
+                    tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information if ok
+                                     else QSystemTrayIcon.MessageIcon.Warning, 20000)
+                QTimer.singleShot(60_000, tray.hide)          # el icono no se queda en la bandeja
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            QApplication.alert(self, 0)                       # parpadea en la barra de tareas hasta que la mires
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _after_finish(self, event: str, err: str, summary: dict):
+        try:                                   # el aviso de la memoria sigue si no la sacaste: ahora un clic lo cierra
+            if getattr(self, "toast", None) is not None:
+                self.toast.allow_dismiss()
+        except RuntimeError:
+            pass
+        self.mini.hide()
+        self.mirrored = False
+        self.curtain.mirror(None)
+        self._pin(False)
+        self.cancel.hide()
+        self.run_spacer.hide()
+        self.go.show()
+        self._result_shown = True                  # se ve hasta que llegue otra memoria o carpeta (_clear_result)
+        self.name_edit.setEnabled(True)
+        for b in getattr(self, "kind_btns", {}).values():
+            b.setEnabled(True)
+        anim.reveal(self.open_btn)
+        self._show_bad_btn(Path(event))
+        self.progress.setIndeterminate(False)
+        ev = Path(event)
+        self._remember_pending(ev, summary.get("failed_step", 0) if err else None)
+        if err:
+            fs = summary.get("failed_step", 0)
+            self.failed_step = fs if isinstance(fs, int) and 0 <= fs < len(STEPS) else len(STEPS) - 1
+            self.retry.setText(f"Reintentar desde el paso {self.failed_step + 1}")
+            anim.reveal(self.retry)
+            self.status.setText(f"Se detuvo en «{STEPS[self.failed_step][0]}»: {err.splitlines()[0]}")
+            QTimer.singleShot(400, self.retry, lambda: self.retry.isVisible() and anim.sheen(self.retry, 14))   # (4.81, mejora 50)
+            if err != "Cancelado.":            # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
+                from rawflow.ux_dialogos import ask   # (4.81, mejora 51) qué pasó, qué hacer y su botón
+                if ask(self, f"Se detuvo en el paso {self.failed_step + 1}: {STEPS[self.failed_step][0]}",
+                       err, yes="Copiar reporte", no="Cerrar", kind="error",
+                       detail="Pulsa «Reintentar» para seguir desde ese paso. «Copiar reporte» copia en texto lo que "
+                              "pasó (sin fotos ni claves): pégalo en el chat con quien te ayuda con RawFlow. Si pide "
+                              "las capturas, «Crear informe para soporte» (⚙) deja un .zip en el Escritorio."):
+                    self._copy_report()
+        else:
+            _, _, img, _ = folders(ev, STEP_IMG not in self.steps_off, self.steps_off)
+            final = deliver_dir(ev, self.steps_off)
+            n = len(list(final.glob("*.jp*g")))
+            self.progress.setValue(1.0)
+            avisos = summary.get("avisos", [])
+            off = [STEPS[k][0] for k in sorted(self.steps_off)]
+            k = summary.get("descartadas", 0)
+            from rawflow import seleccion
+            por = seleccion.summary(summary.get("malas") or {})          # «10 repetidas · 2 con ojos cerrados»
+            # (7-dic-2026) al acabar bien, «Fotos malas» se borra (en «1 Original» quedan solo los DNG)
+            donde = (f"en «{core.RAW_SUBFOLDER}/{core.BAD_SUBFOLDER}»" if (ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER).is_dir()
+                     else "y borrada(s) al terminar")
+            if k:
+                self._log(f"    Selección IA: {k} apartada(s) {donde}"
+                          + (f": {por}" if por else ""))
+            if summary.get("originales_borrados"):        # (7-dic-2026) quedan solo los DNG de DxO
+                self._log(f"    RAW originales borrados: {summary['originales_borrados']:,} (quedan sus DNG de DxO)")
+            if summary.get("originales_quedan"):
+                self._log(f"    {len(summary['originales_quedan'])} RAW sin DNG siguen en «{core.RAW_SUBFOLDER}»")
+            if summary.get("limpieza_original"):
+                self._log(f"    «{core.RAW_SUBFOLDER}»: quedan solo los DNG ({summary['limpieza_original']:,} archivos de "
+                          "paso borrados: Imagen AI, Retouch4me, Fotos malas)")
+            self.status.setText(f"✓  Listo: «{ev.name}» · {n:,} fotos finales"
+                                + (f" · {len(avisos)} aviso(s)" if avisos else
+                                   (" retocadas" if STEP_RET not in self.steps_off else ""))
+                                + (f" · {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''} "
+                                   + donde + (f" ({por})" if por else "") if k else "")
+                                + (f" · desactivado: {', '.join(off)}" if off else ""))
+            self.detail.setText(f"{core.RAW_SUBFOLDER} · {final.name} ({n})"
+                                + (f" · {PRES_DIR}" if STEP_PRES not in self.steps_off else ""))
+            core.reveal_in_file_manager(ev)
+            # (4.81, mejoras 41-44 y 48) las fotos finales en mosaico y lo que se suele hacer después
+            self._open_target = final if final.is_dir() else ev
+            self.open_btn.setText("Fotos finales")
+            self.result_strip.set_folder(final if final.is_dir() else None)
+            self.after_btns["pres"].setVisible((ev / PRES_DIR).is_dir())
+            self.after_btns["ba"].setVisible(True)
+            anim.reveal(self.after_row)
+            if avisos:                          # el evento terminó entero; esto es lo que no salió perfecto
+                from rawflow.ux_dialogos import tell
+                tell(self, "El evento terminó, con avisos", "• " + "\n• ".join(avisos), "warn")
+        self.showing_result = True
+        for key in list(self.dropped):         # lo arrastrado ya está en el evento: su tarjeta sobra
+            if key in self.cards:
+                self._remove_drive(key)
+            self.dropped.pop(key, None)
+        try:                                   # las memorias se expulsaron durante el proceso
+            self._drives_changed(core.list_drives())
+        except Exception:  # noqa: BLE001
+            pass
+        self._update_summary()
+        self._next_event(err)
+
+    def _next_event(self, err: str = "", delay_ms: int = 1500) -> bool:
+        """La memoria traía varios eventos: al terminar uno bien, el siguiente (en SU carpeta). True si arrancó otro."""
+        queue = getattr(self, "_event_queue", None)
+        if not queue or err:
+            pm = getattr(self, "_premove", None)
+            if queue and pm is not None:           # (4.65) se paró, pero los siguientes ya se estaban copiando
+                self._premove_stop()
+                self._premove = None
+                names = ", ".join(f"«{q[0].name}»" for q in queue)
+                self._log(f"    ⚠ Las fotos de {names} ya se copiaron (o empezaron a copiarse) a su carpeta: "
+                          "arrastra esa carpeta a RawFlow para seguir con ella (lo que quede en la memoria, también).")
+            return False
+        nxt = queue.pop(0)
+        self._log(f"Siguiente evento de la misma memoria: «{nxt[0].name}» ({len(nxt[1]):,} fotos)")
+        self.status.setText(f"Sigue el evento {self._event_total - len(queue)} de {self._event_total}: "
+                            f"«{nxt[0].name}»…")
+
+        def go():
+            # (4.65) lo que la copia adelantada ya pasó a su carpeta no está en la memoria: el paso 1 solo hace el resto
+            if not getattr(self, "_premoved_any", False):
+                self._run(nxt[0], nxt[1], nxt[2], 0, copy_roots=nxt[3])
+                return
+            left = [f for f in nxt[1] if os.path.exists(f.path)]
+            self._run(nxt[0], left, nxt[2], 0, copy_roots=nxt[3], premoved=len(left) < len(nxt[1]))
+        QTimer.singleShot(delay_ms, lambda: self._premove_wait(go))
+        return True
+
+    # ------------------------------------------------------------ otros
+    def _show_permissions(self):
+        from rawflow.permissions_dialog import PermissionsDialog
+        if self.perm_dialog is None:
+            self.perm_dialog = PermissionsDialog(self)
+        self.perm_dialog.show()
+        self.perm_dialog.raise_()
+        self.perm_dialog.activateWindow()
+
+    def _ia_mac(self):
+        """(5.01) ⚙ › IA local (Mac): instalar o quitar CLIP, SigLIP2 y Gemma (rawflow/ia_mac_dialog.py)."""
+        from rawflow.ia_mac_dialog import IAMacDialog
+        if self.ia_mac_dialog is None or (self.ia_mac_dialog.worker is None and not self.ia_mac_dialog.isVisible()):
+            self.ia_mac_dialog = IAMacDialog(self._log, self)
+            self.ia_mac_dialog.finished.connect(self._ia_mac_closed)
+        self.ia_mac_dialog.show()
+        self.ia_mac_dialog.raise_()
+
+    def _ia_mac_closed(self, *_):
+        self.btn_gemma.setVisible(self._gemma_here())     # con Gemma recién instalada, aparece «Análisis profundo»
+
+    def _install_vm(self):
+        from rawflow.vm_dialog import InstallVMDialog
+        if self.vm_install_dialog is None or (self.vm_install_dialog.worker is None
+                                              and not self.vm_install_dialog.isVisible()):
+            self.vm_install_dialog = InstallVMDialog(self.settings, self)
+        self.vm_install_dialog.show()
+        self.vm_install_dialog.raise_()
+
+    MAX_CONTENT = 1840                              # en un monitor ultrapanorámico el contenido no se estira: se centra
+    COMPACT_H = 900                                 # (8-dic-2026) más bajo que esto: tiempo estimado solo con el total
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        if getattr(self, "muro", None) is not None and self.centralWidget() is not None:
+            self.muro.setGeometry(self.centralWidget().rect())
+        self._place_probbtn()
+        tp = getattr(self, "timepanel", None)
+        if tp is not None:
+            tp.set_compact(self.height() < self.COMPACT_H)
+        lay = getattr(self, "_outer", None)
+        if lay is not None:
+            side = max(28, (self.width() - self.MAX_CONTENT) // 2)
+            m = lay.contentsMargins()
+            if m.left() != side:
+                lay.setContentsMargins(side, m.top(), side, m.bottom())
+            self._place_winbtns()
+
+    WINBTN_INSET = 6                                # — ▢ ✕: px hasta el borde derecho
+
+    def _place_winbtns(self):
+        wb = getattr(self, "winbtns", None)
+        lay = getattr(self, "_outer", None)
+        if wb is None or lay is None or self.centralWidget() is None:
+            return
+        cw = self.centralWidget()
+        top = lay.contentsMargins().top()
+        wb.move(cw.width() - wb.width() - self.WINBTN_INSET, top + (self.btn_gear.height() - wb.height()) // 2)
+        wb.raise_()
+        need = wb.width() + self.WINBTN_INSET + 12 - lay.contentsMargins().right()
+        if self._head_pad.width() != max(0, need):
+            self._head_pad.setFixedWidth(max(0, need))
+
+    def _drag_h(self) -> int:
+        """Alto de la franja de arriba que arrastra la ventana (la fila de la marca y el ⚙)."""
+        lay = getattr(self, "_outer", None)
+        return (lay.contentsMargins().top() if lay is not None else 22) + self.btn_gear.height() + 8
+
+    def nativeEvent(self, kind, message):  # noqa: N802
+        """Windows: WM_DEVICECHANGE (memoria puesta o quitada) despierta al vigilante al instante. (9-dic-2026) Y la
+        ventana sin la barra de título de Windows (rawflow/titlebar.py): bordes, arrastrar, ▢ con el menú de Snap."""
+        if sys.platform == "win32" and kind == b"windows_generic_MSG" and getattr(self, "_frameless", False):
+            try:
+                from rawflow import titlebar
+                r = titlebar.handle(self, getattr(self, "winbtns", None), self._drag_h, message)
+                if r is not None:
+                    return True, r
+            except Exception:  # noqa: BLE001
+                pass
+        if sys.platform == "win32" and kind == b"windows_generic_MSG":
+            try:
+                import ctypes.wintypes
+                msg = ctypes.wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0219 and msg.wParam in (0x0007, 0x8000, 0x8004):   # NODES_CHANGED, ARRIVAL, REMOVE
+                    self.watcher.poke()
+                    t = getattr(self, "toast", None)
+                    if t is not None:
+                        try:
+                            t.poke()                     # el aviso «retira la memoria» mira si ya la quitaste
+                        except (RuntimeError, AttributeError):
+                            pass
+            except Exception:  # noqa: BLE001
+                pass
+        return super().nativeEvent(kind, message)
+
+    def closeEvent(self, e):  # noqa: N802
+        cull = getattr(self, "cull", None)
+        if cull is not None and cull.isRunning():          # (7-dic-2026) Selección en el sitio a medias
+            from rawflow.ux_dialogos import ask
+            if not ask(self, "La Selección IA está analizando", "¿Detenerla y salir?", yes="Detener y salir",
+                       no="Seguir", kind="warn"):
+                e.ignore()
+                return
+            cull.stop()
+            cull.wait(15000)
+        if self.pipe and self.pipe.isRunning():
+            from rawflow.ux_dialogos import ask
+            if not ask(self, "Hay un evento en proceso", "¿Detenerlo y salir? Podrás seguir desde donde se quedó.",
+                       yes="Detener y salir", no="Seguir", kind="warn"):
+                e.ignore()
+                return
+        try:                                        # la próxima vez se abre en la pantalla donde la dejaste
+            if self.screen() is not None:
+                self.settings.setValue("pantalla", self.screen().name())
+            # 5-dic-2026 (4.65): y también con su tamaño, su sitio y si estaba maximizada (antes, siempre maximizada).
+            self.settings.setValue("ventana", self.saveGeometry())
+            self.settings.setValue("ventana_max", bool(self.isMaximized() or self.isFullScreen()))
+        except Exception:  # noqa: BLE001
+            pass
+        self.shutdown()
+        super().closeEvent(e)
+
+    def shutdown(self):
+        """Salir LIMPIO: se para todo lo que trabaja en segundo plano y se espera a cada hilo lo que necesita (un
+        «diskutil» puede tardar 5 s). Si un hilo de Qt siguiera vivo al destruir la ventana, Qt aborta y macOS
+        enseña «se cerró inesperadamente»: por eso main() sale sin destruir nada si aún queda alguno."""
+        try:
+            self.stopbtn.hide()
+            self.folderbtn.hide()
+            self.monbtn.close_all()
+        except (AttributeError, RuntimeError):
+            pass
+        for t in (getattr(self, "clock", None), getattr(self, "power_timer", None),
+                  getattr(self, "ready_timer", None)):
+            try:
+                t and t.stop()
+            except RuntimeError:
+                pass
+        if self.pipe is not None and self.pipe.isRunning():
+            self.pipe.stop()
+        cull = getattr(self, "cull", None)           # (7-dic-2026) Selección en el sitio: se para sin mover nada
+        if cull is not None and cull.isRunning():
+            cull.stop()
+            cull.wait(15000)
+        try:
+            self._premove_stop()              # (4.65) la copia adelantada de la memoria (cada foto queda entera)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.inputlock.release()          # el ayudante que escucha Esc ×3 no se queda vivo
+        except Exception:  # noqa: BLE001
+            pass
+        if getattr(self, "sampler", None) is not None:
+            try:
+                self.sampler.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self.watcher.stop()
+        for w in list(self.scanners.values()):
+            w.stop()
+        for w in (self.mini, self.curtain):
+            try:
+                w.close()
+            except RuntimeError:
+                pass
+        bks = list(getattr(self, "backups", ()))
+        for bk in bks:
+            try:
+                bk.stop()
+            except RuntimeError:                   # (ya terminó y se borró)
+                pass
+        threads = [self.pipe, self.watcher, self.inputlock] + bks + list(self.scanners.values())
+        deadline = time.monotonic() + 20
+        for th in threads:
+            try:
+                if th is not None and th.isRunning():
+                    th.wait(max(100, int((deadline - time.monotonic()) * 1000)))
+            except RuntimeError:
+                pass
+        try:
+            self.settings.sync()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def threads_alive(self) -> bool:
+        for th in ([self.pipe, self.watcher, self.inputlock, getattr(self, "cull", None)] + list(getattr(self, "backups", ()))
+                   + list(self.scanners.values())):
+            try:
+                if th is not None and th.isRunning():
+                    return True
+            except RuntimeError:
+                pass
+        return False
+
+
+def _crash_guard():
+    """Fallos inesperados: quedan escritos (con su detalle) en Application Support/RawFlow/fallos.log en vez de cerrar
+    RawFlow de golpe. Los de Python dentro de la interfaz se registran y la app sigue; los nativos (si los hubiera)
+    dejan su traza ahí mismo para poder arreglarlos."""
+    import faulthandler
+    import traceback
+    d = Path.home() / ("Library/Application Support/RawFlow" if sys.platform == "darwin"
+                       else "AppData/Roaming/RawFlow")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        from rawflow.informe import compact_crash_log
+        compact_crash_log(d / "fallos.log")                       # sin el ruido de Windows y como mucho 1 MB
+        f = open(d / "fallos.log", "a", encoding="utf-8")         # abierto toda la vida de la app (faulthandler)
+        faulthandler.enable(file=f)
+    except Exception:  # noqa: BLE001
+        f = None
+
+    def hook(kind, value, tb):
+        txt = "".join(traceback.format_exception(kind, value, tb))
+        try:
+            if f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + txt + "\n")
+                f.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        sys.__stderr__ and sys.__stderr__.write(txt)
+    sys.excepthook = hook
+    try:
+        import threading
+        threading.excepthook = lambda a: hook(a.exc_type, a.exc_value, a.exc_traceback)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def start_screen(settings):
+    """En qué pantalla se abre RawFlow: donde la dejaste la última vez; si nunca la moviste y hay más de un monitor,
+    en el que NO es el principal (el principal queda libre para ver trabajar a DxO, Imagen, Bridge…); si solo hay
+    uno, en ese. None = dejar que el sistema decida."""
+    from PySide6.QtGui import QGuiApplication
+    screens = QGuiApplication.screens()
+    if len(screens) < 2 or sys.platform != "win32":      # en el Mac se abre donde decide macOS, como siempre
+        return None
+    saved = str(settings.value("pantalla", "") or "")
+    for s in screens:
+        if saved and s.name() == saved:
+            return s
+    prim = QGuiApplication.primaryScreen()
+    otros = [s for s in screens if s is not prim]
+    return max(otros, key=lambda s: s.geometry().width() * s.geometry().height()) if otros else None
+
+
+def restore_window(win) -> bool:
+    """5-dic-2026 (4.65): la ventana vuelve con el tamaño y el sitio en que la cerraste. True = restaurada sin
+    maximizar; False = maximizada (la primera vez, si la cerraste maximizada o si aquel monitor ya no está)."""
+    from PySide6.QtGui import QGuiApplication
+    s = win.settings
+    if s.value("ventana_max", True, type=bool):
+        if s.value("ventana") is not None:      # maximizada, pero en el monitor donde estaba
+            try:
+                g = QByteArray(s.value("ventana"))
+                win.restoreGeometry(g)
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+    try:
+        g = s.value("ventana")
+        if g is None or not win.restoreGeometry(QByteArray(g)):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    r = win.frameGeometry()
+    # que se vea de verdad: al menos su barra de título dentro de algún monitor (si no, Qt la deja fuera de la pantalla)
+    for scr in QGuiApplication.screens():
+        a = scr.availableGeometry()
+        if a.intersects(r) and a.contains(r.topLeft() + QPoint(60, 10)):
+            return True
+    return False
+
+
+AUTOPRUEBA_MODS = ("core", "pipeline", "informe", "seleccion", "seleccion_win", "imagen_ui", "luminar_mac",
+                   "retouch_engine", "jpegmini_win", "ia_mac", "ia_mac_dialog", "clip_win", "gemma_win", "permissions",
+                   "permissions_dialog", "update", "programas", "cineslide_mcp", "malas_dialog", "runscreen")
+
+
+def _autoprueba(out: str) -> int:
+    """(5.03) Solo para la prueba en un Mac de GitHub (RAWFLOW_AUTOPRUEBA=<archivo>): la app YA COMPILADA carga sus
+    módulos, encuentra rfui y escribe el texto de «Copiar reporte» en <archivo>; sin abrir la ventana. 0 = bien."""
+    import importlib
+    import traceback
+    import rawflow
+    lines, bad = [], 0
+    # (21-dic-2026) también todo lo reorganizado en subcarpetas, con su nombre de siempre y con el nuevo
+    names = list(dict.fromkeys(list(AUTOPRUEBA_MODS) + list(rawflow.NOMBRES) + list(rawflow.NOMBRES.values())))
+    for m in names:
+        try:
+            importlib.import_module(f"rawflow.{m}")
+            lines.append(f"OK módulo {m}")
+        except Exception:  # noqa: BLE001
+            bad += 1
+            lines.append(f"FALLO módulo {m}: {traceback.format_exc()}")
+    if sys.platform == "darwin":
+        try:
+            from rawflow.imagen_ui import _rfui
+            lines.append(f"OK rfui {_rfui()}")
+        except Exception as e:  # noqa: BLE001
+            bad += 1
+            lines.append(f"FALLO rfui: {e}")
+    try:
+        from rawflow import core, informe
+        txt = informe.copy_text(core.user_settings())
+        lines.append(f"OK reporte ({len(txt)} caracteres)")
+        lines += ["", "=" * 20 + " REPORTE", txt]
+    except Exception:  # noqa: BLE001
+        bad += 1
+        lines.append(f"FALLO reporte: {traceback.format_exc()}")
+    Path(out).write_text("\n".join(lines), encoding="utf-8")
+    return 1 if bad else 0
+
+
+def main():
+    _crash_guard()
+    # Barra de tareas: icono y grupo propios, pero SOLO al abrir RawFlow desde el código (si no, sale como «Python»).
+    # El RawFlow.exe instalado ya tiene los suyos; ponerle un identificador a mano hacía que Windows, al volver a
+    # abrirlo desde la barra de tareas, buscara un programa llamado «rawflow.rawflow» (24-nov-2026: «Windows no
+    # puede encontrar el archivo "rawflow.rawflow"»).
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RawFlow.RawFlow")
+        except Exception:  # noqa: BLE001
+            pass
+    if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
+        QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    # (9-dic-2026) ya no hay «Tamaño del texto» en ⚙: siempre al 100 % (un 115/130 % guardado antes no se aplica)
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    QLocale.setDefault(QLocale(QLocale.Language.Spanish, QLocale.Country.Mexico))
+    try:                                    # los botones de Qt («Sí», «No», «Aceptar»…) en español, no «Yes / No»
+        from PySide6.QtCore import QLibraryInfo, QTranslator
+        tr = QTranslator(app)
+        if tr.load("qtbase_es", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+            app.installTranslator(tr)
+    except Exception:  # noqa: BLE001
+        pass
+    if sys.platform == "win32":             # RawFlow es oscuro siempre: con Windows en tema claro los avisos salían con
+        try:                                # letra blanca sobre fondo claro (ilegibles) y la barra de título, blanca
+            app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+        except Exception:  # noqa: BLE001
+            pass
+    app.setStyle("Fusion")
+    app.setFont(font(13))
+    app.setStyleSheet(T.QSS)
+    ux.install(app)                         # (4.81, mejoras 67, 79 y 81) mano, foco con Tab, botones que se aclaran suave
+    app.setWindowIcon(app_icon())
+    if os.environ.get("RAWFLOW_AUTOPRUEBA"):
+        sys.exit(_autoprueba(os.environ["RAWFLOW_AUTOPRUEBA"]))
+    win = MainWindow()
+    app.aboutToQuit.connect(win.shutdown)   # también al salir con ⌘Q o desde el Dock
+    import threading
+    from rawflow.pipeline import close_on_launch    # al abrir: UTM y los programas del proceso, cerrados (en segundo plano)
+    threading.Thread(target=close_on_launch, args=(win._log,), daemon=True, name="cerrar-al-abrir").start()
+    scr = start_screen(win.settings)        # con dos monitores: por defecto en el OTRO (el que no es el principal)
+    if scr is not None:
+        g = scr.availableGeometry()
+        win.setGeometry(g.x() + 40, g.y() + 40, min(1280, g.width() - 80), min(820, g.height() - 80))
+    from rawflow import titlebar
+    titlebar.setup(win)                     # (9-dic-2026) Windows: sin su barra de título; — ▢ ✕ dentro de RawFlow
+    win._frameless = titlebar.ON
+    tint_titlebar(win)                      # Windows 11: el borde fino, del color de la ventana
+    if restore_window(win):                 # (4.65) como la dejaste: tamaño, sitio y monitor
+        win.show()
+    else:
+        win.showMaximized()                 # la primera vez (o si la dejaste maximizada): ocupando la pantalla
+    win.start_update_check()                # ¿hay versión nueva en GitHub? (en segundo plano)
+    win.start_programs_check()              # ¿actualizaciones en DxO, Imagen, Bridge, Retouch4me, Luminar?
+    QTimer.singleShot(6000, win.offer_telemetry_off)   # Windows: telemetrías fuera (una vez por equipo)
+    anim.fade_in_window(win)
+    code = app.exec()
+    win.shutdown()
+    if win.threads_alive():                 # algo no paró a tiempo: salir sin destruir hilos vivos (sin aviso de fallo)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

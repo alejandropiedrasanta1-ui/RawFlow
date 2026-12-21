@@ -123,7 +123,7 @@ def p01():
     card, ev = td.fresh("p01_memoria"), td.fresh("p01_evento")
     files = [td.raw(card, f"DSC{1000 + i}.ARW", i) for i in range(12)]
     from rawflow.pipeline import Pipeline
-    with td._Falsos() as f:
+    with td._Falsos():
         (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
         (ev / core.OUTPUT_SUBFOLDER / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
         p = Pipeline(ev, files, DXO, "CINEMA", [], 0)
@@ -1110,7 +1110,6 @@ def p45():
     assert "failed_step" not in p.summary, p.summary
     assert f.subidas == [] and f.ediciones == [] and f.bridges == [], (f.subidas, f.ediciones, f.bridges)
     assert exportadas == [(core.OUTPUT_SUBFOLDER, Path(core.JPEG_SIN_SUBFOLDER).name)], exportadas
-    dngs = ev / core.OUTPUT_SUBFOLDER
     # (7-dic-2026) al acabar bien, los JPEG de paso se borran: en «Original» quedan solo los DNG
     assert not (ev / core.IMAGEN_SUBFOLDER).exists() and not (ev / core.JPEG_SIN_SUBFOLDER).exists()
     assert (3, "off") in estados and [c[0] for c in f.ret_calls] == [40], (estados, f.ret_calls)
@@ -2227,7 +2226,8 @@ def p74():
 def p75():
     import re
     from rawflow import pipeline as pl
-    src = (Path(pl.__file__).with_name("cineslide_run.py")).read_text(encoding="utf-8")
+    import rawflow
+    src = (rawflow.RAIZ / "cineslide_run.py").read_text(encoding="utf-8")   # (21-dic-2026: se queda en la raíz)
     assert re.search(r"SEGUNDOS_POR_FOTO = 3\.0", src) and '"t_segundos_por_foto"' in src and "Los dos" in src
     assert pl.pres_name(Path("x/Presentación_horizontal.mp4"), 2) == "Presentación horizontal.mp4"
     assert pl.pres_name(Path("x/Presentación_vertical.mp4"), 2) == "Presentación vertical.mp4"
@@ -2575,9 +2575,15 @@ def p84():
     esc = lecturas(["12", "12"])
     num, top = iw._bridge_quality(s)
     assert num["t"] == "12" and num["y"] == 300 and top and esc == [1, 2], (num, top, esc)   # la caja a tamaño real
-    esc = lecturas(["12", "2", "12", "2"])                          # nunca dos iguales: no se da por buena
+    esc = lecturas(["12", "2", "12", "2"])                          # ×1 y ×2 no coinciden: desempata ×3 (dice «2»)
     num, top = iw._bridge_quality(s)
-    assert num is not None and top is False and esc == [1, 2, 1, 2], (num, top, esc)
+    assert num["t"] == "2" and esc == [1, 2, 1, 3], (num, top, esc)  # → no es 12: se escribirá
+    esc = lecturas(["12", "2", "12", "12"])                         # ×3 confirma el 12 de ×1: vale, sin escribir
+    num, top = iw._bridge_quality(s)
+    assert num["t"] == "12" and num["y"] == 300 and top and esc == [1, 2, 1, 3], (num, top, esc)
+    esc = lecturas(["12", "2", "12", "7"])                          # las tres distintas: no se da por buena
+    num, top = iw._bridge_quality(s)
+    assert num is not None and top is False and esc == [1, 2, 1, 3], (num, top, esc)
 
 
 @prueba("Bridge (Windows), exportación a medias (26-nov-2026, revisión): los JPEG ya exportados se quedan (los "
@@ -3031,7 +3037,6 @@ def p88():
         "con prioridad ALTA (11-dic-2026, pedido del usuario; antes «por encima de lo normal», que también se sube) y al "
         "acabar vuelven a «normal»")
 def p89():
-    import threading
     from rawflow import pipeline as pl
     import psutil
     if not hasattr(psutil, "ABOVE_NORMAL_PRIORITY_CLASS"):
@@ -3203,7 +3208,15 @@ def p93():
     reg.write_text("2026-11-30 04:12:23  ⚠ algo\n", encoding="utf-8")
     dg.mkdir(exist_ok=True)
     (dg / "a.png").write_bytes(b"x")
-    assert pr.clear_all(f, reg, dg, shots=True) == 1 and not list(dg.iterdir())
+    # (21-dic-2026) también los videos del fallo y las capturas de cada paso; los informes de Programas se quedan
+    (dg / "b.mp4").write_bytes(b"x")
+    (dg / "pasos").mkdir(exist_ok=True)
+    (dg / "pasos" / "20261221-150000-paso4-done.jpg").write_bytes(b"x")
+    (dg / "programas").mkdir(exist_ok=True)
+    (dg / "programas" / "Imagen AI.txt").write_bytes(b"x")
+    assert len(pr.shot_files(dg)) == 3
+    assert pr.clear_all(f, reg, dg, shots=True) == 3
+    assert sorted(p_.name for p_ in dg.rglob("*") if p_.is_file()) == ["Imagen AI.txt"]
     assert pr.read_lines(f) == [] and reg.read_text(encoding="utf-8") == "" and not pr.seed(f, reg)
 
 @prueba("Selección IA (29-nov-2026): los PROTAGONISTAS (la cara que más sale) nunca se apartan por un defecto a solas; "
@@ -3246,7 +3259,6 @@ def p94():
 @prueba("Fotos malas durante el evento (29-nov-2026): tras la Selección IA el evento ESPERA a la ventana de revisión; "
         "lo que recuperas entra en DxO y no cuenta como apartado; sin ventana conectada, sigue sin esperar")
 def p95():
-    import threading
     from rawflow import seleccion as S
     from rawflow.pipeline import Pipeline
     base = td.fresh("p95")
@@ -4611,7 +4623,7 @@ def p126():
         "exposición a la toma oscura que a la clara (nivela), escribe los ajustes DENTRO del DNG (tenga o no XMP), la "
         "foto no se toca, y el candado de ediciones la acepta igual que una de Imagen; el balance de blancos, el aprendido "
         "para su cámara (temperatura/matiz con la cuenta de Camera Raw) o, si no la conoce, uno general aprendido de 5 cámaras; y las medidas de la piel")
-def p127():
+def p127b():                    # (20-dic-2026) antes también «p127», como la de la limpieza de «Original» (línea ~1745)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     import struct
     import tempfile
@@ -6062,9 +6074,9 @@ def p161():
     host.close()
 
 
-@prueba("(14-dic-2026, «sigue puliendo») Menú ⚙: una sección se pliega y despliega con su alto y el menú la SIGUE "
-        "fotograma a fotograma (antes el contenido se iba de golpe y el menú cambiaba ~300 px en un fotograma; luego, "
-        "con la curva del fundido, aún daba tirones de 53-61 px); acaba en el alto justo")
+@prueba("(21-dic-2026, el usuario: «haz que Ajustes sea un panel de pestañas») ⚙ abre Ajustes centrado sobre la "
+        "ventana, con el fondo oscurecido: pestañas Pasos, General, Programas y Soporte; cada una enseña su página, se "
+        "recuerda la última y la ✕ lo cierra todo (también el fondo)")
 def p162():
     app = _qt_app()
     from rawflow import app as ra
@@ -6077,44 +6089,929 @@ def p162():
         w.setGeometry(0, 0, 1600, 1000)
         w.show()
         _girar(app, 0.3)
-        w._open_menu()
+        w._open_menu("pasos")
         _girar(app, 0.6)
-        head, body = w.menu_sections["pasos"]
-        if not head.isChecked():
-            head.click()
-            _girar(app, 0.8)
-        alto0 = w.menu.height()
-        for paso in ("plegar", "desplegar"):
-            head.click()
-            if paso == "plegar":
-                assert body.isVisible() and ra.anim.leaving(body), "debía irse encogiéndose, no de golpe"
-            # la animación se lleva a mano, fotograma a fotograma de 60 Hz (16 ms): con el reloj, en la batería
-            # entera (decenas de ventanas de otras pruebas) un fotograma tardaba 30-100 ms y no se veía casi nada
-            a = body._rf_height
-            assert a is not None, f"{paso}: sin animación de alto"
-            a.pause()
-            hs = [w.menu.height()]
-            for t in range(16, a.duration(), 16):
-                a.setCurrentTime(t)
-                hs.append(w.menu.height())
-            a.resume()
-            _girar(app, 0.5)
-            hs.append(w.menu.height())
-            saltos = [abs(b - x) for x, b in zip(hs, hs[1:])]
-            assert len(set(hs)) >= 10, f"{paso}: no se vio moverse ({hs})"
-            assert max(saltos) <= 45, f"{paso}: tirón de {max(saltos)} px en un fotograma ({hs})"
-            if paso == "plegar":
-                assert not body.isVisible() and hs[-1] < alto0 - 100, (body.isVisible(), hs[-1], alto0)
-            else:
-                assert body.isVisible() and abs(hs[-1] - alto0) <= 2, (hs[-1], alto0)
-                assert body.minimumHeight() == 0 and body.maximumHeight() >= 16777215, \
-                    "la sección debía recuperar sus límites"
+        assert w.menu.isVisible() and w.menu_scrim.isVisible()
+        g, area = w.menu.geometry(), w._menu_area()                # centrado sobre la ventana, dentro de la pantalla
+        assert abs(g.center().x() - area.center().x()) <= 2, (g, area)
+        assert g.width() == min(w.MENU_W, max(560, area.width())) and area.contains(g, False) or g.height() < 400, \
+            (g, area)
+        assert list(w.menu_tabs) == ["pasos", "ajustes", "programas", "soporte"]
+        for key, must in (("pasos", w.menu_switches[1][0]), ("ajustes", w.editor_switch),
+                          ("soporte", w.btn_report)):
+            w.menu_tabs[key][0].click()
+            _girar(app, 0.3)
+            page = w.menu_tabs[key][1]
+            assert w.menu_stack.currentWidget() is page and must.isVisibleTo(page.widget()), key
+            assert w.settings.value("ajustes_pestana") == key
+        w.menu_tabs["programas"][0].click()
+        _girar(app, 0.3)
+        assert w.programs_page is not None and len(w.programs_page.tiles) == 7
+        w.menu_close.click()
+        _girar(app, 0.4)
+        assert not w.menu.isVisible() and not w.menu_scrim.isVisible()
+        w._open_menu()                                            # vuelve a la última pestaña (Programas)
+        _girar(app, 0.4)
+        assert w.menu_stack.currentWidget() is w.menu_tabs["programas"][1]
         w.menu.hide()
     finally:
         w.shutdown()
         w.close()
-        w.deleteLater()
+
+
+@prueba("(21-dic-2026, el usuario: «que salgan todos los programas instalados… y pueda desinstalarlo desde raíz como "
+        "si fuera nuevo», «que no exista nada de ese programa ni en archivos ocultos ni registros») Pestaña Programas: "
+        "los 7, apagados si no están; clic derecho con Descargar, Verificar y Desinstalar. Desinstalar = su desinstalador "
+        "(MSI con /X, nunca /I) y después TODO lo suyo: carpetas, ocultos y de solo lectura, temporales, accesos directos "
+        "(también de arranque), claves y protocolos del registro, arranque automático y las carpetas/claves del fabricante "
+        "que quedan vacías; lo del equipo, en UNA sola pregunta de Windows. Nunca lo de otros programas (Photoshop, "
+        "Lightroom, licencia de DxO, otro arranque automático). Si el desinstalador se cancela, no se borra nada. Si ya "
+        "no está pero dejó restos: «Limpiar restos». En las pruebas nunca toca nada de verdad")
+def programas_pestana():
+    import re
+    import stat
+    import tempfile
+    app = _qt_app()
+    from rawflow import programas_admin as pa
+    from rawflow.programas_ui import ProgramsPage
+    tmp = Path(tempfile.mkdtemp())
+    env0 = {k: os.environ.get(k) for k in ("APPDATA", "LOCALAPPDATA", "ProgramW6432", "ProgramFiles", "ProgramData",
+                                           "TEMP", "SystemRoot", "USERPROFILE")}
+    RUN = "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
+    MUI = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache"
+    FOLD = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\Folders"
+    SAF = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder"
+    try:
+        for k, sub in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local"), ("ProgramW6432", "PF"),
+                       ("ProgramFiles", "PF"), ("ProgramData", "PD"), ("TEMP", "Local/Temp"), ("SystemRoot", "Win"),
+                       ("USERPROFILE", "Home")):
+            os.environ[k] = str(tmp / sub)
+        sm = "PD/Microsoft/Windows/Start Menu/Programs"
+        for d in ("PF/Adobe/Adobe Bridge 2027", "PF/Adobe/Photoshop 2027", "Roaming/Adobe/Bridge",
+                  "Roaming/Adobe/Bridge 2027", "Roaming/Adobe/Lightroom", "PF/DxO/DxO PureRAW 6", "Local/DxO/Licenses",
+                  "Local/DxO_Labs/DxO PureRAW 6", "PD/DxO Labs/DxO PureRAW 6", "Local/Temp/dxo-trigger-PureRAWv6",
+                  "Local/Temp/otra-cosa", sm + "/Startup"):
+            (tmp / d).mkdir(parents=True, exist_ok=True)
+            (tmp / d / "x.bin").write_bytes(b"x")
+        for f in (sm + "/DxO PureRAW 6.lnk", sm + "/Startup/DxO PureRAW 6.lnk", sm + "/Adobe Bridge 2027.lnk",
+                  sm + "/Photoshop 2027.lnk", "Local/Temp/qtsingleapp-DxOPur-6026-1-lockfile",
+                  "Local/PureRAWv6/cache.db", "PD/NVIDIA Corporation/NVIDIA App/UXD/Log.PureRawv6.exe.log",
+                  "PD/NVIDIA Corporation/NVIDIA App/UXD/Log.Otro.exe.log", "Win/Prefetch/PURERAWV6.EXE-1A2B.pf",
+                  "Win/Prefetch/OTRO.EXE-1.pf", "Local/CrashDumps/PureRawv6.exe.4411.dmp"):
+            (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / f).write_bytes(b"lnk")
+        oculto = tmp / "Local/Temp/dxo-trigger-PureRAWv6/.oculto"           # oculto y de solo lectura
+        oculto.write_bytes(b"h")
+        os.chmod(oculto, stat.S_IREAD)
+        pa._FAKE_REG.clear()
+        pa._FAKE_REG.update({
+            "HKCU\\Software\\DxO": set(), "HKCU\\Software\\DxO\\DxO PureRAW 6": {"Ajustes"},
+            "HKLM\\SOFTWARE\\DxO": set(), "HKLM\\SOFTWARE\\DxO\\DxO PureRAW 6": {"Ruta"},
+            "HKCU\\Software\\Adobe\\Bridge 2027": {"x"}, "HKCU\\Software\\Adobe\\Photoshop": {"y"},
+            "HKLM\\SOFTWARE\\Adobe\\Adobe Bridge": set(), RUN: {"AdobeBridge", "RazerAppEngine"},
+            "HKCU\\Software\\Classes\\imagen-app": set(),
+            MUI: {f"{tmp}\\PF\\DxO\\DxO PureRAW 6\\PureRAWv6.exe.FriendlyAppName", "C:\\Otro\\x.exe.FriendlyAppName"},
+            FOLD: {f"{tmp}\\PF\\DxO\\DxO PureRAW 6\\qml\\", f"{tmp}\\PD\\DxO Labs\\DxO PureRAW 6\\",
+                   "C:\\Program Files\\Otro\\"},
+            SAF: {"DxO PureRAW 6.lnk", "Otra.lnk"},
+            "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PureRawv6.exe": set()})
+        pa._FAKE_FW[:] = [f"{tmp}\\PF\\DxO\\DxO PureRAW 6\\PureRAWv6.exe", "C:\\Otro\\otro.exe"]
+        pa._FAKE_ENTRIES[:] = [
+            {"DisplayName": "Adobe Bridge 2027", "DisplayVersion": "17.0.1", "machine": True, "InstallLocation": "",
+             "UninstallString": r'"C:\HDBox\Uninstaller.exe" --uninstall=1 --sapCode=KBRG', "QuietUninstallString": "",
+             "DisplayIcon": ""},
+            {"DisplayName": "DxO PureRAW 6", "DisplayVersion": "6.10.0", "machine": True, "InstallLocation": "",
+             "UninstallString": "MsiExec.exe /I{C8C83F54-39FE-4B63-A86D-E6625379FDF7}", "QuietUninstallString": "",
+             "DisplayIcon": ""}]
+        sts = {s.prog.key: s for s in pa.status_all()}
+        assert len(sts) == 7 and sts["bridge"].installed and sts["dxo"].installed and not sts["jpegmini"].installed
+        # lo que se borraría: solo lo suyo (Photoshop, Lightroom, la licencia de DxO y «otra-cosa» se quedan)
+        rb = {str(d.relative_to(tmp)).replace("\\", "/") for d in pa.leftovers(pa.BY_KEY["bridge"])}
+        assert rb == {"PF/Adobe/Adobe Bridge 2027", "Roaming/Adobe/Bridge", "Roaming/Adobe/Bridge 2027",
+                      sm + "/Adobe Bridge 2027.lnk"}, rb
+        assert not pa._safe(tmp / "PF" / "Adobe") and not pa._safe(tmp / "Roaming") and not pa._safe(Path("C:/"))
+        assert not pa._safe(tmp / sm) and not pa._safe(tmp / "Local/Temp")
+        for k in ("HKCU\\Software", "HKCU\\Software\\Adobe", "HKCU\\Software\\Classes", "HKLM\\SOFTWARE\\Microsoft\\X",
+                  "HKCU\\Software\\Classes\\.jpg", "HKCU\\Software\\Classes\\CLSID"):
+            assert not pa._safe_key(k), k
+        pl = pa.plan(pa.BY_KEY["dxo"])
+        txt = "\n".join(pl.lines()).replace("\\", "/")
+        for must in ("PF/DxO/DxO PureRAW 6", "Startup/DxO PureRAW 6.lnk", "dxo-trigger-PureRAWv6", "qtsingleapp-DxOPur",
+                     "Registro: HKCU/Software/DxO/DxO PureRAW 6", "Registro: HKLM/SOFTWARE/DxO/DxO PureRAW 6",
+                     "PF/DxO  (vacía)", "HKLM/SOFTWARE/DxO  (vacía)", "Local/PureRAWv6", "Log.PureRawv6.exe.log",
+                     "PURERAWV6.EXE-1A2B.pf", "PureRawv6.exe.4411.dmp", "MuiCache › ", "PureRAWv6.exe.FriendlyAppName",
+                     "Installer/Folders › ", "StartupApproved/StartupFolder › DxO PureRAW 6.lnk",
+                     "App Paths/PureRawv6.exe", "Firewall: "):
+            assert must in txt, (must, txt)
+        assert "Licenses" not in txt and "otra-cosa" not in txt and "Local/DxO  (vacía)" not in txt, txt
+        for nope in ("Otro", "Otra.lnk", "OTRO.EXE"):                          # nada de otros programas
+            assert nope not in txt, (nope, txt)
+        # desinstalar sin «runner» en pruebas: no hace nada
+        ok, txt = pa.uninstall(pa.BY_KEY["dxo"])
+        assert not ok and "pruebas" in txt and (tmp / "PF/DxO/DxO PureRAW 6").exists()
+        # con un desinstalador simulado: MSI con /X; luego todo lo suyo; lo del equipo, en una sola orden
+        corridos = []
+
+        regs = []
+
+        def runner(cmd, admin):
+            corridos.append((cmd, admin))
+            m = re.search(r'reg import "([^"]+)"', cmd)
+            if m:
+                regs.append(Path(m.group(1)).read_text(encoding="utf-16"))
+            if "MsiExec" in cmd:
+                pa._FAKE_ENTRIES[:] = [e for e in pa._FAKE_ENTRIES if not e["DisplayName"].startswith("DxO")]
+            return 0
+        ok, txt = pa.uninstall(pa.BY_KEY["dxo"], runner=runner)
+        assert ok and "no queda nada" in txt, txt
+        assert corridos[0] == ("MsiExec.exe /X{C8C83F54-39FE-4B63-A86D-E6625379FDF7} /qb /norestart", True), corridos
+        assert len(corridos) == 2 and corridos[1][1] and corridos[1][0].startswith("cmd.exe /c "), corridos
+        assert "reg import" in corridos[1][0] and "netsh advfirewall firewall delete rule name=all program=" in \
+            corridos[1][0] and len(regs) == 1, corridos[1][0]
+        reg = regs[0]
+        assert reg.startswith("Windows Registry Editor Version 5.00") and \
+            "[-HKEY_LOCAL_MACHINE\\SOFTWARE\\DxO\\DxO PureRAW 6]" in reg and "[-HKEY_LOCAL_MACHINE\\SOFTWARE\\DxO]" in reg, reg
+        assert '"DxO PureRAW 6.lnk"=-' in reg and "qml\\\\\"=-" in reg and "Otro" not in reg and "Otra" not in reg, reg
+        assert not list(Path(tempfile.gettempdir()).glob("rawflow-limpiar-dxo.reg"))          # el .reg no se queda
+        for gone in ("PF/DxO", "PD/DxO Labs", "Local/DxO_Labs", "Local/Temp/dxo-trigger-PureRAWv6",
+                     sm + "/DxO PureRAW 6.lnk", sm + "/Startup/DxO PureRAW 6.lnk",
+                     "Local/Temp/qtsingleapp-DxOPur-6026-1-lockfile"):
+            assert not (tmp / gone).exists(), gone
+        assert not {k for k in pa._FAKE_REG if "DxO" in k or "PureRawv6" in k}, pa._FAKE_REG
+        assert pa._FAKE_REG[MUI] == {"C:\\Otro\\x.exe.FriendlyAppName"} and pa._FAKE_REG[SAF] == {"Otra.lnk"}
+        assert pa._FAKE_REG[FOLD] == {"C:\\Program Files\\Otro\\"} and pa._FAKE_FW == ["C:\\Otro\\otro.exe"]
+        for gone in ("Local/PureRAWv6", "PD/NVIDIA Corporation/NVIDIA App/UXD/Log.PureRawv6.exe.log",
+                     "Win/Prefetch/PURERAWV6.EXE-1A2B.pf", "Local/CrashDumps/PureRawv6.exe.4411.dmp"):
+            assert not (tmp / gone).exists(), gone
+        assert (tmp / "Win/Prefetch/OTRO.EXE-1.pf").exists() and \
+            (tmp / "PD/NVIDIA Corporation/NVIDIA App/UXD/Log.Otro.exe.log").exists()
+        assert (tmp / "Local/DxO/Licenses/x.bin").exists() and (tmp / "Local/Temp/otra-cosa/x.bin").exists()
+        assert (tmp / sm / "Startup").is_dir()                                # la carpeta de arranque se queda
+        # Bridge: su desinstalador se cancela → no se borra NADA
+        corridos.clear()
+        ok, txt = pa.uninstall(pa.BY_KEY["bridge"], runner=lambda c, a: corridos.append(c) or 0)
+        assert not ok and "No borré nada" in txt and len(corridos) == 1, (txt, corridos)
+        assert (tmp / "PF/Adobe/Adobe Bridge 2027").exists() and "AdobeBridge" in pa._FAKE_REG[RUN]
+        # ya quitado por fuera, pero con restos: «Limpiar restos» los quita, y nada de Photoshop/Lightroom/Razer
+        pa._FAKE_ENTRIES[:] = []
+        st = {s.prog.key: s for s in pa.status_all()}["bridge"]
+        assert not st.installed and st.rest == 7, st.rest
+        ok, txt = pa.uninstall(pa.BY_KEY["bridge"], runner=lambda c, a: 0)
+        assert ok, txt
+        assert not (tmp / "PF/Adobe/Adobe Bridge 2027").exists() and not (tmp / "Roaming/Adobe/Bridge 2027").exists()
+        assert (tmp / "PF/Adobe/Photoshop 2027/x.bin").exists() and (tmp / "Roaming/Adobe/Lightroom/x.bin").exists()
+        assert (tmp / sm / "Photoshop 2027.lnk").exists() and pa._FAKE_REG[RUN] == {"RazerAppEngine"}
+        assert "HKCU\\Software\\Adobe\\Photoshop" in pa._FAKE_REG and not any("Bridge" in k for k in pa._FAKE_REG)
+        # la pestaña: cuadros, gris si falta, «Limpiar restos», menú de clic derecho
+        pa._FAKE_ENTRIES[:] = [{"DisplayName": "Adobe Bridge 2027", "DisplayVersion": "17.0.1", "machine": True,
+                                "InstallLocation": "", "UninstallString": "x.exe", "QuietUninstallString": "",
+                                "DisplayIcon": ""}]
+        page = ProgramsPage(log=lambda t: None)
+        assert set(page.tiles) == set(pa.BY_KEY)
+        assert page.tiles["bridge"].st.installed and not page.tiles["dxo"].st.installed
+        assert page.tiles["dxo"].act.text() == "Instalar" and page.tiles["bridge"].act.text() == "Desinstalar"
+        assert page.tiles["imagen"].act.text() == "Limpiar restos" and "queda 1 resto" in page.tiles["imagen"].state.text()
+        acts = [a.text() for a in page.show_menu(page.tiles["bridge"], None).actions() if a.text()]
+        assert acts[:3] == ["Descargar e instalar", "Abrir su página de descarga", "Verificar actualizaciones"] \
+            and acts[-1].startswith("Desinstalar"), acts
+        m = page.show_menu(page.tiles["jpegmini"], None)
+        assert not [a for a in m.actions() if a.text().startswith("Desinstalar")][0].isEnabled()
+        assert page.check(page.tiles["jpegmini"].st) == "no" and page.check(page.tiles["bridge"].st) == "ok"
+        # (21-dic-2026, «sigue puliendo la interfaz de programas») resumen arriba, filas con paso y versión, tamaño en
+        # disco medido aparte y una barra mientras se desinstala
+        from rawflow.programas_ui import human_size
+        assert page.stat_inst.num.text() == "1 de 7" and page.stat_upd.num.text() == "Al día"
+        assert page.tiles["bridge"].step.text() == "Paso 4" and page.tiles["bridge"].what.text() == "Exporta las fotos editadas"
+        assert page.tiles["bridge"].meta.full().startswith("Adobe Bridge 17.0.1:")   # tras «Verificar»: qué dijo
+        page.tiles["bridge"].set_meta()
+        assert page.tiles["bridge"].meta.full().startswith("Versión 17.0.1")
+        t0 = time.time()
+        while page.stat_disk.num.text() == "…" and time.time() - t0 < 10:
+            app.processEvents()
+        assert page.stat_disk.num.text() != "…"
+        assert (human_size(512), human_size(1536), human_size(3 * 1024 ** 3)) == ("512 B", "2 KB", "3.0 GB")
+        # ficha desplegable (clic en la fila), arranque con Windows y módulos de Retouch4me
+        assert page.tiles["bridge"].start_chip is None and page.tiles["bridge"].details is None
+        page.tiles["bridge"].toggle_details()
         app.processEvents()
+        dv = page.tiles["bridge"].detail_vals
+        assert dv["VERSIÓN"].text().startswith("17.0.1") and dv["ARRANCA CON WINDOWS"].text() == "No"
+        page.tiles["dxo"].toggle_details()                                       # (no instalado, sin restos)
+        assert "DESCARGA" in page.tiles["dxo"].detail_vals and "AL DESINSTALAR" not in page.tiles["dxo"].detail_vals
+        pa._FAKE_ENTRIES.append({"DisplayName": "Retouch4me Heal version 1.2.0.0", "DisplayVersion": "1.2.0.0"})
+        pa._FAKE_ENTRIES.append({"DisplayName": "Retouch4me Arams 1.10.6", "DisplayVersion": "1.10.6"})
+        assert pa.modules(pa.BY_KEY["arams"]) == [("Heal", "1.2.0.0")] and pa.modules(pa.BY_KEY["dxo"]) == []
+        os.makedirs(tmp / sm / "Startup", exist_ok=True)
+        (tmp / sm / "Startup" / "DxO PureRAW 6.lnk").write_bytes(b"lnk")
+        assert pa.startup_items(pa.BY_KEY["dxo"]) == ["Acceso «DxO PureRAW 6.lnk» en la carpeta Inicio"]
+        pl = pa.plan(pa.BY_KEY["dxo"])
+        assert pl.summary().startswith("1 carpeta o archivo"), pl.summary()
+        tile = page.tiles["bridge"]
+        tile.set_busy(True, "Cerrando el programa…")
+        assert tile.bar.isVisibleTo(tile) and not tile.act.isEnabled() and tile.meta.full() == "Cerrando el programa…"
+        tile.set_busy(False)
+        assert not tile.bar.isVisibleTo(tile) and tile.act.isEnabled()
+        page.deleteLater()
+        app.processEvents()
+    finally:
+        pa._FAKE_ENTRIES[:] = []
+        pa._FAKE_REG.clear()
+        pa._FAKE_FW[:] = []
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        for root, dirs, files in os.walk(tmp):
+            for f in files:
+                try:
+                    os.chmod(os.path.join(root, f), stat.S_IWRITE)
+                except OSError:
+                    pass
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(21-dic-2026, «que no exista nada al desinstalar, como una máquina nueva: investiga a fondo») Búsqueda a "
+        "fondo tras el desinstalador: recorre todo el registro y borra lo suyo reconocido por sus carpetas exactas o por "
+        "su código de MSI: asociaciones (solo si TODO lo de dentro es suyo), su opción en el clic derecho de carpetas "
+        "(solo ese verbo, no «Directory»), componentes COM, AutoPlay y sus referencias, «Abrir con» de las extensiones, "
+        "registro de su MSI (Products, componentes, UpgradeCodes, Windows\\Installer\\{GUID}), Software\\<id>, entradas "
+        "colgadas, preferencia de GPU, servicios y accesos directos del Escritorio; nada de otros programas")
+def programas_a_fondo():
+    import tempfile
+    from rawflow import programas_admin as pa
+    tmp = Path(tempfile.mkdtemp())
+    env0 = {k: os.environ.get(k) for k in ("ProgramW6432", "ProgramFiles", "ProgramData", "APPDATA", "LOCALAPPDATA",
+                                           "TEMP", "SystemRoot", "USERPROFILE", "PUBLIC")}
+    try:
+        for k, sub in (("ProgramW6432", "PF"), ("ProgramFiles", "PF"), ("ProgramData", "PD"), ("APPDATA", "Roaming"),
+                       ("LOCALAPPDATA", "Local"), ("TEMP", "Local/Temp"), ("SystemRoot", "Win"),
+                       ("USERPROFILE", "Home"), ("PUBLIC", "Public")):
+            os.environ[k] = str(tmp / sub)
+        lum = f"{tmp}\\PF\\Skylum\\Luminar Neo"
+        (tmp / "PF/Skylum/Luminar Neo").mkdir(parents=True)
+        (tmp / "Home/Desktop").mkdir(parents=True)
+        (tmp / "Home/Desktop/Luminar Neo.lnk").write_bytes(("x" + lum + "\\Luminar Neo.exe").encode("utf-16-le"))
+        (tmp / "Home/Desktop/Mi catálogo.lnk").write_bytes("C:\\Fotos\\cat.luminarneo".encode("utf-16-le"))
+        dxo = "{C8C83F54-39FE-4B63-A86D-E6625379FDF7}"
+        pk = pa.packed_guid(dxo.lower())
+        assert pk == "45f38c8cef9336b48ad66e263597df7f", pk
+        (tmp / "Win/Installer" / dxo).mkdir(parents=True)
+        (tmp / "Win/Installer/{11111111-2222-3333-4444-555555555555}").mkdir(parents=True)
+        C = "HKLM\\SOFTWARE\\Classes"
+        CV = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion"
+        pa._FAKE_REG.clear()
+        pa._FAKE_REG.update({
+            f"{C}\\Skylum.LuminarNeo": {"": "Luminar Neo"},
+            f"{C}\\Skylum.LuminarNeo\\shell\\open\\command": {"": f'"{lum}\\Luminar Neo.exe" "%1"'},
+            f"{C}\\Compartida.Foto\\shell\\open\\command": {"": f'"{lum}\\Luminar Neo.exe" "%1"'},
+            f"{C}\\Compartida.Foto\\shell\\edit\\command": {"": '"C:\\Program Files\\Otro\\otro.exe" "%1"'},
+            f"{C}\\Directory\\shell\\Luminar\\command": {"": f'"{lum}\\Luminar Neo.exe" "%1"'},
+            f"{C}\\Directory\\shell\\Otro\\command": {"": '"C:\\Program Files\\Otro\\otro.exe" "%1"'},
+            f"{C}\\CLSID\\{{FA5312D1-0B58-428A-BD93-3B87EF89945D}}\\LocalServer32": {"": f"{lum}\\Luminar Neo.exe"},
+            f"{C}\\.luminarneo\\OpenWithProgids": {"Skylum.LuminarNeo": "", "Otro.Prog": ""},
+            f"{CV}\\Explorer\\AutoplayHandlers\\Handlers\\LuminarImport": {"DefaultIcon": f"{lum}\\Luminar Neo.exe,0"},
+            f"{CV}\\Explorer\\AutoplayHandlers\\EventHandlers\\ShowPicturesOnArrival": {"LuminarImport": "",
+                                                                                        "OtroHandler": ""},
+            f"{CV}\\Uninstall\\Luminar Neo": {"InstallLocation": lum, "DisplayName": "Luminar Neo"},
+            "HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences": {f"{lum}\\Luminar Neo.exe": "GpuPreference=2;",
+                                                                       "C:\\Otro\\x.exe": "GpuPreference=2;"},
+            "HKLM\\SYSTEM\\CurrentControlSet\\Services\\LuminarHelper": {"ImagePath": f'"{lum}\\helper.exe"'},
+            "HKLM\\SYSTEM\\CurrentControlSet\\Services\\OtroSvc": {"ImagePath": "C:\\Otro\\svc.exe"},
+            "HKCU\\Software\\9ac17ded-dbeb-5aaa-a4a9-d5b5a44efce9": {"InstallLocation": lum},
+            "HKCU\\Software\\Otro": {"Ruta": "C:\\Otro"},
+            # el MSI de DxO
+            f"{C}\\Installer\\Products\\{pk.upper()}": {"ProductName": "DxO PureRAW 6"},
+            f"{CV}\\Installer\\UserData\\S-1-5-18\\Components\\ABC": {pk.upper(): "C:\\x.dll", "OTRO": "C:\\y.dll"},
+            f"{CV}\\Installer\\UpgradeCodes\\5FF92072": {pk.upper(): ""},
+            f"{CV}\\Uninstall\\{dxo}": {"UninstallString": f"MsiExec.exe /X{dxo}"},
+        })
+        d = pa.deep_scan(pa.BY_KEY["luminar"], {"InstallLocation": lum})
+        keys = {k.replace(str(tmp), "T") for k in d.keys}
+        assert f"{C}\\Skylum.LuminarNeo" in keys and f"{C}\\Directory\\shell\\Luminar" in keys, keys
+        assert f"{C}\\CLSID\\{{FA5312D1-0B58-428A-BD93-3B87EF89945D}}" in keys, keys
+        assert f"{CV}\\Explorer\\AutoplayHandlers\\Handlers\\LuminarImport" in keys and f"{CV}\\Uninstall\\Luminar Neo" in keys
+        assert "HKCU\\Software\\9ac17ded-dbeb-5aaa-a4a9-d5b5a44efce9" in keys and d.services == ["LuminarHelper"], (keys, d.services)
+        for nope in ("Compartida.Foto", "Directory\\shell\\Otro", "OtroSvc", "HKCU\\Software\\Otro", f"{C}\\Directory"):
+            assert not any(k.endswith(nope) for k in keys), (nope, keys)                    # nada ajeno
+        vals = {(k, v) for k, v in d.values}
+        assert (f"{C}\\.luminarneo\\OpenWithProgids", "Skylum.LuminarNeo") in vals
+        assert (f"{CV}\\Explorer\\AutoplayHandlers\\EventHandlers\\ShowPicturesOnArrival", "LuminarImport") in vals
+        assert ("HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences", f"{lum}\\Luminar Neo.exe") in vals
+        assert not {v for _, v in d.values} & {"Otro.Prog", "OtroHandler", "C:\\Otro\\x.exe"}, vals
+        assert [f.name for f in d.files] == ["Luminar Neo.lnk"], d.files                   # no «Mi catálogo»
+        # DxO por su código de MSI: Products, su valor en los componentes, UpgradeCodes, su entrada y su caché
+        dd = pa.deep_scan(pa.BY_KEY["dxo"], {"UninstallString": f"MsiExec.exe /X{dxo}", "id": dxo})
+        assert pa.product_code({"UninstallString": f"MsiExec.exe /X{dxo}"}) == dxo.lower()
+        assert f"{C}\\Installer\\Products\\{pk.upper()}" in dd.keys and f"{CV}\\Uninstall\\{dxo}" in dd.keys, dd.keys
+        dv = {(k.rsplit(chr(92), 1)[-1], v) for k, v in dd.values}
+        assert ("ABC", pk.upper()) in dv and ("5FF92072", pk.upper()) in dv and ("ABC", "OTRO") not in dv, dv
+        assert [f.name for f in dd.files] == [dxo], dd.files
+        # se suma al plan y la comprobación final mira uno por uno
+        pl = pa.merge(pa.plan(pa.BY_KEY["luminar"]), d)
+        assert pl.services == ["LuminarHelper"] and "Servicio de Windows: LuminarHelper" in "\n".join(pl.lines())
+        for k in pl.keys:
+            pa._reg_delete(k)
+        for k, v in pl.values:
+            pa._value_delete(k, v)
+        pa._reg_delete("HKLM\\SYSTEM\\CurrentControlSet\\Services\\LuminarHelper")
+        for f in pl.files:
+            pa._rm(f)
+        for x in pl.parents:
+            pa._reg_delete(x) if x.upper().startswith(("HKCU\\", "HKLM\\")) else os.rmdir(x)
+        assert pa.remaining(pl).count() == 0, pa.remaining(pl).lines()
+        assert "Otro.Prog" in pa._reg_values(f"{C}\\.luminarneo\\OpenWithProgids")
+        assert pa.reg_exists("HKLM\\SYSTEM\\CurrentControlSet\\Services\\OtroSvc")
+        assert (tmp / "Home/Desktop/Mi catálogo.lnk").exists()
+        assert '"sc stop "LuminarHelper" & sc delete "LuminarHelper"' not in pa._admin_cmd([("svc", "LuminarHelper", "")], None)
+        assert 'sc stop "LuminarHelper" & sc delete "LuminarHelper"' in pa._admin_cmd([("svc", "LuminarHelper", "")], None)
+    finally:
+        pa._FAKE_REG.clear()
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(21-dic-2026, «verifica que al volverse a instalar sí baje e instale el instalador del programa») «Instalar»: "
+        "usa el instalador más nuevo que ya esté en el equipo; si no hay y la marca deja bajarlo (Imagen), lo baja con "
+        "su progreso; NO lo ejecuta si no está firmado por su fabricante; lo instala y comprueba que quedó instalado con "
+        "su versión; si la marca pide iniciar sesión (DxO, Bridge, Luminar) abre su página; en pruebas nunca instala")
+def programas_instalar():
+    import tempfile
+    app = _qt_app()
+    from rawflow import programas_admin as pa
+    from rawflow.programas_ui import ProgramsPage
+    tmp = Path(tempfile.mkdtemp())
+    env0 = {k: os.environ.get(k) for k in ("USERPROFILE", "TEMP", "TMP")}
+    old = dict(pa.INSTALL["jpegmini"]), pa.open_download, pa.download_dir
+    try:
+        os.environ["USERPROFILE"] = str(tmp / "Home")
+        (tmp / "Home/Downloads").mkdir(parents=True)
+        for v in ("5.1.2", "5.1.4"):
+            (tmp / f"Home/Downloads/JPEGmini Pro {v} Setup.exe").write_bytes(b"x" * 1_200_000)
+        (tmp / "Home/Downloads/JPEGmini Pro 9.9 Setup.exe").write_bytes(b"x" * 10)       # (corto: a medias)
+        pa._FAKE_ENTRIES[:] = []
+        jm = pa.BY_KEY["jpegmini"]
+        f = pa.find_installer(jm)
+        assert f is not None and f.name == "JPEGmini Pro 5.1.4 Setup.exe", f
+        ok, txt = pa.install(jm)                                                     # en pruebas, sin runner: nada
+        assert not ok and "pruebas" in txt
+        corridos = []
+
+        def runner(exe, args):
+            corridos.append((Path(exe).name, args))
+            pa._FAKE_ENTRIES.append({"DisplayName": "JPEGmini Pro 5", "DisplayVersion": "5.1.4"})
+            return 0
+        ok, txt = pa.install(jm, runner=runner, verify=lambda p, path: (False, "firma de nadie"))
+        assert not ok and "No ejecuto" in txt and not corridos, txt                  # sin firma: no se ejecuta
+        lines = []
+        ok, txt = pa.install(jm, lines.append, runner=runner, verify=lambda p, path: (True, "CN=Beamr"))
+        assert ok and "versión 5.1.4" in txt and "Comprobado" in txt, txt
+        assert corridos == [("JPEGmini Pro 5.1.4 Setup.exe", "/S")], corridos
+        assert any("firma comprobada" in x for x in lines), lines
+        ok, txt = pa.install(jm, runner=runner)
+        assert ok and "ya está instalado" in txt
+        # sin instalador en el equipo y con descarga directa: se baja (con progreso) y se instala
+        pa._FAKE_ENTRIES[:] = []
+        for x in (tmp / "Home/Downloads").iterdir():
+            x.unlink()
+        pa.INSTALL["jpegmini"]["direct"] = "https://cdn.ejemplo/JPEGmini.exe"
+        pa.download_dir = lambda: tmp / "bajados"
+        prog = []
+
+        def fetch(url, dest, progress):
+            dest.mkdir(parents=True, exist_ok=True)
+            out = dest / "JPEGmini Pro 5.2 Setup.exe"
+            out.write_bytes(b"y" * 2_000_000)
+            progress(1_000_000, 2_000_000)
+            progress(2_000_000, 2_000_000)
+            return out
+        assert pa.install_source(jm) == ("bajar", "https://cdn.ejemplo/JPEGmini.exe")
+        ok, txt = pa.install(jm, runner=runner, fetch=fetch, progress=lambda d, t: prog.append((d, t)),
+                             verify=lambda p, path: (True, "CN=Beamr"))
+        assert ok and prog[-1] == (2_000_000, 2_000_000) and corridos[-1][0] == "JPEGmini Pro 5.2 Setup.exe", txt
+        # el instalador termina pero no quedó instalado (cancelado): se dice
+        pa._FAKE_ENTRIES[:] = []
+        ok, txt = pa.install(jm, runner=lambda e, a: 0, fetch=fetch, verify=lambda p, path: (True, "x"))
+        assert not ok and "no aparece instalado" in txt, txt
+        # pide iniciar sesión (DxO): abre su página y lo dice
+        abiertas = []
+        pa.open_download = lambda p: abiertas.append(p.key) or p.url
+        ok, txt = pa.install(pa.BY_KEY["dxo"], runner=runner)
+        # (21-dic-2026, revisión) sin limpiar nada y sin abrir la página desde el hilo: la abre la pestaña
+        assert not ok and abiertas == [] and "pulsa otra vez «Instalar»" in txt, txt
+        assert pa.PAGE_PENDING.pop("dxo") == pa.BY_KEY["dxo"].url
+        # firma: CineSlide (sin firmante) solo desde la carpeta de instaladores de RawFlow
+        assert not pa.signature_ok(pa.BY_KEY["cineslide"], tmp / "Home/Downloads/Instalar_CineSlide_v1.exe")[0]
+        # la pestaña: «Instalar» con lo que usará, y la barra con lo bajado
+        page = ProgramsPage(log=lambda t: None)
+        t = page.tiles["jpegmini"]
+        assert t.act.text() == "Instalar" and "usa el instalador guardado (JPEGmini Pro 5.2 Setup.exe)" in t.meta.full()
+        page.working = "jpegmini"
+        t.set_busy(True)
+        page._got("jpegmini", 250 * 1048576, 500 * 1048576)
+        assert t.bar.maximum() == 1000 and t.bar.value() == 500 and "250.0 MB de 500.0 MB" in t.meta.full()
+        page.deleteLater()
+        app.processEvents()
+    finally:
+        pa.INSTALL["jpegmini"].clear()
+        pa.INSTALL["jpegmini"].update(old[0])
+        pa.open_download, pa.download_dir = old[1], old[2]
+        pa._FAKE_ENTRIES[:] = []
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(21-dic-2026, «verifica que todos los programas tengan su perfil de ajuste, Luminar, Arams e Imagen AI, porque "
+        "cuando se instalen ya no tendrán esos preajustes») Antes de desinstalar se guarda una copia de TU preajuste "
+        "«CINEMA» (DxO, Arams, Luminar; la carpeta de destino de DxO, la de fábrica: la pone cada evento); tras "
+        "reinstalar se pone esa copia, no la de fábrica; la ficha dice si está, y el perfil de Imagen vive en su cuenta")
+def preajustes_respaldo():
+    import json
+    import sqlite3
+    import tempfile
+    from rawflow import core, preajustes as pj, retouch_engine as r, luminar_win as lw
+    tmp = Path(tempfile.mkdtemp())
+    old = core.pureraw_presets_file, pj._dxo_file, r.DB, lw.DATA
+    shutil.rmtree(pj.backup_dir(), ignore_errors=True)
+    try:
+        dxo = tmp / "ProcessingPresets.json"
+        dxo.write_text(json.dumps([{"id": 1, "name": "Otro", "Sharp": 1},
+                                   {"id": 3, "name": "CINEMA", "Sharp": 7, "CustomDestinationFolderValue": "E:\\evento",
+                                    "CustomDestinationFolderActivatedValue": True}]), encoding="utf-8")
+        core.pureraw_presets_file = lambda app_path="": dxo
+        pj._dxo_file = lambda: dxo
+        r.DB = tmp / "db.sqlite"
+        con = sqlite3.connect(r.DB)
+        con.execute("CREATE TABLE Presets (path TEXT, value TEXT)")
+        con.execute("INSERT INTO Presets VALUES (?, ?)", ("CINEMA", json.dumps({"name": "CINEMA", "mio": 1})))
+        con.commit()
+        con.close()
+        lw.DATA = tmp / "Luminar Neo"
+        lnp = lw.DATA / "Data/Presets/Users/aaaa-bbbb.lnp"
+        lnp.mkdir(parents=True)
+        (lnp / "template.lmps").write_text(json.dumps({"name": "CINEMA", "uuid": "aaaa-bbbb", "mio": 2}), encoding="utf-8")
+        for k in ("dxo", "arams", "luminar"):
+            assert pj.status(k)[0] == "ok", (k, pj.status(k))
+            assert pj.backup(k) == (True, "guardado"), k
+            assert pj.has_backup(k) and "copia tuya guardada" in pj.status(k)[1]
+        assert pj.status("imagen")[0] == "nube" and "cuenta" in pj.status("imagen")[1] and pj.status("bridge") == ("", "")
+        b = json.loads((pj.backup_dir() / "dxo_CINEMA.json").read_text(encoding="utf-8"))
+        assert b["Sharp"] == 7 and "id" not in b and b.get("CustomDestinationFolderValue") == "", b   # destino: de fábrica
+        # «desinstalados»: sin sus preajustes
+        dxo.write_text(json.dumps([{"id": 1, "name": "Otro", "Sharp": 1}]), encoding="utf-8")
+        con = sqlite3.connect(r.DB)
+        con.execute("DELETE FROM Presets")
+        con.commit()
+        con.close()
+        shutil.rmtree(lnp)
+        for k in ("dxo", "arams", "luminar"):
+            st = pj.status(k)
+            assert st[0] == "falta" and "desde tu copia" in st[1], (k, st)
+            assert pj.ensure(k)[0], (k, pj.ensure(k))
+            assert pj.status(k)[0] == "ok", k
+        cur = [x for x in json.loads(dxo.read_text(encoding="utf-8")) if x["name"] == "CINEMA"][0]
+        assert cur["Sharp"] == 7, cur                                                       # el TUYO, no el de fábrica
+        con = sqlite3.connect(r.DB)
+        assert json.loads(con.execute("SELECT value FROM Presets WHERE path='CINEMA'").fetchone()[0])["mio"] == 1
+        con.close()
+        t = [json.loads(f.read_text(encoding="utf-8")) for f in (lw.DATA / "Data/Presets/Users").glob("*.lnp/template.lmps")]
+        assert [x["mio"] for x in t] == [2] and t[0]["name"] == "CINEMA", t
+        assert pj.ensure("luminar") == (True, "")                                           # ya está: no se duplica
+        assert len(list((lw.DATA / "Data/Presets/Users").glob("*.lnp"))) == 1
+    finally:
+        core.pureraw_presets_file, pj._dxo_file, r.DB, lw.DATA = old
+        shutil.rmtree(pj.backup_dir(), ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(21-dic-2026, «al desinstalar Imagen y volverlo a instalar todavía tenía mis datos; debe ser como una "
+        "computadora nueva») Quitado por fuera de RawFlow (su desinstalador deja su configuración y su sesión): "
+        "«Instalar» borra antes todo lo suyo y solo después ejecuta el instalador; si esa limpieza no se puede, no instala")
+def programas_reinstalar_limpio():
+    import tempfile
+    from rawflow import programas_admin as pa
+    tmp = Path(tempfile.mkdtemp())
+    keys = ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP")
+    env0 = {k: os.environ.get(k) for k in keys}
+    try:
+        for k, sub in zip(keys, ("Roaming", "Local", "Home", "Local/Temp")):
+            os.environ[k] = str(tmp / sub)
+        for d in ("Roaming/imagenai/Local Storage", "Roaming/imagenai/Network", "Local/imagenai", "Home/imagenai/users"):
+            (tmp / d).mkdir(parents=True)
+            (tmp / d / "sesion.bin").write_bytes(b"token")
+        (tmp / "Home/Downloads").mkdir(parents=True)
+        inst = tmp / "Home/Downloads/ImagenAI-27.10.9-win.exe"
+        inst.write_bytes(b"x" * 1_200_000)
+        pa._FAKE_ENTRIES[:] = []
+        pa._FAKE_REG.clear()
+        pa._FAKE_REG["HKCU\\Software\\Classes\\imagen-app"] = set()
+        orden = []
+
+        def runner(exe, args):
+            orden.append("instalador")
+            assert not (tmp / "Roaming/imagenai").exists(), "se instaló con los datos de antes"
+            pa._FAKE_ENTRIES.append({"DisplayName": "ImagenAI 27.10.9", "DisplayVersion": "27.10.9"})
+            return 0
+
+        def clean(cmd, admin):
+            orden.append("limpieza")
+            return 0
+        before = pa.plan(pa.BY_KEY["imagen"]).count()
+        assert before >= 4, before
+        ok, txt = pa.install(pa.BY_KEY["imagen"], runner=runner, clean_runner=clean,
+                             verify=lambda p, path: (True, "imagen-ai.com"))
+        assert ok and "versión 27.10.9" in txt, txt
+        assert not (tmp / "Roaming/imagenai").exists() and not (tmp / "Home/imagenai").exists()
+        assert not (tmp / "Local/imagenai").exists() and "HKCU\\Software\\Classes\\imagen-app" not in pa._FAKE_REG
+        assert inst.exists() and orden[-1] == "instalador", orden                         # su instalador, intacto
+        # si la limpieza no se puede (p. ej. su desinstalador sigue registrado y no termina), no se instala
+        pa._FAKE_ENTRIES[:] = []
+        (tmp / "Roaming/imagenai").mkdir(parents=True)
+        real_uninstall = pa.uninstall
+        pa.uninstall = lambda p, log, r, **kw: (False, "no se pudo")
+        try:
+            orden.clear()
+            ok, txt = pa.install(pa.BY_KEY["imagen"], runner=runner, clean_runner=clean,
+                                 verify=lambda p, path: (True, "x"))
+        finally:
+            pa.uninstall = real_uninstall
+        assert not ok and "No instalé" in txt and "instalador" not in orden, (txt, orden)
+    finally:
+        pa._FAKE_ENTRIES[:] = []
+        pa._FAKE_REG.clear()
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(21-dic-2026, «sigue puliendo») Desinstalar e instalar van por pasos numerados (la fila: «Paso 2 de 5 · …» "
+        "y la barra por pasos) y cada uno deja un informe con lo que se hizo y lo que se borró («Ver informe», también "
+        "en el clic derecho); en pruebas, ni pasos ni informe si no se hace nada")
+def programas_informe():
+    import tempfile
+    app = _qt_app()
+    from rawflow import programas_admin as pa
+    from rawflow.programas_ui import ProgramsPage
+    tmp = Path(tempfile.mkdtemp())
+    keys = ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP")
+    env0 = {k: os.environ.get(k) for k in keys}
+    shutil.rmtree(pa.reports_dir(), ignore_errors=True)
+    try:
+        for k, sub in zip(keys, ("Roaming", "Local", "Home", "Local/Temp")):
+            os.environ[k] = str(tmp / sub)
+        (tmp / "Roaming/JPEGmini Pro 5").mkdir(parents=True)
+        (tmp / "Roaming/JPEGmini Pro 5/ajustes.json").write_text("{}", encoding="utf-8")
+        pa._FAKE_ENTRIES[:] = [{"DisplayName": "JPEGmini Pro 5", "DisplayVersion": "5.1.4", "machine": False,
+                                "UninstallString": "x.exe /S", "QuietUninstallString": "", "InstallLocation": "",
+                                "DisplayIcon": ""}]
+        jm = pa.BY_KEY["jpegmini"]
+        assert pa.uninstall(jm)[1].startswith("En pruebas") and pa.last_report("jpegmini") is None
+        pasos = []
+
+        def runner(cmd, admin):
+            pa._FAKE_ENTRIES[:] = []
+            return 0
+        ok, txt = pa.uninstall(jm, runner=runner, step=lambda i, n, w: pasos.append((i, n)))
+        assert ok, txt
+        assert pasos == [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)], pasos
+        rep = pa.last_report("jpegmini")
+        body = rep.read_text(encoding="utf-8")
+        assert rep.name.endswith("-desinstalar-jpegmini.txt") and "Resultado: BIEN" in body, body
+        assert "[paso 3 de 5] Buscando restos a fondo" in body and "JPEGmini Pro 5" in body and "borrado" in body, body
+        # instalar: también por pasos y con su informe
+        (tmp / "Home/Downloads").mkdir(parents=True)
+        (tmp / "Home/Downloads/JPEGmini Pro 5.1.4 Setup.exe").write_bytes(b"x" * 1_200_000)
+        pasos.clear()
+
+        def inst(exe, args):
+            pa._FAKE_ENTRIES.append({"DisplayName": "JPEGmini Pro 5", "DisplayVersion": "5.1.4"})
+            return 0
+        ok, txt = pa.install(jm, runner=inst, verify=lambda p, path: (True, "CN=Beamr"), clean_runner=runner,
+                             step=lambda i, n, w: pasos.append(i))
+        assert ok and pasos == [1, 2, 3, 4, 5], (txt, pasos)
+        assert pa.last_report("jpegmini").name.endswith("-instalar-jpegmini.txt")
+        # la fila: pasos en la barra, «Ver informe» y en el menú
+        page = ProgramsPage(log=lambda t: None)
+        t = page.tiles["jpegmini"]
+        t.set_busy(True)
+        page._stage("jpegmini", 2, 5, "Su desinstalador oficial")
+        assert t.bar.maximum() == 50 and t.bar.value() == 13 and t.meta.full() == "Paso 2 de 5 · Su desinstalador oficial…"
+        assert t.state.text() == "Paso 2 de 5"
+        page._show_report("jpegmini")
+        assert t.report_btn.isVisibleTo(t)
+        acts = [a.text() for a in page.show_menu(t, None).actions() if a.text()]
+        assert "Ver último informe" in acts, acts
+        page.deleteLater()
+        app.processEvents()
+    finally:
+        pa._FAKE_ENTRIES[:] = []
+        pa._FAKE_REG.clear()
+        pa.LAST_REPORT.clear()
+        shutil.rmtree(pa.reports_dir(), ignore_errors=True)
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(21-dic-2026, «mejora la página general para que tenga más opciones») Las opciones nuevas de ⚙ › General "
+        "encienden o apagan lo que el código ya hacía con su variable RAWFLOW_…: vienen como siempre, se guardan, se "
+        "aplican al arrancar (solo las que se tocaron) y «Restablecer» las deja de fábrica; «No cerrar» admite nombres sin .exe")
+def opciones_general():
+    from rawflow import core, opciones as op
+    s = core.user_settings()
+    envs = [o.env for o in op.OPCIONES]
+    env0 = {e: os.environ.get(e) for e in envs}
+    try:
+        for e in envs:
+            os.environ.pop(e, None)
+        op.reset(s)
+        assert all(op.is_on(s, o) for o in op.OPCIONES if o.kind == "switch")          # de fábrica: encendidas
+        assert op.apply(s) == []                                                      # nada tocado: no se pone nada
+        op.set_switch(s, "op_etiquetas", False)
+        assert os.environ.get("RAWFLOW_ETIQUETAS") == "0" and not op.is_on(s, op.BY_KEY["op_etiquetas"])
+        op.set_switch(s, "op_actualizar", False)
+        assert os.environ.get("RAWFLOW_SIN_ACTUALIZAR") == "1"                        # (esta, al revés)
+        op.set_value(s, "op_r4m_procesos", "2")
+        op.set_value(s, "op_no_cerrar", "Spotify, WhatsApp.exe; Chrome")
+        assert os.environ["RAWFLOW_NO_CERRAR"] == "Spotify.exe,WhatsApp.exe,Chrome.exe"
+        # (21-dic-2026) en el Mac sin «.exe» (antes los cerraba igual) y sin repetidos
+        assert op.no_cerrar_names("Spotify, WhatsApp.exe; spotify ;", windows=False) == "Spotify,WhatsApp"
+        assert op.no_cerrar_names("Spotify, spotify.EXE", windows=True) == "Spotify.exe"
+        from rawflow import pipeline as _pl
+        assert _pl._mac_name(" Spotify.exe ") == "spotify" == _pl._mac_name("SPOTIFY")
+        for e in envs:                                                                # «otro arranque»
+            os.environ.pop(e, None)
+        assert set(op.apply(s)) == {"op_etiquetas", "op_actualizar", "op_r4m_procesos", "op_no_cerrar"}
+        assert os.environ["RAWFLOW_ETIQUETAS"] == "0" and os.environ["RAWFLOW_R4M_PROCESOS"] == "2"
+        op.set_switch(s, "op_etiquetas", True)
+        assert "RAWFLOW_ETIQUETAS" not in os.environ                                  # encendido = lo de siempre
+        op.reset(s)
+        assert not any(e in os.environ for e in envs) and op.apply(s) == []
+    finally:
+        op.reset(s)
+        for e, v in env0.items():
+            if v is None:
+                os.environ.pop(e, None)
+            else:
+                os.environ[e] = v
+
+
+@prueba("(21-dic-2026, «cuando se instale el programa, que salga un pop-up: correo y contraseña, y con esos datos inicias "
+        "sesión… todo corre de manera local») La cuenta se guarda en la bóveda de Windows (en pruebas, en memoria), "
+        "nunca en el registro; si Imagen pide iniciar sesión, RawFlow escribe el correo, Tab, la contraseña y Enter "
+        "una sola vez; sin cuenta o si no entra, se para y dice cómo arreglarlo; la ventana guarda, cambia y borra")
+def cuentas_login():
+    app = _qt_app()
+    from rawflow import cuentas, imagen_win as iw
+    from rawflow.programas_ui import CuentaDialog
+    cuentas._FAKE.clear()
+    try:
+        assert cuentas.load("imagen") is None and cuentas.email("imagen") == ""
+        assert not cuentas.save("imagen", "", "x") and not cuentas.save("imagen", "a@b.com", "")
+        assert cuentas.save("imagen", " tu@correo.com ", "S3creta!")
+        assert cuentas.load("imagen") == ("tu@correo.com", "S3creta!")
+        assert cuentas.masked("tu@correo.com") == "tu•••@correo.com" and "S3creta" not in cuentas.masked("x")
+
+        class FakeScreen:
+            def __init__(self, shows_mail=True):
+                self.done, self.logs, self.shows = [], [], shows_mail
+
+            def click_box(self, b, after=0.8, restore=True):
+                self.done.append(("clic", b["t"]))
+
+            def keys(self, combo):
+                self.done.append(("tecla", combo))
+
+            def type(self, text, delay=0.004):
+                self.done.append(("escribe", text))
+
+            def ocr(self, scale=1):
+                typed = [t for k, t in self.done if k == "escribe"]
+                return [{"t": typed[0], "x": 10, "y": 40}] if typed and self.shows else []
+
+            def log(self, t):
+                self.logs.append(t)
+        boxes = [{"t": "Bienvenido a Imagen", "x": 10, "y": 5}, {"t": "¿Olvidaste tu correo?", "x": 10, "y": 20},
+                 {"t": "Correo electrónico", "x": 10, "y": 40}, {"t": "Contraseña", "x": 10, "y": 80},
+                 {"t": "Iniciar sesión", "x": 10, "y": 120}]
+        s = FakeScreen()
+        old_sleep, iw.time.sleep = iw.time.sleep, lambda t: None
+        try:
+            assert iw._login(s, boxes)
+        finally:
+            iw.time.sleep = old_sleep
+        assert s.done == [("clic", "Correo electrónico"), ("tecla", "ctrl+a"), ("escribe", "tu@correo.com"),
+                          ("tecla", "tab"), ("tecla", "ctrl+a"), ("escribe", "S3creta!"), ("tecla", "enter")], s.done
+        assert not any("S3creta" in t or "tu@correo.com" in t for t in s.logs), s.logs           # nunca al registro
+        assert any("tu•••@correo.com" in t for t in s.logs)
+        # (21-dic-2026, revisión) si el correo no se ve en su campo, se borra y la contraseña NUNCA se escribe
+        s2 = FakeScreen(shows_mail=False)
+        old_sleep, iw.time.sleep = iw.time.sleep, lambda t: None
+        try:
+            assert not iw._login(s2, boxes)
+        finally:
+            iw.time.sleep = old_sleep
+        assert ("escribe", "S3creta!") not in s2.done and s2.done[-2:] == [("tecla", "ctrl+a"), ("tecla", "backspace")]
+        assert iw._redact("leído: tu@correo.com en el campo") == "leído: tu•••@correo.com en el campo"
+        cuentas.delete("imagen")
+        assert not iw._login(FakeScreen(), boxes)                                               # sin cuenta: no
+        # la ventana: guardar, «sin cambios» con la contraseña en blanco, y borrar
+        d = CuentaDialog(None, "imagen", "Imagen AI", after_install=True)
+        d.mail.setText("nuevo@correo.com")
+        d.pw.setText("otra")
+        d._save()
+        assert d.result_text == "guardada" and cuentas.load("imagen") == ("nuevo@correo.com", "otra")
+        assert d.pw.text() == ""                                                                # se borra del campo
+        d2 = CuentaDialog(None, "imagen", "Imagen AI")
+        assert d2.mail.text() == "nuevo@correo.com" and d2.pw.text() == "" and d2.btn_del is not None
+        d2._save()
+        assert d2.result_text == "sin cambios" and cuentas.load("imagen")[1] == "otra"
+        d3 = CuentaDialog(None, "imagen", "Imagen AI")
+        d3.mail.setText("malo")
+        d3.pw.setText("x")
+        d3._save()
+        assert "correo válido" in d3.msg.text() and cuentas.load("imagen")[0] == "nuevo@correo.com"
+        d3._delete()
+        assert d3.result_text == "borrada" and cuentas.load("imagen") is None
+        for w in (d, d2, d3):
+            w.deleteLater()
+        app.processEvents()
+    finally:
+        cuentas._FAKE.clear()
+
+
+@prueba("(21-dic-2026, «pule las páginas de ajustes: general, pasos y soporte») Pasos: resumen (activos, tiempo, quién "
+        "edita), qué hace cada paso y «Encender todos»; General: cada opción en su fila y la cuenta de Imagen; "
+        "Soporte: registro, historial, problemas, carpetas, atajos y «Acerca de» con la versión")
+def ajustes_paginas():
+    app = _qt_app()
+    from rawflow import app as ra, opciones
+    w = ra.MainWindow()
+    w._log = lambda m: None
+    try:
+        w.setGeometry(0, 0, 1600, 1000)
+        w.show()
+        _girar(app, 0.3)
+        w._open_menu("pasos")
+        _girar(app, 0.4)
+        assert w.steps_stat_on.text() == f"{len(ra.STEPS) - len(w.steps_off)} de {len(ra.STEPS)}"
+        assert w.steps_stat_editor.text() in ("Imagen AI", "RawFlow")
+        k = next(i for i in ra.TOGGLEABLE if i not in w.steps_off and i in w.menu_switches
+                 and w.menu_switches[i][0].isEnabled())
+        w._menu_step(k, False)
+        assert k in w.steps_off and w.btn_steps_all.isEnabled()
+        assert w.menu_nums[k].property("on") is False and w.menu_nums[0].property("on") is True
+        w._steps_all_on()
+        assert k not in w.steps_off and not w.btn_steps_all.isEnabled()
+        page = w.menu_tabs["pasos"][1].widget()
+        texts = " ".join(l.text() for l in page.findChildren(ra.QLabel))
+        assert "Revela los RAW y les quita el ruido" in texts and "siempre" in texts
+        # General: todas las opciones, y cambiar una cambia su variable
+        w.menu_tabs["ajustes"][0].click()
+        _girar(app, 0.3)
+        assert set(w.opt_widgets) == {o.key for o in opciones.OPCIONES}
+        sw = w.opt_widgets["op_igualar"]
+        env0 = {o.env: os.environ.get(o.env) for o in opciones.OPCIONES}   # (las pruebas apagan la IA y las etiquetas)
+        try:
+            sw.setChecked(False)
+            assert os.environ.get("RAWFLOW_IGUALAR") == "0"
+            w._options_reset()
+            assert sw.isChecked() and "RAWFLOW_IGUALAR" not in os.environ
+        finally:
+            opciones.reset(w.settings)
+            for e, v in env0.items():
+                if v is None:
+                    os.environ.pop(e, None)
+                else:
+                    os.environ[e] = v
+        assert w.btn_auto.text() == "" and w.btn_auto.width() == 52                  # interruptor de fila
+        # Soporte
+        w.menu_tabs["soporte"][0].click()
+        _girar(app, 0.3)
+        sop = w.menu_tabs["soporte"][1].widget()
+        btns = {b.text() for b in sop.findChildren(ra.QPushButton)}
+        assert {"Ver registro", "Ver historial", "Ver problemas", "Abrir carpeta", "Empezar recorrido",
+                "Buscar versión nueva", "Copiar reporte"} <= btns, btns
+        assert w.about_line.text().startswith("RawFlow ")
+        w.menu.hide()
+    finally:
+        w.shutdown()
+        w.close()
+
+
+@prueba("(21-dic-2026, «sigue puliendo la página de ajustes y todas sus pestañas») Buscador de Ajustes: filtra las filas "
+        "de todas las pestañas (sin acentos ni mayúsculas, todas las palabras), marca las que coinciden, dice cuántas tiene "
+        "cada pestaña y salta a la que tiene; borrar la búsqueda lo deja todo como estaba. Avisos de la barra: «7/8» con un "
+        "paso apagado; Ctrl+1…4 cambian de pestaña")
+def ajustes_buscador():
+    app = _qt_app()
+    from rawflow import app as ra
+    w = ra.MainWindow()
+    w._log = lambda m: None
+    try:
+        w.setGeometry(0, 0, 1600, 1000)
+        w.show()
+        _girar(app, 0.3)
+        w._open_menu("pasos")
+        _girar(app, 0.3)
+        n_rows = len(w.menu_index)
+        assert n_rows >= 30, n_rows
+        counts = w._menu_search("ETIQUETAS")
+        assert counts["ajustes"] == 2 and counts["pasos"] == 0, counts
+        assert w.menu_stack.currentWidget() is w.menu_tabs["ajustes"][1]                # saltó a General
+        vis = [e for e in w.menu_index if e["w"].isVisibleTo(e["w"].window()) and e["tab"] == "ajustes"]
+        assert len(vis) == 2 and all(e["w"].property("hit") for e in vis)
+        assert w.menu_badges["ajustes"].text() == "2" and w.menu_badges["pasos"].isHidden()
+        counts = w._menu_search("revela ruido")                                       # todas las palabras
+        assert counts["pasos"] == 1 and w.menu_stack.currentWidget() is w.menu_tabs["pasos"][1]
+        assert w._menu_search("seleccion")["ajustes"] >= 2                            # sin acento
+        assert w._menu_search("JPEGmini")["programas"] == 1
+        counts = w._menu_search("palabra-que-no-existe")
+        assert not any(counts.values()) and not w.menu_empty["pasos"].isHidden()
+        w._menu_search("")
+        assert all(not e["w"].isHidden() for e in w.menu_index) and w.menu_empty["pasos"].isHidden()
+        assert not any(e["w"].property("hit") for e in w.menu_index)
+        # avisos sin buscar: un paso apagado
+        k = next(i for i in ra.TOGGLEABLE if i not in w.steps_off and i in w.menu_switches
+                 and w.menu_switches[i][0].isEnabled())
+        w._menu_step(k, False)
+        assert w.menu_badges["pasos"].text() == f"{len(ra.STEPS) - len(w.steps_off)}/{len(ra.STEPS)}"
+        w._steps_all_on()
+        assert w.menu_badges["pasos"].isHidden()
+        # Ctrl+3 → Programas
+        from PySide6.QtGui import QShortcut
+        scs = {s.key().toString(): s for s in w.menu.findChildren(QShortcut)}
+        assert {"Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+F"} <= set(scs), scs
+        scs["Ctrl+3"].activated.emit()
+        assert w.menu_stack.currentWidget() is w.menu_tabs["programas"][1]
+        w.menu.hide()
+    finally:
+        w.shutdown()
+        w.close()
+
+
+@prueba("(21-dic-2026, revisión) Búsqueda a fondo SEGURA: una InstallLocation de fabricante («…\\Adobe») no hace suyo lo de "
+        "Photoshop; un tipo de archivo de Windows (jpegfile) con un verbo del programa pierde solo ese verbo; una clave que "
+        "también apunta a otro programa con %ProgramFiles% no se borra; un servicio que no es suyo, tampoco; y "
+        "«…\\imagenai» no hace suyo «…\\imagenai-otra»")
+def programas_a_fondo_seguro():
+    import tempfile
+    from rawflow import programas_admin as pa
+    tmp = Path(tempfile.mkdtemp())
+    keys = ("ProgramW6432", "ProgramFiles", "ProgramData", "APPDATA", "LOCALAPPDATA", "TEMP", "USERPROFILE")
+    env0 = {k: os.environ.get(k) for k in keys}
+    try:
+        for k, sub in zip(keys, ("PF", "PF", "PD", "Roaming", "Local", "Local/Temp", "Home")):
+            os.environ[k] = str(tmp / sub)
+        lum = f"{tmp}\\PF\\Skylum\\Luminar Neo"
+        ps = f"{tmp}\\PF\\Adobe\\Adobe Photoshop 2027\\Photoshop.exe"
+        C = "HKLM\\SOFTWARE\\Classes"
+        pa._FAKE_REG.clear()
+        pa._FAKE_REG.update({
+            f"{C}\\jpegfile\\shell\\open\\command": {"": "%SystemRoot%\\System32\\rundll32.exe x"},
+            f"{C}\\jpegfile\\shell\\LuminarEditar\\command": {"": f'"{lum}\\Luminar Neo.exe" "%1"'},
+            f"{C}\\jpegfile\\DefaultIcon": {"": f"{lum}\\Luminar Neo.exe,0"},
+            f"{C}\\Skylum.LuminarMezcla\\shell\\open\\command": {"": f'"{lum}\\Luminar Neo.exe" "%1"'},
+            f"{C}\\Skylum.LuminarMezcla\\shell\\edit\\command": {"": '"%ProgramFiles%\\Otro\\otro.exe" "%1"'},
+            "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Ayudante": {"ImagePath": f'"{lum}\\ayuda.exe"',
+                                                                     "Otro": "C:\\Otro\\x.dll"},
+            f"{C}\\Photoshop.Image.27\\shell\\open\\command": {"": f'"{ps}" "%1"'},
+            "HKCU\\Software\\Microsoft\\DirectX\\UserGpuPreferences": {f"{tmp}\\Home\\imagenai-otra\\x.exe": "1",
+                                                                       f"{tmp}\\Home\\imagenai\\y.exe": "1"},
+        })
+        d = pa.deep_scan(pa.BY_KEY["luminar"], {"InstallLocation": lum})
+        assert d.keys == [f"{C}\\jpegfile\\shell\\LuminarEditar"], d.keys          # solo su verbo
+        assert d.services == []                                                     # el servicio no es solo suyo
+        # Bridge con InstallLocation de fabricante: Photoshop no se toca
+        assert f"{tmp}\\pf\\adobe".lower() not in pa._tokens(pa.BY_KEY["bridge"], {"InstallLocation": f"{tmp}\\PF\\Adobe"})
+        db = pa.deep_scan(pa.BY_KEY["bridge"], {"InstallLocation": f"{tmp}\\PF\\Adobe"})
+        assert not any("Photoshop" in k for k in db.keys), db.keys
+        # el borde: «…\\imagenai» no es «…\\imagenai-otra»
+        di = pa.deep_scan(pa.BY_KEY["imagen"], {})
+        names = [v for _, v in di.values]
+        assert any(v.endswith("imagenai\\y.exe") for v in names) and not any("imagenai-otra" in v for v in names), names
+    finally:
+        pa._FAKE_REG.clear()
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @prueba("(14-dic-2026, «sigue puliendo») La tira de fotos finales (168 px) entra creciendo desde 0 y se va "
@@ -6235,7 +7132,6 @@ def p165():
 @prueba("(14-dic-2026) Luminar: con todas ya en la carpeta, espera a que cada JPEG esté ENTERO (antes bastaban 3 s sin "
         "crecer: una que aún escribía, a 100 % y a un disco lento, pasaba cortada); si alguna sigue cortada, lo dice")
 def p166():
-    import threading
     from rawflow import luminar_win
     d = td.fresh("p166_luminar")
     fotos = []
@@ -7006,7 +7902,7 @@ def pa17():
         iw.ws.windows, iw.force_close, iw.diag = orig
     # y el reintento del paso de Imagen cierra Bridge a la fuerza si la X no basta
     src = Path(sys.modules["rawflow.pipeline"].__file__).read_text(encoding="utf-8") if "rawflow.pipeline" in sys.modules \
-        else (Path(__file__).resolve().parents[1] / "rawflow" / "pipeline.py").read_text(encoding="utf-8")
+        else (Path(__file__).resolve().parents[1] / "rawflow" / "nucleo" / "pipeline.py").read_text(encoding="utf-8")
     assert "imagen_win.force_close(imagen_win.BRIDGE_EXE)" in src
 
 
@@ -7195,7 +8091,7 @@ def pa22():
     t = nivelar.shadow_text(res)
     assert t.startswith("Modo sombra: en 2 fotos") and " pasos de Imagen (color: 100 K)" in t and "," in t, t
     assert nivelar.shadow([sin, rf], "Vacío", d / "sombra") is None and not (d / "sombra" / "Vacío.jsonl").exists()
-    src = (Path(__file__).resolve().parent.parent / "rawflow" / "pipeline.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "rawflow" / "nucleo" / "pipeline.py").read_text(encoding="utf-8")
     i = src.index("self._finish_imagen(dngs)                             # archivar y cerrar")
     assert "self._shadow(dngs)" in src[i:i + 700], "el paso de Imagen no llama al modo sombra"
 
@@ -7222,7 +8118,7 @@ def pa23():
     p._watch_step = pl.STEP_LUM
     p._crash_watch_start()                                            # RAWFLOW_SIN_APPS=1: no arranca
     assert getattr(p, "_crash_thread", None) is None
-    src = (Path(__file__).resolve().parent.parent / "rawflow" / "pipeline.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "rawflow" / "nucleo" / "pipeline.py").read_text(encoding="utf-8")
     i = src.index("# Luminar: cerrarlo para reintentar limpio")
     assert "imagen_win.force_close(luminar_win.EXE)" in src[i:i + 500]
 
@@ -7739,9 +8635,11 @@ class _HerramientasImagen:
             ("Blanquear los dientes", 419), ("Máscara de fondo", 470), ("Eliminación de objetos", 522),
             ("Reducción de ruido", 574))
 
-    def __init__(self, marcadas, sin_x=()):
+    def __init__(self, marcadas, sin_x=(), contador=True, invisibles=()):
         self.on = list(marcadas)                 # en el orden en que se marcaron (así salen las etiquetas)
         self.sin_x = set(sin_x)                  # etiquetas cuya «×» no lee el OCR
+        self.contador = contador                 # (20-dic-2026) Imagen 27.10.9 ya no escribe «(5/10)»
+        self.invisibles = set(invisibles)        # etiquetas que el OCR no lee nunca (ni su «×»)
         self.clicks, self.log_lines = [], []
         self.log = self.log_lines.append
 
@@ -7756,13 +8654,14 @@ class _HerramientasImagen:
         return out
 
     def ocr(self, scale=1, region=None):
-        b = [{"t": f"Herramientas seleccionadas ({len(self.on)}/10)", "x": 271, "y": 101, "w": 204, "h": 12},
+        lab = f"Herramientas seleccionadas ({len(self.on)}/10)" if self.contador else "Herramientas seleccionadas"
+        b = [{"t": lab, "x": 271, "y": 101, "w": 204, "h": 12},
              {"t": "Recomendadas para Bodas", "x": 316, "y": 171, "w": 158, "h": 12},
              {"t": "Vista previa", "x": 653, "y": 170, "w": 68, "h": 12},
              {"t": "Recomendadas", "x": 94, "y": 139, "w": 89, "h": 10},
              {"t": "crear proyecto", "x": 902, "y": 626, "w": 86, "h": 12}]
         b += [{"t": t, "x": 305, "y": y, "w": 9 * len(t), "h": 10} for t, y in self.ROWS]
-        return b + self._chips()
+        return b + [c for c in self._chips() if c["t"].removesuffix(" X") not in self.invisibles]
 
     ocr_tiles = ocr
 
@@ -7806,6 +8705,22 @@ def pa35():
         s = _HerramientasImagen(quiero + ["Suavizar la piel"], sin_x={"Enderezar"})
         assert iw._set_tools(s, tries=3) is False and not s.clicks and avisos == ["imagen-herramientas"]
         assert "⚠" in s.log_lines[-1] and "el proyecto se crea con las que hay" in s.log_lines[-1]
+        # (20-dic-2026) Imagen 27.10.9 sin contador «(5/10)»: avisaba con las 5 bien puestas. Dos lecturas iguales valen
+        for ya in ([], quiero[:2] + ["Suavizar la piel"], quiero + ["Suavizar la piel"], quiero,
+                   ["Suavizar la piel", "Reducción de ruido"]):
+            s = _HerramientasImagen(ya, contador=False)
+            assert iw._set_tools(s) is True, ("sin contador", ya, s.on, s.log_lines)
+            assert set(s.on) == set(quiero) | ({"Reducción de ruido"} & set(ya)), (ya, s.on)
+            assert (not s.clicks) == (sorted(ya) == sorted(quiero)), (ya, s.clicks)
+        # …una «×» sin leer → no se toca nada y se avisa
+        avisos.clear()
+        s = _HerramientasImagen(quiero + ["Suavizar la piel"], sin_x={"Enderezar"}, contador=False)
+        assert iw._set_tools(s, tries=3) is False and not s.clicks and avisos == ["imagen-herramientas"]
+        # …y una etiqueta puesta que el OCR no lee: el clic que la quitaría se deshace (queda puesta) y se avisa
+        avisos.clear()
+        s = _HerramientasImagen(quiero, contador=False, invisibles={"Enderezar"})
+        assert iw._set_tools(s) is False and set(s.on) == set(quiero) and len(s.clicks) == 2, (s.on, s.clicks)
+        assert avisos == ["imagen-herramientas"]
     finally:
         iw.time, iw.diag = viejo
     # lo que leyó el OCR de Windows (×2) en la captura real del usuario: las 6 etiquetas, el contador y las filas
@@ -7815,6 +8730,19 @@ def pa35():
     assert 600 <= icon_x <= 614 and set(rows) == set(iw.TOOL_NAMES), (icon_x, sorted(rows))
     piel = chosen["piel"]                          # su «×» está en x≈843 (la captura)
     assert 836 <= piel["x"] + piel["w"] - 0.6 * piel["h"] <= 846
+    # (20-dic-2026, prueba en vivo con una cuenta nueva) NINGUNA marcada: Imagen no pinta «Herramientas seleccionadas»
+    # y el paso se tomaba por «no se ve»: el proyecto salió sin herramientas. Lo que leyó el OCR ese día:
+    caja = lambda t, x, y: {"t": t, "x": x, "y": y, "w": 7 * len(t), "h": 12}      # noqa: E731
+    nada = [caja("Herramientas IA", -1439, 697), caja("Herramientas de IA", -626, 698),
+            caja("Recomendadas para Bodas", -1179, 770), caja("Vista previa", -842, 770),
+            caja("Recomendadas", -1400, 806), caja("Enderezar", -1190, 862), caja("Máscara de", -1190, 913),
+            caja("Suavizar la piel", -1190, 966), caja("Blanquear los dientes", -1190, 1018),
+            caja("Máscara de fondo", -1190, 1070), caja("5 fotos seleccionadas", -1445, 1278),
+            caja("crear proyecto", -592, 1293)]
+    chosen, rows, icon_x, n, n_x = iw._tool_layout(nada)
+    assert chosen == {} and n is None and n_x == 0 and set(rows) == {"enderezar", "piel", "dientes", "fondo"}, rows
+    assert -893 <= icon_x <= -883, icon_x                                  # el ⊕ de cada fila está en x≈−888
+    assert iw._tool_layout([b for b in nada if "Recomendadas para" not in b["t"]]) is None
 
 
 
@@ -8299,6 +9227,7 @@ def pa37():
 def pa38():
     import json as _json
     from types import SimpleNamespace
+    from unittest import mock
     from rawflow import imagen_win as iw
     bx = _json.loads(_FLUJO_OCR)                       # (OCR ×2 de la prueba grabada del 16-dic)
     assert iw._profile_seen(bx, "CLEAN & CRISP") == "ok"
@@ -8315,6 +9244,79 @@ def pa38():
         assert "⚠" in logs[-1] and "MOODY BRIDES" in logs[-1] and iw.PROFILE in logs[-1], logs
         s = SimpleNamespace(log=logs.append, ocr=lambda scale=1: bx, ocr_tiles=lambda sc=3: bx)
         assert iw._check_profile(s) is True and logs[-1] == "Imagen: perfil CLEAN & CRISP."
+        # (20-dic-2026, prueba en vivo con una cuenta nueva) sin perfil por defecto: «Elegir perfil ▾» → se elige
+        caja = lambda t, x, y, w=90, h=12: {"t": t, "x": x, "y": y, "w": w, "h": h}     # noqa: E731
+        vacio = [caja("Edición con IA", 544, 403), caja("Elige un Perfil IA para con", 545, 476),
+                 caja("Elegir perfil v", 1329, 476), caja("Siguiente", 1369, 842)]
+        lista = vacio + [caja("Añadidos desde la Selecci", 1163, 518), caja("CLEAN & CRISP", 1163, 547),
+                         caja("WARM SKIN TONES", 1163, 624), caja("BODY LANGUAGE", 1163, 660)]
+        puesto = [caja("Edición con IA", 544, 403), caja("CLEAN & CRISP", 544, 477), caja("RAW", 648, 478),
+                  caja("Actualizar", 1208, 476), caja("Cambiar perfil v", 1313, 476), caja("Siguiente", 1367, 848)]
+
+        def imagen(tiene=True):
+            est, clics = {"v": vacio}, []
+
+            def tap(txt, timeout=8, after=1.2):
+                clics.append(txt)
+                est["v"] = lista if tiene else vacio + lista[-2:]
+                return next(b for b in vacio if b["t"].startswith(txt))
+
+            def click_box(b, after=1.2):
+                clics.append(b["t"])
+                est["v"] = puesto
+            return SimpleNamespace(log=logs.append, ocr=lambda scale=1: est["v"], ocr_tiles=lambda sc=3: est["v"],
+                                   tap=tap, click_box=click_box, esc=lambda: clics.append("esc")), clics
+        with mock.patch.object(iw.time, "sleep", lambda _s: None):
+            s, clics = imagen()
+            assert iw._check_profile(s) is True and clics == ["Elegir perfil", "CLEAN & CRISP"], clics
+            assert "elijo CLEAN & CRISP" in logs[-1], logs[-1]
+            # la cuenta no tiene ese perfil: se añade desde la Biblioteca y el paso se repite (error NO fatal)…
+            pedidos = []
+            iw._PROFILE_ADDED.clear()
+            cuenta = {"id": "cuenta-a"}
+            with mock.patch.object(iw, "_add_profile", lambda _s, w: pedidos.append(w) or True), \
+                    mock.patch.object(iw, "account", lambda: cuenta["id"]):
+                s, clics = imagen(tiene=False)
+                try:
+                    iw._check_profile(s)
+                    raise AssertionError("debía repetir el paso")
+                except iw.UIError as e:
+                    assert "lo he añadido" in str(e) and not str(e).startswith("No encuentro el perfil"), e
+                assert pedidos == ["CLEAN & CRISP"] and clics == ["Elegir perfil", "esc"], (pedidos, clics)
+                s, clics = imagen(tiene=False)                # …una sola vez: si sigue sin estar, para con el motivo
+                try:
+                    iw._check_profile(s)
+                    raise AssertionError("debía parar")
+                except iw.UIError as e:
+                    assert str(e).startswith("No encuentro el perfil") and "Biblioteca de perfiles" in str(e), e
+                assert pedidos == ["CLEAN & CRISP"] and avisos[-1] == "imagen-sin-perfil", (pedidos, avisos)
+                # (21-dic-2026, revisión) con OTRA cuenta (la prueba se agotó y se entró con otra) se vuelve a añadir
+                cuenta["id"] = "cuenta-b"
+                s, clics = imagen(tiene=False)
+                try:
+                    iw._check_profile(s)
+                    raise AssertionError("debía repetir el paso con la cuenta nueva")
+                except iw.UIError as e:
+                    assert "lo he añadido" in str(e), e
+                assert pedidos == ["CLEAN & CRISP", "CLEAN & CRISP"], pedidos
+            iw._PROFILE_ADDED.clear()
+            with mock.patch.object(iw, "_add_profile", lambda _s, _w: False):     # no se pudo añadir: para igual
+                s, clics = imagen(tiene=False)
+                try:
+                    iw._check_profile(s)
+                    raise AssertionError("debía parar")
+                except iw.UIError as e:
+                    assert str(e).startswith("No encuentro el perfil"), e
+            # la tarjeta de la Biblioteca: el nombre EXACTO (no «CLEAN & CRISP - JPEG») y su «Usar para editar»
+            caja = lambda t, x, y: {"t": t, "x": x, "y": y, "w": 8 * len(t), "h": 12}      # noqa: E731
+            sb = SimpleNamespace(rect=(0, 0, 1942, 1102))
+            bib = [caja("CLEAN & CRISP - ...", 780, 1023), caja("Usar para", 890, 1090),
+                   caja("LOVE & LIGHT", 198, 566), caja("Usar para", 308, 636),
+                   caja("CLEAN & CRISP", 198, 313), caja("Comparar", 151, 378), caja("Usar para", 308, 378)]
+            nombre, usar = iw._library_card(sb, bib, "CLEAN & CRISP")
+            assert (nombre["y"], usar["x"], usar["y"]) == (313, 308, 378), (nombre, usar)
+            assert iw._library_card(sb, bib, "SILVER FILM") is None
+            assert iw._library_card(sb, bib[:2], "CLEAN & CRISP") is None
     finally:
         iw.diag = viejo
 
@@ -8688,6 +9690,2019 @@ def pa51():
     w.deleteLater()
     app.processEvents()
 
+
+@prueba("(20-dic-2026, auditoría) Las pruebas nunca abren la caché de la Selección de VERDAD (con otra versión en el "
+        "código que la instalada, abrirla la vaciaba): usan su carpeta temporal. Y si faltan modelos, el aviso de "
+        "Windows manda a reinstalar la IA local de RawFlow, no CineCaptions ni el Tráiler (no se usan desde el 11-dic)")
+def pa52():
+    from unittest import mock
+    from rawflow import clip_win
+    from rawflow import seleccion as S
+    from rawflow import seleccion_win as W
+    assert os.environ.get("RAWFLOW_SIN_APPS") == "1"
+    otra = os.environ.pop("RAWFLOW_CACHE_DIR", None)
+    try:
+        c = W.Cache.open()
+        assert c is not None
+        try:
+            ruta = Path(c.db.execute("PRAGMA database_list").fetchone()[2])
+        finally:
+            c.close()
+        assert ruta.parent.resolve() == core.TEST_DIR.resolve(), ruta
+        real = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "RawFlow" / "seleccion_cache.sqlite"
+        assert ruta.resolve() != real.resolve()
+    finally:
+        if otra is not None:
+            os.environ["RAWFLOW_CACHE_DIR"] = otra
+    # el aviso: CLIP estaba (lo dice ia_seleccion.json, en la carpeta de la prueba) y ya no
+    S.ia_forget()
+    (S._data_dir() / S.IA_SEEN).write_text('{"CLIP": true, "Gemma": false}', encoding="utf-8")
+    avisos = []
+    try:
+        with mock.patch.object(clip_win, "_python", lambda: None):
+            assert S.ia_missing(avisos.append) == ["CLIP"]
+    finally:
+        S.ia_forget()
+    assert len(avisos) == 1, avisos
+    if sys.platform == "win32":
+        assert "IA local de RawFlow" in avisos[0] and "reinstalar CineCaptions" not in avisos[0], avisos
+    else:
+        assert "volver a instalarlas" in avisos[0], avisos
+
+
+@prueba("(20-dic-2026, auditoría) Luminar en el Mac: la exportación cuenta las fotos que van saliendo (antes el número "
+        "de ventanas pisaba la lista de JPEG de antes y la primera foto exportada rompía el paso 6 con un TypeError)")
+def pa53():
+    from rawflow import luminar_mac as LM
+    d = td.fresh("pa53")
+    out = d / "Fotos finales.exportando"
+    out.mkdir(parents=True)
+    n = 3
+    clics = []
+
+    class Pantalla:
+        def should_stop(self):
+            return False
+
+        def ocr(self):
+            return [{"t": f"{n} seleccionadas", "x": 1, "y": 1, "w": 10, "h": 10},
+                    {"t": "JPEG · Calidad: 100 %", "x": 1, "y": 30, "w": 10, "h": 10}]
+
+        def goto_folder(self, carpeta):                  # Luminar «exporta» al elegir la carpeta
+            for i in range(n):
+                (Path(carpeta) / f"{i + 1}.jpg").write_bytes(b"j" * 200)
+
+        def keys(self, k):
+            clics.append(k)
+
+    nombres = ("_select_all", "_rect", "_find_any", "_click_box", "_panels", "_wait_panel", "_esc", "_diag")
+    guardado = {k: getattr(LM, k) for k in nombres}
+    try:
+        LM._select_all = lambda s: None
+        LM._rect = lambda: (0.0, 0.0, 1.0, 1.0)
+        LM._find_any = lambda s, texts, boxes, exact=False, region=None, r=None: [{"t": texts[0], "x": 5, "y": 5,
+                                                                                   "w": 10, "h": 10}]
+        LM._click_box = lambda s, b, after=0.8: clics.append(b["t"])
+        LM._panels = lambda: 1
+        LM._wait_panel = lambda s, before, timeout=15: True
+        LM._esc = lambda s: None
+        LM._diag = lambda s, label, menus=None, boxes=None: None
+        k = LM._export(Pantalla(), out, n, lambda m: None)
+    finally:
+        for nombre, v in guardado.items():
+            setattr(LM, nombre, v)
+    assert k == n and sorted(p.name for p in out.iterdir()) == ["1.jpg", "2.jpg", "3.jpg"], (k, clics)
+
+
+@prueba("(20-dic-2026, auditoría) Etiquetas: si Windows no deja cambiar la foto un momento (antivirus, vista previa) "
+        "se reintenta; si no se puede, la foto queda como estaba y SIN temporales en «Fotos finales». La orientación "
+        "respeta el EXIF, y si la IA local está pero falla, el registro lo dice")
+def pa54():
+    import struct as _st
+    from unittest import mock
+    import numpy as np
+    import cv2
+    from rawflow import etiquetas as et
+    d = td.fresh("pa54")
+
+    def jpeg(nombre, ancho, alto, orient=None):
+        b = cv2.imencode(".jpg", np.full((alto, ancho, 3), 128, np.uint8))[1].tobytes()
+        if orient is not None:                          # EXIF mínimo: IFD0 con solo «Orientation»
+            tiff = b"II*\x00" + _st.pack("<IH", 8, 1) + _st.pack("<HHIHH", 0x0112, 3, 1, orient, 0) + _st.pack("<I", 0)
+            c = b"Exif\x00\x00" + tiff
+            b = b[:2] + b"\xff\xe1" + _st.pack(">H", len(c) + 2) + c + b[2:]
+        (d / nombre).write_bytes(b)
+        return d / nombre
+
+    assert et.vertical(jpeg("a.jpg", 300, 200)) is False and et.vertical(jpeg("b.jpg", 200, 300)) is True
+    assert et.vertical(jpeg("c.jpg", 300, 200, 1)) is False
+    assert et.vertical(jpeg("d.jpg", 300, 200, 6)) is True           # tumbada en píxeles, se ve vertical
+    assert et.vertical(jpeg("e.jpg", 200, 300, 8)) is False
+    temporales = lambda: [p.name for p in d.iterdir() if "rawflow-tmp" in p.name]   # noqa: E731
+    f = d / "a.jpg"
+    antes = f.read_bytes()
+    real = os.replace
+    with mock.patch.object(et.os, "replace", side_effect=PermissionError(13, "en uso")):
+        try:
+            et.write_tags(f, {"Evento": "Boda"})
+            raise AssertionError("tenía que fallar")
+        except PermissionError:
+            pass
+    assert f.read_bytes() == antes and temporales() == [], temporales()
+    veces = []
+
+    def una_vez(a, b):
+        veces.append(1)
+        if len(veces) == 1:
+            raise PermissionError(13, "en uso")
+        return real(a, b)
+    with mock.patch.object(et.os, "replace", una_vez):
+        et.write_tags(f, {"Evento": "Boda"})
+    assert et.read_tags(f) == {"Evento": "Boda"} and len(veces) == 2 and temporales() == []
+    logs = []
+    with mock.patch.dict(os.environ, {"RAWFLOW_ETIQUETAS": "1"}), \
+            mock.patch.object(et, "momentos", lambda fotos, should_stop=None: None):
+        with mock.patch.object(et, "_clip_paths", lambda: ("python", "modelo", "script")):
+            et.tag_folder(d, "Boda - 20 dic 2026", logs.append)
+        assert any("falló" in m for m in logs), logs
+        logs.clear()
+        with mock.patch.object(et, "_clip_paths", lambda: None):
+            et.tag_folder(d, "Boda - 20 dic 2026", logs.append)
+        assert any("sin la IA local" in m for m in logs) and not any("falló" in m for m in logs), logs
+    assert et.read_tags(d / "d.jpg") == {"Evento": "Boda", "Orientación": "Vertical"}
+
+
+@prueba("(20-dic-2026, auditoría) El instalador de Windows dice los pasos en el MISMO orden que la app: la imagen "
+        "lateral (tools/hacer_icono.py), su descripción y su bienvenida seguían con la Selección IA antes que DxO "
+        "(el orden de antes de la 4.77)")
+def pa55():
+    import ast
+    from rawflow.pipeline import STEPS
+    raiz = Path(__file__).resolve().parent.parent
+    arbol = ast.parse((raiz / "tools" / "hacer_icono.py").read_text(encoding="utf-8"))
+    pasos = next(ast.literal_eval(n.value) for n in arbol.body if isinstance(n, ast.Assign)
+                 and any(getattr(t, "id", "") == "PASOS" for t in n.targets))
+    corto = {"DxO PureRAW": "DxO"}
+    assert [corto.get(p, p) for p in pasos] == [n for n, _ in STEPS], (pasos, STEPS)
+    iss = (raiz / "windows" / "RawFlow.iss").read_text(encoding="utf-8-sig")
+    linea = lambda clave: next(ln for ln in iss.splitlines() if ln.startswith(clave + "="))   # noqa: E731
+    desc, hola = linea("AppComments"), linea("WelcomeLabel2")
+    assert desc.index("DxO") < desc.index("Selección IA") < desc.index("Imagen AI"), desc
+    assert hola.index("copia") < hola.index("revela") < hola.index("aparta las malas") < hola.index("edita"), hola
+
+
+@prueba("(20-dic-2026, auditoría) Los diagnósticos del Mac (Imagen y Luminar) van a core.diag_dir(): en las pruebas, a "
+        "su carpeta temporal (antes, a la real de Application Support, y el de Imagen borraba los más viejos)")
+def pa56():
+    from rawflow import core, luminar_mac as LM
+    assert os.environ.get("RAWFLOW_SIN_APPS") == "1"
+    d = core.diag_dir()
+    assert core.TEST_DIR in d.parents or d == core.TEST_DIR, d
+    real = Path.home() / "Library/Application Support/RawFlow/diagnostico"
+    antes = sorted(real.iterdir()) if real.is_dir() else None
+
+    class Pantalla:                                     # sin «run» ni nada: la captura falla y se sigue
+        pass
+    LM._diag(Pantalla(), "pa56-prueba", menus=[["Archivo", "Catálogo", "Nuevo"]])
+    hechos = sorted(d.glob("*-pa56-prueba-menus.txt"))
+    assert len(hechos) == 1 and "Archivo › Catálogo › Nuevo" in hechos[0].read_text(encoding="utf-8"), hechos
+    assert (sorted(real.iterdir()) if real.is_dir() else None) == antes
+
+
+@prueba("(20-dic-2026, «datos más precisos») Tiempos estimados: en un evento de verdad el ritmo por foto es el de los "
+        "ÚLTIMOS eventos de verdad (lo reciente pesa más), no la recta de las 30 últimas mediciones; Retouch4me sigue "
+        "con la mediana de sus 3 últimos; una prueba de 10 fotos, con la recta; y al retomar un evento, lo mismo")
+def pa57():
+    from unittest import mock
+    from rawflow import core, timing as T
+    viejos = [(300 + 50 * i, 0, 15 + 4.0 * (300 + 50 * i)) for i in range(6)]        # antes: 4 s/foto
+    nuevos = [(400, 0, 15 + 3.0 * 400), (500, 0, 15 + 3.0 * 500), (450, 0, 15 + 3.0 * 450)]   # ahora: 3 s/foto
+    h = {"dxo": viejos + nuevos,
+         "ret": [(300, 0, 270 + 20.0 * 300), (400, 0, 270 + 14.0 * 400), (350, 0, 270 + 13.5 * 350),
+                 (320, 0, 270 + 13.0 * 320), (8, 0, 400.0)]}                           # (y una prueba de 8 fotos)
+    verdad = 15 + 3.0 * 500
+    f0, spp0, _ = T.model("dxo", h)
+    f, spp = T.rate("dxo", h, True)
+    assert abs((f + spp * 500) - verdad) / verdad < 0.06, (f, spp)                    # sigue el ritmo de ahora
+    assert abs((f + spp * 500) - verdad) < abs((f0 + spp0 * 500) - verdad), (f0, spp0, f, spp)
+    assert T.rate("dxo", h, False) == (f0, spp0)                                      # prueba pequeña: la recta
+    fr, sr = T.rate("ret", h, True)
+    fm, _, _ = T.model("ret", h)
+    esperado = T._median([(sec - fm) / k for k, _, sec in h["ret"] if k > T.GRANDE][-3:])
+    assert fr == fm and abs(sr - esperado) < 1e-9, (sr, esperado)
+    with mock.patch.object(T, "_history", lambda: h), mock.patch.object(T, "_rawflow_edits", lambda: False):
+        est = T.Estimator().estimate(500, 500 * 25_000_000)
+        assert abs(est[1] - (f + spp * 500)) < 1e-6 and abs(est[4] - (fr + sr * 500)) < 1e-6, est
+        # retomado con 1 DNG ya hecho: DxO las 499 que faltan y Retouch4me las 500, con el MISMO ritmo
+        ev = td.fresh("pa57") / "Boda - 20 dic 2026"
+        td.write(ev / core.OUTPUT_SUBFOLDER / "A-DxO_DeepPRIME XD3.dng", b"d" * 10)
+        with mock.patch.object(core, "processed_stems", lambda d: {"a"}):          # (un DNG falso no es «completo»)
+            e2 = T.Estimator().estimate_event(ev, 500, 500 * 25_000_000, start=1)
+        assert abs(e2[1] - (f + spp * 499)) < 1e-6, (e2[1], f + spp * 499)
+        assert abs(e2[4] - (fr + sr * 500)) < 1e-6, (e2[4], fr + sr * 500)
+
+
+@prueba("(20-dic-2026, «prueba Imagen AI si tiene el perfil creado») Otra cuenta de Imagen: tras agotarse la prueba el "
+        "usuario cerró sesión y entró con una cuenta nueva. El plan de la cuenta de antes («0 de 2.000») ya no vale "
+        "(el botón y el aviso de antes de empezar no lo usan) y el proyecto del evento, que está en la otra cuenta, se "
+        "crea de nuevo en esta en vez de fallar siempre con «No encuentro el proyecto»; con la MISMA cuenta sigue "
+        "sin crearse otro (se cobraría dos veces)",
+        solo_win="la app de Imagen de Windows y su registro")
+def pa58():
+    from unittest import mock
+    from rawflow import imagen_win as I
+    base = td.fresh("pa58")
+    d = base / "imagenai" / "logs"
+    d.mkdir(parents=True)
+
+    def cola(uid):
+        return f',"processType":"renderer","session_id":"x","user_id":"{uid}"}}\n'
+    prueba0 = ('[2026-12-20T20:21:11.000Z] info: export_price_estimate {"0":{"projectId":"1","images":479,"cost":null,'
+               '"trial":{"photos_for_trial":2000,"photos_left_before_export":0,"exceeds_trial":true}}')
+    crea = ('[2026-12-20T20:06:26.000Z] info: @@ createProjectInServerFn {"0":"{\\"project\\":{\\"type\\":\\"editing\\",'
+            '\\"name\\":\\"Boda - 19 dic 2026\\",\\"image_type\\":\\"RAW\\"}}"')
+    f = d / "renderer.2026-12-20.log"
+    f.write_text(crea + cola(935957) + prueba0 + cola(935957), "utf-8")
+    with mock.patch.dict(os.environ, {"APPDATA": str(base)}), mock.patch.object(I, "no_apps", lambda: False):
+        I._plan_cache.clear()
+        assert I.account() == "935957" and I.project_account("Boda - 19 dic 2026") == "935957"
+        assert I.project_account("Otro evento") is None
+        assert I.plan()["quedan"] == 0                                    # la misma cuenta: vale
+        with open(f, "a", encoding="utf-8") as h:                         # cierra sesión y entra con otra
+            h.write('[2026-12-20T21:10:54.000Z] info: User logged out, removing queries {"processType":"renderer"}\n'
+                    '[2026-12-20T21:12:22.000Z] info: User changed, reseting query cache {"0":{"previousUser":null,'
+                    '"newUser":"1547077"}' + cola(1547077))
+        assert I.account() == "1547077" and I.project_account("Boda - 19 dic 2026") == "935957"
+        assert I.plan() is None, I.plan()                                 # de la cuenta nueva aún no se sabe nada
+        assert "con esta cuenta" in I.plan_text(None)[1]
+        with open(f, "a", encoding="utf-8") as h:                         # la nueva prepara una descarga: 1.521 quedan
+            h.write('[2026-12-20T22:00:00.000Z] info: export_price_estimate {"0":{"projectId":"2","images":479,'
+                    '"cost":null,"trial":{"photos_for_trial":2000,"photos_left_before_export":2000,'
+                    '"exceeds_trial":false}}' + cola(1547077))
+        assert I.plan()["quedan"] == 2000
+        I._plan_cache.clear()
+
+        # el evento: el proyecto apuntado no está en la lista
+        ev = base / "Boda - 19 dic 2026"
+        dng = ev / "DNGs"
+        td.write(dng / "A.dng", b"d")
+        pfile = dng / ".rawflow_imagen_proyecto"
+        creado = []
+
+        class Hecho(Exception):
+            pass
+
+        def crear(s, dng_dir, project, photo_type, pf):
+            creado.append(project)
+            raise Hecho()
+        dichos = []
+        comunes = [mock.patch.object(I, "Screen", lambda log, stop: mock.Mock(log=log, ocr=lambda *a, **k: [])),
+                   mock.patch.object(I, "_open_projects", lambda s: None),
+                   mock.patch.object(I, "_find_row", lambda s, name: (None, [])),
+                   mock.patch.object(I, "_create_project", crear),
+                   mock.patch.object(I, "HIST", base / "proyectos.txt")]
+        for c in comunes:
+            c.start()
+        try:
+            pfile.write_text("Boda - 19 dic 2026", "utf-8")
+            try:                                                          # otra cuenta: se crea de nuevo, mismo nombre
+                I.edit(ev, "DNGs", dichos.append)
+                raise AssertionError("debía llegar a crear el proyecto")
+            except Hecho:
+                pass
+            assert creado == ["Boda - 19 dic 2026"] and not pfile.exists(), (creado, pfile.exists())
+            assert any("otra cuenta" in t for t in dichos), dichos
+            pfile.write_text("Boda - 19 dic 2026", "utf-8")              # la misma cuenta: NUNCA se crea otro
+            with mock.patch.object(I, "account", lambda: "935957"):
+                try:
+                    I.edit(ev, "DNGs", dichos.append)
+                    raise AssertionError("debía fallar")
+                except I.UIError as e:
+                    assert "No encuentro el proyecto" in str(e), e
+            assert creado == ["Boda - 19 dic 2026"] and pfile.exists()
+            with mock.patch.object(I, "project_account", lambda n: None):  # no consta quién lo creó: tampoco
+                try:
+                    I.edit(ev, "DNGs", dichos.append)
+                    raise AssertionError("debía fallar")
+                except I.UIError as e:
+                    assert "No encuentro el proyecto" in str(e), e
+            assert len(creado) == 1
+        finally:
+            for c in comunes:
+                c.stop()
+
+
+@prueba("(20-dic-2026, «cada que arranque que verifique que no hay actualizaciones en los programas») Al arrancar se "
+        "avisa de un programa con la actualización ya bajada esperando (Imagen, Retouch4me) o anunciada por el "
+        "actualizador de Imagen, y de los que cambiaron de versión desde el arranque anterior; la primera vez y sin "
+        "cambios, nada; un instalador ya instalado (misma versión) no cuenta",
+        solo_win="las versiones de los programas de Windows")
+def pa59():
+    from unittest import mock
+    from rawflow import actualizaciones as A
+    base = td.fresh("pa59")
+    assert A.vt("6.2.0.0") == (6, 2) and A.vt("27.10.9") < A.vt("27.11") and A.vt("1.10.6") < A.vt("1.10.6.743")
+    assert A.check(base / "v.json") == ([], [])                           # en pruebas: no se mira nada
+    assert A.file_version(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "notepad.exe")).count(".") >= 1
+    assert A.file_version(str(base / "no-esta.exe")) == ""
+    pend = base / "imagenai-updater" / "pending"
+    pend.mkdir(parents=True)
+    (pend / "update-info.json").write_text('{"fileName":"ImagenAI-27.10.9-win.exe"}', "utf-8")
+    (pend / "ImagenAI-27.10.9-win.exe").write_bytes(b"x")
+    have = {"Imagen AI": "27.10.9", "DxO PureRAW": "6.10.0.1", "Retouch4me Arams": "1.10.6.743"}
+    store = base / "datos" / "v.json"
+    with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(base)}), mock.patch.object(A, "enabled", lambda: True), \
+            mock.patch.object(A, "installed", lambda: dict(have)), \
+            mock.patch.object(A, "imagen_says", lambda: ("NO_UPDATE", "27.10.9")):
+        assert A.check(store) == ([], []) and store.exists()              # primera vez; el instalador es el ya puesto
+        assert A.check(store) == ([], [])
+        (pend / "update-info.json").write_text('{"fileName":"ImagenAI-27.11.2-win.exe"}', "utf-8")
+        assert A.pending(have) == []                                      # anunciado pero el archivo no está: aún no
+        (pend / "ImagenAI-27.11.2-win.exe").write_bytes(b"x")
+        p, h = A.check(store)
+        assert len(p) == 1 and "Imagen AI" in p[0] and "27.10.9 → 27.11.2" in p[0] and h == [], (p, h)
+        with mock.patch.object(A, "imagen_says", lambda: ("UPDATE_DOWNLOADED", "27.12.0")):
+            assert A.pending(have) == [("Imagen AI", "27.10.9", "27.12.0")]
+        have["Imagen AI"], have["DxO PureRAW"] = "27.11.2", "6.11.0.3"   # se instalaron
+        p, h = A.check(store)
+        assert p == [] and len(h) == 2 and any("DxO PureRAW se actualizó (6.10.0.1 → 6.11.0.3)" in t for t in h), (p, h)
+        assert A.check(store) == ([], [])                                 # ya apuntadas: no se repite
+
+
+@prueba("(20-dic-2026, «soluciona errores de anuncios o pop ups que emergen o actualizaciones de programa… todos esos "
+        "casos que impidan el paso a paso») Un aviso emergente de actualización, novedades, recorrido o encuesta en "
+        "Imagen, Bridge, DxO o Luminar se deja para luego con su botón («Más tarde», «Omitir esta versión», "
+        "«Recordármelo»…), NUNCA con «Actualizar»/«Instalar»; sin aviso (o sin ese botón) no se toca nada; y si "
+        "Imagen exige actualizarse, el paso para con el motivo en vez de gastar reintentos",
+        solo_win="los programas de Windows")
+def pa60():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw, luminar_win as lw
+    caja = lambda t, x, y, w=80, h=16: {"t": t, "x": x, "y": y, "w": w, "h": h}     # noqa: E731
+    clics, dicho = [], []
+    s = SimpleNamespace(rect=(0, 0, 1938, 1098), log=dicho.append, exe=iw.EXE)
+    s.inside = lambda b, r: iw.Screen.inside(s, b, r)
+    s.click_box = lambda b, after=0.8: clics.append(b["t"])
+    s.ocr = lambda *a, **k: []
+    normal = [caja("Proyectos", 20, 300), caja("Nuevo proyecto", 1700, 80), caja("Archivados", 900, 80),
+              caja("Cerrar", 500, 500), caja("Actualizar ajustes", 700, 300)]
+    assert not iw._close_promo(s, normal) and not clics                   # «Cerrar» suelto, sin aviso: no se toca
+    casos = [
+        ([caja("Actualización disponible", 800, 400), caja("Imagen 27.11 está lista", 800, 440),
+          caja("Actualizar ahora", 800, 520), caja("Más tarde", 950, 520)], "Más tarde"),
+        ([caja("Hay una nueva versión de DxO PureRAW", 800, 400), caja("Descargar", 800, 520),
+          caja("Omitir esta versión", 950, 520), caja("Recordármelo más tarde", 1100, 520)], "Omitir esta versión"),
+        ([caja("Novedades de Adobe Bridge", 800, 300), caja("Más información", 800, 520), caja("Cerrar", 950, 520)],
+         "Cerrar"),
+        ([caja("¿Quieres hacer un recorrido rápido?", 800, 300), caja("Empezar", 800, 520), caja("Omitir", 950, 520)],
+         "Omitir"),
+        ([caja("What's new in Imagen", 800, 300), caja("Got it", 950, 520)], "Got it"),
+    ]
+    for boxes, quiere in casos:
+        clics.clear()
+        assert iw._close_promo(s, normal[:3] + boxes) and clics == [quiere], (quiere, clics)
+    clics.clear()                                                         # sin botón de dejarlo: nada (ni «Actualizar»)
+    assert not iw._close_promo(s, [caja("Actualización disponible", 800, 400), caja("Actualizar ahora", 800, 520)])
+    assert not clics
+    # Luminar: lo mismo, con su registro
+    vistos = []
+    sl = SimpleNamespace(ocr=lambda: casos[0][0], click_box=lambda b, after=0.8: clics.append(b["t"]))
+    assert lw._close_ads(sl, vistos.append) and clics == ["Más tarde"] and "Luminar" in vistos[0], (clics, vistos)
+    # Imagen exige actualizarse (lo dice su registro)
+    d = td.fresh("pa60") / "imagenai" / "logs"
+    d.mkdir(parents=True)
+
+    def estado(st, force):
+        return ('[2026-12-21T10:00:00.000Z] info: update-manager status change {"0":{"status":"%s","version":"27.12.0",'
+                '"is_force_update":%s,"is_dead_version":false},"processType":"renderer"}\n' % (st, force))
+    with mock.patch.dict(os.environ, {"APPDATA": str(d.parent.parent)}), mock.patch.object(iw, "no_apps", lambda: False):
+        assert iw.forced_update() is None
+        (d / "renderer.2026-12-21.log").write_text(estado("NO_UPDATE", "false"), "utf-8")
+        assert iw.forced_update() is None
+        (d / "renderer.2026-12-21.log").write_text(estado("UPDATE_AVAILABLE", "false"), "utf-8")
+        assert iw.forced_update() is None                                 # opcional: se deja para luego, no para
+        (d / "renderer.2026-12-21.log").write_text(estado("UPDATE_AVAILABLE", "true"), "utf-8")
+        msg = iw.forced_update()
+        assert msg and msg.startswith(iw.FORCE_ERR) and "27.12.0" in msg, msg
+
+
+@prueba("(20-dic-2026, «verifica que los perfiles siempre estén y si no están los creas») Si falta el preajuste "
+        "«CINEMA» en DxO PureRAW, en Retouch4me Arams o en Luminar Neo, RawFlow lo crea con la copia que lleva dentro; "
+        "uno que ya existe (aunque sea distinto) NO se toca; y sin la carpeta del programa lo dice en vez de fallar")
+def pa61():
+    import json as _json
+    import sqlite3
+    from unittest import mock
+    from rawflow import core, luminar_win as lw, preajustes as pj, retouch_engine as r
+    base = pj.base_dir()
+    assert base and (base / "dxo_CINEMA.json").exists() and (base / "arams_CINEMA.json").exists() \
+        and (base / "luminar" / "CINEMA.lnp" / "template.lmps").exists(), base
+    d = td.fresh("pa61")
+    # --- DxO
+    pres = d / "ProcessingPresets.json"
+    pres.write_text(_json.dumps([{"name": "DeepPRIME XD3 - DNG", "id": 2}]), encoding="utf-8")
+    with mock.patch.object(core, "pureraw_presets_file", lambda _a="": pres):
+        assert pj.ensure_dxo("x") == (True, "creado")
+        data = _json.loads(pres.read_text(encoding="utf-8"))
+        assert [x["name"] for x in data] == ["CINEMA", "DeepPRIME XD3 - DNG"] and data[0]["id"] == 3, data
+        assert data[0]["DngOutputFormat"] is True and data[0]["ProcessingTypedValue"] == core.DXO_XD3
+        assert (d / "ProcessingPresets.backup-antes-de-RawFlow.json").exists()
+        antes = pres.read_bytes()
+        assert pj.ensure_dxo("x") == (True, "") and pres.read_bytes() == antes          # ya está: no se toca
+        pres.write_text(_json.dumps([{"name": "Otro", "id": 7}]), encoding="utf-8")     # …y el paso 3 lo crea solo
+        assert core.ensure_preset_first("x", "CINEMA", destination=d / "DNGs") == "CINEMA"
+        assert _json.loads(pres.read_text(encoding="utf-8"))[0]["CustomDestinationFolderValue"] == str(d / "DNGs")
+    with mock.patch.object(core, "pureraw_presets_file", lambda _a="": None):
+        ok, why = pj.ensure_dxo("x")
+        assert not ok and "PureRAW" in why
+    # --- Arams
+    db = d / "db.sqlite"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE 'Presets' (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, value TEXT NOT NULL)")
+    con.commit()
+    con.close()
+    with mock.patch.object(r, "DB", db):
+        assert pj.ensure_arams() == (True, "creado") and pj.ensure_arams() == (True, "")
+        p = r.read_preset()
+        assert p["name"] == "CINEMA" and sum(1 for x in p["preset"] if x.get("selected")) >= 1
+        con = sqlite3.connect(str(db))
+        con.execute("UPDATE Presets SET value = ?", ('{"name": "CINEMA", "preset": []}',))
+        con.commit()
+        con.close()
+        assert pj.ensure_arams() == (True, "") and r.read_preset()["preset"] == []       # el del usuario manda
+        con = sqlite3.connect(str(db))
+        con.execute("DELETE FROM Presets")
+        con.commit()
+        con.close()
+        if sys.platform == "win32":
+            assert r.read_preset()["name"] == "CINEMA"                                   # el paso 5 lo crea solo
+    with mock.patch.object(r, "DB", d / "no-hay.sqlite"):
+        ok, why = pj.ensure_arams()
+        assert not ok and "Arams" in why
+    # --- Luminar
+    lum = d / "Luminar Neo"
+    # (20-dic-2026) con Luminar abierto de verdad (un evento en marcha) la respuesta añade «ciérralo…»: la prueba no
+    # depende de lo que esté abierto en el equipo
+    with mock.patch.object(lw, "DATA", lum), mock.patch.object(pj, "_running", lambda exe: False):
+        ok, why = pj.ensure_luminar()
+        assert not ok and "Luminar" in why                                               # nunca se abrió: se dice
+        (lum / "Data").mkdir(parents=True)
+        assert lw.find_preset() is None
+        assert pj.ensure_luminar() == (True, "creado") and lw.find_preset() == "CINEMA"
+        hechas = sorted(p.name for p in (lum / "Data" / "Presets" / "Users").iterdir())
+        assert len(hechas) == 1 and hechas[0].endswith(".lnp") and (lum / "Data/Presets/Users" / hechas[0] / "icon.jpg").exists()
+        assert pj.ensure_luminar() == (True, "") \
+            and sorted(p.name for p in (lum / "Data" / "Presets" / "Users").iterdir()) == hechas
+    assert pj.check("x") == ([], [])                                                     # en pruebas no mira el equipo
+
+
+@prueba("(20-dic-2026, evento de prueba de 2 fotos con una cuenta nueva de Imagen) «Siguiente» se pulsa donde ESTÁ el "
+        "botón rojo (por su color), no donde el OCR dice que está el texto (lo daba 16 px más abajo y el clic caía "
+        "fuera); si no avanza se pulsa otra vez sin saltarse ninguna página; los proyectos en tarjetas se pasan a lista",
+        solo_win="Imagen de Windows")
+def pa62():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw
+    # --- el botón rojo: 56×24 en (120..176, 40..64) de una captura de 300×100 que empieza en (1000, 500)
+    w, h = 300, 100
+    img = bytearray(b"\x12\x12\x12\xff" * (w * h))
+    def pinta(x0, y0, x1, y1, bgr):                       # noqa: E306
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                img[(y * w + x) * 4:(y * w + x) * 4 + 3] = bytes(bgr)
+    pinta(120, 40, 176, 64, (82, 48, 214))                # el rojo de «Siguiente»
+    pinta(135, 48, 160, 56, (255, 255, 255))              # su letra blanca
+    pinta(10, 5, 90, 30, (60, 40, 150))                   # un botón rojo APAGADO (lista de detrás): no cuenta
+    pinta(200, 80, 260, 86, (82, 48, 214))                # una raya roja de 6 px: no es un botón
+    hit = iw.red_button((1000, 500, w, h, bytes(img)), 1000 + 150, 500 + 70)    # el OCR lo daba 18 px más abajo
+    assert hit and abs(hit[0] - 1147.5) <= 1.5 and abs(hit[1] - 551.5) <= 1.5, hit
+    assert iw.red_button((0, 0, w, h, b"\x12\x12\x12\xff" * (w * h)), 150, 50) is None
+    # --- «Siguiente» que no avanza: se pulsa otra vez SOLO si sigue la página de antes
+    pulsos, pagina = [], {"n": 0, "tras": 3}
+    def tap_next(_s, timeout=12):                         # noqa: E306
+        pulsos.append(1)
+        if len(pulsos) >= pagina["tras"]:
+            pagina["n"] = 1
+    def wait(*texts, timeout=30, **_k):                   # noqa: E306
+        if pagina["n"] == 1:
+            return {"t": texts[0]}
+        raise iw.UIError("No apareció")
+    s = SimpleNamespace(wait=wait, log=lambda _t: None, should_stop=lambda: False,
+                        ocr=lambda scale=1: [{"t": "Nombra tu proyecto"}] if pagina["n"] == 0 else [],
+                        find=lambda x, boxes=None: [b for b in boxes if x in b["t"]])
+    with mock.patch.object(iw, "_tap_next", tap_next):
+        assert iw._next_to(s, ("Perfil IA",), ("Nombra tu proyecto",))["t"] == "Perfil IA" and len(pulsos) == 3
+        pulsos.clear()
+        pagina.update(n=0, tras=99)                       # nunca avanza: 4 pulsos y para
+        try:
+            iw._next_to(s, ("Perfil IA",), ("Nombra tu proyecto",))
+            raise AssertionError("debía parar")
+        except iw.UIError:
+            assert len(pulsos) == 4
+        pulsos.clear()                                    # la página YA cambió (carga lenta): no se pulsa de nuevo
+        s2 = SimpleNamespace(wait=wait, log=lambda _t: None, should_stop=lambda: False, ocr=lambda scale=1: [],
+                             find=lambda x, boxes=None: [])
+        try:
+            iw._next_to(s2, ("Perfil IA",), ("Nombra tu proyecto",))
+        except iw.UIError:
+            pass
+        assert len(pulsos) == 1, pulsos
+    # --- tarjetas o lista
+    caja = lambda t, x, y: {"t": t, "x": x, "y": y, "w": 8 * len(t), "h": 12}      # noqa: E731
+    sv = SimpleNamespace(rect=(0, 0, 1942, 1102))
+    sv.inside = lambda b, r: r[0] * 1942 <= b["x"] <= r[2] * 1942 and r[1] * 1102 <= b["y"] <= r[3] * 1102
+    sv.find = lambda x, boxes=None, region=None: [b for b in boxes if iw.norm(x) in iw.norm(b["t"])
+                                                  and (not region or sv.inside(b, region))]
+    tarjetas = [caja("Activos", 921, 83), caja("Archivados", 1028, 84), caja("Seleccionar", 1525, 84),
+                caja("PRUEBA RawFlow 5 fotos n16", 147, 317), caja("Lista para revisión", 159, 340)]
+    lista = tarjetas[:3] + [caja("Nombre del proyecto", 193, 137), caja("Estado", 1180, 137)]
+    assert iw._is_grid(sv, tarjetas) and not iw._is_grid(sv, lista) and not iw._is_grid(sv, tarjetas[3:])
+    clics, est = [], {"v": tarjetas}
+    sv.ocr = lambda scale=1: est["v"]
+    sv.log = lambda _t: None
+    def click(x, y):                                      # noqa: E306
+        clics.append((round(x), round(y)))
+        est["v"] = lista
+    sv.click = click
+    with mock.patch.object(iw.time, "sleep", lambda _s: None):
+        assert iw._list_view(sv) is True and len(clics) == 1 and 1650 <= clics[0][0] <= 1700, clics
+        clics.clear()
+        assert iw._list_view(sv) is True and not clics   # ya en lista: no se toca
+
+
+@prueba("(20-dic-2026, «toqué el teclado, el mouse y nunca se encendieron») Con «Apagar monitores», CUALQUIER tecla o "
+        "botón del ratón de la persona (también una pulsación corta entre dos miradas) o mover el ratón de verdad los "
+        "enciende y termina el modo; lo que manda RawFlow y un temblor del ratón, no. Y mientras Bridge exporta, la "
+        "pantalla dice «Adobe Bridge» y «Bridge exportando 479 JPEG…», no «Imagen AI editando»",
+        solo_win="monitores de Windows")
+def pa63():
+    from rawflow import winscreen as ws
+    from rawflow import pipeline, runscreen
+    n = len(ws._VKS)
+    nada, abajo, corta = [0] * n, [0] * n, [0] * n
+    abajo[0x41 - 1] = 0x8000                               # la «A» apretada
+    corta[2 - 1] = 1                                       # clic derecho, ya soltado
+    T = ws._touched
+    assert not T(5000, 30, 9000, nada, (100, 100), (100, 100))
+    assert T(5000, 30, 9000, abajo, (100, 100), (100, 100))            # una tecla cualquiera
+    assert T(5000, 400, 9000, corta, (100, 100), (100, 100))           # el hilo llegó tarde: la pulsación cuenta igual
+    assert not T(5000, 30, 200, abajo, (100, 100), (100, 100))         # la acaba de mandar RawFlow
+    assert not T(5000, 30, 200, nada, (900, 100), (100, 100))          # el cursor lo movió RawFlow
+    assert not T(5000, 30, 9000, nada, (104, 103), (100, 100))         # un temblor del sensor
+    assert T(5000, 30, 9000, nada, (160, 100), (100, 100))             # la persona movió el ratón
+    # el bucle: al tocar, se encienden y el modo termina (no se vuelven a apagar)
+    g = (ws._person_arm, ws._person_touched, ws._monitors_power_off, ws._monitors_wake, ws.MON_MODE[0], ws._MON_DARK[0])
+    hechos = []
+    try:
+        toques = [False, False, True]
+        ws._person_arm = lambda: None
+        ws._person_touched = lambda: toques.pop(0)
+        ws._monitors_power_off = lambda: hechos.append("off")
+        ws._monitors_wake = lambda: hechos.append("on")
+        ws.MON_MODE[0], ws._MON_DARK[0] = True, False
+        ws._mon_loop()
+        assert hechos == ["on"] and ws.MON_MODE[0] is False and not toques, hechos
+    finally:
+        (ws._person_arm, ws._person_touched, ws._monitors_power_off, ws._monitors_wake, ws.MON_MODE[0],
+         ws._MON_DARK[0]) = g
+    # el estado sigue a lo que pasa de verdad en el paso 4
+    est, det = [], []
+    falso = type("P", (), {"_BRIDGE_N": pipeline.Pipeline._BRIDGE_N,
+                           "status": type("S", (), {"emit": staticmethod(est.append)})(),
+                           "detail": type("S", (), {"emit": staticmethod(det.append)})()})()
+    for linea in ("Imagen: subiendo y editando «X»…", "Imagen: descargando ediciones a los DNG…",
+                  "Bridge: exportando JPEG a «Imagen AI»…", "Bridge: 0 de 479 JPEG", "Bridge: 1 de 479 JPEG  ·  quedan 9:00",
+                  "Bridge: 2 de 479 JPEG  ·  quedan 8:58", "✓  Bridge: 479 JPEG en «Imagen AI»."):
+        pipeline.Pipeline._imagen_detail(falso, linea)
+    assert est == ["Imagen AI descargando las ediciones…", "Bridge exportando los JPEG…",
+                   "Bridge exportando 479 JPEG…"], est
+    assert len(det) == 7
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    STEPS = pipeline.STEPS
+    rs = runscreen.RunScreen(STEPS)
+    i = [k for k, st in enumerate(STEPS) if st[0] == "Imagen AI"][0]
+    rs.set_step(i, "run")
+    rs.set_status("Imagen AI editando 479 fotos…")
+    assert rs._big_name(i) == "Imagen AI"
+    rs.set_status("Bridge exportando 479 JPEG…")
+    assert rs._big_name(i) == "Adobe Bridge"
+    # el anillo del paso va DESPUÉS del nombre que se ve (con «Adobe Bridge», más largo, lo pisaba)
+    from PySide6.QtGui import QFontMetrics
+    Lr = rs._lay(1920, 1080)
+    ancho = QFontMetrics(rs._name_font(Lr, "Adobe Bridge")).horizontalAdvance("Adobe Bridge")
+    g = rs._emblem_geom(1920, 1080)
+    assert g is None or g[0] - g[2] > Lr["gx"] + ancho, (g, ancho)
+    mb = runscreen.MonitorsButton()
+    assert "ENTER" not in mb.btn.toolTip() and "cualquier tecla" in mb.btn.toolTip()
+
+
+# ------------------------------------------------------------------ MEJORAS-400 (20-dic-2026)
+def _rs_con_reloj(W=960, H=540):
+    """Pantalla de proceso fuera de pantalla con un reloj que la prueba mueve a mano."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import types
+    from PySide6.QtCore import QRect
+    _qt_app()
+    from rawflow import runscreen
+    from rawflow.pipeline import STEPS
+    reloj = [9000.0]
+    orig = runscreen.time
+    runscreen.time = types.SimpleNamespace(monotonic=lambda: reloj[0], perf_counter=time.perf_counter,
+                                           strftime=time.strftime, time=time.time)
+    rs = runscreen.RunScreen(STEPS)
+    rs.open("Boda Ana y Luis", "479 fotos", 0)
+    rs.timer.stop()
+    rs.setGeometry(QRect(0, 0, W, H))
+
+    def fin():
+        runscreen.time = orig
+        rs.timer.stop()
+        rs.deleteLater()
+    return rs, reloj, fin
+
+
+def _pinta(rs, W=960, H=540):
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+    img = QImage(W, H, QImage.Format.Format_RGB32)
+    img.fill(0)
+    rs._base_key = None
+    rs.render(img, QPoint(0, 0), QRegion(QRect(0, 0, W, H)), QWidget.RenderFlag(0))
+    return img
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 1-3) Al pasar de Imagen a Bridge dentro del paso 4: el renglón de estado se funde "
+        "(el anterior se va antes de que entre el nuevo: no se pisan), el nombre grande se desliza de «Imagen AI» a "
+        "«Adobe Bridge» y el anillo enseña el icono de Bridge, no la varita de Imagen")
+def m400_estado_nombre():
+    from rawflow import pipeline, stepicons
+    i = [k for k, st in enumerate(pipeline.STEPS) if st[0] == "Imagen AI"][0]
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        rs.set_step(i, "run")
+        rs.set_status("Imagen AI editando 479 fotos…")
+        reloj[0] += 5.0
+        _pinta(rs)
+        assert rs._status_k(reloj[0]) == 1.0 and rs._name_k(reloj[0]) == 1.0
+        rs.set_status("Bridge exportando 479 JPEG…")
+        assert rs._old_status.startswith("Imagen") and rs._status_k(reloj[0]) == 0.0
+        reloj[0] += 0.05
+        _pinta(rs)                                        # el primer pintado ve el nombre nuevo: empieza a deslizarse
+        assert rs._name_anim[:2] == ("Imagen AI", "Adobe Bridge") and rs._name_k(reloj[0]) < 1.0, rs._name_anim
+        animando, _ = rs._snapshot(reloj[0])
+        assert animando                                  # la capa se rehace mientras dura (no queda a medias)
+        reloj[0] += 0.12
+        _pinta(rs)
+        reloj[0] += 1.0
+        _pinta(rs)
+        assert rs._status_k(reloj[0]) == 1.0 and rs._name_k(reloj[0]) == 1.0
+        # el icono de Bridge existe y no es la varita
+        from PySide6.QtGui import QImage, QPainter, QColor
+        def ico(n):                                      # noqa: E306
+            im = QImage(64, 64, QImage.Format.Format_ARGB32)
+            im.fill(0)
+            p = QPainter(im)
+            stepicons.paint(p, n, 32, 32, 56, QColor("#ffffff"))
+            p.end()
+            return im
+        vacia = QImage(64, 64, QImage.Format.Format_ARGB32)
+        vacia.fill(0)
+        assert ico(stepicons.BRIDGE) != ico(3) and ico(stepicons.BRIDGE) != vacia
+        # al cambiar de PASO no se desliza (entra con su propio fundido)
+        rs.set_step(i, "done")
+        rs.set_step(i + 1, "run")
+        rs.set_status("Retouch4me retocando…")
+        _pinta(rs)
+        assert rs._name_k(reloj[0]) == 1.0
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 41) «Empezar» al quedar listo: el color entra de izquierda a derecha (no salta "
+        "de apagado a lima); al apagarse no queda a medias, y con «Reducir movimiento» no se anima")
+def m400_empezar_llena():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _qt_app()
+    from unittest import mock
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+    from rawflow import theme as T, widgets
+    b = widgets.RippleButton("Empezar", objectName="primary")
+    b.resize(240, 48)
+    b.show()
+    b.setEnabled(False)
+    assert b.fill_k() == 1.0
+    with mock.patch.object(T, "reduce_motion", lambda: False):
+        b.setEnabled(True)
+    assert b.fill_k() < 0.2, b.fill_k()                     # recién habilitado: casi todo por llenar
+    img = QImage(240, 48, QImage.Format.Format_ARGB32)
+    b.render(img, QPoint(0, 0), QRegion(QRect(0, 0, 240, 48)), QWidget.RenderFlag(0))   # se pinta sin errores
+    b.setEnabled(False)
+    assert b.fill_k() == 1.0                                # apagado: nada a medias
+    with mock.patch.object(T, "reduce_motion", lambda: True):
+        b.setEnabled(True)
+    assert b.fill_k() == 1.0
+    b.deleteLater()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 101) Mover: copiar desde un DISCO no se estima al ritmo de una tarjeta («Boda - "
+        "19 dic»: 697 RAW de D:, estimado 14:34, real 31 s). Lo copiado de un disco se aprende aparte («move_disco») y "
+        "el mismo disco sigue siendo al momento")
+def m400_mover_disco():
+    import tempfile
+    from rawflow import timing
+    orig = timing.HIST
+    timing.HIST = Path(tempfile.mkdtemp()) / "tiempos.csv"
+    try:
+        gb30 = 30 * 10 ** 9
+        tarjeta = timing.move_seconds(gb30, 0, 697)
+        disco = timing.move_seconds(gb30, gb30, 697)
+        assert tarjeta > 4 * disco, (tarjeta, disco)            # sin historia: 90 MB/s contra 400 MB/s
+        assert timing.move_seconds(0, 0, 697) <= 30             # mismo disco: cambia de carpeta
+        e = timing.Estimator()
+        e.learn(0, 31.0, 697, gb30, disk=True)                  # lo de hoy: 1 GB/s desde D:
+        e.learn(0, 600.0, 400, gb30 // 2, disk=False)           # una tarjeta: 25 MB/s
+        h = timing._history()
+        assert len(h.get("move_disco", [])) == 1 and len(h.get("move", [])) == 1, h
+        d = timing.move_seconds(gb30, gb30, 697)
+        assert 25 <= d <= 40, d                                  # ≈31 s, como el real (antes 14:34)
+        assert timing.move_seconds(gb30, 0, 697) > 1000          # la tarjeta sigue a su ritmo
+        est = e.estimate(697, gb30, move_bytes=gb30, disk_bytes=gb30)
+        assert est[0] == d
+        b0 = e.basis()[0]                                        # de dónde sale: las dos, cada una con su medida
+        assert "Copia de la memoria: medido 1 vez" in b0 and "Copia desde un disco: medido 1 vez" in b0, b0
+    finally:
+        timing.HIST = orig
+    from rawflow import core as C
+    assert C.source_is_disk("E:\\", "exFAT") is False           # una memoria detectada: nunca «disco»
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 102) Al retomar un paso con 112 de 479 ya hechas, «faltan» sale solo de lo "
+        "avanzado desde que se retomó: lo hecho antes no cuenta como hecho en este rato")
+def m400_retomar_ritmo():
+    from PySide6.QtWidgets import QApplication
+    from rawflow import live
+    from rawflow.app import TimePanel
+    QApplication.instance() or QApplication([])
+    live.reset()
+    tp = TimePanel()
+    tp.begin_run([10, 900, 40, 900, 5000, 60, 60], 0)
+    tp.step(core.STEP_RET, "run")
+    now = time.monotonic()
+    tp.start[core.STEP_RET] = now - 10
+    tp.frac = 112 / 479                                          # recién retomado: ya trae 112 hechas
+    tp.remaining_current()
+    tp.start[core.STEP_RET] = now - 70                           # 60 s después: 4 fotos más (15 s por foto)
+    tp.frac = 116 / 479
+    r = tp.remaining_current()
+    ingenuo = 70 * (1 - tp.frac) / tp.frac                       # lo de antes: ≈3,7 min
+    assert r > 3 * ingenuo, (r, ingenuo)                         # ahora: cerca de 1 h 30 (363 fotos × 15 s)
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 126) La pastilla de ritmo enseña los segundos por foto de los ÚLTIMOS 30 s y, a "
+        "su lado, la media del paso («10 s/foto · media 15 s»); si casi coinciden, solo uno")
+def m400_ritmo_reciente():
+    from rawflow import pipeline
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        S = rs.speed_text
+        assert S(1 / 14, 1 / 15) == "14 s/foto  ·  media 15 s", S(1 / 14, 1 / 15)
+        assert S(1 / 15, 1 / 15.2) == "15 s/foto"
+        assert S(2.3, 2.0) == "2,3 fotos/s  ·  media 2,0" and S(0, 0) == ""
+        i = [k for k, st in enumerate(pipeline.STEPS) if st[0] == "Retouch4me"][0]
+        rs.set_step(i, "run")
+        cuenta = [0]
+        rs._count = lambda _c: (str(cuenta[0]), "/ 479")
+        for _ in range(16):                                  # 2 min a 15 s por foto…
+            reloj[0] += 15.0
+            cuenta[0] += 1
+            rs._speed_t = 0.0
+            rs._speed_tick(reloj[0])
+        for _ in range(6):                                   # …y luego se acelera a 5 s por foto
+            for _ in range(5):
+                reloj[0] += 1.0
+                rs._speed_t = 0.0
+                rs._speed_tick(reloj[0])
+            cuenta[0] += 1
+        rs._speed_t = 0.0
+        rs._speed_tick(reloj[0])
+        assert "media" in rs._speed_txt, rs._speed_txt
+        reciente = float(rs._speed_txt.split(" s/foto")[0].replace(",", "."))
+        assert reciente < 10, rs._speed_txt                  # lo último manda, la media sigue cerca de lo largo
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 9 y 10) La pastilla de ritmo late una vez si el ritmo cambia más de un 10 % y "
+        "pasa a ámbar, con transición, si cae por debajo de la mitad de lo normal del paso")
+def m400_pastilla_ritmo():
+    from rawflow import pipeline, theme as T
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        i = [k for k, st in enumerate(pipeline.STEPS) if st[0] == "Retouch4me"][0]
+        rs.set_step(i, "run")
+        cuenta = [0]
+        rs._count = lambda _c: (str(cuenta[0]), "/ 479")
+
+        def fotos(n, cada):
+            for _ in range(n):
+                for _ in range(int(cada)):
+                    reloj[0] += 1.0
+                    rs._speed_t = 0.0
+                    rs._speed_tick(reloj[0])
+                cuenta[0] += 1
+        fotos(30, 5)                                         # 5 s por foto
+        assert not rs._speed_slow
+        fotos(5, 25)                                         # se frena a 25 s por foto: menos de la mitad
+        assert rs._speed_slow, (rs._speed_txt, rs._speed_rate)
+        assert reloj[0] - rs._speed_pulse_t < 120            # latió al cambiar
+        col, _sc = rs._speed_look(rs._speed_slow_t + 1.0)
+        assert col.name().lower() == T.WARN.lower(), col.name()
+        _pinta(rs)                                           # se pinta sin errores
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 14, 31 y 37) Pantalla de proceso: un paso «ya estaba hecho» va en gris (no en el "
+        "verde de lo hecho ahora); el que falla late en rojo 3 veces y se queda fijo; «EN VIVO» lleva su punto rojo")
+def m400_barras_estado():
+    from PySide6.QtGui import QColor
+    from rawflow import runscreen as R, theme as T
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        assert R.SKIP_COL != T.OK
+        assert rs._error_beat("error", 0.3) > 0.9 and rs._error_beat("error", 0.6 + 0.3) > 0.9
+        assert rs._error_beat("error", 1.85) == 0.0 and rs._error_beat("done", 0.3) == 0.0
+        rs.set_step(0, "skip")
+        rs.set_step(1, "error")
+        reloj[0] += 0.3
+        assert rs._snapshot(reloj[0])[0]                     # late: la capa se rehace mientras dura
+        reloj[0] += 5.0
+        assert _pinta(rs) is not None                        # se pinta sin errores
+        # el punto de «EN VIVO»: con la miniatura en vivo se guarda su sitio y entra en lo que se repinta
+        from PySide6.QtCore import QPoint
+        rs._live_dot, rs._thumb_area = (100.0, 500.0, 3.5), (90, 480, 200, 120, 20, 1.0, 220)
+        assert rs._moving(reloj[0]).contains(QPoint(100, 500))
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 151) Cada reintento deja en el registro UNA línea de formato fijo con el paso, "
+        "el intento, los segundos que costó y la causa (se puede contar y sumar), y se guarda en el resumen del evento")
+def m400_reintento_formato():
+    import re
+    from types import SimpleNamespace
+    from rawflow import pipeline as pl
+    from rawflow import problemas
+    dichos = []
+    p = SimpleNamespace(_stop=False, RETRIES={core.STEP_LUM: 3}, retried=set(), summary={},
+                        detail=SimpleNamespace(emit=dichos.append), _reset_app=lambda i: None,
+                        _salvage=lambda i, e: None)
+    veces = []
+
+    def paso():
+        veces.append(1)
+        if len(veces) < 3:
+            raise RuntimeError("No se abrió el menú Archivo.\notra línea")
+        return "done"
+    assert pl.Pipeline._with_retries(p, core.STEP_LUM, paso) == "done"
+    fijas = [d for d in dichos if d.startswith("↻ REINTENTO")]
+    assert len(fijas) == 2, dichos
+    patron = re.compile(r"↻ REINTENTO \| paso (\d+) (.+?) \| intento (\d+) de (\d+) \| (\d+) s \| causa: (.+)$")
+    m = patron.match(fijas[0])
+    assert m and m.group(1) == str(core.STEP_LUM + 1) and m.group(2) == "Luminar Neo" or m and "Luminar" in m.group(2), fijas
+    assert m.group(3) == "1" and m.group(4) == "3" and m.group(6) == "No se abrió el menú Archivo.", m.groups()
+    assert [r["intento"] for r in p.summary["reintentos"]] == [1, 2]
+    assert not problemas.is_problem("    " + fijas[0])         # no duplica el aviso «Se trabó…» de problemas
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 201-203, sin probar en vivo) Imagen y Bridge con menos lecturas: el botón rojo "
+        "se pulsa por su color sin releer la ventana si se acaba de leer; «Revisar ediciones» por su sitio a la primera "
+        "si la fila dice «Lista»; y la calidad 12 de Bridge, si el evento anterior la dejó así, con UNA lectura ×3",
+        solo_win="Imagen y Bridge de Windows")
+def m400_imagen_lecturas():
+    import tempfile
+    from rawflow import imagen_win as iw
+    caja = lambda t, x, y, w=120, h=14: {"t": t, "x": x, "y": y, "w": w, "h": h}     # noqa: E731
+    from types import SimpleNamespace
+    # 201: el rojo por su color, sin otra lectura
+    W, H = 200, 60
+    px = bytearray(W * H * 4)
+    for r in range(20, 45):
+        for c in range(50, 150):
+            px[(r * W + c) * 4:(r * W + c) * 4 + 4] = bytes((60, 40, 220, 255))
+    lecturas, clics = [], []
+    s = SimpleNamespace(rect=(0, 0, 1000, 600), ocr=lambda scale=1, region=None: lecturas.append(scale) or [],
+                        click=lambda x, y, n=1: clics.append((x, y)))
+    guard = iw.ws.capture
+    try:
+        iw.ws.capture = lambda rect: (rect[0], rect[1], W, H, bytes(px))
+        assert iw._click_red(s, 100, 30, fresh=True) and not lecturas and len(clics) == 1
+        assert iw._click_red(s, 100, 30) and lecturas == [1]            # sin «fresh», como antes
+    finally:
+        iw.ws.capture = guard
+    # 202: «Revisar ediciones» por su sitio en la PRIMERA vuelta (sin releer la lista)
+    lista = [caja("Nombre del proyecto", 228, 160, 160), caja("Perfil", 805, 159, 40), caja("Estado", 1379, 160, 50),
+             caja("Fotos", 1997, 160, 40), caja("Seguiente paso", 3126, 160, 110),
+             caja("25 nov 2026 n2", 228, 222), caja("• Lista para reseña", 1378, 221, 140), caja("585", 1996, 222, 30)]
+    vueltas, pulsos = [], []
+
+    class Abierto(Exception):
+        pass
+
+    def espera(*a, **k):
+        raise Abierto()
+    g = SimpleNamespace(rect=(-9, -9, 3458, 1458), log=lambda m: None, wait=espera,
+                        click_box=lambda b, after=0: pulsos.append(b))
+    g.inside = lambda b, r: iw.Screen.inside(g, b, r)
+    guard = (iw._close_uploads, iw._find_row, iw.time.sleep)
+    try:
+        iw._close_uploads = lambda s_: None
+        iw._find_row = lambda s_, project, tries=4: (vueltas.append(1), (lista[5], lista))[1]
+        iw.time.sleep = lambda _s: (_ for _ in ()).throw(AssertionError("no debe esperar a releer"))
+        try:
+            iw._open_download_dialog(g, Path("C:/e/25 nov 2026/Original/DNGs"), "25 nov 2026 n2")
+        except Abierto:
+            pass
+    finally:
+        iw._close_uploads, iw._find_row, iw.time.sleep = guard
+    assert len(vueltas) == 1 and len(pulsos) == 1, (vueltas, pulsos)
+    # 203: la calidad, con una sola lectura ×3 si el evento anterior la dejó en 12
+    guard = iw.Q12_MARK
+    try:
+        iw.Q12_MARK = Path(tempfile.mkdtemp()) / "bridge-calidad-12"
+        esc = []
+        q = SimpleNamespace(rect=(0, 0, 900, 700))
+        q.find = lambda text, exact=False, boxes=None, region=None: iw.Screen.find(q, text, exact, boxes, region)
+        q.ocr = lambda scale=1: (esc.append(scale), [caja("Calidad de imagen", 320, 280, 100), caja("12", 330, 300, 20),
+                                                     caja("Máxima", 380, 300)])[1]
+        assert iw._bridge_quality_fast(q) is None and not esc            # sin marca: como siempre
+        iw._remember_q12(True)
+        num, top = iw._bridge_quality_fast(q)
+        assert num["t"] == "12" and top and esc == [3], esc
+        q.ocr = lambda scale=1: [caja("Calidad de imagen", 320, 280, 100), caja("8", 330, 300, 20), caja("Alta", 380, 300)]
+        assert iw._bridge_quality_fast(q) is None                        # no lo confirma: se lee como siempre
+        iw._remember_q12(False)
+        assert not iw.Q12_MARK.exists()
+    finally:
+        iw.Q12_MARK = guard
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 221, sin probar en vivo) Luminar, dos de los cuatro reintentos de la prueba de 2 "
+        "fotos: la búsqueda abierta tapando el menú se reconoce aunque el OCR lea «Buscar en sus fato!», y tras pulsar "
+        "«Mis Preajustes» se espera a que salga CINEMA en vez de volver a pulsar a los 1,5 s",
+        solo_win="Luminar de Windows")
+def m400_luminar_reintentos():
+    from types import SimpleNamespace
+    from rawflow import imagen_win as iw
+    from rawflow import luminar_win as lw
+    caja = lambda t, x, y, w=120, h=14: {"t": t, "x": x, "y": y, "w": w, "h": h}     # noqa: E731
+    assert lw._search_open([caja("Q Buscar en sus fato!", -1419, 609)])           # lo que leyó de verdad el OCR
+    assert lw._search_open([caja('Busque por objeto: escriba "árboles", "montañas", etc.', -1395, 670)])
+    assert not lw._search_open([caja("Todas las fotos", -1858, 631), caja("Añadir fotos", -1807, 589)])
+    # «Mis Preajustes» pulsado UNA vez: CINEMA sale a los ~2 s y se aplica
+    s = SimpleNamespace(rect=(-1928, 453, 1936, 1096), should_stop=lambda: False, log=lambda m: None)
+    s.inside = lambda b, r: iw.Screen.inside(s, b, r)
+    s.find = lambda text, exact=False, boxes=None, region=None: iw.Screen.find(s, text, exact, boxes, region)
+    reloj, pulsos = [0.0], []
+    raiz = [caja("Para esta foto", -391, 536), caja("Mis Preajustes", -353, 775)]
+    dentro = [caja("< Preajustes", -383, 533), caja("Mis Preajustes", -349, 569), caja("CINEMA", -322, 719, 60)]
+    abierto = [None]
+    s.ocr = lambda scale=1, region=None: dentro if abierto[0] is not None and reloj[0] - abierto[0] >= 2.0 else raiz
+
+    def clic(b, after=0.0, restore=True):
+        pulsos.append(b["t"])
+        if b["t"] == "Mis Preajustes" and abierto[0] is None:
+            abierto[0] = reloj[0]
+    s.click_box = clic
+    guard = (lw.time.time, lw.time.sleep)
+    import types
+    try:
+        lw.time = types.SimpleNamespace(time=lambda: reloj[0], sleep=lambda d: reloj.__setitem__(0, reloj[0] + d),
+                                        strftime=time.strftime, monotonic=time.monotonic)
+        from rawflow import winscreen as ws
+        g2 = ws.wait_stable
+        ws.wait_stable = lambda *a, **k: None
+        try:
+            lw._apply_preset(s, lambda m: None, "CINEMA")
+        finally:
+            ws.wait_stable = g2
+    finally:
+        lw.time = time
+    assert pulsos == ["Mis Preajustes", "CINEMA"], pulsos
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 387) Informe por regla: cuántas apartó cada regla y cuántas recuperaste de cada "
+        "una, por evento y en total (una foto reanalizada cuenta una vez; la recuperada, en la regla que la apartó)")
+def m400_informe_reglas():
+    from rawflow import seleccion as S
+    d = S._data_dir()
+    for n in (S.APARTADAS_FILE, S.CORRECCIONES_FILE):
+        (d / n).unlink(missing_ok=True)
+    try:
+        a, b = "C:/e/Boda A/1 Original", "C:/e/XV B/1 Original"
+        S._append(S.APARTADAS_FILE, [
+            {"carpeta": a, "foto": "1.ARW", "motivo": "repetida: se queda 2.ARW"},
+            {"carpeta": a, "foto": "1.ARW", "motivo": "repetida: se queda 2.ARW"},          # reanálisis: una vez
+            {"carpeta": a, "foto": "3.ARW", "motivo": "movida o desenfocada: ninguna cara está nítida"},
+            {"carpeta": a, "foto": "4.ARW", "motivo": "ojos cerrados del todo: queda otra toma"},
+            {"carpeta": b, "foto": "9.ARW", "motivo": "movida o desenfocada"}])
+        S._append(S.CORRECCIONES_FILE, [{"carpeta": a, "foto": "4.ARW", "motivo": "ojos cerrados del todo"},
+                                        {"carpeta": a, "foto": "4.ARW", "motivo": "ojos cerrados del todo"}])
+        assert dict((k, (x, y)) for k, x, y in S.rule_report(a)) == {"repetida": (1, 0), "movida": (1, 0),
+                                                                    "ojos cerrados": (1, 1)}, S.rule_report(a)
+        assert dict((k, (x, y)) for k, x, y in S.rule_report())["movida"] == (2, 0)
+        txt = S.rule_report_text(a)
+        assert "ojos cerrados: 1 apartada, 1 recuperada (100,0 %)" in txt, txt
+    finally:
+        for n in (S.APARTADAS_FILE, S.CORRECCIONES_FILE):
+            (d / n).unlink(missing_ok=True)
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 302) Quemado por canales: blanco con los TRES colores al tope es «sin detalle» y "
+        "aparta; un cielo o un vestido con UN color al tope se recupera al revelar y ya no aparta la foto")
+def m400_quemado_canales():
+    import numpy as np
+    from rawflow import seleccion as S
+    from rawflow import seleccion_win as W
+    img = np.zeros((400, 600, 3), np.uint8)
+    img[:200] = 255                                       # mitad de arriba: blanco puro (sin detalle)
+    img[200:300] = (120, 200, 255)                        # un cuarto: solo el rojo al tope (piel/cielo con color)
+    m = W.burn_channels(img)
+    assert abs(m["quemado3"] - 50) < 1 and abs(m["quemado1"] - 25) < 1, m
+    base = {"lum": 230, "caras": [], "personas": 0}
+    assert "quemada" in S._defect({**base, "quemado": 60, "quemado3": 58, "quemado1": 2})
+    assert S._defect({**base, "quemado": 60, "quemado3": 10, "quemado1": 50}) == ""      # recuperable: se queda
+    assert "quemada" in S._defect({**base, "quemado": 60})                               # sin canales (Mac): como antes
+    assert "recuperable" in S._defect({**base, "quemado": 70, "quemado3": 56, "quemado1": 12})
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 341) La nitidez de la cara se mide también EN LOS OJOS («nitojos»): ojos con "
+        "detalle dan más que los mismos ojos desenfocados; ojos fuera de la foto o cara lejana, sin medida")
+def m400_nitidez_ojos():
+    import cv2
+    import numpy as np
+    from rawflow import seleccion_win as W
+    rng = np.random.default_rng(7)
+    big = np.full((400, 400, 3), 128, np.uint8)
+    ruido = rng.integers(0, 255, (40, 40, 3), dtype=np.uint8)            # detalle fino (pestañas, iris)
+    big[130:170, 130:170] = ruido
+    big[130:170, 230:270] = ruido
+    nitido = W.eye_sharpness(big, ((150, 150), (250, 150)), 200)
+    borroso = W.eye_sharpness(cv2.GaussianBlur(big, (0, 0), 4), ((150, 150), (250, 150)), 200)
+    assert nitido > 3 * borroso > 0, (nitido, borroso)
+    assert W.eye_sharpness(big, ((5, 5), (395, 5)), 200) == -1.0           # los dos ojos se salen de la foto
+    assert W.eye_sharpness(big, ((150, 150), (250, 150)), 30) == -1.0      # cara lejana: no se mide
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 146, 149, 152, 154 y 196) Al final del registro, un resumen: fotos, tiempo, fotos "
+        "por minuto del evento y el tiempo perdido en reintentos; al empezar, la versión, cuándo se compiló y la zona "
+        "horaria")
+def m400_resumen_registro():
+    import re
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import app as A
+    line = A.event_summary_line(479, [31.0, None, 131.0, 1037.0, 5000.0],
+                                [{"segundos": 300.0}, {"segundos": 60.0}])
+    assert line.startswith("Resumen: 479 fotos en ") and "fotos/min" in line, line
+    assert "2 reintentos (6:00 perdidos)" in line, line
+    assert "sin reintentos" in A.event_summary_line(10, [60.0])
+    assert A.event_summary_line(0, [60.0]) == "" and A.event_summary_line(5, [None]) == ""
+    st = A.run_stamp()
+    assert re.match(r"RawFlow \S+ · compilado \d{4}-\d\d-\d\d \d\d:\d\d · hora local UTC[+-]\d\d:\d\d$", st), st
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 193) El ritmo (y con él «quedan») solo sale con 3 fotos medidas en el paso: con "
+        "2, una sola diferencia casual decía «quedan 2 min» en un paso de una hora")
+def m400_ritmo_tres_fotos():
+    from rawflow import timing as tm
+    p = tm.Pace(30)
+    p.add(1, 100.0)
+    p.add(2, 100.3)                                          # la 2.ª llega casi a la vez: no dice nada aún
+    assert p.per() is None and p.left(479) is None
+    p.add(3, 115.0)
+    assert p.per() is not None and abs(p.per() - 7.5) < 0.01, p.per()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 21) En los últimos 10 min la cabecera cuenta atrás con segundos («faltan 8 min "
+        "42 s») sin subir y bajar cada segundo; antes de eso, en palabras como siempre")
+def m400_cuenta_atras():
+    from rawflow import timing as tm
+    assert tm.left_header(3600) == "faltan 1 h 00 min" and tm.left_header(1500) == "faltan 25 min"
+    assert tm.left_header(522) == "faltan 8 min 42 s" and tm.left_header(42) == "faltan 42 s"
+    assert tm.left_header(0.5) == "terminando…"
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        rs.set_times([""] * len(rs.steps), "1:00", "faltan 8 min 42 s", "termina ≈ 7:49 PM", 0.9)
+        rs.set_times([""] * len(rs.steps), "1:01", "faltan 8 min 41 s", "termina ≈ 7:49 PM", 0.9)
+        assert "left" not in rs._hdr_anim                    # solo cambian las cifras: sin animar
+        rs.set_times([""] * len(rs.steps), "1:02", "faltan 25 min", "termina ≈ 7:49 PM", 0.9)
+        rs.set_times([""] * len(rs.steps), "1:03", "faltan 24 min", "termina ≈ 7:49 PM", 0.9)
+        assert "left" in rs._hdr_anim                        # cada minuto, como antes (nº 37 de la lista vieja)
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 172) Si un paso lleva el DOBLE de lo que suele tardar, queda un aviso «⚠» en el "
+        "registro (y en Problemas); los pasos cortos no avisan")
+def m400_aviso_doble():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import app as A
+    from rawflow import problemas
+    assert A.double_warning("Retouch4me", 5000, 3000) == ""
+    m = A.double_warning("Retouch4me", 6100, 3000)
+    assert m.startswith("⚠ Retouch4me lleva 1 h 41 min, el doble") and problemas.is_problem(m), m
+    assert A.double_warning("Mover", 200, 31) == ""            # paso corto: el doble es ruido
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 164) Si la hora del sistema salta durante el evento (cambio de zona, ajuste a "
+        "mano), se nota una vez comparando el reloj de la pared con el monotónico; el paso normal del tiempo, no")
+def m400_salto_hora():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import app as A
+    pared, mono = [1000.0], [50.0]
+    cw = A.ClockWatch(wall=lambda: pared[0], mono=lambda: mono[0])
+    pared[0] += 600
+    mono[0] += 600
+    assert cw.jump() == 0.0                                    # 10 min normales
+    pared[0] += 3600 + 30                                      # una hora adelante (zona nueva) en 30 s
+    mono[0] += 30
+    assert abs(cw.jump() - 3600) < 1
+    pared[0] += 5
+    mono[0] += 5
+    assert cw.jump() == 0.0                                    # un solo aviso por salto
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 166) Cuándo se apagaron y encendieron los monitores queda anotado para el "
+        "registro (sin apagar nada de verdad en la prueba)", solo_win="monitores de Windows")
+def m400_monitores_registro():
+    from rawflow import winscreen as ws
+    g = (ws._monitors_wake, ws.MON_MODE[0])
+    try:
+        ws.drain_mon_events()
+        ws._monitors_wake = lambda: None
+        ws.MON_MODE[0] = True
+        ws.MON_EVENTS.append(("19:40:00", "apagados"))         # (lo que anota monitors_off)
+        ws.monitors_on()
+        ev = ws.drain_mon_events()
+        assert [q for _, q in ev] == ["apagados", "encendidos"] and ws.drain_mon_events() == [], ev
+    finally:
+        ws._monitors_wake, ws.MON_MODE[0] = g
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 136) Antes de empezar, además del espacio libre: para cuántas fotos más alcanza "
+        "el disco después de este evento (con lo que ocupa cada foto con todos sus pasos)")
+def m400_espacio_fotos():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import app as A
+    gb = 10 ** 9
+    assert A.space_after(500 * gb, 100 * gb, 700) == "  ·  después, sitio para ~3.500 fotos más"
+    assert A.space_after(3 * gb, 100 * gb, 700) == "  ·  después, casi lleno"
+    assert A.space_after(0, 100 * gb, 700) == "" and A.space_after(5 * gb, 100 * gb, 0) == ""
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 355) El motivo de «movida» lleva la cifra: cuánta nitidez tiene la cara más "
+        "nítida y desde cuánto se considera nítida")
+def m400_motivo_cifra():
+    from rawflow import seleccion as S
+    cara = {"px": 200, "nitn": 0.031, "ojoI": 0.3, "ojoD": 0.3, "conf": 0.95, "malla": 1.0, "x": 0.4, "y": 0.3,
+            "w": 0.1, "h": 0.15}
+    m = S._defect({"lum": 120, "quemado": 0, "caras": [cara], "personas": 1})
+    assert m.startswith("movida o desenfocada: ninguna cara está nítida (nitidez 0,031; nítida desde 0,05)"), m
+    assert S.kind(m) == "movida"
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 171) El historial de eventos se exporta a un CSV que abre Excel en español («;», "
+        "BOM, minutos con coma), y el diálogo tiene su botón")
+def m400_historial_csv():
+    import csv
+    import tempfile
+    _qt_app()
+    from rawflow import ux, ux_dialogos
+    items = [{"fecha": "2026-12-08T23:55", "nombre": "Boda - 5 dic 2026", "carpeta": "C:\\e\\Boda", "fotos": 312,
+              "segundos": 2634, "ok": False, "error": "Bridge no muestra los DNG."},
+             {"fecha": "2026-12-20T20:05", "nombre": "Boda - 19 dic 2026", "fotos": 479, "segundos": 9000, "ok": True}]
+    p = Path(tempfile.mkdtemp()) / "h.csv"
+    assert ux.history_csv(items, p) == 2
+    assert p.read_bytes().startswith(b"\xef\xbb\xbf")
+    filas = list(csv.reader(p.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"))
+    assert filas[0][:4] == ["fecha", "evento", "fotos", "minutos"]
+    assert filas[1][:5] == ["2026-12-08 23:55", "Boda - 5 dic 2026", "312", "43,9", "no"], filas[1]
+    assert filas[2][4] == "sí" and filas[2][5] == ""
+    d = ux_dialogos.HistoryDialog(None, items)
+    assert d.csv_btn.isEnabled() and d.csv_btn.text() == "Exportar CSV…"
+    d.deleteLater()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 39 y 145) Un reintento se ve en la pantalla de proceso: «Luminar Neo: intento 2 "
+        "de 3 · 1 reintento en este evento» (sale de la línea fija del registro)")
+def m400_reintento_en_pantalla():
+    _qt_app()
+    from rawflow import app as A
+    from rawflow import pipeline as pl
+    linea = pl.Pipeline.retry_line(core.STEP_LUM, 1, 3, 40.0, "No se abrió el menú Archivo.")
+    assert A.retry_banner(linea, 1).endswith(": intento 2 de 3  ·  1 reintento en este evento"), A.retry_banner(linea, 1)
+    assert A.retry_banner(linea, 3).endswith("3 reintentos en este evento")
+    assert A.retry_banner("Luminar: 12 de 343 exportadas", 1) == ""
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 128) El paso en marcha dice a qué hora acaba él («faltan 25 min · acaba 7:33 PM»), "
+        "no solo el evento; con menos de 2 min, sin hora")
+def m400_hora_fin_paso():
+    _qt_app()
+    from rawflow import app as A
+    base = time.mktime((2026, 12, 20, 19, 8, 0, 0, 0, -1))
+    assert A.step_line(687, 1500, base) == "11:27  ·  faltan 25 min  ·  acaba 7:33 PM", A.step_line(687, 1500, base)
+    assert A.step_line(687, 90, base) == "11:27  ·  faltan 2 min"
+    assert A.step_line(687, 0.5, base) == "11:27  ·  casi"
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 129) Al retomar un evento, los pasos ya hechos dicen lo que tardaron de verdad la "
+        "última vez (del registro), no «—»; los «en 0 s» y los de otros eventos no cuentan")
+def m400_retomado_tiempos():
+    import tempfile
+    _qt_app()
+    from rawflow import app as A
+    log = Path(tempfile.mkdtemp()) / "registro.log"
+    ev = "C:\\Users\\x\\Desktop\\Boda - 19 dic 2026"
+    log.write_text("\n".join([
+        f"2026-12-20 13:25:32  === EVENTO {ev}  (697 fotos, desde el paso 1)",
+        "2026-12-20 13:26:02  [paso 1 Mover] done  en 31 s (estimado 14:34)",
+        "2026-12-20 14:03:34  [paso 2 DxO] done  en 37:32 (estimado 35:25)",
+        "2026-12-20 15:00:00  === EVENTO C:\\otra\\XV  (10 fotos, desde el paso 1)",
+        "2026-12-20 15:01:00  [paso 2 DxO] done  en 1:00 (estimado 1:00)",
+        f"2026-12-20 17:16:44  === EVENTO {ev}  (479 fotos, desde el paso 4)",
+        "2026-12-20 17:16:45  [paso 1 Mover] done  en 0 s (estimado 0 s)",
+        "2026-12-20 17:43:20  [paso 4 Imagen AI] done  en 17:17 (estimado 15:33)"]) + "\n", encoding="utf-8")
+    assert A.past_step_times(log, ev) == {0: "31 s", 1: "37:32", 3: "17:17"}, A.past_step_times(log, ev)
+    tp = A.TimePanel()
+    tp.begin_run([10] * 8, 4, {0: "31 s", 1: "37:32"})
+    assert tp.rows[1][1].text() == "✓ 37:32 (antes)" and tp.rows[2][1].text() == "—"
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 121) Lo que falta del evento se corrige con la desviación de los pasos ya hechos "
+        "(DxO +20 % → lo que falta +10 %), con tope y solo con 5 min o más ya medidos")
+def m400_desviacion():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import live
+    from rawflow.app import TimePanel
+    live.reset()
+    tp = TimePanel()
+    tp.begin_run([30, 1800, 120, 900, 5000, 900, 120, 120], 0)
+    assert tp.drift() == 1.0
+    tp.dur[0], tp.dur[1] = 31.0, 2160.0                       # DxO tardó un 20 % más
+    assert abs(tp.drift() - 1.10) < 0.001, tp.drift()
+    falta = sum([120, 900, 5000, 900, 120, 120])
+    assert abs(tp._future_left() - 1.10 * falta) < 1
+    tp.dur[1] = 1800 * 3.0                                    # algo raro: con tope
+    assert tp.drift() == 1.25
+    tp2 = TimePanel()
+    tp2.begin_run([30, 200, 120, 900, 5000, 900, 120, 120], 0)
+    tp2.dur[1] = 400.0                                        # menos de 5 min estimados ya hechos: no corrige
+    assert tp2.drift() == 1.0
+
+
+@prueba("(21-dic-2026, revisión) Reintentar un paso a medias (Retouch4me con 112 de 479 ya hechas): «faltan» se calcula con "
+        "lo avanzado en ESTE intento; antes se quedaba con el punto de partida del intento anterior y salía casi en cero")
+def reintento_faltan():
+    import time as _t
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from rawflow import live
+    from rawflow.app import TimePanel
+    live.reset()
+    tp = TimePanel()
+    tp.begin_run([30, 1800, 120, 900, 5000, 900, 120, 120], 4)
+    tp.step(4, "run")                                        # primer intento: empieza en 0
+    tp.start[4] = _t.monotonic() - 5
+    tp.frac = 0.02
+    tp.remaining_current()
+    assert tp._frac0 == (4, 0.02)
+    tp.step(4, "error")                                      # se paró en 0,30
+    tp.step(4, "run")                                        # Reintentar: ya hay 112 de 479 hechas
+    assert tp._frac0 is None
+    tp.start[4] = _t.monotonic() - 5
+    tp.frac = 112 / 479
+    tp.remaining_current()
+    tp.start[4] = _t.monotonic() - 60                        # un minuto después, 8 fotos más
+    tp.frac = 120 / 479
+    falta = tp.remaining_current()
+    assert falta > 1000, falta                               # (con el punto de partida viejo salían ~3 min)
+    tp2 = TimePanel()
+    tp2.begin_run([10] * 8, 0)
+    tp2._frac0 = (4, 0.5)
+    tp2.begin_run([10] * 8, 4)
+    assert tp2._frac0 is None
+
+
+@prueba("(21-dic-2026, revisión) Vigilante de DxO: un aviso «cerrado» reinicia la espera solo 3 veces seguidas sin que "
+        "DxO avance (antes, sin límite: un aviso que no se iba dejaba el paso esperando para siempre); al avanzar, a cero")
+def dxo_aviso_vigilante():
+    import inspect
+    from rawflow import pipeline as pl
+    assert pl.DXO_DIALOG_RESETS == 3
+    src = inspect.getsource(pl)
+    i = src.index('gear.startswith("aviso cerrado: ")')
+    bloque = src[i:i + 900]
+    assert "dlg_resets += 1" in bloque and "if dlg_resets <= DXO_DIALOG_RESETS:" in bloque, bloque
+    assert "last, changed = done, now\n                dlg_resets = 0" in src
+
+
+@prueba("(21-dic-2026, «sigue mejorando todo») Disco lleno a mitad de la copia: las que faltan no se intentan, "
+        "ninguna se borra de la memoria, no quedan «.part» y el paso 1 se para diciendo que el disco se llenó (antes: "
+        "«no se pudieron leer de la memoria», seguía el evento sin ellas y expulsaba la memoria)")
+def disco_lleno_copia():
+    import errno
+    import shutil
+    import tempfile
+    from unittest import mock
+    from rawflow import core
+    from rawflow import pipeline as pl
+    assert core.is_disk_full(OSError(errno.ENOSPC, "No space left on device"))
+    if sys.platform == "win32":
+        assert core.is_disk_full(OSError(None, "No hay espacio suficiente en el disco", None, 112))
+    assert not core.is_disk_full(OSError(errno.EIO, "error de E/S")) and not core.is_disk_full(ValueError("x"))
+    d = Path(tempfile.mkdtemp())
+    mem, dst = d / "memoria", d / "evento"
+    mem.mkdir()
+    files = []
+    for i in range(5):
+        f = mem / f"DSC{i:04}.ARW"
+        f.write_bytes(bytes([i]) * 1000)
+        files.append(core.RawFile(str(f), 1000, f.stat().st_mtime, str(mem)))
+    real, calls = shutil.copyfile, []
+    def lleno(a, b, *k, **kw):
+        calls.append(a)
+        if len(calls) >= 3:
+            Path(b).write_bytes(b"medio")                # (lo que quedó escrito antes de llenarse)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(a, b, *k, **kw)
+    with mock.patch.object(core.shutil, "copyfile", lleno):
+        st = core.move_files_parallel(files, dst, move=True)
+    assert st.disk_full and st.copied == 2 and st.failed == 3 and len(calls) == 3, (st, calls)   # 4.ª y 5.ª: ni se tocan
+    assert sorted(p_.name for p_ in mem.iterdir()) == ["DSC0002.ARW", "DSC0003.ARW", "DSC0004.ARW"]   # siguen ahí
+    assert sorted(p_.name for p_ in dst.iterdir()) == ["DSC0000.ARW", "DSC0001.ARW"]   # sin «.part»
+    assert all(core.DISK_FULL_MSG in e for e in st.errors), st.errors
+    # en serie (copy_files), lo mismo
+    dst2, n = d / "evento2", [0]
+    real_open = open
+    def abrir(path, mode="r", *k, **kw):
+        if "w" in mode and str(path).endswith(".part"):
+            n[0] += 1
+            if n[0] >= 2:
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(path, mode, *k, **kw)
+    with mock.patch("builtins.open", abrir):
+        st2 = core.copy_files(files[:4], dst2)
+    assert st2.disk_full and st2.copied == 1 and st2.failed == 3 and n[0] == 2, (st2, n)
+    # el aviso del paso 1
+    t = pl.disk_full_text(dst, 2, 3)
+    assert "se llenó durante la copia" in t and "hay 2 fotos" in t and "las otras 3 siguen en la memoria" in t
+    assert "no se borró ninguna" in t and "Reintentar" in t and "⚙ › Carpeta" not in t
+    import inspect
+    src = inspect.getsource(pl.Pipeline._move)
+    i_full, i_eject = src.index("raise RuntimeError(disk_full_text("), src.index("self._eject_now(f\"{st.copied")
+    assert i_full < i_eject                                  # se para ANTES de expulsar la memoria
+
+
+@prueba("(21-dic-2026, «sigue mejorando todo») Soporte › «Buscar ahora» busca aunque la búsqueda automática esté "
+        "apagada en General, y siempre dice cómo acabó: «tienes la última» o «sin conexión con GitHub» (antes no hacía "
+        "nada con la opción apagada y nunca decía si había terminado)")
+def buscar_version_ahora():
+    from unittest import mock
+    from rawflow import update
+    from rawflow import app as A
+    llamadas = []
+    def red(url, timeout):
+        llamadas.append(url)
+        return {"tag_name": "v1.0", "assets": []}
+    env = {k: v for k, v in os.environ.items() if k != "RAWFLOW_SIN_APPS"}
+    env["RAWFLOW_SIN_ACTUALIZAR"] = "1"                       # la automática, apagada en General
+    with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(update, "_get_json", red):
+        assert update.check("5.39") is None and llamadas == []          # al abrir RawFlow: no mira
+        assert update.check("5.39", manual=True) is None and len(llamadas) == 1   # a mano: sí
+        assert update.NO_NET[0] is False
+        os.environ["RAWFLOW_SIN_APPS"] = "1"                  # (las pruebas nunca salen a internet)
+        assert update.check("5.39", manual=True) is None and len(llamadas) == 1
+    def sin_red(url, timeout):
+        update.NO_NET[0] = True
+        return None
+    with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(update, "_get_json", sin_red):
+        w = A.UpdateWorker(manual=True)
+        got = []
+        w.nothing.connect(got.append)
+        w.run()                                               # (en este hilo)
+        assert got == [True], got
+    import inspect
+    src = inspect.getsource(A.MainWindow._update_found)
+    assert "if update.enabled():" in src                      # lo encontrado a mano no se baja solo si está apagada
+    # Soporte › Ayuda: los atajos que se enseñan existen de verdad (y en el Mac con ⌘)
+    win = dict(A.shortcut_help(mac=False))
+    assert win["Ctrl+F"] == "Buscar un ajuste" and win["Ctrl+1…4"] == "Pestañas de Ajustes" and win["F1"] == "Recorrido"
+    mac = [c for c, _ in A.shortcut_help(mac=True)]
+    assert "⌘," in mac and "⌘F" in mac and not any("Ctrl" in c for c in mac)
+    src = inspect.getsource(A.MainWindow._shortcuts)
+    for c in ("Ctrl+,", "Ctrl+N", "Ctrl+O", "F1", "Ctrl+L", "Ctrl+H"):
+        assert f'"{c}"' in src, c
+
+
+@prueba("(21-dic-2026, «sigue mejorando todo») La bóveda de cuentas nunca rompe nada: si Windows falla al leerla, es "
+        "como no tener cuenta (antes rompía la pestaña Programas y el paso de Imagen); el correo se lee sin descifrar "
+        "la contraseña")
+def cuentas_robustas():
+    from rawflow import cuentas as c
+    o = (c._api, c._testing)
+    def roto():
+        raise OSError("la bóveda no responde")
+    try:
+        c._testing, c._api = (lambda: False), roto
+        assert c.load("imagen") is None and c.email("imagen") == "" and not c.save("imagen", "a@b.com", "x")
+        assert not c.delete("imagen") and c.LAST_ERROR[0] == "borrar: OSError"
+        c._testing = o[1]
+        c._FAKE["zz"] = ("a@b.com", "clave")
+        assert c._read("zz", False) == ("a@b.com", "") and c.email("zz") == "a@b.com"
+        assert c.load("zz") == ("a@b.com", "clave")
+    finally:
+        c._api, c._testing = o
+        c._FAKE.pop("zz", None)
+
+
+@prueba("(21-dic-2026, «sigue mejorando todo») Si la comprobación de un paso falla, el registro lo dice (antes el "
+        "panel COMPROBADO se quedaba sin ese paso, callado)")
+def comprobacion_dicha():
+    from rawflow import pipeline as pl
+
+    class Falso:
+        def __init__(self):
+            self.msgs = []
+            self.detail = type("D", (), {"emit": lambda _s, m: self.msgs.append(m)})()
+
+        def _f(self):
+            raise OSError("la unidad E: no responde")
+    f = Falso()
+    pl.Pipeline._verify_step(f, 3, "done")
+    assert f.msgs == ["   (no pude comprobar el paso 4: OSError: la unidad E: no responde)"], f.msgs
+
+
+@prueba("(21-dic-2026, «sigue mejorando todo») Cuando la IA local de etiquetas o del nivelado no se usa, el registro "
+        "dice por qué: no está instalada (sin alarma), falta su script o su error de Python (con ⚠)")
+def ia_motivos():
+    import tempfile
+    import numpy as np
+    from rawflow import clip_win, etiquetas, nivelar
+    d = Path(tempfile.mkdtemp())
+    malo = d / "malo.py"
+    malo.write_text("import sys\nprint('cargando…', file=sys.stderr)\nraise RuntimeError('CUDA sin memoria')\n",
+                    encoding="utf-8")
+    foto = d / "a.jpg"
+    foto.write_bytes(b"x")
+    o = (etiquetas._clip_paths, nivelar._dino_paths, clip_win._python)
+    try:
+        etiquetas._clip_paths = lambda: (sys.executable, "modelo", malo)
+        assert etiquetas.momentos([foto]) is None
+        assert etiquetas.WHY == {"tipo": "fallo", "motivo": "RuntimeError: CUDA sin memoria"}, etiquetas.WHY
+        nivelar._dino_paths = lambda: (sys.executable, "dino", malo)
+        assert nivelar.dino_prints([np.zeros((64, 96, 3), np.uint8)]) is None
+        assert nivelar.DINO_WHY["motivo"] == "RuntimeError: CUDA sin memoria", nivelar.DINO_WHY
+        etiquetas._clip_paths, nivelar._dino_paths = o[0], o[1]
+        clip_win._python = lambda: None                       # sin la IA local instalada: normal, sin ⚠
+        old = os.environ.pop("RAWFLOW_ETIQUETAS_IA", None)
+        try:
+            assert etiquetas._clip_paths() is None and etiquetas.WHY == {"tipo": "sin", "motivo": "no está instalada"}
+        finally:
+            if old is not None:
+                os.environ["RAWFLOW_ETIQUETAS_IA"] = old
+        clip_win._python = lambda: sys.executable
+        clip_win_mod = clip_win._modelo
+        clip_win._modelo = lambda: "modelo"
+        pkg = etiquetas._PKG
+        etiquetas._PKG = d                                    # el script no está: «raro», con ⚠
+        try:
+            os.environ.pop("RAWFLOW_ETIQUETAS_IA", None)
+            assert etiquetas._clip_paths() is None
+            assert etiquetas.WHY == {"tipo": "raro", "motivo": "falta etiquetas_run.py"}, etiquetas.WHY
+        finally:
+            etiquetas._PKG, clip_win._modelo = pkg, clip_win_mod
+            if old is not None:
+                os.environ["RAWFLOW_ETIQUETAS_IA"] = old
+    finally:
+        etiquetas._clip_paths, nivelar._dino_paths, clip_win._python = o
+    import inspect
+    src = inspect.getsource(etiquetas)
+    assert "no pude preparar la IA local{why}" in src and "falló al mirar los momentos{why}" in src
+    # Selección IA: CLIP que se cae al arrancar → el registro dice su error (antes: «CLIP no contestó»)
+    names = ("available", "_python", "_script", "_modelo", "_siglip", "_siglip_l", "_dino")
+    o2 = {k: getattr(clip_win, k) for k in names}
+    try:
+        clip_win.available = lambda: True
+        clip_win._python, clip_win._script, clip_win._modelo = (lambda: sys.executable), (lambda: malo), (lambda: "m")
+        clip_win._siglip = clip_win._siglip_l = clip_win._dino = lambda: None
+        out: list = []
+        c = clip_win.Clip.start(out.append)
+        assert c is not None and c.errp and Path(c.errp).is_file()
+        errp = c.errp
+        assert c.finish() == {}
+        assert out and out[-1] == "Selección IA: CLIP no contestó (RuntimeError: CUDA sin memoria); sigo sin él", out
+        assert not Path(errp).exists()                       # (y no deja el archivo en Temp)
+    finally:
+        for k, v in o2.items():
+            setattr(clip_win, k, v)
+
+
+@prueba("(21-dic-2026, revisión de la reorganización) Los scripts que corren aparte se encuentran desde su carpeta "
+        "nueva (etiquetas con IA, nivelado DINO, presentación, Retouch4me) y «python -m rawflow.winopt» sigue arrancando")
+def reorg_scripts():
+    import os
+    import subprocess
+    from rawflow import clip_win, etiquetas, nivelar
+    o = (clip_win._python, clip_win._modelo, clip_win._dino, nivelar._model_dino, os.environ.pop("RAWFLOW_ETIQUETAS_IA", None),
+         os.environ.pop("RAWFLOW_NIVELAR_DINO", None))
+    clip_win._python = lambda: sys.executable
+    clip_win._modelo = clip_win._dino = lambda: "modelo"
+    nivelar._model_dino = lambda: {"w": 1}
+    try:
+        r = etiquetas._clip_paths()                       # (antes: «"RawFlow" / "etiquetas_run.py"» → sin IA, callado)
+        assert r and Path(r[2]).name == "etiquetas_run.py" and Path(r[2]).is_file(), r
+        r = nivelar._dino_paths()
+        assert r and Path(r[2]).name == "nivelar_dino_run.py" and Path(r[2]).is_file(), r
+    finally:
+        clip_win._python, clip_win._modelo, clip_win._dino, nivelar._model_dino = o[:4]
+        for k, v in (("RAWFLOW_ETIQUETAS_IA", o[4]), ("RAWFLOW_NIVELAR_DINO", o[5])):
+            if v is not None:
+                os.environ[k] = v
+    import rawflow
+    for f in ("cineslide_run.py", "r4m_worker.js", "etiquetas_run.py", "nivelar_dino_run.py", "clip_run.py", "winlock.py"):
+        assert (rawflow.RAIZ / f).is_file(), f
+    code = "import sys; sys.argv=['x']; import runpy; runpy.run_module('rawflow.timing', run_name='probar')"
+    p = subprocess.run([sys.executable, "-c", code], cwd=str(rawflow.RAIZ.parent), capture_output=True, text=True,
+                       timeout=60)
+    assert p.returncode == 0, p.stderr[-400:]
+    import importlib.util
+    assert importlib.util.find_spec("rawflow.winopt").loader.get_code("rawflow.winopt") is not None
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 115) Con pocas mediciones de verdad, el total sale como horquilla («14-17 min»); "
+        "con 6 o más, como siempre")
+def m400_horquilla():
+    import tempfile
+    from rawflow import timing as tm
+    assert tm.approx_range(930, 0) == "12-19 min" and tm.approx_range(930, 4) == "14-17 min"
+    assert tm.approx_range(930, 6) == tm.approx(930) and tm.approx_range(30, 0) == tm.approx(30)
+    assert tm.approx_range(3 * 3600, 2) == "2 h 24 min - 3 h 36 min"
+    orig = tm.HIST
+    tm.HIST = Path(tempfile.mkdtemp()) / "t.csv"
+    try:
+        assert tm.Estimator().confidence_n() == 0
+        for ph in ("dxo", "imagen", "ret", "lum"):
+            for k in range(7 if ph != "lum" else 2):
+                tm.record(ph, 400, 10 ** 9, 1000 + k)
+        assert tm.Estimator().confidence_n() == 2                # Luminar, la que menos
+        # (21-dic-2026, revisión) con Luminar apagado ya no cuenta: sin horquilla
+        assert tm.Estimator().confidence_n(off={5}) == 6        # (Retouch4me: una medición se aparta por rara)
+        assert tm.Estimator().confidence_n(off={1, 3, 4, 5}) == 99    # ninguna de las que pesan: se fía
+        tm.HIST = Path(tempfile.mkdtemp()) / "t2.csv"
+        for ph in ("dxo", "ret", "lum"):
+            for k in range(7):
+                tm.record(ph, 400, 10 ** 9, 1000 + k)
+        assert tm.Estimator().confidence_n() == 0                # Imagen sin medir…
+        assert tm.Estimator().confidence_n(rawflow_edits=True) == 6   # …pero edita RawFlow: no cuenta
+    finally:
+        tm.HIST = orig
+    import inspect
+    from rawflow import app as A                                 # (y los otros tres arreglos de la revisión)
+    src = inspect.getsource(A.MainWindow)
+    assert 'self.LOG.parent / "diagnostico" / "pasos"' in src
+    assert 'if not err and not getattr(self, "_run_start", 0):' in src and "n_final or getattr" in src
+    from rawflow import imagen_win
+    assert 'who = "Bridge" if "bridge" in self.exe.lower() else Path(self.exe).stem' in inspect.getsource(imagen_win.Screen)
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 130) Retouch4me retomado dice de dónde sale la cuenta: «151 de 479 (112 de antes "
+        "+ 39 ahora)»; la pantalla sigue leyendo «151 / 479»")
+def m400_cuenta_retomada():
+    from rawflow import pipeline, live
+    from rawflow import retouch_engine as R
+    assert R.count_text(0, 39, 479) == "39 de 479"
+    assert R.count_text(112, 39, 479) == "151 de 479 (112 de antes + 39 ahora)"
+    assert R.count_text(1112, 39, 1500, sep=",") == "1,151 de 1,500 (1,112 de antes + 39 ahora)"
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        i = [k for k, st in enumerate(pipeline.STEPS) if st[0] == "Retouch4me"][0]
+        live.reset()
+        rs.set_step(i, "run")
+        reloj[0] += 1
+        rs.set_texts(detail=f"Retouch4me: {R.count_text(112, 39, 479, unit='retocadas')}  ·  14 s por foto")
+        assert R.count_text(112, 39, 479, unit="retocadas") == "151 de 479 retocadas (112 de antes + 39 ahora)"
+        assert rs._count(i) == ("151", "/ 479"), rs._count(i)
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 158 y 159) Al acabar se mira en las fotos finales la fecha de la toma y el perfil "
+        "de color (sin decodificarlas): las que no tienen fecha o no van en sRGB se avisan; lo que no es JPEG, no")
+def m400_finales_meta():
+    import struct
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    con = _jpg_con_hora("2026:12:19 18:30:00")
+    (d / "1.jpg").write_bytes(con)
+    import cv2
+    import numpy as np
+    ok, enc = cv2.imencode(".jpg", np.full((32, 32, 3), 100, np.uint8))
+    (d / "2.jpg").write_bytes(enc.tobytes())                           # sin EXIF: sin fecha
+    perfil = b"ICC_PROFILE\x00\x01\x01" + b"\x00" * 40 + b"Adobe RGB (1998)"
+    app2 = b"\xff\xe2" + struct.pack(">H", 2 + len(perfil)) + perfil
+    (d / "3.jpg").write_bytes(con[:2] + app2 + con[2:])                 # con fecha, en Adobe RGB
+    (d / "4.jpg").write_bytes(b"J" * 1000)                              # no es un JPEG de verdad: no se juzga
+    m = core.jpeg_meta(d / "1.jpg")
+    assert m["jpeg"] and m["fecha"] and m["icc"] == "", m
+    assert core.jpeg_meta(d / "3.jpg")["icc"] == "Adobe RGB"
+    assert core.finals_issues(d) == "1 sin fecha de la toma · 1 en Adobe RGB", core.finals_issues(d)
+    (d / "2.jpg").unlink()
+    (d / "3.jpg").unlink()
+    assert core.finals_issues(d) == ""
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 276) Antes de DxO, si quedan menos de 8 GB de memoria libre, un aviso «⚠» (el paso "
+        "sigue); con memoria de sobra, nada")
+def m400_ram_dxo():
+    from rawflow import pipeline as pl, problemas
+    gb = 1024 ** 3
+    m = pl.ram_warning(int(5.5 * gb))
+    assert m.startswith("⚠ Solo quedan 5,5 GB de memoria libre antes de DxO") and problemas.is_problem(m), m
+    assert pl.ram_warning(20 * gb) == ""
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 20) «termina ≈ 7:49 PM» resalta 1 s cuando la hora cambia 2 min o más; un "
+        "minuto arriba o abajo, no")
+def m400_resalte_fin():
+    from rawflow import runscreen as R
+    assert R._clock_min("termina ≈ 7:49 PM") == 19 * 60 + 49 and R._clock_min("termina ≈ 12:05 AM") == 5
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        n = len(rs.steps)
+        rs.set_times([""] * n, "1:00", "faltan 1 h", "termina ≈ 7:49 PM", 0.5)
+        rs.set_times([""] * n, "1:01", "faltan 1 h", "termina ≈ 7:50 PM", 0.5)
+        assert not getattr(rs, "_end_hl", 0.0)                # 1 min: sin resalte
+        rs.set_times([""] * n, "1:02", "faltan 1 h", "termina ≈ 7:55 PM", 0.5)
+        t0 = rs._end_hl
+        assert t0 and rs._end_glow(t0 + 0.8) > 0.5 and rs._end_glow(t0 + 1.4) == 0.0
+        assert rs._snapshot(t0 + 0.8)[0]                      # mientras resalta, la capa se rehace
+        _pinta(rs)
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 40) Al retomar un evento, la franja de arriba dice desde qué paso sigue y cuántos "
+        "ya estaban hechos; desde el paso 1, nada")
+def m400_banda_retomado():
+    _qt_app()
+    from rawflow import app as A
+    assert A.resumed_banner(4) == "Retomado: sigue desde el paso 5 (Retouch4me)  ·  4 pasos ya hechos", A.resumed_banner(4)
+    assert A.resumed_banner(1).endswith("1 paso ya hecho") and A.resumed_banner(0) == ""
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 176, 183 y 199) El resumen final suma el tiempo entre pasos y los clics «por su "
+        "sitio» (rótulos que no se leyeron), y compara con el evento anterior del mismo tipo que terminó bien")
+def m400_resumen_extra():
+    _qt_app()
+    from rawflow import app as A
+    line = A.event_summary_line(479, [31.0, 2252.0], [], gaps=95.0, fallbacks=3)
+    assert "1:35 entre pasos" in line and "3 clics por su sitio" in line, line
+    hist = [{"nombre": "Boda - 5 dic 2026", "carpeta": "C:\\a", "fotos": 312, "segundos": 9000, "ok": True},
+            {"nombre": "XV años - 13 dic 2026", "carpeta": "C:\\b", "fotos": 500, "segundos": 9000, "ok": True},
+            {"nombre": "Boda - 19 dic 2026", "carpeta": "C:\\c", "fotos": 479, "segundos": 1000, "ok": False}]
+    c = A.compare_previous(hist, "Boda - 19 dic 2026", "C:\\c", 479, 12000)
+    assert c.startswith("Frente a «Boda - 5 dic 2026» (312 fotos, 2,1 fotos/min): este, 2,4 fotos/min (+15 %)"), c
+    assert A.compare_previous(hist, "Bautizo - 1 ene", "C:\\d", 100, 600) == ""
+    tp = A.TimePanel()                                       # (183) el hueco entre un paso y el siguiente
+    tp.begin_run([10] * 8, 0)
+    tp.step(0, "run")
+    tp.step(0, "done")
+    tp._last_end -= 4.0
+    tp.step(1, "run")
+    assert 3.9 < tp.gaps < 5.0, tp.gaps
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 147) Se suma el tiempo que RawFlow tuvo el ratón y el teclado (modo tranquilo) "
+        "y sale en el resumen final", solo_win="ratón y teclado de Windows")
+def m400_raton_ocupado():
+    _qt_app()
+    from rawflow import app as A
+    from rawflow import winscreen as ws
+    g = (ws.QUIET[0], ws.wait_user_idle, ws._give_back_loop)
+    try:
+        ws.QUIET[0] = True
+        ws.wait_user_idle = lambda should_stop=None: None
+        ws._give_back_loop = lambda: None
+        ws.busy_take()
+        ws.begin_action()
+        ws.begin_action()                                   # una acción dentro de otra: cuenta como una
+        ws.BUSY["since"] -= 3.0
+        ws.end_action()
+        ws.end_action()
+        s, n = ws.busy_take()
+        assert 2.9 < s < 4.0 and n == 1, (s, n)
+        assert ws.busy_take() == (0.0, 0)
+    finally:
+        ws.QUIET[0], ws.wait_user_idle, ws._give_back_loop = g
+    line = A.event_summary_line(479, [600.0], [], busy=(125.0, 40))
+    assert "ratón y teclado ocupados 2:05 (40 acciones)" in line, line
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 52) El engranaje de ajustes gira 60° al abrir el menú y vuelve a 0° al cerrarlo; "
+        "gira el dibujo, el botón no cambia de tamaño")
+def m400_engranaje():
+    _qt_app()
+    from unittest import mock
+    from PySide6.QtWidgets import QPushButton, QWidget
+    from rawflow import anim, theme as T, widgets
+    b = QPushButton("")
+    b.setFixedSize(40, 40)
+    widgets.set_button_icon(b, "ph.gear-six", T.TEXT, 20)
+    if not getattr(b, "_rf_icon", None):
+        raise Saltada("sin la librería de iconos")
+    with mock.patch.object(T, "decorative", lambda: True):
+        anim.spin_icon(b, 60)
+        b._rf_spin_a.setCurrentTime(b._rf_spin_a.duration())
+        assert abs(b._rf_spin - 60) < 0.5 and b.size().width() == 40, b._rf_spin
+        m = QWidget()
+        m.show()
+        anim.on_hide(m, lambda: anim.spin_icon(b, 0))
+        m.hide()
+        b._rf_spin_a.setCurrentTime(b._rf_spin_a.duration())
+        assert abs(b._rf_spin) < 0.5, b._rf_spin
+    with mock.patch.object(T, "decorative", lambda: False):
+        b._rf_spin_a = None
+        anim.spin_icon(b, 60)
+        assert b._rf_spin_a is None                           # sin animaciones: quieto
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 66) El contador rojo del icono de problemas da un salto al sumar uno (no al abrir "
+        "RawFlow con los que ya había)")
+def m400_contador_problemas():
+    import tempfile
+    _qt_app()
+    from unittest import mock
+    from PySide6.QtCore import QSettings
+    from rawflow import problemas as P, theme as T
+    d = Path(tempfile.mkdtemp())
+    log = d / "problemas.log"
+    log.write_text("2026-12-20 17:25:37  [Boda · paso 4 Imagen AI]  ✗ Cancelado.\n", encoding="utf-8")
+    st = QSettings(str(d / "a.ini"), QSettings.Format.IniFormat)
+    with mock.patch.object(T, "decorative", lambda: True):
+        b = P.ProblemsButton(log, st)
+        assert b.unseen == 1 and not hasattr(b, "_pop_a")     # al abrir: sin salto
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("2026-12-20 17:30:00  [Boda · paso 5 Retouch4me]  ⚠ DaVinci Resolve abierto\n")
+        b.refresh()
+        assert b.unseen == 2 and b._pop_a is not None
+        b._pop_a.setCurrentTime(150)
+        assert b._pop > 1.2
+        b.grab()                                            # se pinta sin errores con el salto
+        b.deleteLater()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 50) «Todo listo»: al pasar a verde se dibuja una palomita (de 0 a 1); si vuelve a "
+        "faltar algo, se quita; ya en verde no se vuelve a dibujar")
+def m400_palomita():
+    _qt_app()
+    from PySide6.QtWidgets import QLabel
+    from rawflow import anim, theme as T
+    lab = QLabel("    Todo listo")
+    lab.resize(140, 28)
+    anim.draw_check(lab, T.OK)
+    c = lab._rf_check
+    assert c is not None and c.k == 0.0
+    c._a.setCurrentTime(c._a.duration())
+    assert abs(c.k - 1.0) < 1e-6
+    c.grab()
+    anim.draw_check(lab, T.OK)
+    assert lab._rf_check is c                               # ya estaba: no se vuelve a dibujar
+    anim.draw_check(lab, None)
+    assert lab._rf_check is None
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 255 y 256) «EN VIVO» captura cada 2 s mientras una app del evento está en el "
+        "monitor de trabajo; cada 5 s sin ninguna (Retouch4me no tiene ventana) o en pasos de más de 10 min")
+def m400_envivo_ritmo():
+    from rawflow import envivo as E
+    assert E.interval("Imagen AI", 30) == E.EVERY == 2.0
+    assert E.interval("", 30) == E.SLOW_EVERY == 5.0
+    assert E.interval("DxO", 11 * 60) == 5.0
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 168) Al terminar cada paso se guarda en «diagnostico» cómo quedó la pantalla de "
+        "proceso (JPEG de 1280 px); solo las 24 últimas")
+def m400_captura_paso():
+    import tempfile
+    _qt_app()
+    from rawflow import app as A
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        d = Path(tempfile.mkdtemp()) / "diagnostico"
+        f = A.save_step_shot(rs, d, 3, "done")
+        assert f is not None and f.name.endswith("-paso4-done.jpg") and f.stat().st_size > 1000, f
+        for k in range(30):
+            (d / f"20260101-0000{k:02d}-paso1-done.jpg").write_bytes(b"x")
+        A.save_step_shot(rs, d, 4, "error")
+        assert len(list(d.glob("*-paso*-*.jpg"))) == A.STEP_SHOTS_KEEP
+        assert any(q.name.endswith("-paso5-error.jpg") for q in d.iterdir())
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 180 y 300) Las estimaciones se prueban contra los eventos guardados (cada uno "
+        "predicho solo con lo de antes), y cada medición guarda su versión: si una versión nueva hace un paso más "
+        "de un 15 % más lento que la anterior, se avisa")
+def m400_regresiones():
+    import tempfile
+    from rawflow import timing as tm
+    hist = {"dxo": [(400, 0, 400 * 3.0 + 15) for _ in range(9)]}
+    bt = tm.backtest(hist, phases=("dxo",))
+    assert bt["dxo"][1] == 6 and bt["dxo"][0] < 5, bt          # ritmo estable: acierta
+    filas = [("dxo", 400, 1200.0, "5.37"), ("dxo", 500, 1500.0, "5.37"),
+             ("dxo", 400, 1440.0, "5.38"), ("dxo", 450, 1620.0, "5.38"), ("ret", 400, 6000.0, "5.38")]
+    r = tm.regressions(filas)
+    assert r == ["DxO: 3,60 s por foto con la 5.38, 3,00 con la 5.37 (+20 %)"], r
+    assert tm.regressions(filas[:3]) == []                     # con un solo evento de la nueva: aún no
+    _qt_app()
+    from rawflow import app as A                               # (nº 150) lo que gastó de la prueba de Imagen
+    a = {"prueba": True, "quedan": 2000, "total": 2000, "cuando": 1}
+    b = {"prueba": True, "quedan": 1521, "total": 2000, "cuando": 2}
+    assert A.imagen_cost_line(a, b) == "Imagen: este evento gastó 479 fotos de prueba · quedan 1.521 de 2.000"
+    assert A.imagen_cost_line(a, {**b, "prueba": False}) == "" and A.imagen_cost_line(a, {**a}) == ""
+    orig = tm.HIST
+    tm.HIST = Path(tempfile.mkdtemp()) / "t.csv"
+    try:
+        tm.record("dxo", 400, 10 ** 9, 1200)
+        import rawflow
+        assert tm._versioned_rows() == [("dxo", 400, 1200.0, rawflow.__version__)]
+        assert tm._history()["dxo"] == [(400, 10 ** 9, 1200.0)]          # lo de siempre sigue leyéndose igual
+    finally:
+        tm.HIST = orig
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 249) Una app que en modo tranquilo no se cierra con su X dos eventos seguidos "
+        "(RtkUWP: 12 s de espera en cada evento) deja de esperarse; si un día se cierra, vuelve a esperarse")
+def m400_no_se_cierran():
+    from rawflow import pipeline as pl
+    pl._stuck_path().unlink(missing_ok=True)
+    try:
+        apps = {10: ("RtkUWP.exe", [1]), 20: ("Notepad.exe", [2])}
+        assert pl.skip_stuck(apps) == (apps, [])
+        pl.note_stuck({"RtkUWP.exe"}, {"Notepad.exe"})
+        assert pl.skip_stuck(apps)[1] == []                    # una vez: aún se espera
+        pl.note_stuck({"RtkUWP.exe"}, set())
+        quedan, saltadas = pl.skip_stuck(apps)
+        assert saltadas == ["RtkUWP"] and list(quedan) == [20], (quedan, saltadas)
+        pl.note_stuck(set(), {"RtkUWP.exe"})                   # se cerró: otra vez a cero
+        assert pl.skip_stuck(apps)[1] == []
+        # (21-dic-2026, revisión) saltada, se sigue contando y cada 5 eventos se vuelve a esperar (antes, nunca más)
+        pl.note_stuck({"RtkUWP.exe"}, set())
+        pl.note_stuck({"RtkUWP.exe"}, set())
+        vistas = []
+        for _ in range(10):
+            vistas.append(bool(pl.skip_stuck(apps)[1]))
+            pl.note_stuck({"RtkUWP.exe"}, set())               # (saltada o esperada, sigue sin cerrarse)
+        assert vistas == [True, True, True, True, False] * 2, vistas
+        import inspect
+        src = inspect.getsource(pl.quit_other_apps_windows)
+        assert "protected=_pids_of(abiertas | skipped_exes)" in src and "protected=_pids_of(skipped_exes)" in src
+    finally:
+        pl._stuck_path().unlink(missing_ok=True)
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 27 y 30) Pantalla final: al terminar bien las barras se iluminan en cascada de "
+        "izquierda a derecha; si se detuvo, el título vibra una vez (0,5 s) y se queda quieto")
+def m400_final_anim():
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        assert rs._shake(False, 0.04) != 0.0 and rs._shake(False, 0.6) == 0.0 and rs._shake(True, 0.04) == 0.0
+        rs.fin = (True, "¡Listo!", "479 fotos finales", reloj[0])
+        t = reloj[0] + 0.15
+        picos = [max(range(60), key=lambda k, i=i: rs._cascade(i, t + k * 0.01)) for i in range(4)]
+        assert picos == sorted(picos) and picos[0] < picos[3], picos           # de izquierda a derecha
+        assert rs._cascade(0, t + 2.0) == 0.0
+        rs.fin = (False, "Se detuvo", "Cancelado.", reloj[0])
+        assert rs._cascade(0, t + 0.1) == 0.0                                    # sin cascada al fallar
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 7) En la barra del paso en marcha, una marca fina donde la estimación decía que "
+        "debía ir a esta hora (si el relleno no llega, va retrasado); sin estimación, no hay marca")
+def m400_marca_estimada():
+    from PySide6.QtCore import QRectF
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        r = QRectF(100, 50, 200, 10)
+        rs.set_expect(0.5)
+        assert rs._expect_x(r) == 200.0
+        rs.set_expect(1.7)
+        assert rs._expect_x(r) == 300.0                     # pasado de la estimación: al final de la barra
+        rs.set_expect(-1)
+        assert rs._expect_x(r) is None
+        rs.set_step(1, "run")
+        rs.step_frac = rs._frac = 0.3
+        rs.set_expect(0.5)
+        assert _pinta(rs) is not None
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 24) En modo ahorro el fondo sigue moviéndose, más despacio (cada 4 s), en vez de "
+        "quedarse congelado; con «Reducir movimiento», quieto")
+def m400_fondo_ahorro():
+    rs, reloj, fin = _rs_con_reloj()
+    try:
+        rs._rm, rs.eco, rs._bg_t = False, False, 10.0
+        assert rs._bg_due(11.5)
+        rs.eco = True
+        assert not rs._bg_due(11.5) and rs._bg_due(14.5)
+        rs._rm = True
+        assert not rs._bg_due(100.0)
+    finally:
+        fin()
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 33 y 34) «Apagar monitores» avisa 3-2-1 en el botón antes de apagar (otro clic "
+        "lo cancela) y se atenúa al apagarse; en la prueba no se apaga nada de verdad", solo_win="monitores de Windows")
+def m400_monitores_cuenta():
+    _qt_app()
+    from rawflow import runscreen as R, winscreen as ws
+    apagados = []
+    g = ws.monitors_off
+    try:
+        ws.monitors_off = lambda: apagados.append(1)
+        mb = R.MonitorsButton()
+        mb._off()
+        assert mb.btn.text() == "⏻  Se apagan en 3…" and mb._cd.isActive()
+        mb._cd_tick()
+        assert mb.btn.text() == "⏻  Se apagan en 2…"
+        mb._off()                                                 # otro clic: cancelado
+        assert mb.btn.text() == mb.LABEL and not mb._cd.isActive() and not apagados
+        mb._off()
+        for _ in range(3):
+            mb._cd_tick()
+        assert mb.btn.text() == mb.LABEL and abs(mb.windowOpacity() - 0.45) < 0.02, mb.windowOpacity()
+        mb._power_down()
+        import time as _t
+        _t.sleep(0.1)
+        assert apagados == [1] and abs(mb.windowOpacity() - 1.0) < 0.02, (apagados, mb.windowOpacity())
+        mb._off()                                                 # (21-dic-2026, revisión) el evento acaba a mitad
+        mb._cd_tick()                                             # de la cuenta: se cancela, no se apaga nada
+        mb.close_all()
+        assert not mb._cd.isActive() and mb._count == 0 and mb.btn.text() == mb.LABEL
+        import inspect
+        src = inspect.getsource(ws._person_touched)               # (y lo de RawFlow, mirado después de leer el ratón)
+        assert src.index("states, pos = _key_states()") < src.index("own_age =")
+        rs, reloj, fin = _rs_con_reloj()                           # (nº 35) al encenderse, la pantalla entra fundida
+        try:
+            reloj[0] += 5.0
+            rs._fade(reloj[0])
+            rs.wake_fade()
+            rs._fade(reloj[0] + 0.1)
+            assert 0.2 < rs.windowOpacity() < 0.95, rs.windowOpacity()
+            rs._fade(reloj[0] + 0.5)
+            assert rs.windowOpacity() > 0.99
+        finally:
+            fin()
+        mb.deleteLater()
+    finally:
+        ws.monitors_off = g
+
+
+@prueba("(20-dic-2026, MEJORAS-400 nº 399) Cada RAW apartado lleva un .xmp con su motivo y marcado como rechazado (se "
+        "ve en Bridge y Lightroom); nunca pisa un .xmp propio de la foto, y al recuperarla ese .xmp de RawFlow no viaja")
+def m400_motivo_xmp():
+    import tempfile
+    from rawflow import seleccion as S
+    raw = Path(tempfile.mkdtemp()) / "1 Original"
+    raw.mkdir()
+    for n in ("A.ARW", "B.ARW", "C.dng"):
+        (raw / n).write_bytes(b"raw")
+    (raw / "B.xmp").write_text("<x:xmpmeta>mio</x:xmpmeta>", encoding="utf-8")
+    S.apply(raw, {"A.ARW": "ojos cerrados del todo: queda otra toma", "B.ARW": "repetida: se queda X",
+                  "C.dng": "movida o desenfocada"})
+    bad = raw / S.DIR_NAME
+    xa = (bad / "A.xmp").read_text(encoding="utf-8")
+    assert 'xmp:Rating="-1"' in xa and "RawFlow: ojos cerrados del todo" in xa and S.XMP_MARK in xa
+    assert (bad / "B.xmp").read_text(encoding="utf-8") == "<x:xmpmeta>mio</x:xmpmeta>"     # el suyo, intacto
+    assert not (bad / "C.xmp").exists()                                                    # el DNG lo lleva dentro
+    assert S.restore(raw, ["A.ARW", "B.ARW"]) == 2
+    buenas = raw / S.GOOD_NAME
+    assert not (buenas / "A.xmp").exists() and not (bad / "A.xmp").exists() and (buenas / "B.xmp").exists()
 
 if __name__ == "__main__":
     sys.exit(main())

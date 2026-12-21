@@ -10,8 +10,9 @@ con modelos pequeños que van dentro de RawFlow (rawflow/modelos, sin internet):
 Lo que Vision da y aquí no hay (nota estética y etiquetas de escena) simplemente no se rellena: las reglas que lo usan
 (toma «fallida») no se aplican en Windows; las repetidas, los ojos cerrados y las tomas negras o blancas, sí. La toma
 «al piso / al monte» se mide aquí por la textura de toda la foto (ground_stats).
-(3-dic-2026) Si en el equipo está el CLIP L/14 de Tráiler automático / CineCaptions, además se le pregunta a cada foto
-si está borrosa o es una foto al suelo («clip_borrosa», «clip_suelo»: ver rawflow/clip_win.py), en la GPU y a la par.
+(3-dic-2026) Si en el equipo está el CLIP L/14 (desde el 11-dic-2026, solo el de la IA local de RawFlow; antes, el de
+Tráiler automático / CineCaptions), además se le pregunta a cada foto si está borrosa o es una foto al suelo
+(«clip_borrosa», «clip_suelo»: ver rawflow/clip_win.py), en la GPU y a la par.
 
 Las medidas se devuelven EN LA ESCALA DE VISION (parecido, ojos), con las equivalencias medidas en eventos reales
 (ver _to_vision y EYE_*): así rawflow/seleccion.py decide con las mismas reglas y los mismos umbrales en Mac y Windows.
@@ -342,6 +343,39 @@ def region_stats(gray) -> Dict[str, float]:
             "desv": float(c.std()), "nit": float(lap.var())}
 
 
+def burn_channels(img, w: int = 768) -> Dict[str, float]:
+    """(20-dic-2026, MEJORAS-400 nº 302) Lo quemado por canales: «quemado3» = % de la foto con los TRES colores al
+    tope (blanco sin detalle: no se recupera) y «quemado1» = % con alguno al tope pero no los tres (un cielo o un
+    vestido con color: se recupera al revelar). Medido en la vista previa a `w` px de ancho (como lo demás)."""
+    import cv2
+    if img is None or img.ndim != 3 or img.shape[2] < 3:
+        return {}
+    h = max(1, int(img.shape[0] * w / img.shape[1]))
+    small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA if w < img.shape[1] else cv2.INTER_LINEAR)
+    top = small[:, :, :3] > 250
+    n3 = top.all(axis=2)
+    n1 = top.any(axis=2) & ~n3
+    return {"quemado3": round(float(n3.mean() * 100), 2), "quemado1": round(float(n1.mean() * 100), 2)}
+
+
+def eye_sharpness(big, eyes, face_w: float) -> float:
+    """(20-dic-2026, MEJORAS-400 nº 341) Nitidez de los OJOS (la del ojo más nítido): un cuadrado de 0,3 del ancho de la
+    cara alrededor de cada ojo, con la misma cuenta que face_sharpness (no depende del tamaño ni del contraste). En un
+    retrato con poca profundidad de campo la cara entera puede salir «blanda» con los ojos nítidos, y al revés. -1 si
+    los ojos caen fuera o son muy pequeños (caras lejanas, nº 374)."""
+    H, W = big.shape[:2]
+    half = 0.15 * float(face_w)
+    if half < 6:
+        return -1.0
+    best = -1.0
+    for ex, ey in eyes:
+        x0, y0, x1, y1 = int(ex - half), int(ey - half), int(ex + half), int(ey + half)
+        if x0 < 0 or y0 < 0 or x1 > W or y1 > H:
+            continue
+        best = max(best, face_sharpness(big[y0:y1, x0:x1]))
+    return round(best, 4) if best >= 0 else -1.0
+
+
 def face_sharpness(crop) -> float:
     """Nitidez de una cara que no depende de su tamaño ni de su contraste: la cara llevada a 64×64 en gris, varianza
     del laplaciano entre la varianza de la imagen. (La «nit» de siempre sube con caras grandes o contrastadas: en
@@ -563,6 +597,10 @@ class Engine:
             st = region_stats(_gray_resized(big[y0:y1, x0:x1], min(256, x1 - x0)))
             d["lum"], d["nit"] = st["lum"], st["nit"]
             d["nitn"] = face_sharpness(big[y0:y1, x0:x1])
+            if eyes:                                  # (20-dic-2026, nº 341) la nitidez EN LOS OJOS, no en toda la cara
+                e = eye_sharpness(big, eyes, w)
+                if e >= 0:
+                    d["nitojos"] = e
         else:
             d["lum"], d["nit"] = -1.0, -1.0
         # recorte cuadrado con margen, enderezado por la línea de los ojos, a 256 px (lo que espera la malla)
@@ -664,6 +702,7 @@ class Engine:
         g = region_stats(_gray_resized(img, 768))
         for key in ("lum", "negro", "quemado", "desv", "nit"):
             o[key] = g.get(key, -1.0)
+        o.update(burn_channels(img))                       # (20-dic-2026, nº 302) quemado sin detalle / recuperable
         o.update(ground_stats(img))
         o["nitz"] = zone_sharpness(big)                     # la zona más nítida (para las fotos sin caras)
         sx, sy = W / img.shape[1], H / img.shape[0]
@@ -916,8 +955,14 @@ class Cache:
         if os.environ.get("RAWFLOW_CACHE") == "0":
             return None
         try:
-            d = os.environ.get("RAWFLOW_CACHE_DIR") or os.path.join(   # (otra carpeta: para las pruebas)
-                os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "RawFlow")
+            d = os.environ.get("RAWFLOW_CACHE_DIR")         # (otra carpeta: para las pruebas)
+            if not d and os.environ.get("RAWFLOW_SIN_APPS") == "1":
+                # (20-dic-2026, auditoría) las pruebas escribían en la caché de VERDAD (la de la RawFlow instalada) y,
+                # si el código tenía otra versión que la instalada, la vaciaban al abrirla (DELETE … ver != …): ahora
+                # usan su carpeta temporal, como registro.log, el diagnóstico y las memorias
+                from . import core
+                d = str(core.TEST_DIR)
+            d = d or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "RawFlow")
             os.makedirs(d, exist_ok=True)
             return cls(os.path.join(d, "seleccion_cache.sqlite"))
         except Exception:  # noqa: BLE001
@@ -1063,7 +1108,7 @@ def _raw_exts():
 
 
 def _clip_ready() -> bool:
-    """¿Hay CLIP (Tráiler/CineCaptions) en este equipo? Si no, la foto no guarda el recorte que solo usa CLIP."""
+    """¿Hay CLIP (el de la IA local) en este equipo? Si no, la foto no guarda el recorte que solo usa CLIP."""
     try:
         from . import clip_win
         return bool(clip_win.available())
@@ -1072,7 +1117,7 @@ def _clip_ready() -> bool:
 
 
 def _gemma_ready() -> bool:
-    """(7-dic-2026) ¿Hay Gemma 4 E4B (CineCaptions) en este equipo? Si no, la foto no guarda la imagen para ella."""
+    """(7-dic-2026) ¿Hay Gemma 4 E4B (de la IA local) en este equipo? Si no, la foto no guarda la imagen para ella."""
     try:
         from . import gemma_win
         return bool(gemma_win.available())
@@ -1112,7 +1157,7 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             hits = {}
     todo = len(hits) < len(paths)                    # todas ya analizadas: ni CLIP ni Gemma hacen falta
     clip = None
-    try:                                             # (3-dic-2026) CLIP de Tráiler/CineCaptions, si está: a la par
+    try:                                             # (3-dic-2026) CLIP de la IA local, si está: a la par
         clip = pre.handoff_clip() if pre is not None else None    # (4.65) el que ya se cargó mientras se copiaba
         if clip is not None:
             clip.log = log

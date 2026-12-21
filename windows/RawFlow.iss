@@ -21,7 +21,7 @@ AppVersion={#AppVer}
 AppVerName={#AppName} {#AppVer}
 AppPublisher=Cinema Productions
 AppCopyright=© {#AppYear} Cinema Productions
-AppComments=Del RAW a la entrega: Selección IA, DxO, Imagen AI, Retouch4me, Luminar, CineSlide y JPEGmini en un solo paso.
+AppComments=Del RAW a la entrega: DxO, Selección IA, Imagen AI, Retouch4me, Luminar, CineSlide y JPEGmini en un solo paso.
 ; Datos del .exe del instalador (Propiedades → Detalles). Sin «.0.0» detrás: Inno completa con ceros, y con una
 ; versión de tres partes —4.20.1— «4.20.1.0.0» no compilaba.
 VersionInfoVersion={#AppVer}
@@ -76,7 +76,7 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Messages]
 SetupWindowTitle=Instalar %1
 WelcomeLabel1=Bienvenido a [name/ver]
-WelcomeLabel2=RawFlow lleva tus fotos de la memoria a la entrega: copia, aparta las malas, revela, edita, retoca, da el ajuste final, hace la presentación y aligera las fotos.%n%nSe instala solo para tu usuario, sin permisos de administrador y sin internet.%n%nSi ya tienes RawFlow, se actualiza: tus eventos, tus fotos y tus ajustes se quedan como están.
+WelcomeLabel2=RawFlow lleva tus fotos de la memoria a la entrega: copia, revela, aparta las malas, edita, retoca, da el ajuste final, hace la presentación y aligera las fotos.%n%nSe instala solo para tu usuario, sin permisos de administrador y sin internet.%n%nSi ya tienes RawFlow, se actualiza: tus eventos, tus fotos y tus ajustes se quedan como están.
 FinishedHeadingLabel=RawFlow está listo
 FinishedLabelNoIcons=[name/ver] quedó instalado.%n%nLos programas que usa (DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar, CineSlide y JPEGmini) se instalan aparte, cada uno con su licencia; RawFlow los encuentra solo.
 FinishedLabel=[name/ver] quedó instalado. Lo abres desde el menú Inicio o el Escritorio.%n%nLos programas que usa (DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar, CineSlide y JPEGmini) se instalan aparte, cada uno con su licencia; RawFlow los encuentra solo.

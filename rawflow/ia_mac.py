@@ -1,8 +1,9 @@
 """IA local de la Selección en el Mac: CLIP, los dos SigLIP2 y Gemma 4, como en Windows (10-dic-2026, el usuario:
 «que tenga lo mismo que en Windows, que no le falte ninguna función» y «sí, llévalos»).
 
-En Windows esas IAs corren con el Python de CineCaptions (PyTorch + transformers) y sus modelos ya descargados. En el
-Mac no hay nada de eso, así que RawFlow lo instala él cuando se pide (⚙ › «IA local», nunca solo):
+Al principio, en Windows esas IAs corrían con el Python de CineCaptions y sus modelos (desde el 11-dic-2026 no: ver
+el último párrafo). En el Mac no hay nada de eso, así que RawFlow lo instala él cuando se pide (⚙ › «IA local», nunca
+solo; desde la 5.33, 18-dic-2026, ese botón ya no está en el menú):
   · un Python propio con PyTorch (la GPU del Mac: «mps»), transformers, OpenCV y numpy en
     ~/Library/Application Support/RawFlow/IA local (con uv, de astral.sh);
   · los modelos en la cache de Hugging Face (~/.cache/huggingface/hub), los MISMOS que en Windows:
@@ -41,7 +42,11 @@ WIN = sys.platform == "win32"
 # fijo: la 0.13.14 (10-dic-2026) no instalaba Python en Windows («Missing expected target directory for Python minor
 # version link»); la 0.9.5 sí, pero no conoce Python 3.15. (17-dic-2026) La 0.13.17 ya lo instala bien (probado ese día
 # en el PC de RawFlow: Python 3.15.3 en 2,6 min). Va en su propio archivo (uv-<versión>.exe): el uv.exe viejo no sirve.
-UV_VER_WIN = "0.13.17"
+# (20-dic-2026, el usuario: «actualiza todas las librerías») La 0.14.0 (17-dic; caché por contenido y certificados del
+# sistema): probada en el PC de RawFlow en una carpeta aparte con lo mismo que _motor: Python 3.15.3, torch 2.16.0+cu132
+# y transformers 5.27.1 en 131 s, la GPU vista (RTX 5070 Ti) y el mismo enlace «cpython-3.15» → «cpython-3.15.3».
+# Solo cuenta al instalar o actualizar el motor: el que ya está no se rehace (MOTOR_WIN no cambia).
+UV_VER_WIN = "0.14.0"
 UV_URL_WIN = f"https://github.com/astral-sh/uv/releases/download/{UV_VER_WIN}/uv-x86_64-pc-windows-msvc.zip"
 # (17-dic-2026, el usuario: «actualiza las librerías y todo lo nuevo y Python el más nuevo») PyTorch 2.16 con CUDA
 # 13.2 (el índice cu128 se quedó en la 2.11): trae las RTX 50 (Blackwell, sm_120); pide un controlador NVIDIA 595 o

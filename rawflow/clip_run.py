@@ -1,5 +1,6 @@
-"""Ayudante de la Selección IA en Windows: CLIP ViT-L/14 (openai, MIT) en la GPU, con el Python de CineCaptions
-(motor_qwen: PyTorch + transformers), el mismo CLIP que usa Tráiler automático. Lo arranca rawflow/clip_win.py.
+"""Ayudante de la Selección IA en Windows: CLIP ViT-L/14 (openai, MIT) en la GPU, con el Python de la IA local de
+RawFlow (PyTorch + transformers; rawflow/ia_mac.py) y sus modelos. Hasta el 11-dic-2026 usaba el Python y el CLIP de
+CineCaptions / Tráiler automático; ya no. Lo arranca rawflow/clip_win.py.
 
     python clip_run.py --modelo <carpeta de CLIP L/14> [--siglip <SigLIP2 base 224>] [--siglip_l <SigLIP2 large 384>]
                        [--dino <DINOv2 small>]

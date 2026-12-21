@@ -18,4 +18,4 @@ Si Windows avisa «Windows protegió tu PC», pulsa «Más información» → «
   «PROGRAMA/Programas para Windows»); RawFlow los encuentra solo.
 
 PARA CREAR EL INSTALADOR (quien compila): doble clic en «build_windows.bat».
-Sale en «INSTALADORES» (solo el más nuevo). Necesita Python 3.15 e Inno Setup 6.6 o más nuevo.
+Sale en «INSTALADORES» (solo el más nuevo). Necesita Python 3.15 e Inno Setup 6.7 o más nuevo.

@@ -1,0 +1,177 @@
+{
+    "name": "CINEMA",
+    "uuid": "e6320893-185a-437a-9c8b-4df31251f8b8",
+    "creation_info": {
+        "app_name": "LUMINAR_NEO",
+        "mipl_version": "2.1.24.0",
+        "platform": "Win",
+        "resource_version": "0.1",
+        "preset_version": "0.3"
+    },
+    "layers_array": [
+        {
+            "layer_name": "",
+            "mask_display_name": "",
+            "layer_type": "0",
+            "enabled": "true",
+            "alive": "true",
+            "curr_edit_inedx": "1",
+            "source_image": "",
+            "mask": "",
+            "mask_setting": {
+                "density": "0",
+                "feather": "0",
+                "expand": "0",
+                "invert": "false",
+                "transparency": "0"
+            },
+            "mask_type": "0",
+            "scale_mode": "0",
+            "blend_mode": "0",
+            "opacity": "1",
+            "default_blend_mode": "0",
+            "default_opacity": "1",
+            "base_image_modified_data": "",
+            "base_image_modified_alpha": "",
+            "layer_generative_type": "0",
+            "transformation": [
+                "1",
+                "0",
+                "0",
+                "1",
+                "0",
+                "0"
+            ],
+            "edits_array": [
+                {
+                    "id": "6641187817096652315-968815337257693645-13691465523574691191-1689903766723086978",
+                    "edit_name": "",
+                    "mask_display_name": "",
+                    "permanent": "false",
+                    "locked": "false",
+                    "enabled": "true",
+                    "tool_name": "AIEnhanceAdjustmentLayer30",
+                    "mask_setting": {
+                        "density": "0",
+                        "feather": "0",
+                        "expand": "0",
+                        "invert": "false",
+                        "transparency": "0"
+                    },
+                    "mask": "",
+                    "source_image": "",
+                    "blend_mode": "0",
+                    "effects_array": [
+                        {
+                            "id": "MIPLAccent30Effect",
+                            "params_array": [
+                                {
+                                    "name": "Boost",
+                                    "value": "50.9458313",
+                                    "default": "0",
+                                    "min": "0",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                },
+                                {
+                                    "name": "Amount",
+                                    "value": "0",
+                                    "default": "0",
+                                    "min": "0",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "id": "10543577098704736978-12462331305895701394-2953639308650015776-4757729268480903525",
+                    "edit_name": "",
+                    "mask_display_name": "",
+                    "permanent": "false",
+                    "locked": "false",
+                    "enabled": "true",
+                    "tool_name": "ProContrastAdjustmentLayer",
+                    "mask_setting": {
+                        "density": "0",
+                        "feather": "0",
+                        "expand": "0",
+                        "invert": "false",
+                        "transparency": "0"
+                    },
+                    "mask": "",
+                    "source_image": "",
+                    "blend_mode": "0",
+                    "effects_array": [
+                        {
+                            "id": "MIPLSmartContrastEffect",
+                            "params_array": [
+                                {
+                                    "name": "Highlights",
+                                    "value": "2.06362844",
+                                    "default": "0",
+                                    "min": "0",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                },
+                                {
+                                    "name": "MiddleH",
+                                    "value": "0",
+                                    "default": "0",
+                                    "min": "-100",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                },
+                                {
+                                    "name": "Midtones",
+                                    "value": "2.79449701",
+                                    "default": "0",
+                                    "min": "0",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                },
+                                {
+                                    "name": "MiddleM",
+                                    "value": "0",
+                                    "default": "0",
+                                    "min": "-100",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                },
+                                {
+                                    "name": "Shadows",
+                                    "value": "23.7747211",
+                                    "default": "0",
+                                    "min": "0",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                },
+                                {
+                                    "name": "MiddleS",
+                                    "value": "0",
+                                    "default": "0",
+                                    "min": "-100",
+                                    "max": "100",
+                                    "opt_data_type": "0",
+                                    "opt_data_value": "0"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "canvas_size": {
+        "w": "486",
+        "h": "677"
+    }
+}

@@ -1,13 +1,14 @@
-"""Selección IA: aparta las tomas malas y las REPETIDAS antes de DxO, sin internet. NUNCA borra.
+"""Selección IA: aparta las tomas malas y las REPETIDAS antes de Imagen (paso 3, tras DxO), sin internet. NUNCA borra.
 
 Cada foto se MIDE con el motor del equipo (ver engine()): en el Mac, la IA de Apple (Vision, ayudante «rfui cull»); en
 Windows, OpenCV con modelos que van dentro de RawFlow (rawflow/seleccion_win.py), que da las mismas medidas en la misma
 escala. Lo que se aparta lo DECIDE este módulo, con las mismas reglas y umbrales en los dos sistemas. (En Windows no
 hay nota estética ni etiquetas de escena: «al piso» y la «fallida» por nota no se aplican; la «fallida» por nitidez sí.)
 
-Es el paso 2, justo después de «Mover»: analiza la vista previa de cada RAW (≈0,07 s por foto) y, dentro de
-«1 Original», deja las malas en «Fotos malas» (con el motivo de cada una en «motivos.txt») y las buenas en
-«Fotos buenas». DxO, Imagen (que cobra por foto), Bridge y Retouch4me SOLO trabajan con las buenas.
+Es el paso 3 (desde la 4.77, 7-dic-2026, justo después de DxO; antes era el 2, tras «Mover»): analiza la vista previa
+de cada RAW (≈0,07 s por foto) y, dentro de «Original», deja las malas en «Fotos malas» (con el motivo de cada una en
+«motivos.txt»; su DNG de DxO, en «Fotos malas/DxO») y las buenas en «Fotos buenas». Imagen (que cobra por foto),
+Bridge y Retouch4me SOLO trabajan con las buenas.
 Para recuperar una: pasarla a «Fotos buenas» y «Seguir» (RawFlow la procesa y no la vuelve a apartar).
 
 Qué se aparta (medido foto a foto con JUTIAPA y 20 nov; juzgar cada foto sola tira fotos BUENAS de boda —
@@ -321,7 +322,7 @@ def _accidental(r: dict) -> str:
     if same is not None and float(same) >= GROUND_SAME and (
             float(r.get("verde", 0)) >= GROUND_GREEN or float(r.get("desv", 99)) < 20):
         return "toma al piso, al monte o a la pared (sin nadie: toda la foto es el mismo suelo)"
-    if float(r.get("clip_suelo") or 0) >= CLIP_FLOOR:      # Windows con CLIP (Tráiler automático)
+    if float(r.get("clip_suelo") or 0) >= CLIP_FLOOR:      # Windows con CLIP (el de la IA local)
         return "toma al piso (sin nadie: la IA solo ve el suelo)"
     if float(r.get("clip_techo") or 0) >= CLIP_CEIL or \
             float(r.get("clip_suelo") or 0) + float(r.get("clip_techo") or 0) >= CLIP_FLOOR:
@@ -519,16 +520,25 @@ def _false_faces(r: dict, fs: List[dict]) -> bool:
 def _defect(r: dict, face_med: float = 0.0) -> str:
     """Defecto claro aunque no haya otra toma igual con la que comparar (con tope: ver DEFECT_MAX_SHARE)."""
     q, lum = float(r.get("quemado", 0) or 0), float(r.get("lum", 0) or 0)
+    # (20-dic-2026, MEJORAS-400 nº 302) si se midió por canales, solo cuenta lo que tiene los TRES colores al tope (sin
+    # detalle); lo que tiene alguno al tope pero no los tres se recupera al revelar y no aparta la foto
+    q3 = r.get("quemado3")
+    q = float(q3) if q3 is not None and float(q3) >= 0 else q
     fs = _main_faces(r)
     if not fs and ((q >= BURNT and lum >= BURNT_LUM) or q >= BURNT_ANY):
-        return f"quemada: {q:.0f} % de la foto blanco del todo, sin detalle"
+        rec = float(r.get("quemado1") or 0)
+        return (f"quemada: {q:.0f} % de la foto blanco del todo, sin detalle"
+                + (f" (otro {rec:.0f} % solo en un color: recuperable)" if q3 is not None and rec >= 5 else ""))
     if fs and face_med > 0:
         nit = _sharp(r)
         if max(f.get("px", 0) for f in fs) >= BLUR_FACE_PX and 0 <= nit < BLUR_FACE_REL * face_med:
-            return "movida o desenfocada: ninguna cara está nítida"
+            # (20-dic-2026, MEJORAS-400 nº 355) el motivo con la cifra: cuánto le falta frente a lo normal del evento
+            return ("movida o desenfocada: ninguna cara está nítida (la más nítida, al "
+                    f"{nit / face_med * 100:.1f} % de lo normal en este evento)".replace(".", ","))
     big = [f.get("nitn", -1) for f in fs if f.get("px", 0) >= BLUR_FACE_PX]
     if big and min(big) >= 0 and max(big) < BLUR_NORM and not _false_faces(r, fs):   # (solo Windows mide «nitn»)
-        return "movida o desenfocada: ninguna cara está nítida"
+        return ("movida o desenfocada: ninguna cara está nítida (nitidez "     # (nº 355)
+                f"{max(big):.3f}; nítida desde {BLUR_NORM:.2f})".replace(".", ","))
     shut = [f for f in fs if _measurable(f) and f["ojoI"] < EYES_SHUT and f["ojoD"] < EYES_SHUT]
     if shut and not _hugging(fs):
         # 6-dic-2026 (el usuario: «motivos confusos»): antes «no hay otra toma igual con los ojos abiertos», que se leía
@@ -1441,9 +1451,13 @@ def apply(raw_dir: Path, decisions: Dict[str, str], bad_name: str = DIR_NAME) ->
             target = dest / f"{src.stem}_{int(time.time())}{src.suffix}"
         os.replace(src, target)
         moved.append((target.name, why))
+        had = False
         for side in (src.with_suffix(".xmp"), src.with_suffix(".XMP")):     # su .xmp, si lo tenía, la acompaña
             if side.exists():
                 os.replace(side, dest / side.name)
+                had = True
+        if not had and bad_name == DIR_NAME:            # (20-dic-2026, nº 399) el motivo, visible en Bridge/Lightroom
+            write_reason_xmp(target, why)                # (en «Descartadas» —la carpeta del usuario, en su sitio— no)
     if moved:
         with open(dest / REASONS_FILE, "a", encoding="utf-8") as f:
             if f.tell() == 0:
@@ -1454,6 +1468,40 @@ def apply(raw_dir: Path, decisions: Dict[str, str], bad_name: str = DIR_NAME) ->
             for n, why in moved:
                 f.write(f"{n}\t{why}\n")
     return len(moved)
+
+
+XMP_MARK = "rawflow:Apartada"
+
+
+def write_reason_xmp(photo: Path, why: str) -> bool:
+    """(20-dic-2026, MEJORAS-400 nº 399) Junto a una foto RAW apartada (sin .xmp propio), un .xmp con el motivo en la
+    descripción y la foto marcada como RECHAZADA (xmp:Rating -1): se ve en Bridge y en Lightroom sin abrir RawFlow.
+    Nunca pisa un .xmp que ya exista; los DNG y JPEG llevan sus metadatos dentro: a esos no se les pone."""
+    from xml.sax.saxutils import escape
+    photo = Path(photo)
+    if photo.suffix.lower() in (".dng", ".jpg", ".jpeg", ".tif", ".tiff", ".heic"):
+        return False
+    side = photo.with_suffix(".xmp")
+    if side.exists() or photo.with_suffix(".XMP").exists():
+        return False
+    txt = ('<x:xmpmeta xmlns:x="adobe:ns:meta/">\n <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+           '  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+           ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:rawflow="https://rawflow.app/ns/1.0/"'
+           f' xmp:Rating="-1" {XMP_MARK}="1">\n'
+           f'   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">RawFlow: {escape(why)}</rdf:li></rdf:Alt>'
+           '</dc:description>\n  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n')
+    try:
+        side.write_text(txt, encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _ours_xmp(side: Path) -> bool:
+    try:
+        return XMP_MARK in side.read_text(encoding="utf-8", errors="replace")[:4000]
+    except OSError:
+        return False
 
 
 def kept_restored(raw_dir: Path, bad_name: str = DIR_NAME) -> set:
@@ -1544,6 +1592,9 @@ def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
         done.append(name)
         for side in (src.with_suffix(".xmp"), src.with_suffix(".XMP")):
             if side.exists():
+                if _ours_xmp(side):                      # (nº 399) el que puso RawFlow con el motivo: no viaja
+                    side.unlink(missing_ok=True)
+                    continue
                 os.replace(side, good / side.name)
     note_corrections(raw_dir, done, bad_name)
     return n
@@ -1583,8 +1634,11 @@ def ia_missing(log: Callable[[str], None] = lambda m: None) -> List[str]:
         pass
     if falta:
         import sys
+        # (20-dic-2026, auditoría) en Windows decía «vuelven al reinstalar CineCaptions / Tráiler automático»: desde el
+        # 11-dic RawFlow solo usa SU IA local (clip_win._snapshot mira solo %LOCALAPPDATA%\RawFlow\modelos)
         donde = ("hay que volver a instalarlas" if sys.platform == "darwin" else
-                 "vuelven al reinstalar CineCaptions / Tráiler automático o descargar sus modelos")
+                 "vuelven al reinstalar la IA local de RawFlow (su motor y sus modelos van en %LOCALAPPDATA%\\RawFlow; "
+                 "los de CineCaptions o del Tráiler no le sirven)")
         log(f"⚠ Selección IA sin {' ni '.join(falta)}: sus modelos ya no están en este equipo (antes sí). Aparta igual, "
             f"pero se le pueden colar más fotos movidas o desenfocadas; {donde}.")
     return falta
@@ -1726,6 +1780,40 @@ def corrections_summary() -> Dict[str, int]:
     return dict(Counter(kind(r.get("motivo", "")) or "otras" for r in _read(CORRECCIONES_FILE)))
 
 
+def rule_report(carpeta=None) -> List[Tuple[str, int, int]]:
+    """(20-dic-2026, MEJORAS-400 nº 387) Por regla (tipo de motivo): [(regla, apartadas, recuperadas por ti)], de un
+    evento (`carpeta`, su «1 Original») o de todos. Una foto apartada dos veces (reanálisis) cuenta una vez; una
+    recuperada cuenta en la regla por la que se apartó. Ordenado por apartadas."""
+    from collections import Counter
+    same = (lambda r: True) if carpeta is None else (lambda r: _same_dir(r.get("carpeta", ""), carpeta))
+    last: Dict[tuple, str] = {}
+    for r in _read(APARTADAS_FILE):
+        if r.get("foto") and same(r):
+            last[(os.path.normcase(str(r.get("carpeta", ""))), r["foto"])] = kind(r.get("motivo", ""))
+    ap = Counter(last.values())
+    rec: Counter = Counter()
+    seen = set()
+    for r in _read(CORRECCIONES_FILE):
+        if not (r.get("foto") and same(r)):
+            continue
+        k = (os.path.normcase(str(r.get("carpeta", ""))), r["foto"])
+        if k in seen:
+            continue
+        seen.add(k)
+        rec[last.get(k) or kind(r.get("motivo", ""))] += 1
+    rules = set(ap) | set(rec)
+    return sorted(((k, ap.get(k, 0), rec.get(k, 0)) for k in rules), key=lambda t: (-t[1], -t[2], t[0]))
+
+
+def rule_report_text(carpeta=None) -> str:
+    """«repetida 412 apartadas, 3 recuperadas (0,7 %) · movida 120, 14 (11,7 %) · …» (nº 387)."""
+    out = []
+    for k, a, r in rule_report(carpeta):
+        pct = f" ({r / a * 100:.1f} %)".replace(".", ",") if a else ""
+        out.append(f"{k}: {a} apartada{'s' if a != 1 else ''}, {r} recuperada{'s' if r != 1 else ''}{pct}")
+    return " · ".join(out)
+
+
 def move_rest_to_good(raw_dir: Path) -> int:
     """Las fotos que quedan sueltas en «1 Original» (las buenas) → «1 Original/Fotos buenas» (con su .xmp, si tenían).
     Mismo disco: instantáneo. Devuelve cuántas movió."""
@@ -1780,6 +1868,9 @@ def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = 
         if n_new:
             log(f"Selección IA: recuperaste {n_new} foto{'s' if n_new != 1 else ''} que había apartado: queda "
                 "anotado para afinarla")
+            rep = rule_report_text(raw_dir)              # (20-dic-2026, nº 387) qué regla se equivocó en ESTE evento
+            if rep:
+                log(f"   Selección IA por regla en este evento: {rep}")
     except Exception:  # noqa: BLE001
         pass
     exts = core.RAW_EXTENSIONS if exts is None else exts

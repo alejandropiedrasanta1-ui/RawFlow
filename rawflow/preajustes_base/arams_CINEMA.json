@@ -1,0 +1,199 @@
+{
+  "name": "CINEMA",
+  "preset": [
+    {
+      "id": "Color Correction",
+      "params": {
+        "Color Correction Mode": "None",
+        "Exposure": 0,
+        "Temperature": 0,
+        "Tint": 0,
+        "Contrast": 0,
+        "Pivot": 50,
+        "Saturation": 0,
+        "Blacks": 0,
+        "Raw Mode": true
+      },
+      "selected": false
+    },
+    {
+      "id": "Tone Mapping",
+      "params": {
+        "Highlights": 0,
+        "Shadows": 0,
+        "Texturization": 0
+      },
+      "selected": false
+    },
+    {
+      "id": "Lab Image Details",
+      "params": {
+        "Detail enable": false,
+        "Denoise Amount": 0,
+        "Denoise Thres Luma": 0.1,
+        "Denoise Thres Chroma": 0.5,
+        "Denoise Radius": 3,
+        "Grain Amount": 0,
+        "Grain Size": 0.3,
+        "Grain Roughness": 0.5,
+        "Sharpen Amount": 0,
+        "Sharpen Radius": 1,
+        "Sharpen Adaptivity": 0
+      },
+      "selected": false
+    },
+    {
+      "id": "Heal",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 100,
+        "Alpha2": 0,
+        "mask_skin": false
+      },
+      "selected": true
+    },
+    {
+      "id": "Dodge Burn",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 60,
+        "Alpha2": 0,
+        "mask_skin": false
+      },
+      "selected": true
+    },
+    {
+      "id": "Mattifier",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 55,
+        "mask_skin": false
+      },
+      "selected": true
+    },
+    {
+      "id": "Skin Tone",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 100,
+        "mask_skin": false
+      },
+      "selected": false
+    },
+    {
+      "id": "Portrait Volumes",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 41,
+        "mask_skin": false
+      },
+      "selected": true
+    },
+    {
+      "id": "Skin Mask",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 100,
+        "SkinType": 2
+      },
+      "selected": false
+    },
+    {
+      "id": "White Teeth",
+      "params": {
+        "Scale": 0,
+        "Alpha2": 30,
+        "Alpha1": 30
+      },
+      "selected": false
+    },
+    {
+      "id": "Eye Vessels",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 100,
+        "mask_eyes": true
+      },
+      "selected": false
+    },
+    {
+      "id": "Eye Brilliance",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 100
+      },
+      "selected": false
+    },
+    {
+      "id": "Clean Backdrop",
+      "params": {
+        "Alpha1": 100,
+        "Scale": 1,
+        "mask_not_skin": false,
+        "Automask": true
+      },
+      "selected": false
+    },
+    {
+      "id": "Fabric",
+      "params": {
+        "Scale": 0,
+        "Alpha1": 100,
+        "mask_not_skin": false
+      },
+      "selected": false
+    },
+    {
+      "id": "Color Match",
+      "params": {
+        "Alpha1": 100
+      },
+      "selected": false
+    },
+    {
+      "id": "Frequency Separation",
+      "params": {
+        "Alpha1": 100
+      },
+      "selected": false
+    },
+    {
+      "id": "Dust",
+      "params": {
+        "Alpha1": 100,
+        "Scale": 1,
+        "mask_not_eyes": false
+      },
+      "selected": false
+    },
+    {
+      "id": "Crop",
+      "params": {
+        "AspectRatio": "2 : 3"
+      },
+      "selected": false
+    },
+    {
+      "id": "Stray Hairs",
+      "params": {
+        "Alpha1": 100
+      },
+      "selected": true
+    },
+    {
+      "id": "Lab",
+      "params": {},
+      "selected": false
+    },
+    {
+      "id": "Face Make",
+      "params": {
+        "Scale": 0
+      },
+      "selected": false
+    }
+  ],
+  "overrides": null,
+  "editMode": "all",
+  "customLut": null
+}
