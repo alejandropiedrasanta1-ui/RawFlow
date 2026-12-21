@@ -8,7 +8,14 @@ if __name__ == "__main__":
         import json
         from rawflow import programas
         i = sys.argv.index("--programas")
-        txt = json.dumps(programas.found(), ensure_ascii=False)
+        got = programas.found()
+        for name, mod in (("Luminar", "luminar_win"), ("JPEGmini", "jpegmini_win")):   # (21-dic-2026) los 7, no 5
+            try:
+                import importlib
+                got[name] = str(importlib.import_module(f"rawflow.{mod}").app_path() or "")
+            except Exception:  # noqa: BLE001
+                got[name] = ""
+        txt = json.dumps(got, ensure_ascii=False)
         if len(sys.argv) > i + 1:
             open(sys.argv[i + 1], "w", encoding="utf-8").write(txt)
         else:

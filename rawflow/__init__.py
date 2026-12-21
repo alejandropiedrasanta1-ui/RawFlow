@@ -31,13 +31,13 @@ RAIZ = Path(__file__).resolve().parent          # la carpeta del paquete (en la 
 
 _GRUPOS = {
     "nucleo": ("pipeline", "timing", "live", "metrics", "informe", "problemas", "update", "descartar", "tipo_evento",
-               "opciones", "cpu_limite"),
+               "opciones", "cpu_limite", "cola"),
     "pasos": ("imagen", "imagen_ui", "imagen_win", "arams_ui", "retouch_engine", "luminar_mac", "luminar_win",
               "jpegmini_win", "cineslide_mcp", "etiquetas"),
     "edicion": ("nivelar", "nivelar_modelo", "nivelar_modelo_dino", "balance"),
     "gestor": ("programas", "programas_admin", "programas_ui", "preajustes", "cuentas", "actualizaciones"),
     "ui": ("app", "anim", "runscreen", "theme", "ux", "ux_dialogos", "widgets", "stepicons", "titlebar", "muro",
-           "cullview", "malas_dialog", "overlays", "envivo", "imagen_dialog"),
+           "cullview", "malas_dialog", "overlays", "envivo", "imagen_dialog", "colapanel"),
     "sistema": ("winscreen", "winopt", "inputlock"),
     "mac": ("autostart", "permissions", "permissions_dialog", "vm", "vm_auto", "vm_dialog", "vm_programas",
             "ia_mac_dialog"),

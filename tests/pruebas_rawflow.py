@@ -11018,6 +11018,250 @@ def dxo_aviso_vigilante():
     assert "last, changed = done, now\n                dlg_resets = 0" in src
 
 
+@prueba("(21-dic-2026, «prueba todas las funciones») Sin DxO el evento acaba en la Selección IA: el aviso, la línea de "
+        "estado y el resumen de la cola dicen «10 fotos buenas», no «0 fotos finales»; con DxO, las fotos finales")
+def fotos_buenas_sin_dxo():
+    import inspect
+    from rawflow import pipeline as pl
+    from rawflow import app as ra
+    ev = td.fresh("fotos-buenas")
+    raw = pl.folders(ev, True, {pl.STEP_DXO})[0]
+    for i in range(3):
+        td.write(raw / core.GOOD_SUBFOLDER / f"IMG_{i}.CR3", b"x")
+    assert pl.result_count(ev, {pl.STEP_DXO}) == (3, "fotos buenas")
+    fin = pl.deliver_dir(ev, set())
+    for i in range(2):
+        td.write(fin / f"{i + 1}.jpg", b"x")
+    assert pl.result_count(ev, set()) == (2, "fotos finales")
+    assert pl.result_count(td.TMP / "no-existe", {pl.STEP_DXO}) == (0, "fotos buenas")
+    for fn in (ra.MainWindow._on_finished, ra.MainWindow._after_finish, ra.MainWindow._queue_after):
+        assert "result_count(" in inspect.getsource(fn), fn.__name__
+    from rawflow import cola
+    t, lineas, pie = cola.resumen([cola.Resultado("A", "a", True, fotos=10, que="fotos buenas", segundos=40)], 0, 40)
+    assert lineas == ["✓ A: 10 fotos buenas · 40 s"] and pie.endswith("10 fotos buenas en total"), (lineas, pie)
+
+
+@prueba("(21-dic-2026, «sigue mejorando») La cola nocturna no se pierde: con eventos en cola la actualización "
+        "automática espera (antes RawFlow parecía «libre», se instalaba y la cola se perdía); se guarda en «cola.json» y, "
+        "si RawFlow se cierra o se cae, al abrir vuelve EN PAUSA, con el que iba siguiendo desde donde se quedó")
+def cola_firme():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import inspect
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, cola
+    base = td.fresh("cola-firme")
+    rf = lambda p, s=1: core.RawFile(str(p), s, 1.5, "E:\\")      # noqa: E731
+    # guardar y leer: lo mismo de vuelta
+    mem = td.write(base / "mem" / "A.CR3", b"x")
+    t1 = cola.Trabajo(base / "Boda", files=[rf(mem), rf(base / "mem" / "B.CR3")], eject=["E:\\"], roots={"r"},
+                      keys=("E:\\",), origen="EOS (E:)", start=0, est_s=3600)
+    t2 = cola.Trabajo(base / "XV", keys=("D:\\x",), start=3)
+    f = base / "datos" / cola.ARCHIVO
+    cola.guardar(f, [t2], actual=t1)
+    a, rest = cola.cargar(f)
+    assert a == t1 and rest == [t2], (a, rest)
+    cola.guardar(f, [])
+    assert not f.exists() and cola.cargar(f) == (None, [])
+    f.parent.mkdir(exist_ok=True)
+    f.write_text("{roto", encoding="utf-8")
+    assert cola.cargar(f) == (None, [])
+    # el que iba: con fotos en la memoria, sigue copiando; sin ellas, desde el paso que le falta; terminado, nada
+    r = cola.retomar(t1, lambda ev: 99)
+    assert r.start == 0 and [Path(x.path).name for x in r.files] == ["A.CR3"]
+    mem.unlink()
+    assert cola.retomar(t1, lambda ev: 4) is None                    # (su carpeta no existe)
+    (base / "Boda").mkdir()
+    r = cola.retomar(t1, lambda ev: 4)
+    assert r.start == 4 and r.files == [] and r.eject == []
+    assert cola.retomar(t1, lambda ev: None) is None and cola.retomar(None, lambda ev: 0) is None
+    # al abrir RawFlow: vuelve en pausa (no arranca sola)
+    log_dir = ra.MainWindow.LOG.parent
+    log_dir.mkdir(parents=True, exist_ok=True)
+    td.write(mem, b"x")                                              # (el que iba aún tiene una foto en la memoria)
+    cola.guardar(log_dir / cola.ARCHIVO, [t2], actual=t1)
+    w = ra.MainWindow()
+    w.btn_auto.blockSignals(True)
+    w.btn_auto.setChecked(False)
+    w.btn_auto.blockSignals(False)
+    try:
+        app.processEvents()
+        assert [(j.nombre, j.start, j.n) for j in w.night_queue] == [("Boda", 0, 1), ("XV", 3, 0)], w.night_queue
+        assert w._queue_paused and not w._queue_on and "se cerró con la cola a medias" in w.queue_panel.foot.text()
+        assert {"E:\\", "D:\\x"} <= w._queued_keys
+        w._update_summary()
+        assert w.go.text() == "Seguir con la cola  ·  2 eventos", w.go.text()
+        # con cola, la actualización automática espera; sin ella, vuelve a poder
+        assert not w._idle_for_update()
+        w.night_queue = []
+        w._queue_paused = False
+        w._queue_save()
+        assert not (log_dir / cola.ARCHIVO).exists()
+        w._queued_keys.clear()
+        assert w._idle_for_update() or bool(w.cards) or QApplication.activeModalWidget() is not None
+        w._queue_on = True
+        assert not w._idle_for_update()
+        w._queue_on = False
+    finally:
+        cola.guardar(log_dir / cola.ARCHIVO, [])                     # (nunca se queda para las demás pruebas)
+        w.night_queue, w._queue_paused = [], False
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    # despierto mientras va la cola (y se suelta al acabar o al pausar)
+    assert "self._queue_awake(True)" in inspect.getsource(ra.MainWindow._queue_start)
+    assert "self._queue_awake(False)" in inspect.getsource(ra.MainWindow._queue_end)
+    assert "self._queue_awake(False)" in inspect.getsource(ra.MainWindow._queue_after)
+
+
+@prueba("(21-dic-2026, mejora 9: «Cola nocturna») Varios eventos en fila: «Añadir a la cola» guarda cada uno en su "
+        "carpeta (el mismo nombre no choca) y deja todo listo para el siguiente; «Empezar cola» los hace uno detrás de "
+        "otro; uno que se detiene no para la cola; «Cancelar» la deja en pausa y el disco lleno la para; al final, el "
+        "resumen de la mañana (registro y «ultima_cola.txt»), y «Reintentar» sigue cada uno desde donde se quedó")
+def cola_nocturna():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    import inspect
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra, cola
+    base = td.fresh("cola-nocturna")
+    # --- la lógica, sin ventana
+    (base / "Boda").mkdir()
+    assert cola.unique_dest(base / "Boda", []) == base / "Boda 2"
+    assert cola.unique_dest(base / "Boda", [base / "Boda 2"]) == base / "Boda 3"
+    assert cola.unique_dest(base / "XV", [base / "XV"]) == base / "XV 2" and cola.unique_dest(base / "XV", []) == base / "XV"
+    assert cola.parar("Cancelado.") == "cancelada" and cola.parar("") == "" and cola.parar("Luminar no exportó") == ""
+    assert cola.parar("El disco C:\\ se llenó durante la copia: …") == "disco lleno"
+    assert cola.parar("[WinError 112] No hay espacio suficiente en el disco") == "disco lleno"
+    rf = lambda p, s=100: core.RawFile(str(p), s, 0.0, "m")          # noqa: E731
+    t = [cola.Trabajo(base / "A", files=[rf("a")] * 3, est_s=3600), cola.Trabajo(base / "B", est_s=1800)]
+    assert cola.cabecera(t, ahora=0).startswith("2 eventos · 3 fotos · ≈ 1 h 30 min · termina hacia las "), cola.cabecera(t)
+    assert cola.cabecera([]) == "" and cola.cabecera([cola.Trabajo(base / "A")]) == "1 evento"
+    res = [cola.Resultado("A", "a", True, fotos=512, segundos=7300, avisos=1),
+           cola.Resultado("B", "b", False, error="Luminar no exportó\nmás", paso="Luminar", paso_i=5),
+           cola.Resultado("C", "c", False, error="el disco se llenó antes", no_empezado=True)]
+    titulo, lineas, pie = cola.resumen(res, 0, 7300)
+    assert titulo == "Cola terminada: 1 de 3 bien", titulo
+    assert lineas == ["✓ A: 512 fotos finales · 2 h 01 min · 1 aviso", "✗ B: se detuvo en «Luminar» · Luminar no exportó",
+                      "– C: no empezó (el disco se llenó antes)"], lineas
+    assert pie.endswith("512 fotos finales en total"), pie
+    assert cola.resumen([cola.Resultado("A", "a", True, fotos=1)], 0, 60)[0] == "Cola terminada"
+    ev_b = base / "B"
+    ev_b.mkdir()
+    sigue = td.write(base / "mem" / "X.ARW", b"x")
+    jb = cola.Trabajo(ev_b, files=[rf(sigue, 1)], eject=["E:\\"])
+    jd = cola.Trabajo(base / "D", files=[rf(sigue, 1), rf(base / "ya-no.ARW", 1)])
+    out = cola.para_reintentar([cola.Resultado("A", "", True, trabajo=cola.Trabajo(base / "A")),
+                                cola.Resultado("B", "", False, paso_i=5, trabajo=jb),
+                                cola.Resultado("C", "", False, no_empezado=True, trabajo=cola.Trabajo(base / "C")),
+                                cola.Resultado("D", "", False, paso_i=0, trabajo=jd)])
+    assert [o.nombre for o in out] == ["B", "C", "D"], out
+    assert out[0].start == 5 and out[0].files == [] and out[0].eject == []        # B: desde Luminar, sin memoria
+    assert out[2].start == 0 and [Path(f.path).name for f in out[2].files] == ["X.ARW"]   # D: lo que sigue ahí
+    # --- la ventana de verdad: dos carpetas arrastradas, con el MISMO nombre de evento
+    src = base / "fuentes"
+    for name in ("Ana", "Sofia"):
+        for i in range(3):
+            td.write(src / name / f"IMG_{i}.CR3", b"x" * 50)
+    w = ra.MainWindow()
+    w.btn_auto.blockSignals(True)
+    w.btn_auto.setChecked(False)
+    w.btn_auto.blockSignals(False)
+    logs = []
+    w._log = logs.append
+    w.base_dir = str(base / "Escritorio")
+    Path(w.base_dir).mkdir()
+
+    def pump(cond, secs=20):
+        t0 = time.monotonic()
+        while not cond() and time.monotonic() - t0 < secs:
+            app.processEvents()
+            time.sleep(0.02)
+        app.processEvents()
+        return cond()
+
+    def cargar(folder: Path, nombre: str):
+        w._add_dropped([folder])
+        assert pump(lambda: str(folder) in w.results and not w.scanners), "no se analizó la carpeta"
+        w.name_edit.setText(nombre)
+        w._update_summary()
+        pump(lambda: False, 0.3)
+    try:
+        cargar(src / "Ana", "Boda - Ana y Luis")
+        assert w.queue_btn.isVisibleTo(w) and w.go.text() == "Empezar  ·  3 fotos", w.go.text()
+        assert w._queue_add()
+        j = w.night_queue[0]
+        assert len(w.night_queue) == 1 and j.nombre == "Boda - Ana y Luis" and j.n == 3 and j.origen == "carpeta «Ana»"
+        assert str(src / "Ana") not in w.cards and w.queue_panel.isVisibleTo(w)
+        assert w.name_edit.text().strip() == core.date_name()                    # listo para el siguiente
+        w._update_summary()
+        assert w.go.isEnabled() and w.go.text() == "Empezar cola  ·  1 evento", w.go.text()
+        cargar(src / "Sofia", "Boda - Ana y Luis")
+        assert w.go.text() == "Empezar cola  ·  2 eventos", w.go.text()          # lo de delante también entra
+        assert w._queue_add()
+        assert [q_.dest.name for q_ in w.night_queue] == ["Boda - Ana y Luis", "Boda - Ana y Luis 2"]
+        assert "2 eventos · 6 fotos" in w.queue_panel.head.text()
+        w._queue_remove(1)                                                       # ✕: se quita (no se borra nada)
+        assert [q_.nombre for q_ in w.night_queue] == ["Boda - Ana y Luis"] and (src / "Sofia" / "IMG_0.CR3").exists()
+        cargar(src / "Sofia", "XV años - Sofía")
+        assert w._queue_add() and len(w.night_queue) == 2
+        # «Empezar cola»: el primero se detiene, el segundo acaba bien; la cola sigue y termina con el resumen
+        corridas = []
+        w._missing_apps, w._imagen_trial_ok, w._precheck = (lambda: []), (lambda n: True), (lambda: None)
+
+        def corre(errores):
+            def fake_run(event, files, eject, start, copy_roots=(), premoved=False):
+                corridas.append((Path(event).name, len(files), start))
+                err = errores.pop(0) if errores else ""
+                QTimer.singleShot(0, lambda: w._queue_after(str(event), err, {"failed_step": 5} if err else {}))
+            return fake_run
+        w._run = corre(["Luminar no exportó"])
+        w._start()                                                               # = «Empezar cola»
+        assert pump(lambda: not w._queue_on)
+        assert corridas == [("Boda - Ana y Luis", 3, 0), ("XV años - Sofía", 3, 0)], corridas
+        assert w.night_queue == [] and not w.queue_panel.isVisibleTo(w)
+        txt = (w.LOG.parent / "ultima_cola.txt").read_text(encoding="utf-8")
+        assert "Cola terminada: 1 de 2 bien" in txt and "✗ Boda - Ana y Luis: se detuvo en «Luminar»" in txt, txt
+        assert any(m.startswith("=== Cola terminada: 1 de 2 bien") for m in logs), logs[-6:]
+        # «Cancelar» la deja en pausa: lo que queda espera «Seguir con la cola»
+        corridas.clear()
+        w.night_queue = [cola.Trabajo(base / "Escritorio" / "X"), cola.Trabajo(base / "Escritorio" / "Y")]
+        w._run = corre(["Cancelado."])
+        w._start()
+        assert pump(lambda: not w._queue_on)
+        assert [c[0] for c in corridas] == ["X"] and [q_.nombre for q_ in w.night_queue] == ["Y"] and w._queue_paused
+        w._update_summary()
+        assert w.go.text() == "Seguir con la cola  ·  1 evento", w.go.text()
+        assert "En pausa" in w.queue_panel.foot.text()
+        # el disco lleno la para: los que faltan, «no empezó»
+        corridas.clear()
+        w.night_queue.append(cola.Trabajo(base / "Escritorio" / "Z"))
+        w._run = corre(["El disco C:\\ se llenó durante la copia: hay 1 fotos…"])
+        w._start()
+        assert pump(lambda: not w._queue_on)
+        assert [c[0] for c in corridas] == ["Y"] and w.night_queue == [] and not w._queue_paused
+        txt = (w.LOG.parent / "ultima_cola.txt").read_text(encoding="utf-8")
+        assert "– Z: no empezó (el disco se llenó antes)" in txt and "■ X: cancelado" in txt, txt
+        assert not w._queue_file().exists()                      # (acabada la cola, no queda nada guardado)
+    finally:
+        cola.guardar(w._queue_file(), [])
+        w.night_queue, w._queue_paused = [], False
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    # entre eventos no se abre nada que espere un clic, y «Apagar la PC» espera al último
+    src_ = inspect.getsource(ra.MainWindow._after_finish)
+    assert src_.count('not getattr(self, "_queue_on", False)') == 3 and "self._queue_after(event, err, summary)" in src_
+    assert "self._queue_shutdown = True" in inspect.getsource(ra.MainWindow._on_finished)
+    assert "if all_ok:" in inspect.getsource(ra.MainWindow._queue_end)
+    # (y la franja «Retomado…» ya no se borra al ponerla)
+    run = inspect.getsource(ra.MainWindow._run)
+    assert run.index('self.runscreen.set_banner("")') < run.index("msg = resumed_banner(start)")
+
+
 @prueba("(21-dic-2026, «sigue mejorando todo») Disco lleno a mitad de la copia: las que faltan no se intentan, "
         "ninguna se borra de la memoria, no quedan «.part» y el paso 1 se para diciendo que el disco se llenó (antes: "
         "«no se pudieron leer de la memoria», seguía el evento sin ellas y expulsaba la memoria)")

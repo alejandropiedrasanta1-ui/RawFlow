@@ -152,8 +152,21 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
-## 5.40 (21-dic-2026): más firme ante fallos y el código ordenado en carpetas (Windows)
+## 5.40 (21-dic-2026): cola nocturna, más firme ante fallos y el código ordenado en carpetas (Windows)
 
+- **Cola nocturna** (`rawflow/nucleo/cola.py`, `rawflow/ui/colapanel.py`): «Añadir a la cola», junto a Empezar, guarda
+  el evento (memorias o carpetas, con su nombre; el mismo nombre va a «… 2») y deja todo listo para el siguiente; bajo
+  los botones, la lista con fotos, origen, tiempo estimado y la hora a la que acabará (cada uno se quita con su ✕, sin
+  borrar nada). «Empezar cola» mira una vez programas, espacio para TODOS y la prueba de Imagen, y los hace uno detrás
+  de otro sin nada que espere un clic: un evento que se detiene no para la cola; «Cancelar» la deja en pausa («Seguir
+  con la cola») y el disco lleno la para. Al final, el resumen de cada uno (registro, `ultima_cola.txt`, aviso de
+  Windows y una tarjeta con «Reintentar los que no acabaron», cada uno desde donde se quedó). «Apagar la PC al
+  terminar» apaga tras el último y solo si todos acabaron bien. Al salir con eventos en cola, RawFlow pregunta.
+  Para que nada la corte de noche: con eventos en cola la actualización automática espera (antes RawFlow parecía
+  «libre» y se instalaba, perdiendo la cola); mientras va, el equipo no se suspende ni entre un evento y otro; y se
+  guarda en `cola.json`: si RawFlow se cierra o se cae, al abrir vuelve en pausa, con el que iba siguiendo desde el
+  paso que le falta (o copiando lo que quede en su memoria).
+- La franja «Retomado: sigue desde el paso N» se borraba en el mismo instante en que se ponía: ya se ve.
 - **Disco lleno a mitad de la copia** de la memoria: las fotos que faltan no se intentan, ninguna se borra de la
   memoria, la memoria no se expulsa y el paso 1 se para diciendo que el disco se llenó (antes: «no se pudieron leer de
   la memoria», el evento seguía sin ellas y DxO fallaba después). «Reintentar» sigue donde se quedó.

@@ -21,7 +21,7 @@ from rawflow import core
 from rawflow import theme as T
 from rawflow.core import STEP_DXO, STEP_FINAL, STEP_IMG, STEP_LUM, STEP_MINI, STEP_PRES, STEP_RET, STEP_SEL
 from rawflow.pipeline import (PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir, effective_off, event_root,
-                       editor, event_raws, folders, luminar_on, resume_step)
+                       editor, event_raws, folders, luminar_on, result_count, resume_step)
 from rawflow.timing import Estimator, approx, approx_range, end_phrase, fmt, fmt_est, left_header
 from rawflow import anim
 from rawflow import ux
@@ -1248,6 +1248,11 @@ class MainWindow(QMainWindow):
         self.results: Dict[str, List[core.RawFile]] = {}
         self.scanners: Dict[str, ScanWorker] = {}
         self.hidden: Dict[str, DriveCard] = {}     # memorias revisándose que aún no enseñan RAW (no se ven)
+        # (21-dic-2026, mejora 9: cola nocturna) eventos esperando su turno (rawflow/nucleo/cola.py)
+        self.night_queue: list = []
+        self._queue_on = False                     # la cola va (entre eventos no se abre nada que espere un clic)
+        self._queue_paused = False                 # se canceló uno: lo que queda espera «Seguir con la cola»
+        self._queued_keys: set = set()             # memorias y carpetas ya en la cola (no se enseñan otra vez)
         self.no_raw: set = set()                   # memorias puestas sin ningún RAW (no se enseñan)
         self.backups: set = set()                  # copias de seguridad en marcha (BackupWorker)
         self.pipe: Pipeline | None = None
@@ -1295,6 +1300,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500, self, lambda: self._run(Path(ev), [], [], int(desde) - 1))
         else:
             self._offer_pending()               # un evento que quedó a medias (aunque RawFlow se cerrara)
+            self._queue_restore()               # (21-dic-2026) y la cola nocturna, si RawFlow se cerró con ella
         self._update_summary()
         self._shortcuts()                          # (4.81, mejoras 30 y 82) Ctrl+, Ctrl+N, Ctrl+O, F1, Ctrl+L, Ctrl+H
         self.thumb_ready.connect(self._on_thumb)
@@ -1679,6 +1685,16 @@ class MainWindow(QMainWindow):
         self.go.clicked.connect(self._start)
         self.go_glow = anim.Glow(self.go)
         brow.addWidget(self.go)
+        # (21-dic-2026, mejora 9) «Añadir a la cola»: este evento espera su turno y queda todo listo para el siguiente
+        self.queue_btn = QPushButton("Añadir a la cola")
+        set_button_icon(self.queue_btn, "ph.list-plus", T.TEXT, 16)
+        self.queue_btn.setMinimumHeight(64)
+        self.queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.queue_btn.setToolTip("Cola nocturna: este evento espera su turno. Conecta o arrastra el siguiente, ponle "
+                                  "nombre y añádelo también; «Empezar cola» los hace todos, uno detrás de otro.")
+        self.queue_btn.clicked.connect(self._queue_add)
+        self.queue_btn.hide()
+        brow.addWidget(self.queue_btn)
         self.retry = QPushButton("Reintentar")
         set_button_icon(self.retry, "ph.arrow-counter-clockwise", T.TEXT, 16)
         self.retry.setMinimumHeight(64)
@@ -1721,6 +1737,17 @@ class MainWindow(QMainWindow):
         brow.addWidget(self.cancel)
         brow.addStretch(1)
         right.addLayout(brow)
+        from rawflow.colapanel import QueuePanel   # (21-dic-2026, mejora 9) la cola nocturna, bajo los botones
+        self.queue_panel = QueuePanel()
+        self.queue_panel.setMinimumWidth(520)
+        self.queue_panel.remove.connect(self._queue_remove)
+        self.queue_panel.clear.connect(self._queue_clear)
+        qrow = QHBoxLayout()
+        qrow.setContentsMargins(0, 14, 0, 0)
+        qrow.addStretch(1)
+        qrow.addWidget(self.queue_panel)
+        qrow.addStretch(1)
+        right.addLayout(qrow)
         # (4.81, mejoras 43, 44 y 48) al terminar bien: la presentación, antes y después, copiar la ruta y otro evento
         self.after_row = QWidget()
         ar = QHBoxLayout(self.after_row)
@@ -1872,7 +1899,8 @@ class MainWindow(QMainWindow):
             if (any(w.isVisible() for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn,
                                             self.bad_btn)) or cv.isVisibleTo(self) != bool(cv.phase)):
                 self._scene_fade()                  # (14-dic-2026) cambia la escena: fundido, no salto
-            for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.bad_btn):
+            for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.bad_btn,
+                      self.queue_btn):
                 w.setVisible(False)
             cv.setVisible(bool(cv.phase))
             self.lobby_title.setText(f"Analizando «{cv.label}»" if cv.phase == "scan" else
@@ -1891,6 +1919,8 @@ class MainWindow(QMainWindow):
             self._scene_fade()                      # (14-dic-2026) Empezar ↔ Reintentar/Abrir carpeta: fundido
         self.go.setVisible(not ev_mode)
         self.lobby_bar.setVisible(not ev_mode)
+        if ev_mode:
+            self.queue_btn.hide()
         icons = {self.retry: "ph.arrow-counter-clockwise", self.new_btn: "ph.plus", self.open_btn: "ph.folder-open",
                  self.bad_btn: "ph.image"}
         for b in (self.retry, self.new_btn, self.open_btn, self.bad_btn):
@@ -3579,6 +3609,9 @@ class MainWindow(QMainWindow):
             return False
         if self.countdown_left or self.cards or self._updating():
             return False
+        if getattr(self, "night_queue", None) or getattr(self, "_queue_on", False):
+            return False                           # (21-dic-2026) con cola nocturna: sus memorias ya no se ven en la
+                                                   # lista y parecía «libre»; al instalarse, la cola se perdía
         return QApplication.activeModalWidget() is None
 
     def _auto_tick(self):
@@ -3789,7 +3822,8 @@ class MainWindow(QMainWindow):
                 self._forget_hidden(key)
         self.no_raw &= set(now)                                # una que se quitó: si vuelve, se revisa otra vez
         for key, d in now.items():
-            if key not in self.cards and key not in self.hidden and key not in self.no_raw:
+            if (key not in self.cards and key not in self.hidden and key not in self.no_raw
+                    and key not in getattr(self, "_queued_keys", ())):      # (ya está en la cola nocturna)
                 self._add_drive(d)
         n = len(self.cards)
         self.drive_count.setText(f"{n} detectada{'s' if n != 1 else ''}" if n else "")
@@ -4024,7 +4058,14 @@ class MainWindow(QMainWindow):
                 self._paint_events_button()
             anim.reveal(self.btn_events) if show else anim.conceal(self.btn_events)   # (14-dic-2026: sin saltos)
         updating = self._updating()
-        self.go.setEnabled(bool(files) and not scanning and not updating)
+        queue = getattr(self, "night_queue", [])
+        self.go.setEnabled((bool(files) or bool(queue)) and not scanning and not updating)
+        qb = getattr(self, "queue_btn", None)      # (21-dic-2026, mejora 9) «Añadir a la cola»
+        if qb is not None:
+            want = (bool(files) and not scanning and not updating and not self._cull_wanted()
+                    and not self.sel_mode() and not getattr(self, "_queue_on", False))
+            if want != qb.isVisibleTo(self):
+                anim.reveal(qb) if want else anim.conceal(qb)
         en = self.go.isEnabled()                   # (4.81, mejora 3) al quedar listo, un brillo cruza Empezar
         if en and not getattr(self, "_go_was", False):
             # (14-dic-2026) atado al botón: si Empezar ya no existe, no se dispara (antes «RippleButton already deleted»)
@@ -4058,11 +4099,16 @@ class MainWindow(QMainWindow):
                              f"Empezar  ·  {len(files):,} fotos") if files else "Empezar")
             if files and self._cull_wanted():      # (7-dic-2026) solo Selección: se analiza en su carpeta
                 self.go.setText(f"Seleccionar en su carpeta  ·  {len(files):,} fotos")
+            elif queue:                            # (21-dic-2026) con cola: lo de delante también entra al empezar
+                n_q = len(queue) + (n_ev if files and not scanning else 0)
+                self.go.setText(("Seguir con la cola" if getattr(self, "_queue_paused", False) else "Empezar cola")
+                                + f"  ·  {n_q} evento{'s' if n_q != 1 else ''}")
         keys = tuple(sorted(k for k, c in self.cards.items() if c.selected and self.results.get(k)))
         if files and not scanning and keys:
             self._detect_kind(keys, files)
         if (self.btn_auto.isChecked() and files and not scanning and not self.countdown_left and not updating
-                and keys and keys != self.autorun_keys and not self.sel_mode()):
+                and keys and keys != self.autorun_keys and not self.sel_mode()
+                and not queue and not getattr(self, "_queue_on", False)):   # (con cola: la empiezas tú)
             self.autorun_keys = keys
             self._begin_countdown()
 
@@ -4823,6 +4869,11 @@ class MainWindow(QMainWindow):
             return False
 
     def _start(self):
+        if getattr(self, "night_queue", None) and not self._busy():   # (21-dic-2026, mejora 9) cola nocturna:
+            if self._selected_files() and not self._queue_add():       # lo de delante también entra, al final
+                return
+            self._queue_start()
+            return
         files = self._selected_files()
         if not files or self._updating():
             return
@@ -4893,6 +4944,360 @@ class MainWindow(QMainWindow):
             self._run(d, g, ej, 0, copy_roots=roots)
             return
         self._run(dest, files, eject, 0, copy_roots=self._copy_roots(dest))
+
+    # ------------------------------------------------------------ cola nocturna (21-dic-2026, mejora 9)
+    def _queue_origin(self, keys) -> str:
+        """De dónde salen las fotos, para la lista: «EOS_DIGITAL (E:)», «carpeta «Boda Ana»»."""
+        out = []
+        for k in keys:
+            if k in self.dropped:
+                paths = self.dropped.get(k) or []
+                out.append(f"carpeta «{Path(paths[0]).name}»" if len(paths) == 1 else f"{len(paths)} carpetas o fotos")
+            else:
+                c = self.cards.get(k)
+                d = getattr(c, "drive", None)
+                mp = str(getattr(d, "mountpoint", k) or k).rstrip("\\/")
+                out.append(f"{getattr(d, 'label', '') or 'Memoria'} ({mp})")
+        return " + ".join(out)
+
+    def _queue_estimate(self, files) -> float:
+        """Cuánto tardará ese evento (lo mismo que enseña la pantalla de inicio); 0 si no se puede saber."""
+        try:
+            res = core.ScanResult(files)
+            return float(sum(self._apply_off(self.estimator.estimate(
+                len(files), res.total_bytes, move_bytes=self._copy_bytes(files), disk_bytes=self._disk_bytes(files),
+                review=self._review_expected()), len(files))))
+        except Exception:  # noqa: BLE001
+            return 0.0
+
+    def _queue_add(self) -> bool:
+        """«Añadir a la cola»: lo elegido (memorias o carpetas, con su nombre) espera su turno, cada evento en su
+        carpeta (con «2 eventos», uno por evento), y queda todo listo para el siguiente. True si se añadió."""
+        from rawflow import cola
+        files = self._selected_files()
+        scanning = any(self.cards[k].selected for k in self.scanners if k in self.cards)
+        if not files or scanning or self._busy() or self._updating() or getattr(self, "_queue_on", False):
+            return False
+        if self._cull_wanted():
+            self.status.setText("La cola es para eventos completos: «Seleccionar en su carpeta» se hace al momento.")
+            return False
+        keys = tuple(k for k, c in self.cards.items() if c.selected and self.results.get(k))
+        groups = self._event_groups(files)
+        if len(groups) < 2:
+            groups = [sorted(files, key=core.shot_time)]
+        name = core.clean_name(self.name_edit.text()) or core.date_name()
+        base = Path(self.base_dir)
+        taken = [j.dest for j in self.night_queue]
+        dests: List[Path] = []
+        for i in range(len(groups)):
+            want = base / (f"{name} - Evento {i + 1}" if len(groups) > 1 else name)
+            dests.append(cola.unique_dest(want, taken + dests))
+        eject = [k for k in keys if k not in self.dropped and not _inside(dests[0], k)]
+        origen = self._queue_origin(keys)
+        jobs = [cola.Trabajo(dest=d, files=list(g), eject=eject if i == len(groups) - 1 else [],
+                             roots=self._copy_roots(d), keys=keys, origen=origen, est_s=self._queue_estimate(g))
+                for i, (d, g) in enumerate(zip(dests, groups))]
+        self.night_queue += jobs
+        self._queued_keys |= set(keys)
+        self._remember_name(self.name_edit.text())
+        for k in keys:                             # sus tarjetas se van: ya están en la cola
+            if k in self.cards:
+                self._remove_drive(k)
+        if getattr(self, "btn_events", None) is not None and self.btn_events.isChecked():
+            self.btn_events.setChecked(False)      # (el siguiente empieza como UN evento)
+        self.name_edit.setText(core.date_name() + " ")
+        for j in jobs:
+            self._log(f"Cola nocturna: añadido «{j.nombre}» ({j.n:,} fotos · {j.origen})"
+                      + (f" · ≈ {cola.dur(j.est_s)}" if j.est_s >= 60 else ""))
+        n = len(self.night_queue)
+        self._queue_save()
+        ux.toast(self.centralWidget(), f"«{jobs[0].nombre}» en la cola ({n}). Conecta o arrastra el siguiente, o pulsa "
+                 "«Empezar cola».", "ok")
+        self._queue_refresh()
+        self._update_summary()
+        self._sync_actions()
+        return True
+
+    def _queue_file(self) -> Path:
+        from rawflow import cola
+        return self.LOG.parent / cola.ARCHIVO
+
+    def _queue_save(self) -> None:
+        """(21-dic-2026) La cola en «cola.json» en cada cambio: si RawFlow se cierra o se cae de noche, se recupera."""
+        from rawflow import cola
+        cola.guardar(self._queue_file(), self.night_queue, getattr(self, "_queue_current", None))
+
+    def _queue_restore(self) -> None:
+        """Al abrir: la cola que quedó guardada vuelve EN PAUSA (no arranca sola): el evento que iba sigue desde el paso
+        que le falta (o copiando lo que quede en su memoria) y luego los que esperaban."""
+        from rawflow import cola
+        actual, rest = cola.cargar(self._queue_file())
+        if actual is None and not rest:
+            return
+        try:
+            cur = cola.retomar(actual, lambda ev: (resume_step(ev, self.steps_off) or (None,))[0])
+        except Exception:  # noqa: BLE001
+            cur = None
+        jobs = ([cur] if cur is not None else []) + rest
+        if not jobs:
+            cola.guardar(self._queue_file(), [])
+            return
+        self.night_queue = jobs
+        self._queued_keys |= {k for j in jobs for k in j.keys}
+        self._queue_paused = True
+        n = len(jobs)
+        self._queue_note = (f"RawFlow se cerró con la cola a medias: «Seguir con la cola» hace {'los' if n > 1 else 'el'} "
+                            f"{n} que falta{'n' if n > 1 else ''}"
+                            + (f" (empezando por «{cur.nombre}» desde el paso {cur.start + 1})" if cur is not None else "")
+                            + ". «Vaciar» la olvida.")
+        self._log(f"Cola nocturna recuperada al abrir: {n} evento{'s' if n > 1 else ''} · "
+                  + " · ".join(f"«{j.nombre}»" for j in jobs))
+        self._queue_save()
+        self._queue_refresh()
+
+    def _queue_awake(self, on: bool) -> None:
+        """(21-dic-2026) Mientras va la cola, el equipo no se suspende (la pantalla sí puede apagarse): cada evento lo
+        mantiene despierto desde su hilo, pero entre uno y otro nadie lo hacía y Windows podía dormirse ahí."""
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        try:
+            if sys.platform == "win32":
+                import ctypes                      # ES_CONTINUOUS | ES_SYSTEM_REQUIRED (en el hilo de la ventana)
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0))
+            elif sys.platform == "darwin":
+                old = getattr(self, "_queue_caff", None)
+                if old is not None:
+                    old.terminate()
+                    self._queue_caff = None
+                if on:
+                    import subprocess
+                    self._queue_caff = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _queue_refresh(self) -> None:
+        p = getattr(self, "queue_panel", None)
+        if p is not None:
+            p.set_jobs(self.night_queue, running=getattr(self, "_queue_on", False),
+                       extra=getattr(self, "_queue_note", ""))
+
+    def _queue_forget_keys(self) -> None:
+        """Las memorias que ya no están en ningún evento de la cola vuelven a poder salir (si siguen puestas)."""
+        still = {k for j in self.night_queue for k in j.keys}
+        self._queued_keys &= still
+        try:
+            self._drives_changed(core.list_drives())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _queue_remove(self, i: int) -> None:
+        """✕ en un evento de la cola: se quita (no se borra nada; su memoria, si sigue puesta, vuelve a salir)."""
+        if getattr(self, "_queue_on", False) or not (0 <= i < len(self.night_queue)):
+            return
+        j = self.night_queue.pop(i)
+        self._log(f"Cola nocturna: quitado «{j.nombre}»")
+        self._queue_save()
+        if not self.night_queue:
+            self._queue_paused, self._queue_note = False, ""
+        self._queue_forget_keys()
+        self._queue_refresh()
+        self._update_summary()
+
+    def _queue_clear(self) -> None:
+        if getattr(self, "_queue_on", False) or not self.night_queue:
+            return
+        from rawflow.ux_dialogos import ask
+        n = len(self.night_queue)
+        if not ask(self, "¿Vaciar la cola?", f"Se quitan los {n} eventos de la cola nocturna." if n > 1 else
+                   "Se quita el evento de la cola nocturna.", yes="Vaciar", no="Dejarla", kind="question",
+                   detail="No se borra nada: las fotos siguen en sus memorias o carpetas."):
+            return
+        self.night_queue = []
+        self._queue_paused, self._queue_note = False, ""
+        self._log("Cola nocturna: vaciada")
+        self._queue_save()
+        self._queue_forget_keys()
+        self._queue_refresh()
+        self._update_summary()
+
+    def _queue_start(self) -> None:
+        """«Empezar cola»: lo que vale para toda la cola se mira UNA vez ahora (programas, espacio para todos, la prueba
+        de Imagen); luego los eventos van solos, uno detrás de otro."""
+        from rawflow import cola
+        if not self.night_queue or self._busy() or getattr(self, "_queue_on", False):
+            return
+        miss = [] if STEP_DXO in self.steps_off else self._missing_apps()
+        if miss:
+            from rawflow.ux_dialogos import tell
+            tell(self, "Faltan programas", "Para la secuencia completa falta:\n\n• " + "\n• ".join(miss),
+                 "warn", detail="Instálalos y RawFlow los detecta sola, sin reiniciar.")
+            return
+        self._precheck()
+        need = sum(j.bytes for j in self.night_queue)
+        probe = Path(self.base_dir)
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            free = shutil.disk_usage(probe).free
+        except OSError:
+            from rawflow.ux_dialogos import tell
+            tell(self, "No encuentro el disco de destino", f"No se pueden crear las carpetas de la cola en:\n\n"
+                 f"{self.base_dir}", "error", detail="Ese disco no está conectado: conéctalo (RawFlow crea ahí los eventos).")
+            return
+        want = need * SPACE_FACTOR + SPACE_MARGIN
+        if need and free < want:
+            drive = str(probe.anchor or probe)
+            from rawflow.ux_dialogos import ask
+            if not ask(self, f"No hay espacio para toda la cola en {drive}",
+                       f"Fotos RAW de la cola: {core.human_size(need)}  ·  ocuparán ~{core.human_size(want)}\n"
+                       f"Libre ahora: {core.human_size(free)}  ·  faltan ~{core.human_size(want - free)}",
+                       yes="Empezar igualmente", no="No empezar", kind="warn",
+                       detail="Si el disco se llena, la cola se para ahí (lo ya hecho se queda). Libera espacio: por "
+                              "ejemplo, pasa a otro disco los eventos ya entregados."):
+                return
+        if not self._imagen_trial_ok(sum(j.n for j in self.night_queue)):
+            return
+        if not getattr(self, "_queue_paused", False) or not getattr(self, "_queue_results", None):
+            self._queue_results, self._queue_t0 = [], time.time()
+            self._queue_total = len(self.night_queue)
+        else:                                      # (sigue tras una pausa: cuenta con los de antes)
+            self._queue_total = len(self._queue_results) + len(self.night_queue)
+        self._queue_on, self._queue_paused, self._queue_note = True, False, ""
+        self._queue_shutdown = False
+        self._queue_awake(True)
+        self._log("=== COLA NOCTURNA: " + cola.cabecera(self.night_queue) + "  —  "
+                  + " · ".join(f"«{j.nombre}»" for j in self.night_queue))
+        self._queue_refresh()
+        if getattr(self, "queue_btn", None) is not None:
+            self.queue_btn.hide()
+        self._queue_next()
+
+    def _queue_next(self) -> None:
+        """El siguiente evento de la cola (o el resumen, si no queda ninguno)."""
+        from rawflow import cola
+        if not getattr(self, "_queue_on", False):
+            return
+        if self._busy():                           # (no debería pasar: se mira otra vez en 2 s)
+            QTimer.singleShot(2000, self, self._queue_next)
+            return
+        if not self.night_queue:
+            self._queue_end()
+            return
+        job = self.night_queue.pop(0)
+        self._queue_current, self._event_queue = job, []
+        files = [f for f in job.files if os.path.exists(f.path)] if job.files else []
+        i = len(self._queue_results) + 1
+        if job.files and not files and job.start == 0 and not Path(job.dest).is_dir():
+            self._queue_results.append(cola.Resultado(job.nombre, str(job.dest), False, paso=STEPS[0][0], paso_i=0,
+                                                      error="sus fotos ya no están (¿se quitó la memoria?)",
+                                                      trabajo=job))
+            self._log(f"    ⚠ Cola nocturna: «{job.nombre}»: sus fotos ya no están (¿se quitó la memoria?); sigo")
+            self._queue_current = None
+            QTimer.singleShot(200, self, self._queue_next)
+            return
+        self._log(f"Cola nocturna: evento {i} de {self._queue_total}: «{job.nombre}»")
+        self._queue_save()                         # (el que va, aparte: si RawFlow se cae, se sigue por él)
+        self._queue_refresh()
+        self._queue_job_t0 = time.time()
+        self._run(Path(job.dest), files, [m for m in job.eject if os.path.exists(m)], job.start, copy_roots=job.roots)
+        nxt = f" · después: «{self.night_queue[0].nombre}»" if self.night_queue else " · es el último"
+        msg = f"Cola nocturna · evento {i} de {self._queue_total}{nxt}"
+        try:
+            if not self.runscreen._banner_txt or not self.runscreen._banner_on:
+                self.runscreen.set_banner(msg, "info")
+                QTimer.singleShot(15_000, self, lambda m=msg: self.runscreen._banner_txt == m
+                                  and self.runscreen.set_banner(""))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _queue_after(self, event: str, err: str, summary: dict) -> None:
+        """Acabó un evento de la cola: se apunta y sigue el siguiente. Para TODA la cola solo «Cancelar» (lo que queda,
+        en pausa) y el disco lleno (los siguientes fallarían igual)."""
+        from rawflow import cola
+        job, self._queue_current = getattr(self, "_queue_current", None), None
+        self._queue_save()
+        fs = summary.get("failed_step", 0) if err else 0
+        fs = fs if isinstance(fs, int) and 0 <= fs < len(STEPS) else len(STEPS) - 1
+        n, que = result_count(Path(event), self.steps_off) if not err else (0, "fotos finales")
+        r = cola.Resultado(Path(event).name, str(event), not err, error=err or "", paso=STEPS[fs][0] if err else "",
+                           paso_i=fs, fotos=n, que=que,
+                           segundos=time.time() - getattr(self, "_queue_job_t0", time.time()),
+                           avisos=len(summary.get("avisos", []) or []), trabajo=job)
+        self._queue_results.append(r)
+        why = cola.parar(err)
+        if why == "cancelada":
+            self._queue_on, self._queue_paused, self._queue_shutdown = False, bool(self.night_queue), False
+            self._queue_awake(False)
+            if self.night_queue:
+                self._queue_note = (f"En pausa: cancelaste «{r.nombre}». «Seguir con la cola» hace los que quedan; "
+                                    "«Reintentar» sigue ese desde donde se quedó.")
+                self._log(f"Cola nocturna: en pausa (cancelado «{r.nombre}»); quedan {len(self.night_queue)}")
+                self._queue_refresh()
+                self._update_summary()
+                return
+            self._queue_end()
+            return
+        if why == "disco lleno":
+            for j in self.night_queue:
+                self._queue_results.append(cola.Resultado(j.nombre, str(j.dest), False, error="el disco se llenó antes",
+                                                          no_empezado=True, trabajo=j))
+            self.night_queue = []
+            self._queue_end()
+            return
+        if self.night_queue:
+            QTimer.singleShot(cola.ESPERA_ENTRE, self, self._queue_next)
+        else:
+            self._queue_end()
+
+    def _queue_end(self) -> None:
+        """Fin de la cola: el resumen de la mañana (registro, «ultima_cola.txt», aviso y su tarjeta) y, si se pidió y
+        todo acabó bien, apagar la PC."""
+        from rawflow import cola
+        res, t0, t1 = list(getattr(self, "_queue_results", [])), getattr(self, "_queue_t0", time.time()), time.time()
+        self._queue_on, self._queue_paused, self._queue_note = False, False, ""
+        self._queue_results = []
+        self._queue_awake(False)
+        self._queue_save()
+        self._queue_forget_keys()
+        self._queue_refresh()
+        self._update_summary()
+        if not res:
+            return
+        titulo, lineas, pie = cola.resumen(res, t0, t1)
+        self._log(f"=== {titulo}" + (f"  ·  {pie}" if pie else ""))
+        for ln in lineas:
+            self._log("    " + ln)
+        try:
+            (self.LOG.parent / "ultima_cola.txt").write_text(
+                time.strftime("%Y-%m-%d %H:%M  ") + cola.texto(res, t0, t1) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        all_ok = all(r.ok for r in res)
+        self._queue_last = res
+        self._notify_done(all_ok, titulo, pie or "\n".join(lineas[:3]))
+        if getattr(self, "_queue_shutdown", False):
+            self._queue_shutdown = False
+            if all_ok:
+                QTimer.singleShot(4000, self._shutdown_when_idle)
+                return
+            self._log(f"    ⚠ «Apagar {self.monbtn.PC} al terminar»: NO se apaga porque no todos los eventos acabaron "
+                      "bien (el resumen se queda en pantalla para reintentar).")
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return                                 # (pruebas: sin tarjetas que esperen un clic)
+        retry = cola.para_reintentar(res)
+        from rawflow.ux_dialogos import ask, tell
+        body = "\n".join(lineas)
+        if retry:
+            n = len(retry)
+            if ask(self, titulo, body, yes=("Reintentar el que no acabó" if n == 1 else f"Reintentar los {n} que no acabaron"),
+                   no="Cerrar", kind="warn", detail=(pie + "\n" if pie else "") + "Cada uno sigue desde donde se "
+                   "quedó. El resumen también está en «ultima_cola.txt» (⚙ › Soporte › Datos de RawFlow)."):
+                self.night_queue = retry
+                self._queued_keys |= {k for j in retry for k in j.keys}
+                self._queue_refresh()
+                self._queue_start()
+        else:
+            tell(self, titulo, body, "ok", detail=pie)
 
     def _imagen_trial_ok(self, n_fotos: int) -> bool:
         """(18-dic-2026, «prevenir errores») Imagen con su app y, según lo último que anotó, en PRUEBA sin fotos
@@ -5177,6 +5582,7 @@ class MainWindow(QMainWindow):
                 self._img_plan0 = imagen_win.plan()
             except Exception:  # noqa: BLE001
                 pass
+        self.runscreen.set_banner("")              # (21-dic-2026) ANTES de la de «Retomado» (se borraba al momento)
         msg = resumed_banner(start)                        # (20-dic-2026, nº 40) «Retomado: sigue desde el paso 5…»
         if msg:
             self.runscreen.set_banner(msg, "info")
@@ -5186,7 +5592,6 @@ class MainWindow(QMainWindow):
         self.monbtn.open(self.runscreen.target)
         self.folderbtn.open(self.runscreen.target)
         self.runscreen.set_event_dir(event)       # (4.81, mejora 33) la última foto terminada, en pequeño
-        self.runscreen.set_banner("")
         self._late = set()
         for w in (self.runscreen, self.mini, self.curtain, self.stopbtn, self.monbtn, self.folderbtn):
             hide_from_capture(w)
@@ -5630,6 +6035,11 @@ class MainWindow(QMainWindow):
         self.runscreen.set_event_dir(None)
         shutdown = self.monbtn.shutdown_after()        # «Apagar la PC al terminar» (se lee antes de cerrar la ventanita)
         self.monbtn.close_all()                        # (si estaban «apagados», siguen así hasta tu Enter)
+        if shutdown and getattr(self, "_queue_on", False):   # (21-dic-2026) cola nocturna: tras el ÚLTIMO evento
+            self._queue_shutdown = True
+            self._log(f"    «Apagar {self.monbtn.PC} al terminar»: con la cola nocturna, se apaga al acabar el último "
+                      "evento (si todos acaban bien).")
+            shutdown = False
         if shutdown:
             if err:
                 self._log(f"    ⚠ «Apagar {self.monbtn.PC} al terminar»: NO se apaga porque el evento se paró "
@@ -5698,13 +6108,13 @@ class MainWindow(QMainWindow):
                 title, text = (("Cancelado", "Puedes reintentar desde donde se quedó.") if err == "Cancelado."
                                else (f"Se detuvo en «{step}»", err.splitlines()[0][:120]))
             else:
-                n = len(list(deliver_dir(ev, self.steps_off).glob("*.jp*g")))
+                n, que = result_count(ev, self.steps_off)     # (sin DxO: «fotos buenas», no «0 fotos finales»)
                 avisos = summary.get("avisos", [])
                 title = "¡Listo!" if not avisos else "¡Listo, con avisos!"
                 pres = "" if (summary.get("sin_presentacion") or STEP_PRES in getattr(self, "steps_off", ())) else " y la presentación"
                 con_imagen = (summary.get("checks", {}).get(STEP_FINAL, ("", ""))[0] == "ok" and STEP_IMG not in self.steps_off)
                 k = summary.get("descartadas", 0)
-                text = (f"{n:,} fotos finales" + (", todas con Imagen," if con_imagen else "")
+                text = (f"{n:,} {que}" + (", todas con Imagen," if con_imagen else "")
                         + f"{pres} en «{ev.name}»  ·  {self.timepanel.total.text()}"
                         + (f"  ·  {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''}" if k else ""))
                 jm = summary.get("jpegmini") or {}
@@ -5819,7 +6229,8 @@ class MainWindow(QMainWindow):
             anim.reveal(self.retry)
             self.status.setText(f"Se detuvo en «{STEPS[self.failed_step][0]}»: {err.splitlines()[0]}")
             QTimer.singleShot(400, self.retry, lambda: self.retry.isVisible() and anim.sheen(self.retry, 14))   # (4.81, mejora 50)
-            if err != "Cancelado.":            # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
+            if err != "Cancelado." and not getattr(self, "_queue_on", False):   # (cola: al resumen de la mañana)
+                # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
                 from rawflow.ux_dialogos import ask   # (4.81, mejora 51) qué pasó, qué hacer y su botón
                 if ask(self, f"Se detuvo en el paso {self.failed_step + 1}: {STEPS[self.failed_step][0]}",
                        err, yes="Copiar reporte", no="Cerrar", kind="error",
@@ -5830,7 +6241,7 @@ class MainWindow(QMainWindow):
         else:
             _, _, img, _ = folders(ev, STEP_IMG not in self.steps_off, self.steps_off)
             final = deliver_dir(ev, self.steps_off)
-            n = len(list(final.glob("*.jp*g")))
+            n, que = result_count(ev, self.steps_off)
             self.progress.setValue(1.0)
             avisos = summary.get("avisos", [])
             off = [STEPS[k][0] for k in sorted(self.steps_off)]
@@ -5850,7 +6261,7 @@ class MainWindow(QMainWindow):
             if summary.get("limpieza_original"):
                 self._log(f"    «{core.RAW_SUBFOLDER}»: quedan solo los DNG ({summary['limpieza_original']:,} archivos de "
                           "paso borrados: Imagen AI, Retouch4me, Fotos malas)")
-            self.status.setText(f"✓  Listo: «{ev.name}» · {n:,} fotos finales"
+            self.status.setText(f"✓  Listo: «{ev.name}» · {n:,} {que}"
                                 + (f" · {len(avisos)} aviso(s)" if avisos else
                                    (" retocadas" if STEP_RET not in self.steps_off else ""))
                                 + (f" · {k} foto{'s' if k != 1 else ''} mala{'s' if k != 1 else ''} apartada{'s' if k != 1 else ''} "
@@ -5858,7 +6269,8 @@ class MainWindow(QMainWindow):
                                 + (f" · desactivado: {', '.join(off)}" if off else ""))
             self.detail.setText(f"{core.RAW_SUBFOLDER} · {final.name} ({n})"
                                 + (f" · {PRES_DIR}" if STEP_PRES not in self.steps_off else ""))
-            core.reveal_in_file_manager(ev)
+            if not getattr(self, "_queue_on", False):   # (cola nocturna: sin una ventana del Explorador por evento)
+                core.reveal_in_file_manager(ev)
             # (4.81, mejoras 41-44 y 48) las fotos finales en mosaico y lo que se suele hacer después
             self._open_target = final if final.is_dir() else ev
             self.open_btn.setText("Fotos finales")
@@ -5866,7 +6278,7 @@ class MainWindow(QMainWindow):
             self.after_btns["pres"].setVisible((ev / PRES_DIR).is_dir())
             self.after_btns["ba"].setVisible(True)
             anim.reveal(self.after_row)
-            if avisos:                          # el evento terminó entero; esto es lo que no salió perfecto
+            if avisos and not getattr(self, "_queue_on", False):   # (cola nocturna: los avisos, al resumen)
                 from rawflow.ux_dialogos import tell
                 tell(self, "El evento terminó, con avisos", "• " + "\n• ".join(avisos), "warn")
         self.showing_result = True
@@ -5879,7 +6291,8 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
         self._update_summary()
-        self._next_event(err)
+        if not self._next_event(err) and getattr(self, "_queue_on", False):
+            self._queue_after(event, err, summary)        # (21-dic-2026, mejora 9) el siguiente de la cola nocturna
 
     def _next_event(self, err: str = "", delay_ms: int = 1500) -> bool:
         """La memoria traía varios eventos: al terminar uno bien, el siguiente (en SU carpeta). True si arrancó otro."""
@@ -6017,6 +6430,14 @@ class MainWindow(QMainWindow):
             from rawflow.ux_dialogos import ask
             if not ask(self, "Hay un evento en proceso", "¿Detenerlo y salir? Podrás seguir desde donde se quedó.",
                        yes="Detener y salir", no="Seguir", kind="warn"):
+                e.ignore()
+                return
+        elif getattr(self, "night_queue", None) and os.environ.get("RAWFLOW_SIN_APPS") != "1":
+            from rawflow.ux_dialogos import ask       # (21-dic-2026) la cola nocturna no se guarda al cerrar
+            n = len(self.night_queue)
+            if not ask(self, "La cola nocturna tiene eventos", f"Al salir se olvida la cola ({n} evento"
+                       f"{'s' if n != 1 else ''} esperando). Sus fotos siguen donde están.", yes="Salir",
+                       no="Seguir aquí", kind="warn"):
                 e.ignore()
                 return
         try:                                        # la próxima vez se abre en la pantalla donde la dejaste

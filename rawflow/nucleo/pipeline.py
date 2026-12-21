@@ -103,6 +103,21 @@ def deliver_dir(ev: Path, off=()) -> Path:
     return retouch_dir(ev, off)
 
 
+def result_count(ev: Path, off=()):
+    """(cuántas, «fotos finales» o «fotos buenas») de un evento terminado. (21-dic-2026) Sin DxO el evento acaba en
+    la Selección IA y no hay JPEG finales: decía «Listo: 0 fotos finales» con 10 fotos buenas."""
+    if STEP_DXO in set(off):
+        try:                                   # (los RAW buenos; si se arrastraron DNG de DxO, esas DNG)
+            n = len(core.good_raws(Path(ev))) or len(core.processed_stems(folders(Path(ev), True, off)[1]))
+            return n, "fotos buenas"
+        except OSError:
+            return 0, "fotos buenas"
+    try:
+        return len(list(deliver_dir(Path(ev), off).glob("*.jp*g"))), "fotos finales"
+    except OSError:
+        return 0, "fotos finales"
+
+
 def luminar_on(off=()) -> bool:
     """¿Este evento pasa por Luminar? (no desactivado en ⚙ › Pasos de este evento). En el Mac ese paso no existe:
     Retouch4me deja las suyas directamente en «2 Fotos finales», como con Luminar desactivado. (4-dic-2026: antes

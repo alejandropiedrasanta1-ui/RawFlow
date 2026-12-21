@@ -632,7 +632,8 @@ def import_settings(settings, path: Path) -> int:
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
     # (20-dic-2026) lo de MEJORAS-400, para la próxima versión (aún sin publicar)
-    "5.40": ["Disco lleno al copiar la memoria: el paso 1 se para y lo dice, sin expulsar la memoria; «Reintentar» sigue.",
+    "5.40": ["Cola nocturna: «Añadir a la cola» junto a Empezar; los eventos se hacen solos, uno tras otro, y por la mañana el resumen.",
+             "Disco lleno al copiar la memoria: el paso 1 se para y lo dice, sin expulsar la memoria; «Reintentar» sigue.",
              "Si la IA local no se usa (etiquetas, nivelado, Selección IA), el registro dice por qué.",
              "Soporte › «Buscar versión nueva» busca aunque la búsqueda automática esté apagada, y dice cómo acabó.",
              "Ajustes: buscador (Ctrl+F), pestañas con Ctrl+1…4 y avisos en cada pestaña.",
