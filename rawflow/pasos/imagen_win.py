@@ -755,13 +755,37 @@ class Screen:
                     ws.restore_cursor()
         return _cm()
 
+    def in_menu(self, seen: str, exact: bool = False):
+        """`with s.in_menu("Exportar a"):` con un menú abierto (ya se leyó `seen` en él): cada clic mira JUSTO antes de
+        pulsar que el menú sigue abierto. (24-dic-2026) Si la persona hace clic en su ventana, Windows cierra el menú, y
+        el clic de RawFlow caía en lo que hubiera debajo: en Bridge, una miniatura (de 150 fotos elegidas quedaba 1)."""
+        import contextlib
+        scr = self
+
+        @contextlib.contextmanager
+        def _cm():
+            w = scr.main_window()
+            if w and ws._in_menu(w["hwnd"]):
+                scr._menu = w["hwnd"]
+            elif not scr.find(seen, exact):       # (se ve pero Windows no lo cuenta como menú: sin vigilar, como antes)
+                raise UIError(f"El menú de {scr.exe[:-4]} se cerró antes de elegir «{seen}».")
+            try:
+                yield
+            finally:
+                scr._menu = 0
+        return _cm()
+
+    def _menu_check(self) -> dict:
+        hwnd = getattr(self, "_menu", 0)
+        return {"check": lambda: ws._in_menu(hwnd)} if hwnd else {}
+
     def click(self, x: float, y: float, n: int = 1, restore: bool = True) -> None:
         restore = restore and not getattr(self, "_hold", 0)
-        self._act(lambda: ws.click(x, y, n, restore=restore))
+        self._act(lambda: ws.click(x, y, n, restore=restore, **self._menu_check()))
 
     def click_box(self, b: dict, after: float = 0.8, restore: bool = True) -> None:
         restore = restore and not getattr(self, "_hold", 0)
-        self._act(lambda: ws.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2, restore=restore))
+        self._act(lambda: ws.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2, restore=restore, **self._menu_check()))
         time.sleep(after)
 
     def tap(self, *texts: str, timeout: float = 30, exact: bool = False, region=None, pick: int = 0,
@@ -3743,6 +3767,115 @@ def _bridge_look_away(s: Screen, out_dir: Path) -> bool:
         return False
 
 
+def _bridge_menu(s: Screen, *path: str) -> str:
+    """(24-dic-2026) Una opción del menú de Bridge pedida a Bridge, sin ratón (ver ws.menu_command): «ok», «gris» o «no».
+    Va dentro de una acción para recordar la ventana de la persona: si Bridge se pone delante, el teclado se le devuelve."""
+    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return "no"
+    w = s.main_window()
+    if not w:
+        return "no"
+    with s.holding():
+        got = ws.menu_command(w["hwnd"], *path)
+    time.sleep(0.6)
+    return got
+
+
+def _bridge_select_all(s: Screen, thumbs: list[dict], want: int) -> None:
+    """Selecciona todas las fotos de la carpeta y comprueba en la barra de estado que son `want`."""
+    t = min(thumbs, key=lambda b: (b["y"], b["x"]))
+    sel = None
+    for k in range(4):
+        if k == 0:                                              # (24-dic-2026) primero, sin ratón ni teclado
+            if _bridge_menu(s, "Editar", "Seleccionar todo") != "ok":
+                continue
+        else:
+            s.click(t["x"] + t["w"] / 2, t["y"] - 3.5 * t["h"])    # la miniatura (encima de su nombre)
+            time.sleep(0.6)
+            if k == 1:
+                s.keys("ctrl+a")                                    # todas
+            else:
+                # 26-nov-2026 (prueba de 5 fotos): Ctrl+A no seleccionaba nada más («7 elementos, 1 seleccionado») tres
+                # veces seguidas. El menú Edición → Seleccionar todo no depende de qué panel de Bridge tenga el foco.
+                try:
+                    with s.holding():
+                        s.tap("Editar", exact=True, timeout=6, region=(0, 0, 0.3, 0.08), after=0.8)
+                        st = s.wait("Seleccionar todo", timeout=6)
+                        with s.in_menu("Seleccionar todo"):
+                            s.click_box(st, after=0.6)
+                except UIError:
+                    s.esc()
+                    s.keys("ctrl+a")
+        time.sleep(1.0)
+        # 26-nov-2026 (revisión): se exportaba sin mirar si Ctrl+A había entrado (a veces solo quedaba elegida la
+        # miniatura pulsada y Bridge exportaba UNA foto). La barra de estado dice «N elementos, M seleccionados»;
+        # (puede haber carpetas: M ≥ DNG vale). Si no se lee, se sigue: el vigilante de JPEG de abajo lo pillaría.
+        sel = _bridge_selected(s.ocr())
+        if sel is None:
+            sel = _bridge_selected(s.ocr(scale=2))            # la barra de estado es letra pequeña
+        if sel is None:
+            sel = _bridge_selected(s.ocr_tiles(3))            # (16-dic-2026) y por trozos ×3
+        if sel is not None and sel >= want:
+            return
+        # 16-dic-2026 (prueba grabada de la 5.23): sin leer la barra se exportaba igual y Bridge sacó 1 de 5 («5
+        # elementos, 1 seleccionado»). Sin leerla ya no se da por buena: se vuelve a «Seleccionar todo».
+        s.log(f"   (Bridge: solo {sel} de {want} fotos seleccionadas: selecciono todas otra vez)" if sel is not None
+              else "   (Bridge: no leo cuántas fotos hay seleccionadas: selecciono todas otra vez)")
+    # (revisión 26-nov-2026: el OCR puede leer mal el número —«720» como «20»— y se paraba un paso que iba bien.
+    # Se avisa y se sigue: lo que Bridge no exporte lo pilla el vigilante de JPEG y se repite SOLO eso)
+    diag(s, "bridge-seleccion-incompleta")
+    s.log(f"   ⚠ Bridge parece tener {sel} de {want} fotos seleccionadas: exporto y compruebo foto a foto.")
+
+
+def _bridge_export_mouse(s: Screen) -> None:
+    """Archivo → Exportar a → Exportación personalizada, con el ratón (si a Bridge no se le pudo pedir: _bridge_menu)."""
+    ws.wait_user_idle(max_s=20.0, should_stop=s.should_stop, idle_ms=1500)     # (un clic suyo a mitad cierra el menú)
+    # (modo tranquilo: el menú entero es UNA acción —el teclado no se devuelve a mitad— y el cursor se queda en
+    # el menú hasta elegir; luego vuelve a donde lo tenía la persona)
+    with s.holding():
+        s.tap("Archivo", exact=True, timeout=10, region=(0, 0, 0.12, 0.07), after=0.8)
+        ea = s.wait("Exportar a", exact=True, timeout=8)
+        with s.in_menu("Exportar a", exact=True):
+            s.click_box(ea, after=0.9)
+            cp = [b for b in s.ocr() if "personalizada" in norm(b["t"]) and abs(b["y"] - ea["y"]) < 3 * ea["h"]
+                  and b["x"] > ea["x"] + ea["w"]]
+            if not cp:
+                raise UIError("El menú de Bridge se cerró antes de elegir «Exportación personalizada».")
+            s.click_box(cp[0], after=1.5)
+
+
+def _bridge_open_export(s: Screen, thumbs: list[dict], want: int) -> None:
+    """Abre «Exportación personalizada» con las fotos ya elegidas. (24-dic-2026, «Boda - 12 dic 2026»: tres intentos
+    perdidos seguidos y ~1,5 min; la persona usaba su Chrome, sus clics cerraban el menú de Bridge y el clic de RawFlow
+    caía en una miniatura) Ahora se le pide a Bridge sin ratón; el ratón queda de repuesto. Y en cada repetición se vuelve
+    a mirar que estén TODAS elegidas: con el menú cerrado podía quedar una sola y se exportaba solo esa."""
+    for k in range(4):
+        try:
+            # (un Bridge recién abierto a veces no despliega el menú al primer clic: se reintenta AQUÍ, sin volver a
+            # abrir Bridge ni repetir todo el paso, que costaba ~1 min)
+            got = "no" if k % 2 else _bridge_menu(s, "Archivo", "Exportar a", "Exportación personalizada")
+            if got == "gris":
+                raise UIError("Tiene «Exportar a» apagado: no hay fotos elegidas.")
+            if got != "ok":
+                _bridge_export_mouse(s)
+            s.wait("Opciones de guardado", "Formato de imagen", timeout=10)
+            return
+        except UIError as e:
+            if s.should_stop():
+                raise
+            _bridge_alive(s)                            # (colgado: reintentar el menú no sirve)
+            diag(s, f"bridge-exportar-{k + 1}")
+            if s.find("Opciones de guardado") or s.find("Formato de imagen"):
+                return                                  # se abrió, pero tarde
+            if k == 3:
+                raise UIError("No se abrió «Exportación personalizada» en Bridge.") from e
+            s.log(f"   (Bridge no abrió la exportación: {str(e).rstrip('.')}. Lo repito)")
+            s.esc()
+            s.esc()
+            time.sleep(0.8)
+            _bridge_select_all(s, thumbs, want)
+
+
 def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progress=lambda f: None) -> int:
     """_bridge_export_dir_ con las marcas «.rawflow_*» ocultas mientras Bridge exporta (ver _hide_markers)."""
     hidden = _hide_markers(dng_dir)
@@ -3783,65 +3916,8 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
             raise UIError("Bridge no muestra los DNG.")
         time.sleep(0.5)
     _bridge_wait_listed(s, len(stems))
-    t = min(thumbs, key=lambda b: (b["y"], b["x"]))
-    for k in range(3):
-        s.click(t["x"] + t["w"] / 2, t["y"] - 3.5 * t["h"])    # la miniatura (encima de su nombre)
-        time.sleep(0.6)
-        if k == 0:
-            s.keys("ctrl+a")                                    # todas
-        else:
-            # 26-nov-2026 (prueba de 5 fotos): Ctrl+A no seleccionaba nada más («7 elementos, 1 seleccionado») tres
-            # veces seguidas. El menú Edición → Seleccionar todo no depende de qué panel de Bridge tenga el foco.
-            try:
-                with s.holding():
-                    s.tap("Editar", exact=True, timeout=6, region=(0, 0, 0.3, 0.08), after=0.8)
-                    s.tap("Seleccionar todo", timeout=6, after=0.6)
-            except UIError:
-                s.esc()
-                s.keys("ctrl+a")
-        time.sleep(1.0)
-        # 26-nov-2026 (revisión): se exportaba sin mirar si Ctrl+A había entrado (a veces solo quedaba elegida la
-        # miniatura pulsada y Bridge exportaba UNA foto). La barra de estado dice «N elementos, M seleccionados»;
-        # (puede haber carpetas: M ≥ DNG vale). Si no se lee, se sigue: el vigilante de JPEG de abajo lo pillaría.
-        sel = _bridge_selected(s.ocr())
-        if sel is None:
-            sel = _bridge_selected(s.ocr(scale=2))            # la barra de estado es letra pequeña
-        if sel is None:
-            sel = _bridge_selected(s.ocr_tiles(3))            # (16-dic-2026) y por trozos ×3
-        if sel is not None and sel >= len(stems):
-            break
-        # 16-dic-2026 (prueba grabada de la 5.23): sin leer la barra se exportaba igual y Bridge sacó 1 de 5 («5
-        # elementos, 1 seleccionado»). Sin leerla ya no se da por buena: se vuelve a «Seleccionar todo».
-        log(f"   (Bridge: solo {sel} de {len(stems)} fotos seleccionadas: selecciono todas otra vez)" if sel is not None
-            else "   (Bridge: no leo cuántas fotos hay seleccionadas: selecciono todas otra vez)")
-    else:
-        # (revisión 26-nov-2026: el OCR puede leer mal el número —«720» como «20»— y se paraba un paso que iba bien.
-        # Se avisa y se sigue: lo que Bridge no exporte lo pilla el vigilante de JPEG y se repite SOLO eso)
-        diag(s, "bridge-seleccion-incompleta")
-        log(f"   ⚠ Bridge parece tener {sel} de {len(stems)} fotos seleccionadas: exporto y compruebo foto a foto.")
-    for k in range(3):
-        try:
-            # (un Bridge recién abierto a veces no despliega el menú al primer clic: se reintenta AQUÍ, sin volver a
-            # abrir Bridge ni repetir todo el paso, que costaba ~1 min)
-            # (modo tranquilo: el menú entero es UNA acción —el teclado no se devuelve a mitad— y el cursor se queda en
-            # el menú hasta elegir; luego vuelve a donde lo tenía la persona)
-            with s.holding():
-                s.tap("Archivo", exact=True, timeout=10, region=(0, 0, 0.12, 0.07), after=0.8)
-                ea = s.tap("Exportar a", exact=True, timeout=8, after=0.9)
-                cp = [b for b in s.ocr() if "personalizada" in norm(b["t"]) and abs(b["y"] - ea["y"]) < 3 * ea["h"]
-                      and b["x"] > ea["x"] + ea["w"]]
-                if cp:
-                    s.click_box(cp[0], after=1.5)
-            s.wait("Opciones de guardado", "Formato de imagen", timeout=10)
-            break
-        except UIError:
-            _bridge_alive(s)                            # (colgado: reintentar el menú no sirve)
-            diag(s, f"bridge-exportar-{k + 1}")
-            if k == 2:
-                raise UIError("No se abrió «Exportación personalizada» en Bridge.")
-            s.esc()
-            s.esc()
-            time.sleep(0.8)
+    _bridge_select_all(s, thumbs, len(stems))
+    _bridge_open_export(s, thumbs, len(stems))
     # Guardar en → Carpeta específica → Explorar → ruta
     boxes = s.ocr()
     if not s.find("Carpeta específica", boxes=boxes):

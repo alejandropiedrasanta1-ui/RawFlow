@@ -15449,6 +15449,7 @@ def bridge_sin_vistas_previas():
                 log=dicho.append, should_stop=lambda: False, exe=iw.BRIDGE_EXE, ocr=lambda **k: [caja],
                 ocr_tiles=lambda k: [caja], keys=lambda *a: None, click=lambda *a: None, esc=lambda: None,
                 holding=contextlib.nullcontext, tap=lambda *a, **k: {"x": 0, "y": 10, "w": 5, "h": 5},
+                in_menu=lambda *a, **k: contextlib.nullcontext(),
                 wait=lambda *a, **k: {"x": 0, "y": 10, "w": 5, "h": 5}, find=lambda *a, **k: [caja],
                 click_box=lambda b, after=0: threading.Thread(target=exporta, daemon=True).start() if b.get("go") else None)
             nada = lambda *a, **k: None      # noqa: E731
@@ -18425,6 +18426,257 @@ def lo_entregado_no_se_edita_otra_vez():
     for malo in (b"[1, 2]", b"\0" * 40, b"\xff\xfe{", b'{"trabajos": [3]}'):
         td.write(f.with_name("cola.json"), malo)
         assert cola.cargar(f.with_name("cola.json")) == (None, []), malo
+
+
+
+
+@prueba("(24-dic-2026, «Boda - 12 dic 2026»: la persona hizo clic en su Chrome, Windows cerró el menú de Bridge y el clic de "
+        "RawFlow cayó en la miniatura de debajo: de 150 fotos elegidas quedó 1 y tres intentos perdidos) A Bridge se le "
+        "pide la opción del menú sin ratón; con el ratón, si el menú se cierra no se pulsa, y siempre se exportan TODAS",
+        solo_win="menús de Windows")
+def bridge_sin_que_el_menu_se_cierre():
+    import contextlib
+    import ctypes
+    import threading
+    from ctypes import wintypes as wt
+    from unittest import mock
+    from rawflow import imagen_win as iw, winscreen as ws
+
+    # 1) ws.menu_command con una ventana de Windows de verdad (oculta) y su menú, como el de Bridge
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+    class WC(ctypes.Structure):
+        _fields_ = [("style", wt.UINT), ("proc", PROC), ("a", ctypes.c_int), ("b", ctypes.c_int), ("inst", wt.HINSTANCE),
+                    ("icon", wt.HANDLE), ("cur", wt.HANDLE), ("bg", wt.HANDLE), ("menu", wt.LPCWSTR), ("name", wt.LPCWSTR)]
+    for name, res, args in (("CreateMenu", wt.HMENU, []), ("CreatePopupMenu", wt.HMENU, []),
+                            ("DefWindowProcW", ctypes.c_ssize_t, [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]),
+                            ("AppendMenuW", wt.BOOL, [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]),
+                            ("EnableMenuItem", ctypes.c_int, [wt.HMENU, wt.UINT, wt.UINT]),
+                            ("CreateWindowExW", wt.HWND, [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD] + [ctypes.c_int] * 4
+                             + [wt.HWND, wt.HMENU, wt.HINSTANCE, ctypes.c_void_p]), ("DestroyWindow", wt.BOOL, [wt.HWND]),
+                            ("EnableWindow", wt.BOOL, [wt.HWND, wt.BOOL]),
+                            ("PostMessageW", wt.BOOL, [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]),
+                            ("PostThreadMessageW", wt.BOOL, [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM])):
+        f = getattr(u, name)
+        f.restype, f.argtypes = res, args
+    st = {"elegidas": 0, "pedidas": [], "hwnd": 0, "tid": 0}
+    lista, sigue, parada = threading.Event(), threading.Event(), threading.Event()
+
+    def app():
+        bar, archivo, exportar, editar = u.CreateMenu(), u.CreatePopupMenu(), u.CreatePopupMenu(), u.CreatePopupMenu()
+
+        def proc(h, msg, wp, lp):
+            if msg == 0x0117 and wp == archivo:                 # al desplegarse, como Bridge: apagado sin fotos elegidas
+                u.EnableMenuItem(archivo, 1, 0x400 | (0 if st["elegidas"] else 1))
+            elif msg == 0x0111:
+                st["pedidas"].append((wp, lp))
+            elif msg == 0x8001:                                 # (se queda colgada hasta que se le diga)
+                parada.set()
+                sigue.wait(20)
+            return u.DefWindowProcW(h, msg, wp, lp)
+        cb = PROC(proc)
+        wc = WC(proc=cb, name="RawFlowPruebaMenu")
+        u.RegisterClassW(ctypes.byref(wc))
+        u.AppendMenuW(bar, 0x10, archivo, "&Archivo")
+        u.AppendMenuW(bar, 0x10, editar, "Editar")
+        u.AppendMenuW(archivo, 0, 40001, "Nueva ventana\tCtrl+N")
+        u.AppendMenuW(archivo, 0x10, exportar, "Exportar a")
+        u.AppendMenuW(archivo, 0, 40002, "Progreso de la exportación")
+        u.AppendMenuW(exportar, 0, 0x925b, "Exportar a DNG")
+        u.AppendMenuW(exportar, 0, 0x925a, "Exportación personalizada")
+        u.AppendMenuW(editar, 0, 0x90bc, "Deseleccionar todo\tCtrl+Mayús+A")
+        u.AppendMenuW(editar, 0, 0x90bb, "Seleccionar todos\tCtrl+A")
+        st["hwnd"] = u.CreateWindowExW(0, "RawFlowPruebaMenu", "prueba", 0, 0, 0, 300, 200, None, bar, None, None)
+        st["tid"] = ctypes.windll.kernel32.GetCurrentThreadId()
+        lista.set()
+        m = wt.MSG()
+        while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
+            u.DispatchMessageW(ctypes.byref(m))
+        u.DestroyWindow(st["hwnd"])
+        u.UnregisterClassW("RawFlowPruebaMenu", None)
+    th = threading.Thread(target=app, daemon=True)
+    th.start()
+    assert lista.wait(10) and st["hwnd"]
+    h = st["hwnd"]
+    personalizada = ("Archivo", "Exportar a", "Exportación personalizada")
+
+    def llegan(n):
+        t0 = time.time()
+        while len(st["pedidas"]) < n and time.time() - t0 < 5:
+            time.sleep(0.01)
+        return st["pedidas"]
+    try:
+        assert ws.menu_command(h, *personalizada) == "gris" and not st["pedidas"]      # sin fotos elegidas: apagado
+        st["elegidas"] = 5
+        assert ws.menu_command(h, *personalizada) == "ok" and llegan(1) == [(0x925a, 0)], st
+        assert ws.menu_command(h, "editar", "Seleccionar todo") == "ok" and llegan(2)[1] == (0x90bb, 0), st   # «todos»
+        for mal in (("Archivo", "No existe"), ("Archivo", "Exportar a"), ("Editar", "Seleccionar todo", "x"), ()):
+            assert ws.menu_command(h, *mal) == "no", mal
+        assert ws.menu_command(1, "Archivo", "Nueva") == "no"                          # una ventana que no existe
+        u.EnableWindow(h, False)                                                       # con un diálogo suyo abierto
+        assert ws.menu_command(h, *personalizada) == "no"
+        u.EnableWindow(h, True)
+        u.PostMessageW(h, 0x8001, 0, 0)                                                # colgada: no cuelga a RawFlow
+        assert parada.wait(5)
+        t0 = time.monotonic()
+        assert ws.menu_command(h, *personalizada) == "no" and time.monotonic() - t0 < 8
+        sigue.set()
+        time.sleep(0.2)
+        assert len(st["pedidas"]) == 2, st                                             # y no se queda pedida para luego
+    finally:
+        sigue.set()
+        u.PostThreadMessageW(st["tid"], 0x0012, 0, 0)
+        th.join(5)
+
+    # 2) El paso entero contra un Bridge simulado, con la persona haciendo clic en lo suyo en cada momento posible
+    W = (0, 0, 1920, 1080)
+    caja = lambda t, x, y, w=60, hh=12: {"t": t, "x": x, "y": y, "w": w, "h": hh}      # noqa: E731
+    ARCHIVO, EDITAR = caja("Archivo", 10, 30), caja("Editar", 80, 30)
+    EXPORTAR, TODOS = caja("Exportar a", 38, 360), caja("Seleccionar todos", 90, 180)
+    FOTO = caja("DSC05940-Dx", 400, 440)                         # su miniatura, 42 px más arriba…
+    CUSTOM = caja("Exportación personalizada", 390, 392, 120)     # …justo donde sale la opción del submenú
+
+    class Bridge:
+        def __init__(self, directo="no", corta=None, sordo=0, tarde=False, vago=0, suelta=False):
+            self.menu, self.sel, self.dialogo, self.exportadas = None, 0, False, None
+            self.directo, self.corta, self.sordo, self.tarde = directo, corta, sordo, tarde
+            self.vago, self.suelta = vago, suelta
+            self.esperas, self.clics, self.pos, self.fallidos = 0, 0, (0, 0), 0
+
+        def abre(self):
+            if self.sel and not self.dialogo:
+                self.dialogo, self.exportadas = True, self.sel
+
+        def pide(self, s, *path):
+            if self.directo == "no":
+                return "no"
+            if path[-1] == "Seleccionar todo":
+                self.sel, self.vago = (1 if self.vago else 150), max(0, self.vago - 1)
+                return "ok"
+            if not self.sel:
+                return "gris"
+            if self.tarde:
+                return "ok"
+            if self.sordo:                                        # dice que sí, pero no hace nada
+                self.sordo -= 1
+                return "ok"
+            self.abre()
+            return "ok"
+
+        def captura(self, *a):                                    # (se agotó la espera: ahora sí se abre)
+            if self.tarde:
+                self.abre()
+
+        def persona(self, *a, **k):                               # RawFlow espera a que esté quieta: aquí hace ella clic
+            self.esperas += 1
+            if self.corta and self.esperas in self.corta:
+                if self.menu in ("archivo", "sub") and self.suelta:   # (y además se pierde lo elegido)
+                    self.sel = 1
+                self.menu = None
+
+        def leer(self, *a, **k):
+            if self.dialogo:
+                return [caja("Opciones de guardado", 500, 200), caja("Formato de imagen", 500, 420)]
+            r = [ARCHIVO, EDITAR, FOTO, caja(f"150 elementos, {self.sel} seleccionados", 410, 1060)]
+            return r + {None: [], "archivo": [EXPORTAR], "sub": [EXPORTAR, CUSTOM], "editar": [TODOS]}[self.menu]
+
+        def envia(self, *cosas):
+            for c in cosas:
+                if isinstance(c, tuple):
+                    self.pos = c
+                elif c == 0x0002:
+                    self.clic(*self.pos)
+
+        def clic(self, x, y):
+            self.clics += 1
+            for b, menu in ((CUSTOM, "sub"), (EXPORTAR, "archivo"), (TODOS, "editar")):    # al sitio de una opción sin su menú
+                self.fallidos += (x, y) == (b["x"] + b["w"] / 2, b["y"] + b["h"] / 2) and self.menu != menu
+            en = lambda b: b["x"] <= x <= b["x"] + b["w"] and b["y"] <= y <= b["y"] + b["h"]      # noqa: E731
+            if self.dialogo:
+                return
+            if self.menu == "sub" and en(CUSTOM):
+                self.menu = None
+                self.abre()
+            elif self.menu in ("archivo", "sub") and en(EXPORTAR):
+                self.menu = "sub"
+            elif self.menu == "editar" and en(TODOS):
+                self.menu, self.sel = None, 150
+            elif self.menu:
+                self.menu = None
+            elif en(ARCHIVO):
+                self.menu = "archivo"
+            elif en(EDITAR):
+                self.menu = "editar"
+            elif 380 <= x <= 480 and 340 <= y <= 420:              # la primera miniatura: queda ella sola
+                self.sel = 1
+
+        def tecla(self, combo, guard=None):
+            if combo == "esc":
+                self.menu, self.dialogo = None, False
+            elif combo == "ctrl+a" and not self.menu:
+                self.sel = 150
+
+    class Pantalla(iw.Screen):
+        def window(self):
+            return {"hwnd": 7, "rect": W, "min": False, "title": "DNGs - Adobe Bridge"}
+        main_window = window
+
+        def _is_front(self):
+            return True
+
+        def ocr(self, scale=1, region=None):
+            self.rect = W
+            return self.b.leer()
+
+        def ocr_tiles(self, scale=3, cols=3, rows=2):
+            return self.ocr()
+
+    def corre(**k):
+        b, dicho, corta_ = Bridge(**k), [], k.get("corta")
+        s = Pantalla(dicho.append, lambda: False, iw.BRIDGE_EXE)
+        s.b = b
+        t0, reloj = time.time(), time.time
+        viejo = (ws.QUIET[0], ws.WORK[0], ws._SAVED[0])
+        with contextlib.ExitStack() as es:
+            for quien, que, por in ((iw, "_bridge_menu", b.pide), (iw, "_bridge_alive", lambda s: None), (iw, "diag", b.captura),
+                                    (iw, "_close_popup", lambda *a: None), (ws, "wait_user_idle", b.persona), (ws, "keys", b.tecla),
+                                    (ws, "begin_action", lambda *a: None), (ws, "end_action", lambda: None), (ws, "_send", b.envia),
+                                    (ws, "restore_cursor", lambda: None), (ws, "cursor_pos", lambda: (3000, 50)),
+                                    (ws, "_move_input", lambda x, y: (x, y)), (ws, "_mouse", lambda f, *a: f),
+                                    (ws, "_out_of_the_way", lambda x, y: []), (ws, "_in_menu", lambda hw: b.menu is not None),
+                                    (time, "sleep", lambda s, _r=time.sleep: _r(min(s, 0.001))),
+                                    (time, "time", lambda: t0 + (reloj() - t0) * 200)):
+                es.enter_context(mock.patch.object(quien, que, por))
+            try:
+                ws.QUIET[0], ws.WORK[0], ws._SAVED[0] = True, W, None
+                iw._bridge_select_all(s, [FOTO], 150)
+                iw._bridge_open_export(s, [FOTO], 150)
+            finally:
+                ws.QUIET[0], ws.WORK[0], ws._SAVED[0] = viejo
+        assert b.dialogo and not b.fallidos, (corta_, b.fallidos, dicho)                                   # al acabar, la ventana de exportar sigue abierta
+        return b, dicho
+    b, dicho = corre(directo="si")                                # lo normal: ni un clic
+    assert (b.exportadas, b.clics) == (150, 0) and not dicho, (b.exportadas, b.clics, dicho)
+    b, dicho = corre(directo="si", tarde=True)                    # se abrió tarde: ni se cierra ni se pide dos veces
+    assert (b.exportadas, b.clics) == (150, 0), (b.exportadas, b.clics, dicho)
+    b, dicho = corre(directo="si", sordo=9)                       # Bridge no hizo caso: el ratón de repuesto
+    assert b.exportadas == 150 and b.clics, (b.exportadas, b.clics, dicho)
+    b, dicho = corre(directo="si", vago=2)                        # dijo que sí, pero no quedaron todas elegidas
+    assert b.exportadas == 150 and any("solo 1 de 150" in m for m in dicho), (b.exportadas, dicho)
+    b, _ = corre()                                                # sin poder pedirlo, y la persona quieta
+    total = b.esperas
+    assert b.exportadas == 150 and total >= 6, (b.exportadas, total)
+    for i in range(1, total + 1):                                 # un clic suyo en cada momento, y dos seguidos
+        for corta in ({i}, {i, i + 1}, {i, i + 5}):
+            for suelta in (False, True):
+                b, dicho = corre(corta=corta, suelta=suelta)
+                assert b.exportadas == 150, (corta, suelta, b.exportadas, dicho)
+    try:                                                          # no para de hacer clic: el paso lo repite, sin exportar 1
+        corre(corta=set(range(1, 400)))
+        raise AssertionError("abrió la exportación con el menú siempre cerrado")
+    except iw.UIError as e:
+        assert "Exportación personalizada" in str(e), e
 
 
 if __name__ == "__main__":

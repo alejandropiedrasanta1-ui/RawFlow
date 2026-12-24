@@ -1098,6 +1098,80 @@ def _in_menu(hwnd) -> bool:
         return False
 
 
+# (24-dic-2026, «Boda - 12 dic 2026»: la persona hizo clic en su Chrome con el menú «Archivo» de Bridge abierto; Windows
+# lo cerró y el clic de RawFlow cayó en la miniatura de debajo) Los menús de Bridge son los de Windows: se le puede pedir
+# una opción por su número, como si se hubiera elegido, sin abrir el menú, sin ratón ni teclado y sin tenerlo delante.
+_MENU_API: list = []
+
+
+def _menu_api():
+    """Otra copia de user32 con los tipos de los menús (sin tocar los de la de siempre)."""
+    if not _MENU_API:
+        u, hm, pos = ctypes.WinDLL("user32", use_last_error=True), wintypes.HMENU, ctypes.c_int
+        for name, res, args in (("GetMenu", hm, [wintypes.HWND]), ("GetSubMenu", hm, [hm, pos]),
+                                ("GetMenuItemCount", ctypes.c_int, [hm]), ("GetMenuItemID", wintypes.UINT, [hm, pos]),
+                                ("GetMenuState", wintypes.UINT, [hm, wintypes.UINT, wintypes.UINT]),
+                                ("GetMenuStringW", ctypes.c_int, [hm, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]),
+                                ("IsWindowEnabled", wintypes.BOOL, [wintypes.HWND]),
+                                ("PostMessageW", wintypes.BOOL, [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
+                                ("SendMessageTimeoutW", ctypes.c_ssize_t, [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                                                           wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                                                           ctypes.POINTER(ctypes.c_size_t)])):
+            f = getattr(u, name)
+            f.restype, f.argtypes = res, args
+        _MENU_API.append(u)
+    return _MENU_API[0]
+
+
+def _menu_key(t: str) -> str:
+    """«&Exportar a\tCtrl+E» → «exportar a» (sin la letra subrayada, el atajo, los acentos ni las mayúsculas)."""
+    import unicodedata
+    t = unicodedata.normalize("NFD", t.split("\t")[0].replace("&", "").strip().lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def menu_command(hwnd: int, *path: str) -> str:
+    """Elige una opción del menú de Windows de `hwnd` («Archivo», «Exportar a», «Exportación personalizada») sin ratón,
+    sin teclado y sin traerla delante. «ok» = pedida (la app la hace enseguida) · «gris» = está apagada (p. ej. sin fotos
+    elegidas) · «no» = no se pudo: no tiene menú de Windows, esa opción no está, no responde o tiene un diálogo abierto."""
+    try:
+        u = _menu_api()
+        menu = u.GetMenu(hwnd)
+        if not menu or not path or not u.IsWindowEnabled(hwnd):
+            return "no"
+
+        def ask(msg: int, wp: int, lp: int) -> bool:           # (con tope: una app colgada no cuelga a RawFlow)
+            return bool(u.SendMessageTimeoutW(hwnd, msg, wp, lp, 0x0002, 3000, ctypes.byref(ctypes.c_size_t())))
+        if not ask(0x0116, menu, 0):                           # WM_INITMENU
+            return "no"
+        for depth, want in enumerate(path):
+            names = []
+            for i in range(u.GetMenuItemCount(menu)):
+                buf = ctypes.create_unicode_buffer(260)
+                u.GetMenuStringW(menu, i, buf, 260, 0x0400)    # MF_BYPOSITION
+                names.append(_menu_key(buf.value))
+            key = _menu_key(want)
+            at = next((i for i, n in enumerate(names) if n == key), None)
+            if at is None:                                     # («Seleccionar todo» vale para «Seleccionar todos»)
+                at = next((i for i, n in enumerate(names) if n.startswith(key)), None)
+            if at is None:
+                return "no"
+            if u.GetMenuState(menu, at, 0x0400) & 0x3:         # MF_GRAYED | MF_DISABLED
+                return "gris"
+            sub = u.GetSubMenu(menu, at)
+            if depth < len(path) - 1:
+                if not sub or not ask(0x0117, sub, at):        # WM_INITMENUPOPUP: la app pone al día qué está apagado
+                    return "no"
+                menu = sub
+            elif sub:
+                return "no"                                    # (es un submenú, no una opción)
+            else:
+                return "ok" if u.PostMessageW(hwnd, 0x0111, u.GetMenuItemID(menu, at) & 0xFFFF, 0) else "no"   # WM_COMMAND
+    except Exception:  # noqa: BLE001  (quien llama tiene el camino del ratón)
+        pass
+    return "no"
+
+
 def _give_back(now_: bool) -> bool:
     """Devuelve el teclado a la ventana de la persona si una app de RawFlow lo tiene. `now_`: aunque no hayan pasado
     GIVE_BACK_S (la persona tecleó con la app delante: winlock se tragó la tecla y avisó)."""
@@ -1234,9 +1308,10 @@ def _out_of_the_way(x: float, y: float) -> list[int]:
     return hidden
 
 
-def click(x: float, y: float, n: int = 1, right: bool = False, restore: bool = True) -> None:
+def click(x: float, y: float, n: int = 1, right: bool = False, restore: bool = True, check=None) -> None:
     """`restore=False`: el cursor se queda (submenús que se abren al pasar por encima, como los de Luminar); quien
-    llama lo devuelve al acabar con restore_cursor()."""
+    llama lo devuelve al acabar con restore_cursor(). `check()`: se mira JUSTO antes de pulsar (después de esperar a la
+    persona); falso → FocusLost y no se pulsa (el menú donde estaba la opción ya se cerró)."""
     # (11-dic-2026, el usuario: «que si yo estoy usando el mouse… que todo sea inmediato… usar unos microsegundos»)
     # Antes: esperar 0,4 s quieto (como mucho 4 s) → mover → 60 ms → pulsar → devolver el cursor: si la persona movía
     # el ratón en esos 60 ms, el clic caía en otro sitio y veía el cursor saltar. Ahora, en modo tranquilo, mover +
@@ -1250,6 +1325,8 @@ def click(x: float, y: float, n: int = 1, right: bool = False, restore: bool = T
     hidden = _out_of_the_way(x, y)
     down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
     try:
+        if check is not None and not check():
+            raise FocusLost("el menú se cerró antes de elegir la opción")
         if QUIET[0]:
             seq = [_move_input(x, y)]
             for _ in range(max(1, n)):

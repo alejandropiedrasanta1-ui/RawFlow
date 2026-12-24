@@ -157,6 +157,16 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.44 (24-dic-2026): Bridge exporta aunque estés usando el PC (Windows)
+
+- «No se abrió Exportación personalizada» (23-dic, «Boda - 12 dic 2026»: 3 intentos perdidos). El video del fallo lo enseña: con el menú «Archivo»
+  abierto, un clic de la persona en su ventana hace que Windows lo cierre, y el clic de RawFlow caía en la miniatura de debajo: de 150 elegidas
+  quedaba 1. Ahora «Seleccionar todos» y «Exportación personalizada» se le piden a Bridge por el número de su menú (`ws.menu_command`): sin ratón, sin
+  teclado y sin tenerlo delante. Con Bridge de verdad: 6 de 6, y la ventana sale en 0,9 s.
+- Si eso no se pudiera, sigue el ratón, pero cada clic mira justo antes que el menú siga abierto (`Screen.in_menu`); si no, no pulsa.
+- En cada repetición se vuelven a elegir todas y se comprueba (antes podía exportar una sola). Si la ventana se abre tarde, se usa. Prueba 367.
+- Para probar Bridge sin molestar (escritorio de Windows oculto): `RAWFLOW\PRUEBA 5 FOTOS\arnes\bridge`.
+
 ## 5.43 (24-dic-2026): lo entregado no se edita otra vez (Windows)
 
 - **Lo ya entregado no se edita otra vez.** Si Luminar fallaba, lo apagabas y en «Fotos finales» había algo tuyo (un PDF, una carpeta, el

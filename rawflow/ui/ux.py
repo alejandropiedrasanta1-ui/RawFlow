@@ -684,6 +684,8 @@ def import_settings(settings, path: Path) -> int:
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
     # (20-dic-2026) lo de MEJORAS-400, para la próxima versión (aún sin publicar)
+    "5.44": ["Bridge abre la exportación aunque estés usando el PC: RawFlow se la pide directamente, sin ratón.",
+             "Si Bridge pierde la selección, RawFlow vuelve a elegir todas las fotos antes de exportar."],
     "5.43": ["Lo ya entregado no vuelve a pasar por Luminar al recuperar una foto mala, aunque tengas algo tuyo en «Fotos finales».",
              "Si una foto entregada está abierta en otro programa, RawFlow te dice cuál es y espera a que la cierres.",
              "Un corte de luz ya no estropea el historial de tiempos ni la cola de la noche."],
