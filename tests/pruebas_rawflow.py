@@ -18337,5 +18337,95 @@ def finales_por_partes():
     assert d["clases"] == partes.CLASES and len(d["w"]) == 5 == len(d["b"]) and {len(x) for x in d["w"]} == {768}
 
 
+@prueba("(24-dic-2026, auditoría con 808 eventos al azar) Luminar falla, lo apagas y lo entregado se queda en «Original/Retouch4me» porque en "
+        "«Fotos finales» había algo tuyo, o una foto estaba abierta: al recuperar luego una mala, las ya entregadas no pasan otra vez por "
+        "Luminar ni se borran. Y un .xmp abierto o un historial estropeado no cortan nada", solo_win="una foto abierta no se deja mover")
+def lo_entregado_no_se_edita_otra_vez():
+    import re
+    from unittest import mock
+    from rawflow import cola, pipeline as pl, seleccion as S, timing
+    solo_lum = {pl.STEP_LUM}
+
+    def sigue(ev, desde, off=()):
+        p = pl.Pipeline(ev, [], DXO, "CINEMA", [], desde)
+        p.review_ui, p.off = False, set(off)
+        fin = []
+        p.finished_all.connect(lambda _e, err: fin.append(err))
+        p._run_steps()
+        return fin[-1]
+
+    def dentro(d):
+        return {q.name: q.read_bytes() for q in Path(d).glob("*.jpg")}
+
+    for caso in ("contrato.pdf", "Redes", "desktop.ini", "abierta", "abierta y redes", "a una carpeta mía"):
+        with _OchoPasos(pl.STEP_LUM) as T:
+            ev, files = T.memoria("otra_vez_" + re.sub(r"\W", "_", caso))
+            top, ret, antes_ = ev / core.LUMINAR_SUBFOLDER, ev / core.FINAL_SUBFOLDER, ev / core.RAW_SUBFOLDER / "Retouch4me (antes)"
+            assert T.corre(ev, files, 0).summary.get("failed_step") == pl.STEP_LUM
+            shutil.rmtree(top)                                # (el de verdad exporta aparte: si se cae, ahí no queda nada)
+            visor = None
+            if caso == "Redes":
+                td.write(top / caso / "a.jpg", b"para redes")
+            elif "abierta" in caso or "mía" in caso:
+                visor = open(ret / "2.jpg", "rb")
+            else:
+                td.write(top / caso, b"tuyo")
+                if caso == "desktop.ini":                     # (el de Windows, en las dos carpetas)
+                    td.write(ret / caso, b"el de ahi")
+            assert sigue(ev, pl.STEP_LUM, solo_lum) == ""
+            entregadas = dentro(ret if visor else top)
+            assert len(entregadas) == 8 and (visor is None) == (not ret.exists()), (caso, sorted(entregadas))
+            if visor is None:                                 # lo tuyo sigue ahí, con ellas
+                assert (top / caso).exists() and (caso != "Redes" or (top / caso / "a.jpg").read_bytes() == b"para redes")
+            if caso == "a una carpeta mía":
+                visor.close()
+                (ret / "Para el álbum").mkdir()
+                _con_paciencia(ret / "5.jpg", ret / "Para el álbum" / "5.jpg")
+            if caso in ("abierta y redes", "a una carpeta mía"):
+                for n in (1, 2, 5):                           # (igual de grandes: las borraba por estar ya «entregadas»)
+                    td.write(top / f"{n}.jpg", entregadas[f"{n}.jpg"][:-1] + b"*")
+            suyas = dentro(top) if visor else {}
+            # recuperas una mala, con Luminar otra vez encendido
+            S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+            T.veces, T.fotos[5] = 0, 0
+            err = sigue(ev, core.STEP_SEL)
+            if "abierta" in caso:                             # no sigue: dice cuál y qué hacer, y no toca ninguna
+                assert "ya entregada" in err and "2.jpg" in err and "Reintentar" in err and T.fotos[5] == 0, (caso, err)
+                assert all(v in {**dentro(antes_), **{f"r{k}": x for k, x in dentro(ret).items()}}.values() for v in entregadas.values()), caso
+                visor.close()
+                err = sigue(ev, core.STEP_SEL)
+            assert err == "" and T.fotos[5] == 1, (caso, err, T.fotos[5])      # solo la recuperada pasa por Luminar
+            quedan = [q.read_bytes() for q in ev.rglob("*.jpg")]
+            assert all(v in quedan for v in [*entregadas.values(), *suyas.values()]), (caso, sorted(q.name for q in ev.rglob("*.jpg")))
+            assert "9.jpg" in dentro(top) and not ret.exists() and pl.resume_step(ev) is None, (caso, sorted(dentro(top)))
+    # Un DNG cortado al lado del bueno (DxO se cayó y repitió): el de esa foto es el entero
+    ev = td.fresh("dng_cortado") / "Boda - 1 ene 2027"
+    d = ev / core.OUTPUT_SUBFOLDER
+    td.write(d / "DSC1-DxO_DeepPRIME XD3-1.dng", _tiff_de(1_797_000_000.0, "DSC1.ARW"))
+    td.write(d / "DSC1-DxO_A.dng", b"II*\0" + b"\xff" * 4)
+    assert core.dng_complete(d / "DSC1-DxO_DeepPRIME XD3-1.dng") and not core.dng_complete(d / "DSC1-DxO_A.dng")
+    assert core._dng_index(d)["dsc1"].name == "DSC1-DxO_DeepPRIME XD3-1.dng"
+    # Cerrar el evento con el .xmp de un RAW abierto y un «motivos.txt» ilegible: se borran todos los RAW con DNG, y no da error
+    for n in (2, 3):
+        td.write(d / f"DSC{n}-DxO_X.dng", _tiff_de(1_797_000_000.0 + 60 * n, f"DSC{n}.ARW"))
+        td.write(ev / core.RAW_SUBFOLDER / f"DSC{n}.ARW", _tiff_de(1_797_000_000.0 + 60 * n))
+        td.write(ev / core.RAW_SUBFOLDER / f"DSC{n}.xmp", b"<x/>")
+        td.write(ev / core.LUMINAR_SUBFOLDER / f"{n - 1}.jpg", b"J" * 90)
+    td.write(ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER / "motivos.txt", b"DSC9.ARW\tmovida \xe1\xff\n")
+    with open(ev / core.RAW_SUBFOLDER / "DSC2.xmp", "rb"):
+        n, _b, kept = core.finish_event(ev, ev / core.LUMINAR_SUBFOLDER)
+    assert (n, kept) == (2, []) and not core.originals(ev), (n, kept)
+    assert S.kept_restored(ev / core.RAW_SUBFOLDER) == set()
+    # Historial y cola estropeados por un corte de luz: lo que se lea, sin reventar
+    f = td.fresh("historial_roto") / "tiempos.csv"
+    td.write(f, b"fecha,fase,fotos,bytes,segundos,version\n2026-12-01 10:00,dxo,500,9,100.0,5.42\n\xff\xfe\x00\x81basura\n2026-12-02 10:00,dxo,600,9,120.0,5.42\n")
+    with mock.patch.object(timing, "HIST", f):
+        assert timing._history()["dxo"] == [(500, 9, 100.0), (600, 9, 120.0)] and len(timing._versioned_rows()) == 2
+        assert timing.kept_history() == []
+    for malo in (b"[1, 2]", b"\0" * 40, b"\xff\xfe{", b'{"trabajos": [3]}'):
+        td.write(f.with_name("cola.json"), malo)
+        assert cola.cargar(f.with_name("cola.json")) == (None, []), malo
+
+
 if __name__ == "__main__":
     sys.exit(main())

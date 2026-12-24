@@ -157,6 +157,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.43 (24-dic-2026): lo entregado no se edita otra vez (Windows)
+
+- **Lo ya entregado no se edita otra vez.** Si Luminar fallaba, lo apagabas y en «Fotos finales» había algo tuyo (un PDF, una carpeta, el
+  «desktop.ini» de Windows) o una foto estaba abierta, la entrega se quedaba en «Original/Retouch4me»; al recuperar luego una mala con Luminar
+  encendido, todas las entregadas volvían a pasar por él y no quedaba ninguna como se entregó. Ahora lo tuyo no estorba (`core.bring_finals`),
+  una carpeta tuya de ahí dentro se aparta en vez de borrarse (`core.only_new`), y si una sigue abierta el pase no empieza: dice cuál es y pide
+  cerrarla y pulsar Reintentar (`core.delivered_left`).
+- Dos DNG de la misma foto, uno cortado: cuenta el entero (`core._dng_index`). Un .xmp abierto o un `motivos.txt` ilegible ya no cortan el
+  cierre del evento. Un historial de tiempos o una cola estropeados por un corte de luz: se usa lo que se lea.
+- Medido con eventos inventados al azar (cortes, reintentos, fotos abiertas, cambios a mano): antes, 23 con fallo de 808; después, 0 de 1,926.
+  Prueba 366. El guion: `RAWFLOW\PRUEBA 5 FOTOS\arnes\azar`.
+
 ## 5.42 (21-dic-2026): «Este equipo» en Soporte y las novedades en su tarjeta (Windows)
 
 - ⚙ › Soporte › **Este equipo** (`rawflow/sistema/huella.py`): la huella del PC («RF-XXXX-XXXX-XXXX-XXXX», del UUID y

@@ -1595,7 +1595,7 @@ def free_name(base: str, visible: list[str]) -> str:
     4 intentos, dos veces). «n2» lo lee siempre y no se confunde con un evento llamado «… 2»."""
     seen = {_ocr_key(t) for t in visible}             # (7-dic-2026) como lo lee el OCR
     try:
-        seen |= {_ocr_key(line) for line in HIST.read_text(encoding="utf-8").splitlines()}
+        seen |= {_ocr_key(line) for line in HIST.read_text(encoding="utf-8", errors="replace").splitlines()}
     except OSError:
         pass
     name, n = base, 1
@@ -1609,7 +1609,7 @@ def _forget(name: str) -> None:
     """Quita de la lista un nombre que se apuntó pero cuyo proyecto NO llegó a crearse (4-dic-2026: cada intento
     fallido gastaba un nombre y el proyecto bueno salía «… n5» sin haber «n2»…«n4» en Imagen)."""
     try:
-        lines = HIST.read_text(encoding="utf-8").splitlines()
+        lines = HIST.read_text(encoding="utf-8", errors="replace").splitlines()
         HIST.write_text("".join(f"{line}\n" for line in lines if _key(line) != _key(name)), encoding="utf-8")
     except OSError:
         pass

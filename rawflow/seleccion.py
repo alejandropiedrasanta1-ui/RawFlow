@@ -1697,7 +1697,7 @@ def kept_restored(raw_dir: Path, bad_name: str = DIR_NAME) -> set:
     f = Path(raw_dir) / bad_name / REASONS_FILE
     if not f.exists():
         return set()
-    names = {line.split("\t", 1)[0] for line in f.read_text(encoding="utf-8").splitlines() if "\t" in line}
+    names = {line.split("\t", 1)[0] for line in f.read_text(encoding="utf-8", errors="replace").splitlines() if "\t" in line}
     return {n for n in names if (Path(raw_dir) / n).exists() or (Path(raw_dir) / GOOD_NAME / n).exists()
             or (Path(raw_dir) / DNG_NAME / n).exists()}
 

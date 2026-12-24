@@ -460,7 +460,7 @@ def free_name(base: str, visible: list[str]) -> str:
     """Primer nombre libre: base, «base #2», «base #3»… (comparando sin espacios ni signos, como lo lee el OCR)."""
     seen = {_key(t) for t in visible}
     try:
-        seen |= {_key(l) for l in _HIST.read_text(encoding="utf-8").splitlines()}
+        seen |= {_key(l) for l in _HIST.read_text(encoding="utf-8", errors="replace").splitlines()}
     except OSError:
         pass
     name, n = base, 1

@@ -83,7 +83,7 @@ def record(phase: str, n: int, nbytes: int, seconds: float):
     try:
         HIST.parent.mkdir(parents=True, exist_ok=True)
         new = not HIST.exists()
-        with open(HIST, "a", newline="") as f:
+        with open(HIST, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new:
                 w.writerow(["fecha", "fase", "fotos", "bytes", "segundos", "version"])
@@ -99,11 +99,11 @@ def record(phase: str, n: int, nbytes: int, seconds: float):
 def _history() -> dict[str, list[tuple[int, int, float]]]:
     out: dict[str, list[tuple[int, int, float]]] = {}
     try:
-        with open(HIST, newline="") as f:
+        with open(HIST, encoding="utf-8", errors="replace", newline="") as f:
             for r in csv.DictReader(f):
                 try:
                     out.setdefault(r["fase"], []).append((int(r["fotos"]), int(r["bytes"]), float(r["segundos"])))
-                except (KeyError, ValueError):
+                except (KeyError, ValueError, TypeError):      # (una línea a medias, de un corte de luz)
                     pass
     except OSError:
         pass
@@ -239,7 +239,7 @@ def kept_history() -> list[tuple[int, int]]:
     con las fotos que usó."""
     rows = []
     try:
-        with open(HIST, newline="") as f:
+        with open(HIST, encoding="utf-8", errors="replace", newline="") as f:
             for r in csv.DictReader(f):
                 try:
                     rows.append((r["fase"], int(r["fotos"])))
@@ -318,7 +318,7 @@ def _versioned_rows() -> list[tuple[str, int, float, str]]:
     se lee también en los archivos viejos, cuya cabecera solo tiene 5."""
     out = []
     try:
-        with open(HIST, newline="") as f:
+        with open(HIST, encoding="utf-8", errors="replace", newline="") as f:
             rd = csv.reader(f)
             next(rd, None)
             for r in rd:

@@ -684,6 +684,9 @@ def import_settings(settings, path: Path) -> int:
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
     # (20-dic-2026) lo de MEJORAS-400, para la próxima versión (aún sin publicar)
+    "5.43": ["Lo ya entregado no vuelve a pasar por Luminar al recuperar una foto mala, aunque tengas algo tuyo en «Fotos finales».",
+             "Si una foto entregada está abierta en otro programa, RawFlow te dice cuál es y espera a que la cierres.",
+             "Un corte de luz ya no estropea el historial de tiempos ni la cola de la noche."],
     "5.42": ["Bodas y XV: las fotos finales se llaman por su parte: Maquillaje 001, Iglesia 001, Recepción 001… (⚙ › General).",
              "Al terminar se borran los RAW, nunca un DNG: los de las apartadas quedan en «Fotos malas», con su motivo.",
              "Recupera fotos malas con el evento ya terminado: salen detrás de las entregadas, que no se tocan.",

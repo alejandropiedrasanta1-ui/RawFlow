@@ -1594,6 +1594,12 @@ class Pipeline(QThread):
                 live.reset()
                 self.finished_all.emit(str(self.ev_dir), "")
                 return
+            off = getattr(self, "off", ())
+            siguen = core.delivered_left(self.ev_dir, deliver_dir(self.ev_dir, off), luminar_on(off)) if i <= STEP_LUM else []
+            if siguen:                          # (24-dic-2026) antes seguía, y Luminar volvía a editar lo entregado
+                raise RuntimeError(core.segun(len(siguen), "{n} foto[s] ya entregada[s] [sigue|siguen] en ") + f"«{FINAL_DIR}» (" +
+                                   ", ".join(siguen[:3]) + ("…" if len(siguen) > 3 else "") + "). Para no editarlas otra vez, cierra las "
+                                   "que tengas abiertas en otro programa y pulsa Reintentar.")
             if self.start_at > STEP_MOVE:       # (23-dic-2026) lo que avisó su paso 1, también tras un reintento
                 nota = note1(self.ev_dir)
                 if nota:

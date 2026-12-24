@@ -266,7 +266,7 @@ def cargar(path: Path) -> tuple[Trabajo | None, list[Trabajo]]:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
         actual = _job_from(d["actual"]) if d.get("actual") else None
         return actual, [_job_from(x) for x in d.get("trabajos") or []]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None, []
 
 

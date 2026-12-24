@@ -2746,9 +2746,13 @@ def _dng_index(*dirs: Path) -> dict[str, Path]:
     for d in dirs:
         if d.is_dir():
             ok = processed_stems(d)                      # los completos (comprobados enteros: dng_complete)
-            for p in d.iterdir():
-                if p.is_file() and p.suffix.lower() == ".dng" and "-DxO" in p.stem and dng_base(p) in ok:
-                    out.setdefault(dng_base(p), p)
+            aqui: dict[str, Path] = {}
+            for p in sorted(d.iterdir()):
+                if p.is_file() and p.suffix.lower() == ".dng" and "-DxO" in p.stem and (b := dng_base(p)) in ok:
+                    if b not in aqui or not dng_complete(aqui[b]):      # (DxO se cayó y repitió: hay dos, y el cortado no vale)
+                        aqui[b] = p
+            for b, p in aqui.items():
+                out.setdefault(b, p)
     return out
 
 
@@ -3000,7 +3004,10 @@ def finish_event(event_dir: Path, final: Path) -> tuple[int, int, list[str]]:
             continue
         n, freed = n + 1, freed + size
         for side in (p.with_suffix(".xmp"), p.with_suffix(".XMP")):
-            side.unlink(missing_ok=True)
+            try:
+                side.unlink(missing_ok=True)
+            except OSError:                              # (abierto en otro programa: se queda; los demás RAW siguen)
+                pass
     f = raw / BAD_SUBFOLDER / "motivos.txt"              # el motivo de cada una pasa al nombre de su DNG (también las de antes, si
     try:                                                 # se cortó a mitad: se quedaban sin motivo para siempre)
         suyo = {dng_base(q): q.name for q in bad_dngs(ev)}
@@ -3011,7 +3018,7 @@ def finish_event(event_dir: Path, final: Path) -> tuple[int, int, list[str]]:
             out.append(suyo.get(dng_base(name), name) + tab + why if tab and not (f.parent / name).exists() else line)
         if out != lineas:
             f.write_text("\n".join(out) + "\n", encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):                        # (o lo guardaste con otra codificación)
         pass
     for d in (parked, raw / GOOD_SUBFOLDER):             # carpetas que quedaron vacías
         try:
@@ -3087,16 +3094,33 @@ def adopt_delivered(event_dir: Path, final: Path) -> int:
 def bring_finals(event_dir: Path, final: Path) -> Path:
     """(24-dic-2026) Las fotos que se entregan, siempre en «Fotos finales»: con Luminar apagado a mitad del evento (o sin instalar) se
     quedaban dentro de «Original/Retouch4me», y en «Original» solo tienen que quedar los DNG. Si en «Fotos finales» ya hay alguna, o una está
-    abierta en otro programa, se entregan donde están. Devuelve la carpeta en la que quedan."""
+    abierta en otro programa, se entregan donde están. Lo tuyo que hubiera ahí (un contrato, una carpeta, el «desktop.ini» de Windows) se
+    queda con ellas: antes bastaba eso para no moverlas, y al recuperar luego una mala Luminar volvía a editar todas las entregadas.
+    Devuelve la carpeta en la que quedan."""
     ev, final = Path(event_dir), Path(final)
     top = ev / LUMINAR_SUBFOLDER
     if final.resolve() != (ev / FINAL_SUBFOLDER).resolve() or not final.is_dir() or any(top.glob("*.jp*g")):
         return final
+    suyo: list[str] = []
     try:
+        for x in list(top.iterdir()) if top.is_dir() else ():
+            if (final / x.name).exists():
+                if x.name.lower() not in ("desktop.ini", "thumbs.db", ".ds_store"):
+                    raise FileExistsError(x.name)
+                x.unlink()
+                continue
+            replace_retry(x, final / x.name)
+            suyo.append(x.name)
         if top.is_dir():
-            top.rmdir()                                      # (vacía: si tiene algo tuyo, no se deja)
+            top.rmdir()
         replace_retry(final, top)
     except OSError:
+        for nombre in suyo:                                  # no se pudo: lo tuyo, donde estaba
+            try:
+                top.mkdir(exist_ok=True)
+                replace_retry(final / nombre, top / nombre)
+            except OSError:
+                pass
         return final
     return top
 
@@ -3238,6 +3262,26 @@ def _smaller(a: Path, b: Path) -> bool:
     return x[0] * x[1] < 0.9 * y[0] * y[1]
 
 
+def delivered_left(event_dir: Path, final: Path, luminar: bool) -> list[str]:
+    """(24-dic-2026) Las ya entregadas (o tuyas, si se entregó ahí) que siguen en «Original/Retouch4me» después de `only_new`: una abierta en
+    otro programa no se deja apartar. El pase seguía como si nada, Luminar las editaba otra vez y la limpieza borraba las de antes. [] si no
+    estorban: ahí es donde se entrega y Luminar está apagado."""
+    ev, n = Path(event_dir), delivered_finals(event_dir)
+    d = ev / FINAL_SUBFOLDER
+    if not n or not d.is_dir() or (d.resolve() == Path(final).resolve() and not luminar):
+        return []
+    nombres, aqui = renamed_finals(ev), _done_mark(ev).get("en") == d.name
+    de_paso = jpg_stems(ev / IMAGEN_SUBFOLDER) | jpg_stems(ev / JPEG_SIN_SUBFOLDER)
+    out = []
+    for q in d.iterdir():
+        if q.name.startswith(".") or not (q.is_dir() or q.suffix.lower() in (".jpg", ".jpeg")):
+            continue
+        k = None if q.is_dir() else final_number(q) or nombres.get(q.name)
+        if k is not None and k <= n or k is None and aqui and (q.is_dir() or q.stem.lower() not in de_paso):
+            out.append(q.name)
+    return sorted(out, key=lambda x: (len(x), x))
+
+
 def only_new(event_dir: Path, final: Path) -> int:
     """(23-dic-2026) Antes de un segundo pase, fuera de las carpetas de trabajo lo que ya se entregó: los DNG que se quedaron en
     «DNGs» (un RAW que DxO no reveló, un JPEG abierto en un visor al limpiar, la luz) salen con su número, y los JPEG de paso de
@@ -3269,6 +3313,14 @@ def only_new(event_dir: Path, final: Path) -> int:
                     replace_retry(q, aparte / q.name)
                 else:
                     quedan += 1
+            except OSError:
+                quedan += 1
+        # (24-dic-2026) se entregó aquí y moviste unas a una carpeta tuya («Para el álbum»): con lo demás de antes; la limpieza las borraba
+        for x in [x for x in d.iterdir() if x.is_dir() and not x.name.startswith(".")] if d == ev / FINAL_SUBFOLDER and d.name == en else ():
+            aparte = d.with_name(f"{d.name} (antes)")
+            try:
+                aparte.mkdir(exist_ok=True)
+                replace_retry(x, unique_folder(aparte / x.name))
             except OSError:
                 quedan += 1
     if not quedan and _last_final(fin) > n:              # (pusiste tú ahí una «683.jpg»: la siguiente será la 684)
