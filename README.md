@@ -28,6 +28,11 @@ con «1 Original»…, se renombran solos al seguirlos o revisarlos):
 final); su `.xmp` va con él y la carpeta `DNGs` desaparece (`core.rename_dngs`). Solo se renombra: nada se copia ni
 se borra, y nunca se pisa un nombre que ya exista. Un evento terminado antes se ordena así al volver a abrirlo.
 
+**Un DNG no se borra nunca (23-dic-2026, pedido: «los RAW sí elimínalos, lo que no debes son los DNG»).** Se borran los RAW
+con su DNG comprobado entero y los JPEG de paso; los DNG de las fotos apartadas quedan en `Original/Fotos malas`, con su
+motivo. Si recuperas una con el evento ya terminado (botón «Fotos malas»), pasa por Imagen, Retouch4me y Luminar ella sola y
+sale como la siguiente final, sin tocar las entregadas.
+
 Si un paso falla, **Reintentar desde el paso N** sigue desde ahí con la misma carpeta (RawFlow lo recuerda
 aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
 El paso 4 maneja Imagen y Bridge con la pantalla: deja el equipo desbloqueado y no toques nada.
@@ -151,6 +156,361 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## 5.42 (21-dic-2026): «Este equipo» en Soporte y las novedades en su tarjeta (Windows)
+
+- ⚙ › Soporte › **Este equipo** (`rawflow/sistema/huella.py`): la huella del PC («RF-XXXX-XXXX-XXXX-XXXX», del UUID y
+  el número de serie de la placa, el procesador y el disco del sistema: no cambia al reinstalar RawFlow ni Windows),
+  nombre, IP local y MAC, ID de Windows (MachineGuid), placa, disco, procesador, gráfica, memoria y sistema, con
+  «Copiar» y «Copiar todo». Se lee del propio equipo; la IP pública solo con «Ver IP pública» (api.ipify.org). El
+  informe de soporte lleva solo el nombre del equipo y su huella (sin IP ni números de serie).
+- «Este equipo», con lo que un programa lee para reconocer un PC: 39 filas en 6 grupos (`huella.SECCIONES`).
+  Nuevo: usuario y dominio, ProductId y fecha de instalación de Windows, SID del equipo y del usuario, perfil de
+  hardware, ComputerHardwareId, id de telemetría, de Windows Update y de publicidad; modelo, BIOS, serie del chasis,
+  id del procesador (CPUID) y módulos de RAM con su serie; todos los discos internos y la serie de cada volumen; MAC de
+  fábrica de Ethernet, Wi-Fi y Bluetooth; id PCI y UUID de la gráfica (NVIDIA); pantallas (EDID con serie); TPM, huella
+  de su clave EK y arranque seguro. Solo se lee; lo que no responde sale «—» y el panel sigue. La huella RF no cambia.
+  Medido en este PC (7 tandas alternando): 0,85 s leerlo todo, frente a 2,79 s de la consulta anterior con la tercera
+  parte de datos (el disco del sistema ya no pasa por `Get-Partition`, 1,3 s; del procesador solo se pide su id).
+- (22-dic, sin subir versión) «Este equipo», 45 filas: tipo (SSD NVMe/SATA) y firmware de cada disco y su ID mundial
+  (EUI-64/WWN), GUID de cada volumen, DUID de DHCPv6, propietario registrado, idioma y zona horaria, resolución de las
+  pantallas. Cada nombre lleva un punto de color (forma la huella · grabado en el hardware · lo pone Windows · igual en
+  otros PC) y, al pasar el ratón, qué es y cuándo cambia (`huella.NOTAS`). Un «—» dice por qué si se sabe («el
+  fabricante dejó «Default string»»); abajo, «43 de 45 datos · leídos en 0,5 s» y «Volver a leer». Si PowerShell no
+  contesta se avisa y la placa, la BIOS y el sistema salen del registro. Las unidades y las pantallas se leen con
+  kernel32/user32 (0,5 ms, sin otro proceso). Medido: 0,45 s de mediana en 6 lecturas (antes 0,85 s).
+- (22-dic, sin subir versión) «Desinstalar de raíz», más hondo (`programas_admin.deep_scan`). Ahora también quita lo
+  que Windows apunta de cada programa en sitios donde su ruta no aparece tal cual: UserAssist (nombres en ROT13),
+  rutas como `{GUID de carpeta}\resto` y `\Device\HarddiskVolumeN\resto` (se traducen con `_norm`), el icono junto al
+  reloj (`NotifyIconSettings`), mosaicos del menú Inicio, avisos (`Notifications\Settings`, `PushNotifications`),
+  volumen por programa (`Audio\PolicyConfig\PropertyStore`), listas de saltos (`JumplistData` y los
+  `.customDestinations-ms` que solo hablan de él), accesos recordados (`UFH\SHC`), «Abrir con» de cada extensión
+  (arreglando `MRUList`), últimas carpetas de Abrir/Guardar (`ComDlg32`, arreglando `MRUListEx`), los avisos de
+  «programa nuevo para este tipo», el `.msi` guardado en `Windows\Installer` y las carpetas del menú Inicio que quedan
+  vacías. Cada programa lleva sus identificadores exactos (`Prog.ids`); nunca se borra por parecido de nombre ni por un
+  .exe genérico (`bridge.exe`, `pureraw.exe`). Si el desinstalador oficial ya no existe (carpeta borrada a mano), se
+  quita su ficha de «Aplicaciones instaladas» y todos sus restos, en vez de quedarse sin poder hacer nada. Antes de
+  desinstalar se cierra todo proceso que corra desde las carpetas del programa (ayudantes, actualizadores). Ensayo de
+  solo lectura en este PC: 1625 rastros entre los 7 programas (antes 1543: 82 más, ninguno de menos, revisados uno a
+  uno); la búsqueda a fondo tarda 11 s (antes 17 s). Fuera a propósito: cachés que Windows guarda en un solo bloque
+  para todos los programas (`AppCompatCache`, `CloudStore`, `AppListBackup`), BAM (solo SYSTEM) y las carpetas del
+  usuario (catálogos de Luminar, fotos).
+- (22-dic, sin subir versión) Prueba de 5 fotos «sin que me toque el mouse o el teclado para el monitor derecho»: el
+  evento corrido sin la ventana de RawFlow, con un candado (todo `SendInput`, `SetCursorPos` y `SetForegroundWindow`
+  de `winscreen` bloqueado y contado) y un vigía que mira 20 veces por segundo qué ventana está delante. Copiar, DxO,
+  Selección IA, nivelado, Retouch4me, CineSlide y JPEGmini: 0 clics y 0 teclas.
+  - JPEGmini se ponía delante al abrirse y se quedaba con el teclado todo su trabajo (2,1-2,3 s con 3-5 fotos; en un
+    evento, el paso entero). Ahora el teclado vuelve a la ventana que tenías delante (`winscreen.keep_away`): 0,06-0,10
+    s. Minimizarlo además se probó y se descartó: minimizado tarda un 30 % más (4,1-4,4 s frente a 3,1-3,2 s,
+    alternando 3 y 3 veces).
+  - DxO enseña dos ventanas (al empezar y al acabar) en la pantalla principal; en un evento el gancho de siempre
+    (`winscreen._hook_loop`) las manda al monitor izquierdo: asoman 0,02-0,10 s en el derecho, medido cada 10 ms. Se
+    probó lanzarlo minimizado (DxO no hace caso) y colocar la ventana al crearse (tampoco, y frena a DxO): descartado.
+  Tiempos con 5 fotos (2 pasadas): copiar 0,3 s · DxO 30-34 s (18-20 s hasta el primer DNG, luego 3 s por foto) ·
+  Selección IA 33-36 s (casi todo es cargar CLIP y Gemma) · nivelado 5-6 s · Retouch4me 104 s con 3 fotos (26 s por
+  foto con un solo motor: DaVinci tenía la gráfica) · CineSlide 12 s · JPEGmini 5 s. Bridge, Imagen y Luminar siguen
+  necesitando clics y teclas: no entraron en esta prueba (los JPEG de Retouch4me fueron las vistas previas de los DNG).
+- (22-dic, sin subir versión) Prueba real con 5 fotos por los 8 pasos (la app instalada, monitor izquierdo). Encontró tres
+  fallos que habrían parado el próximo evento; arreglados y repetida hasta el final (8 de 8, «revisión final: 5 de 5»):
+  - Luminar sacó la 1.29.3 y abre con «Hay disponible una nueva versión»: una ventana APARTE, sin título, que bloquea la
+    principal y se queda detrás al traer Luminar delante. Se veía normal y ningún clic hacía nada («No encuentro
+    Archivo», 3 intentos, ratón y teclado ocupados 6:32). `winscreen.modal_over` la encuentra y `_close_modal` la cierra
+    con el mensaje de cerrar de Windows, sin ratón ni teclado y sin instalar nada. También «Novedades»;
+  - «No encuentro el preajuste CINEMA» con «Mis Preajustes» a la vista: con una foto clara llenando la ventana, el OCR de
+    la ventana entera se dejaba el panel (0 de 3 en las capturas del fallo). `_read_panel` lee solo el panel (9 de 9);
+  - Imagen tuvo el teclado 188 de los 193 s del paso 4: se pone delante sola al abrirse y RawFlow no sabía a quién
+    devolvérselo. `winscreen._note_user` apunta siempre la ventana de la persona; a los 3 s vuelve.
+  Con los arreglos: Luminar 1:35 sin reintentos, ratón y teclado ocupados 28 s. Falta ver el del teclado en Imagen.
+- (22-dic, sin subir versión) Pantalla de proceso, «mejora las animaciones de cada paso y sus barras de progreso»:
+  - cada paso tiene su escena en el anillo grande (`stepicons.scene`, en dos tonos: el lima y el color del paso). Mover:
+    las fotos caen en la bandeja; DxO: el diafragma abre y el grano se apaga; Selección IA: mira cada foto y le pone ✓ o
+    ✗; Imagen: la varita suelta chispas; Bridge: salen los JPEG de la carpeta; Retouch4me: la pasada limpia la piel;
+    Luminar: amanece; CineSlide: pasan las fotos; JPEGmini: la aprietan y baja su peso. Antes los ocho latían casi igual.
+    Los iconos pequeños (`stepicons.paint`) siguen como estaban. Con «Reducir movimiento», una pose fija;
+  - la barra del paso en marcha mide casi el doble (`_seg_k`, crece en 0,6 s y al acabar se encoge), va de tenue a
+    brillante, con la punta encendida y su % encima; con cada foto la punta late y el anillo suelta una onda. Al acabar,
+    el verde sigue desde donde iba (antes, desde 0) y se dibuja una ✓. Sin %, un tramo corto que acelera y frena;
+  - arreglado: el icono pequeño del paso en marcha solo salía con foto «EN VIVO» (se había quedado dentro de ese «if»);
+  - el final también tiene emblema (`_fin_emblem`): el anillo verde se cierra, se dibuja la ✓ y saltan chispas; si se
+    detuvo, en rojo con el icono del paso que falló (un título largo se achica para dejarle sitio). El % de la barra no se
+    repite si el número gigante ya es ese %.
+  Un fotograma cuesta 1,6-1,9 ms a 1920×1080 (antes 1,0; el tope para ir a 60 fps es 3).
+- (22-dic, sin subir versión) Lo del aviso escondido de Luminar, en todas las apps (`imagen_win.close_modal` y
+  `Screen._unblock`): antes de cada clic o tecla se mira si la ventana está deshabilitada por otra suya sin título. Si es
+  un aviso de los que se dejan para luego, se cierra sin ratón; si es otra cosa no se toca y el registro dice cuál, con su
+  texto («Adobe Bridge está bloqueado por una ventana suya»), en vez de «No encuentro…». El diagnóstico también lo guarda.
+  Con 0 fotos malas, el registro dice «las 5 son buenas» y no manda a mirar una carpeta que no existe.
+- (22-dic, sin subir versión) Revisión independiente de todo lo del día; lo que salió, arreglado y con prueba:
+  - desinstalar: con dos versiones y la primera ficha rota se borraban a mano también las carpetas de la sana; ahora manda
+    la sana, con su desinstalador (`_entries_of`, `_broken`), y un proceso abierto como administrador ya no corta la
+    desinstalación (`_wait_gone`);
+  - Retouch4me: si `nvidia-smi` no contesta se pregunta una vez por minuto (antes, en cada señal del motor: 5 s cada vez);
+    parar un motor espera a que suelte su foto (`_drop_tmp`); y uno que nace lento se nota aunque el ritmo sano se midiera
+    con otro número de motores;
+  - teclado: se recuerdan las 5 últimas ventanas de la persona (`_remember`), sin contar el menú Inicio ni Alt+Tab, y no
+    se le quita mientras usa el monitor del evento;
+  - Luminar: sus rótulos fijos «Actualización disponible» y «Novedades en el Mercado» ya no cuentan como aviso
+    (`_sin_rotulo`): con cualquier «Cerrar» a la vista, se habría pulsado.
+- (22-dic, sin subir versión) Cuenta nueva de Imagen («desinstalé Imagen, creé una cuenta y el programa no hizo el perfil
+  Clean y Crisp»). «Boda - 12 dic 2026» (1.044 fotos) se paró en el paso 4 tras 4 intentos. Eran dos fallos a la vez:
+  - la bienvenida de una cuenta sin proyectos ni perfiles dice «Acelera tu flujo de trabajo y concéntrate»: se tomaba por
+    el paso «Tu flujo de trabajo» del asistente y se intentaba cerrar 90 s (`_in_wizard`). Con las capturas de ese evento,
+    `_clear` da ya la pantalla por buena en 0,2-0,5 s y sin un clic. Al verla (`_welcome`), RawFlow añade «CLEAN & CRISP» de
+    la Biblioteca de perfiles antes de crear el proyecto (`_first_profile`); una vez por cuenta. También pulsa «Continuar» si
+    sale «Echa un vistazo antes de editar» (la primera vez que una cuenta usa un perfil): sin eso no se añade;
+  - con «Apagar monitores», Imagen no redibuja (es Chromium, como Luminar): su registro abrió «Proyectos» a las 19:30:00 y la
+    captura de las 19:30:44 era, píxel a píxel, la de las 19:22. Ahora `imagen_win._lit` enciende las pantallas mientras
+    RawFlow maneja Imagen (al prepararla y en su paso; no en Bridge) y al acabar se apagan otra vez.
+- (22-dic, sin subir versión) ⚙ › Programas › **«Chequeo»**, junto a «Verificar actualizaciones»: revisa que cada programa
+  tenga su perfil y pone el que falte. DxO, Retouch4me Arams y Luminar («CINEMA»), al momento (`preajustes.review`). El de
+  Imagen vive en su cuenta: si no consta que esta lo tenga (`imagen_win.profile_seen`, por cuenta), pregunta, abre Imagen en
+  el monitor izquierdo, lo busca en la Biblioteca y lo añade si falta (`ensure_profile`; nunca entra en la Tienda ni crea
+  proyectos). El botón pasa a «Parar»; con un evento en marcha no empieza, y si empieza uno, el chequeo se para.
+- (22-dic, sin subir versión) **Herramientas de Imagen** («no pusiste las herramientas que usa Clean & Crisp»). No viven en
+  el perfil: Imagen las guarda en el PC por tipo de foto y solo al crear un proyecto, así que tras reinstalarla salen todas
+  apagadas hasta el primer evento. RawFlow las marca al crear cada proyecto; ahora, además:
+  - si no quedan a la primera se repite desde «Recomendadas» (`_put_tools`), y se quitan los avisos de primera vez que tapan
+    la lista (`_tools_overlay`: el globo «Muéstramelo», «¿No te convence?», las presentaciones con «Entendido»);
+  - si el plan no incluye una y sale la ventana de pago, Esc, se avisa y no se vuelve a pulsar (`_TOOLS_PAID`);
+  - tras «Crear proyecto» se lee en el registro de Imagen con cuáles se creó de verdad (`_confirm_tools`) y se avisa si falta
+    alguna. «Chequeo» dice cómo salió el último evento y las nombra al pasar el ratón.
+- (22-dic, sin subir versión) Al empezar un evento ya no se cierran las tareas de otras sesiones de Claude que perdieron a
+  su padre (`_claude_env`: llevan CLAUDECODE). En la prueba real se cerraron `bash`, `gh` y `python` ajenos.
+- (22-dic, sin subir versión) Retouch4me, los motores que caben. En «XV años - 19 dic 2026» había 4 fijados en ⚙ General
+  y DaVinci abierto (3,8 GB libres): 10 min sin una foto, los 3 reinicios gastados y 30 fotos en 26 min (52 s por
+  foto; con 1 motor y DaVinci abierto, 26 s). Ahora:
+  - el número fijado es un MÁXIMO: nunca más motores de los que caben en la memoria libre (`processes`, `_fit`), y el
+    registro lo dice («en Ajustes tienes 4: no caben más»). Con la gráfica libre, 4 no gana a 3: 13,8 s por foto frente
+    a 13,3-14,0 (446, 499, 322 y 367 fotos);
+  - si la gráfica se libera a mitad del paso (se cierra DaVinci), sigue con más motores sin gastar reinicios
+    (`_can_grow`). Decide con lo MENOS que hubo libre en 90 s: con motores de verdad, entre foto y foto sueltan memoria
+    y una sola lectura engañaba. Medido: 1 → 2 motores, de 29-32 a 22-25 s por foto, fotos idénticas byte a byte;
+  - el ritmo sano del evento solo se compara con el mismo número de motores (antes, pasar de 3 a 1 podía parecer «se
+    frenó»).
+- (22-dic, sin subir versión) Lo que enseñó la boda real de esa tarde («Boda - 12 dic 2026», 1,044 fotos, 362 apartadas):
+  - **tiempos**: los pasos de después de la Selección se calculan con las fotos que quedan. Antes de empezar, con la mediana
+    de tus tres últimos eventos (`timing.keep_ratio`: 79, 69 y 65 %); al acabar la Selección, con las que quedaron de
+    verdad (`MainWindow._reestimate`). Retouch4me seguía en «≈ 3 h 55 min», lo de las 1,044. Contra los 7 eventos medidos,
+    el error de lo que falta baja de un 18 % a un 11 %;
+  - un reintento empieza de cero (`TimePanel.retry`): tras 7 min sin poder entrar en Imagen decía «faltan 46 min», los 53
+    estimados menos los perdidos. Y esos minutos ya no cuentan como «este equipo va más lento»;
+  - CineSlide aprende su ritmo con las fotos finales que usa, no con todos los RAW;
+  - **estado del paso 4** (`Pipeline._IMG_PHASES`): abrir, entrar con tu cuenta, crear el proyecto, subir, editar en la nube
+    y descargar. Decía «Imagen AI editando 682 fotos…» sin haber podido ni entrar;
+  - **resumen** del registro: cuenta los reintentos (decía «sin reintentos» siempre: los buscaba en un sitio ya vacío) y, si
+    el evento se paró, dice en qué paso en vez de unos «fotos/min» que no valen;
+  - **PROBLEMAS**: los avisos largos van en dos renglones y, con la miniatura puesta, se ven enteros los dos más nuevos en
+    vez de tres cortados (`RunScreen._prob_fit`). «362 apartadas · revísalas en «Fotos malas»» también cabe;
+  - **números** iguales en toda la aplicación, como los escribe Windows en Guatemala: 1,044 y 3.3 (salían «3.1» y «3,3»
+    juntos). El .csv del historial usa el decimal del equipo: con el de aquí, Excel leería «68,1» minutos como 681;
+  - «la prueba no alcanza» de Imagen cuenta las fotos que de verdad subirán, no todos los RAW;
+  - el barrido del principio no cierra las herramientas de Git (`_git_tool`): desde fuera no se les ve la marca CLAUDECODE y
+    se cerraron cuatro de otra sesión de Claude;
+  - «Actualizar» en ⚙ › Programas ya no deja otro hilo midiendo carpetas cada vez.
+- (22-dic) **La caída 0xC0000005 de las pruebas** (Qt6Widgets +0x3ec170, en cualquiera de la 273 en adelante) era un aviso
+  (`ux.Toast`): guardaba a su ventana y, si nadie más la usaba, al borrarse él Python borraba la ventana, y ella lo borraba
+  a él otra vez a mitad. La prueba de los avisos deja uno de 60 s; por eso caía un minuto después, en la que tocara. En la
+  app no pasaba (van sobre la ventana principal o algo suyo). Ahora el aviso le pregunta a Qt cuál es su ventana, y una
+  prueba vigila que ninguna pieza que se borre sola guarde a la suya.
+- (22-dic) **640 MB menos de memoria reservada**: con la ventana abierta, 281 MB y no 924 (medido dos veces). Eran de numpy,
+  que al cargarse reserva 32 MB por cada hilo que piensa usar (24 en un i7-14700F) para cuentas grandes que RawFlow no
+  hace. `RawFlow.py` le dice que use 4 (`OPENBLAS_NUM_THREADS`) antes de cualquier import: comparar 1,044 fotos entre sí
+  tarda 3.5 ms (antes 2.9). Lo heredan los ayudantes de la IA local; los programas de fotos no llevan esa librería.
+- (22-dic) **La memoria se recoge solo en el hilo de la interfaz** (`ux.Recolector`). Salió buscando lo anterior y no era la
+  causa, pero el riesgo es real: con PySide solo, si el recolector de Python borra desde otro hilo un temporizador o una
+  animación en marcha, el programa se cae (15 de 15; en el hilo de la interfaz, 0 de 15), y con RawFlow abierto 10 de 10
+  recogidas corrían en otro hilo. No le ha pasado (0 caídas suyas en 60 días). Va cada segundo como mucho, entre dos eventos
+  y con los umbrales de Python (14 ms la completa). Las dos tandas de pruebas, igual: recolector parado y `limpiar_ventanas`
+  entre prueba y prueba, que además cumple los `deleteLater()` que Qt deja pendientes fuera del bucle de eventos.
+- (23-dic, sin subir versión) **«Chequeo» a fondo** («que los perfiles estén instalados correctamente»). Miraba solo que el perfil
+  existiera; ahora abre cada uno y comprueba lo de dentro (`preajustes.examine`), y lo enseña renglón a renglón en una
+  tarjeta encima de la lista (`CheckCard`): DxO (perfil y motor), Arams (cada retoque con su valor y su módulo), Luminar
+  (sus herramientas), Bridge (Camera Raw), CineSlide, JPEGmini («Reemplazar originales») e Imagen. De Imagen dice, sin
+  abrirla, si las 5 herramientas de CLEAN & CRISP están marcadas ahora mismo: las guarda en su Local Storage, una base
+  LevelDB que se lee sin tocarla (`pasos/imagen_datos.py`).
+- (23-dic, sin subir versión) **Imagen, el primer proyecto de una cuenta nueva** sale en tarjetas y no en lista: RawFlow no
+  veía que ya estaba «listo» y en «Boda - 12 dic 2026» esperó de las 00:33 a la 01:46. `_wait_ready` lee las dos vistas.
+- (23-dic, sin subir versión) **«Reintentar», paso por paso** («reintenta los pasos para ver que nada esté fallando»). Se hizo caer
+  a mitad cada uno de los 8 programas, falsos, de cuatro maneras (una vez, siempre, cancelando y con RawFlow muerto) y se
+  siguió con el botón y cerrando y abriendo: 48 casos, todos con todas sus fotos y sin repetir lo hecho. Lo que fallaba:
+  - paso 1: si RawFlow se cerraba copiando la memoria, «Reintentar» seguía SOLO con las fotos ya copiadas (medio evento, y
+    lo decía al terminar). Ahora lo que hay que copiar se apunta en la carpeta del evento mientras dura el paso
+    (`core.move_job_save`, `.rawflow_por_copiar.json`): copia las que faltan; si la memoria no está puesta lo pregunta
+    («Faltan 5 fotos por copiar»: `MainWindow._go_without`) y, si volvió con otra letra, la encuentra;
+  - paso 3: la Selección IA decía «se reintenta» y no lo hacía: un tropiezo paraba el evento. Ahora tiene dos intentos, y
+    el segundo ni pierde los motivos ni decide otra vez lo que el primero ya apartó. Una foto abierta en otro programa
+    espera 3 s (`core.replace_retry`) y, si sigue abierta, el aviso dice cuál es;
+  - paso 8: si el hilo que aligera a la vez que CineSlide moría sin decir nada, se daba por hecho;
+  - «✓ Listo: …» o «Se detuvo en …» se borraba de la línea de estado al momento si no había ninguna memoria puesta;
+  - un evento parado en el paso 3 decía, al abrir RawFlow otra vez, «desde el paso 2».
+  - un error sin texto (sin memoria, tiempo agotado) rompía el propio reintento (`core.error_text`).
+  Y con los programas de verdad («Prueba 5 fotos D», 5 fotos, 17 min): DxO cortado con 2 de 5 DNG, la Selección IA,
+  Bridge con 4 de 5 JPEG, Retouch4me con 1 de 5, Luminar y CineSlide cayeron una vez y siguieron solos con lo que
+  faltaba, sin subir otra vez a Imagen; JPEGmini se hizo fallar hasta parar el evento y «Reintentar» lo terminó. Los 5
+  DNG llevan las 5 herramientas de Imagen. De verlo salieron: un reintento de DxO contaba dos veces en «Problemas» (y el
+  «Resumen… sin reintentos», como uno); al parar se quedaba «Reparando…» debajo del error; «Subiendo a Imagen: 100% ·
+  0.0 MB/s»; y «el evento ocupará ~10.6 GB» para 5 fotos (contaba los 10 GB de margen como si fueran fotos).
+- (23-dic, sin subir versión) Otra revisión independiente, la de los cambios de la noche: tras un reintento, lo que falta del evento ya no
+  encoge («3 h 02» por 3 h 48) ni cae a «menos de 1 min» con 22 por delante; al seguir con las fotos ya separadas no se
+  descuentan otra vez las malas; y con dos programas en marcha y dos avisos largos, la miniatura no desaparece.
+- (23-dic, sin subir versión) **Paso 1: nunca medio evento, ni la memoria que no es.** Tres revisiones independientes
+  hallaron fallos en el arreglo de «Reintentar» de arriba, y al mirarlos salieron otros del mismo tipo. Ahora:
+  - una foto es la misma si coinciden su tamaño y su fecha, que la copia conserva (`core.same_photo`, `core.EventPhotos`):
+    bastaban nombre y tamaño, y las cámaras repiten nombres. Si la cambiaste después de que RawFlow la leyera (estrellas,
+    la hora), la reconoce por las demás de su memoria o por la hora de la toma (`core._same_shot`, `core._same_batch`);
+  - cada memoria se reconoce por cuál es, no por su letra (`core.volume_id`: número de serie y cuándo se creó su DCIM; el
+    número solo no basta, las tarjetas de fábrica lo comparten). Solo de esa se quitan fotos: otra tarjeta en el mismo
+    lector, ni se toca. Si falta la primera ranura de la cámara y está la segunda, se copian de ella y ese respaldo queda
+    entero (antes se vaciaba y se expulsaba). Lo de una carpeta o un disco externo se copia siempre;
+  - «ya puedes sacarla» solo si no le queda ninguna foto sin copiar (`Pipeline._eject_now`): seguiste disparando con ella
+    después de ponerla en la cola, o en ese lector hay ya la de otra boda;
+  - una carpeta de la memoria que no se deja leer (dañada, o el lector falla) se dice en su tarjeta, «Autoejecutar» no
+    empieza y «Empezar» pregunta. Se saltaba en silencio: de 40 fotos salía un evento de 20 y la memoria se expulsaba;
+  - si la memoria se suelta a mitad de copia, espera hasta 90 s a que vuelva (`pipeline.CARD_WAIT`), sigue, y lo repite
+    mientras avance. Si no vuelve, o el lector no deja leer muchas, se para, dice cuántas faltan y no la expulsa;
+  - si lo que se desconecta es el disco del evento, lo dice, no borra de la memoria nada cuya copia no se vea, y al
+    conectarlo otra vez «Reintentar» sigue. Una copia entera que se quedó en «.part» se recupera (`core._rescue_parts`):
+    se borraba al acabar el evento y podía ser la única. Si moviste la carpeta del evento, pide que la arrastres;
+  - una foto ilegible o borrada no para el evento: sigue con un aviso. Si ya no están más de una de cada diez, pregunta
+    antes de seguir sin ellas (`core.too_many_gone`);
+  - la cola mira, justo antes de cada evento, si están todas sus fotos (`cola.preparar`). Si falta su memoria lo apunta
+    («faltan 18 de sus 30 fotos: pon su memoria y reinténtalo») y sigue con el siguiente. El resumen de la mañana dice las
+    que no se pudieron copiar, y con alguna fuera no apaga el equipo;
+  - con un solo lector caben varias memorias en la cola: la segunda, en la misma letra, no salía. Y una cambiada durante un
+    evento se vuelve a leer al acabar (seguía en pantalla la lista de la anterior);
+  - los eventos que esperan se guardan (`cola.json`), también el 2.º y el 3.º de una memoria que traía varios y los de la
+    cola que no acabaron: si RawFlow se cerraba antes, nadie volvía a nombrarlos;
+  - al poner la memoria de un evento que se cortó copiando, el botón grande es «Seguir el evento · 522 fotos», también con
+    «Autoejecutar» (`MainWindow._pending_n`): antes empezaba OTRO evento con ellas. Para hacer otro, «Proyecto nuevo».
+    Vale aunque cambies el nombre de la carpeta del evento (`core.event_renamed`);
+  - si se paró con la memoria puesta (disco lleno, «Cancelar»), su tarjeta se mira otra vez (`_rescan_used`): seguía con
+    las de antes («Empezar · 30 fotos» cuando quedaban 18) y el botón grande también empezaba otro evento;
+  - al acabar la cola, el evento que no terminó queda a mano en «Reintentar»: con «Cerrar» en el resumen, hasta cerrar y
+    abrir RawFlow no había cómo seguirlo;
+  - una carpeta arrastrada de un disco clonado (el SSD viejo, por USB) se copia: Windows les da el mismo número a los dos, y
+    se movía, con lo que ese respaldo se quedaba sin sus RAW.
+  Mirarlo tarda 0.1 s con 2,000 fotos. Pruebas 350, 352, 353, 356 y 357; rompiendo piezas a propósito, las cazan (falta repetirlo con las de la 357).
+- (23-dic, sin subir versión) **Retouch4me, sin esperas entre foto y foto.** Su motor preguntaba 340 veces por foto por el
+  proceso que lo abrió (`process.ppid`), y en Windows cada pregunta recorre todos los procesos: 7.5 ms. Con 3 motores
+  tapaban ese hueco unos a otros (18.8 → 18.5 s por foto, medido alternando); con uno solo son 3-4 s menos por foto. Las
+  fotos salen idénticas.
+- (23-dic, sin subir versión) **Bridge, más rápido al empezar.** Mientras exportaba, su ventana hacía además las vistas
+  previas de los JPEG que iban saliendo: las primeras 10-74 fotos tardaban 3-5 s. Ahora mira a otra carpeta
+  (`imagen_win._bridge_look_away`): 200 de 200 a 1.9 s por foto, también las primeras.
+- (23-dic, sin subir versión) **Adelantar Retouch4me mientras Bridge exporta** (⚙ › General, apagado de fábrica). Un motor
+  retoca las fotos que ya salieron (`retouch_engine.Ahead`), en tandas de 20 y dejando libres 2.5 GB de la tarjeta gráfica;
+  si Bridge falla, el intento siguiente va sin él, y el paso 5 aprovecha lo hecho. Por los tiempos de la última boda daría
+  8-14 min, pero NO está medido con Bridge a la vez: por eso viene apagado.
+- (23-dic, sin subir versión) Retouch4me sin cuenta, sin licencia o con un plugin que no carga se sabe al EMPEZAR el paso de
+  Imagen, con el motor que se prepara mientras tanto (`retouch_engine._warm_watch`): el aviso se queda puesto. Hasta ahora
+  se sabía al llegar a su paso, y el evento se paraba ahí.
+- (23-dic, sin subir versión) Los avisos ya no dicen «1 foto(s)»: singular o plural, según cuántas (`core.segun`). La prueba
+  355 mira que no quede ninguno. Y un lector vacío ya no abre de noche el aviso de Windows «no hay disco en la unidad».
+- (23-dic, sin subir versión) Tres iconos no existían en su letra y salían en blanco (los «info» del «Chequeo», «Antes y
+  después» y la memoria del recorrido). La prueba 351 mira todos los que nombra el código.
+- Las novedades tras actualizar, en su tarjeta hasta «Entendido» (`ux.news_since`): una por línea, agrupadas por
+  versión y con TODAS las que te saltaste (10 líneas como mucho y «Y N cosas más»). Antes, un aviso de 12 s con
+  400-700 letras seguidas y solo de la última versión.
+- Entrar con la cuenta guardada (dos pantallas, como Luminar) espera hasta 12 s a la de la contraseña (antes 3 s fijos).
+
+**Tarde del 23-dic-2026: los DNG no se borran, varios eventos y la Selección IA**
+
+- **Qué pasó**: al acabar «Boda - 12 dic 2026» se borró «Fotos malas» con los DNG de 362 de sus 1,044 fotos (así desde la 4.78),
+  y entre ellas había familias enteras que la Selección IA había tomado por repetidas. Se rehicieron con DxO desde sus RAW.
+- `core.finish_event` borra cada RAW con su DNG entero y apunta en `Original/.rawflow_entregadas.json` (oculto) qué fotos y hasta
+  qué número entregó el evento; `core.clean_original` quita los JPEG de paso y nunca «Fotos malas» ni una carpeta con un DNG o un
+  RAW dentro. Si se va la luz a mitad, al reabrirlo se acaba de limpiar sin repetir nada.
+- **Segundo pase**: con el evento terminado, una mala recuperada o una foto nueva se numeran detrás de las entregadas
+  (`pipeline.new_finals`). Luminar sustituía la carpeta `Fotos finales` entera por lo que acababa de exportar: una sola foto
+  recuperada se habría llevado las 682 (`core.swap_finals`). Prueba 360, con cinco combinaciones de pasos apagados.
+- **Varios eventos en una memoria y la cola**: un evento cortado a mitad de la copia se reconoce al volver su memoria, aunque otro
+  pasara entre medias; el tercero de una memoria ya no se queda sin procesar; el PC no se apaga con trabajo pendiente; el aviso de
+  una foto sin copiar no se pierde al reintentar. Prueba 358.
+- **Selección IA**, medida con 2,233 fotos de dos bodas etiquetadas a ciegas (antes → ahora):
+  - 12 dic: aparta 362 → 417 de 1,044; repetidas que sobran 190 → 134; grupos de los que no quedaba ninguna 7 → 3; buenas
+    apartadas por un defecto que no tenían 38 → 23.
+  - 14 nov: aparta 294 → 350 de 1,189; repetidas que sobran 201 → 131; sin ninguna 11 → 5; buenas apartadas 64 → 45.
+  - La misma pose con otra gente no es repetida: compara la huella de cada cara, también de las pequeñas (`_other_people`).
+  - «La misma toma» se decide con DINOv2, CLIP y los segundos a la vez (`same_shot`); en un beso o un abrazo solo sobra la que
+    es casi idéntica (`clip_beso`).
+  - No es «movida» si lo borroso son unos pies tomados por cara o un invitado en el borde (`_not_blurred`); negra porque no saltó
+    el flash, fuera solo si la de al lado sí tiene luz (`_no_flash`). Pruebas 359, `banco_descarte` y `borrosas_revisadas_a_mano`.
+
+**Noche del 23-dic-2026: un evento terminado se puede seguir sin tocar lo entregado**
+
+- Una revisión independiente (cuatro revisores y otros tantos que intentaban desmentirlos) buscó fallos en lo de la tarde. Los más
+  serios estaban en el segundo pase, y se arreglaron (pruebas 362 y 363):
+  - JPEGmini volvía a comprimir, con pérdida, todas las ya entregadas (se les quitaba su nota de «ya optimizada»).
+  - Si los DNG entregados seguían en «DNGs» (un RAW que DxO no reveló, un JPEG abierto en un visor, la luz), con una sola
+    recuperada pasaba otra vez por Imagen la boda entera y cada foto salía dos veces (`core.only_new`).
+  - Una segunda cámara que numera igual: su RAW se podía borrar emparejado con el DNG de la otra. Ahora se comprueba la hora de la
+    toma y entra como `DSC1000_1` (`core.separate_twins`).
+  - Lo que pusiste tú en `Fotos finales` (una portada, las finales con el nombre del cliente, carpetas) ni se borra ni se
+    renombra; si te las llevaste a otro disco, los videos se quedan como están.
+  - Una retocada que no llegó a la carpeta de entrega para el evento en vez de borrarse; un DNG dañado sin su RAW no se borra: va a
+    «Fotos malas», con su motivo.
+  - Un DNG abierto en otro programa al acabar: ese espera, los demás siguen. Un evento de cuando los DNG se quedaban en «DNGs»
+    (7 al 14-dic) se reconoce como terminado. Los videos se rehacen si solo quitaste alguna final; si te llevaste la mitad, no.
+  - Una foto de otra cámara que se llama como una apartada entra con otro número; y de los RAF de Fujifilm se lee la hora de la toma
+    (va en su JPEG de dentro): sin ella no se distinguían dos cámaras.
+  - Si copias otra vez los mismos RAW: en un evento entregado se van al acabar (su DNG ya está, `<evento> -N.dng`); en uno sin
+    terminar no salen dos veces.
+- **Usado de verdad esa noche**: 150 de las 362 apartadas de «Boda - 12 dic 2026», con los 8 pasos, en 1 h 08. Salieron de la 683 a
+  la 832; las 682 de antes, idénticas byte a byte; los videos, rehechos con las 832 (de 34:12 a 41:42). Enseñó dos cosas, ya
+  arregladas: el tiempo de CineSlide se calculaba con 150 fotos (decía 53 s y tardó 3:43) y el historial lo apuntaba como una boda
+  de 832 fotos hecha en 1 hora (`parcial`: no se compara con los eventos enteros).
+- **De qué RAW es cada DNG lo dice él mismo** (OriginalRawFileName, `core.raw_name_in`): reconoce un evento terminado con una
+  versión de antes si le devuelves sus RAW, y «Fotos malas» enseña al lado la foto que de verdad se quedó.
+- El número de cada final se apunta al ponerlo (`core.note_numbers`): el DNG «-7» es el de `7.jpg` también con dos cámaras.
+- Selección IA: con 1, 2 o 3 personas posando, otra persona tampoco es repetida; la negra sin flash solo se va si queda la de luz y
+  es de seguido; si de un grupo no queda ninguna buena, se salva la mejor de ellas y no la peor (`_first_saved`).
+- **Varias memorias y la cola**, 23 fallos menos (prueba 364). Los que se notaban:
+  - la memoria siguiente en el mismo lector salía sin elegir, o con el nombre y el tipo («Boda», «XV») de la anterior, o partida en
+    dos porque «2 eventos» seguía pulsado;
+  - «Autoejecutar» empezaba con una cámara mientras aún se leía la otra: la misma boda, en dos eventos;
+  - «Parar» con otra memoria puesta no paraba: el evento volvía a empezar solo; y «Reintentar» gastaba la cuenta atrás de otra;
+  - los demás eventos de una memoria que se paró en el primero se olvidaban al empezar la cola: ahora entran en ella;
+  - la memoria que quitas de la cola con ✕ vuelve sin elegir; la carpeta arrastrada que dejaste para después no desaparece;
+  - una foto que se quedó sin copiar en la memoria de la boda A ya no entra en el evento de la boda B;
+  - «Proyecto nuevo» sobre una carpeta arrastrada soltaba otro evento, y el nuevo podía meterse en el que dejaste;
+  - el aviso de una foto sin copiar lo borraba el del evento siguiente, si el PC se apagaba; y no se instala una versión nueva
+    mientras se apaga.
+- **Las fotos finales, por partes** (pedido: «renombra las fotos finales por 3 categorías: maquillaje, iglesia, recepción», «Sí, siempre» y
+  «Sí, también en XV»): al acabar una boda o unos XV se llaman `Maquillaje 001.jpg`, `Iglesia 001.jpg`, `Recepción 001.jpg`… (`pasos/partes.py`).
+  - Los cortes salen de lo que la IA local ve en cada foto y de los huecos sin fotos (el viaje). Aprendido con 84 eventos del archivo (75
+    bodas y 9 XV) y examinado cada uno sin haberlo visto: en la parte equivocada, el 2.3 % de las fotos de boda y el 0.8 % de las de XV.
+  - Lo de antes de la iglesia o la fiesta es «Maquillaje» (también los retratos con el vestido); si solo hubo una sesión de fotos en otro
+    sitio, «Sesión». Si la ceremonia no fue en una iglesia, esa parte es «Ceremonia». Si no está claro (una civil en el mismo salón, menos de 40
+    fotos, sin la IA local), se quedan numeradas y el registro dice por qué.
+  - Es lo último del evento: hasta ahí todo va por número. Los DNG siguen siendo `<evento> -N.dng`; qué número era cada foto está en
+    `Original/nombres de las finales.csv` (Excel). Una foto que añades después sigue la cuenta de su parte.
+  - El video sale en orden de hora aunque las fotos lleven nombre. ⚙ › General: Bodas y XV, Solo bodas, o No. Prueba 365.
+  - Si se corta la luz, le das a «Parar» o la IA falla ese día antes de nombrarlas, «Seguir» (al arrastrar la carpeta del evento) les pone el
+    nombre. Una foto abierta en un visor espera a la próxima. Lo que ya entregaste con números sigue con números.
+  - La memoria de una segunda cámara, metida después y con el reloj mal puesto, se parte por su cuenta; si no se puede, se queda numerada.
+  - Lo revisaron aparte dos veces antes de instalarlo: con Luminar apagado (entrega en «Original/Retouch4me»), copiar unas pocas a «Fotos
+    finales» y arrastrar el evento borraba las demás; si el evento no se podía cerrar, cada foto salía dos veces; una iglesia que la IA ve a
+    medias, o unos XV con una sesión larga antes de la fiesta, iban enteros a «Recepción». Arreglado y con prueba.
+- **Las finales, siempre en «Fotos finales»**: si apagabas Luminar a mitad de un evento (o no estaba instalado) se quedaban dentro de
+  «Original/Retouch4me» (`core.bring_finals`). Y una de paso solo se borra si la entregada es igual de grande: con una copia pequeña para
+  redes, del mismo nombre, en «Fotos finales», al arrastrar el evento se borraba la buena (`core._smaller`, `core.kept_retouched`). Prueba 363.
+- **Código y librerías al día** (24-dic-2026, pedido): notación de tipos moderna (`list[str]`, `str | None`, `collections.abc`) en 60
+  archivos, sin cambiar lo que hacen (comprobado comparando el árbol de cada uno); ninguna función de Python ni de Qt anticuada. RawFlow ya
+  usaba las últimas; en la IA local, `regex`, `httpx2`, `httpcore2` y `cuda-pathfinder`.
+- La barra del paso en marcha, sin la rayita de lo estimado (pedido con captura).
+- El instalador en silencio admite `/ABRIR=0` (no abre RawFlow al acabar).
+
+## 5.41 (21-dic-2026): cuenta para iniciar sesión en los 7 programas (Windows)
+
+- «Cuenta para iniciar sesión…» (clic derecho en ⚙ › Programas) en los 7 programas, cifrada en la bóveda de Windows
+  (`rawflow/gestor/cuentas.py`: `NAMES`, `AUTO`, `NOTA`).
+- RawFlow entra solo (`rawflow/pasos/sesion.py`) en **Luminar** (correo, «Continuar con Email», contraseña), **DxO**
+  (su pantalla de iniciar sesión o activar, desde el vigilante de avisos; una vez cada 10 min) y **JPEGmini** (si a
+  los 30 s no ha empezado y su ventana lo pide; «contraseña o clave de licencia»), como ya hacía en Imagen. Solo si ve
+  el campo del correo; mira que el correo quedó escrito; si la contraseña se leería en claro, la borra y no sigue; si
+  pide un código, se para y lo dice. Sin capturas tras escribirla y el correo tapado en los diagnósticos de los 7.
+- Bridge (Adobe pide la cuenta en el navegador, con código), Retouch4me (motor sin ventana) y CineSlide (por dentro):
+  la cuenta se guarda y la ficha dice por qué RawFlow no la escribe.
 
 ## 5.40 (21-dic-2026): cola nocturna, más firme ante fallos y el código ordenado en carpetas (Windows)
 
@@ -2089,7 +2449,8 @@ Calibrado mirando cada cara ampliada en 6 eventos reales. Lo apartado sigue en �
   lo medido.
 - Luminar: al acabar de exportar espera solo hasta que los archivos dejan de crecer (antes, 3 s fijos).
 - Medido: 4 motores de Retouch4me no van más rápido que 3 (la tarjeta ya va al tope), y hacer Retouch4me a la vez
-  que Bridge exporta no ahorra tiempo (Bridge exporta a ~0,8 s/foto). Se queda como estaba.
+  que Bridge exporta no ahorra tiempo (Bridge exporta a ~0,8 s/foto). Se queda como estaba. (23-dic: sí tardó
+  más en la última boda, 22 min con 682 fotos; ver «Adelantar Retouch4me» en la 5.42, apagado hasta medirlo.)
 
 ## Luminar: paso 6 (Windows, 4.23)
 

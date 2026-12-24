@@ -9,7 +9,7 @@ En el Mac no cambia nada: los semáforos de macOS siguen como siempre."""
 from __future__ import annotations
 
 import sys
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter
@@ -117,7 +117,7 @@ class WindowButtons(QWidget):
                 b.update()
         return False
 
-    def set_nc(self, hover: bool, down: Optional[bool] = None) -> None:
+    def set_nc(self, hover: bool, down: bool | None = None) -> None:
         b = self.b_max
         changed = b.nc_hover != hover or (down is not None and b.nc_down != down)
         b.nc_hover = hover
@@ -173,7 +173,7 @@ def _resize_border(hwnd) -> tuple:
     return fx, fy
 
 
-def handle(win: QWidget, buttons: Optional[WindowButtons], drag_h: Callable[[], int], message) -> Optional[int]:
+def handle(win: QWidget, buttons: WindowButtons | None, drag_h: Callable[[], int], message) -> int | None:
     """Desde nativeEvent: el resultado para Windows, o None si lo lleva Qt como siempre."""
     from ctypes import wintypes
     msg = wintypes.MSG.from_address(int(message))

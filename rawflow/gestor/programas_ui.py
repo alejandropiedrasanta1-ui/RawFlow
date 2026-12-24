@@ -7,18 +7,19 @@ se desinstala, la fila enseña una barra y en qué va. La lógica está en progr
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
+from PySide6.QtWidgets import (QApplication, QDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from rawflow import programas_admin as pa
 from rawflow import theme as T
-from rawflow.widgets import ElidedLabel
+from rawflow.widgets import ElidedLabel, hide_from_capture
 
 TILE_QSS = f"""
 QFrame#progRow {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; border-radius:14px; }}
@@ -61,6 +62,18 @@ QFrame#progDetails QLabel {{ background:transparent; }}
 QLabel#progKey {{ color:{T.FAINT}; font-size:11px; font-weight:700; letter-spacing:0.6px; }}
 QLabel#progVal {{ color:{T.TEXT}; font-size:12px; }}
 QLabel#progList {{ color:{T.MUTED}; font-size:11px; }}
+QFrame#progCheck {{ background:{T.SURFACE}; border:1px solid {T.BORDER_HI}; border-radius:14px; }}
+QFrame#progCheck[kind="ok"] {{ border-color:rgba(91,228,155,0.38); }}
+QFrame#progCheck[kind="warn"] {{ border-color:rgba(255,181,71,0.42); }}
+QFrame#progCheck[kind="error"] {{ border-color:rgba(255,107,107,0.45); }}
+QFrame#progCheck QLabel {{ background:transparent; }}
+QLabel#checkTitle {{ color:{T.TEXT}; font-size:15px; font-weight:700; }}
+QLabel#checkWhen {{ color:{T.FAINT}; font-size:11px; }}
+QLabel#checkName {{ color:{T.TEXT}; font-size:12px; font-weight:700; }}
+QLabel#checkLine {{ color:{T.TEXT}; font-size:12px; }}
+QLabel#checkLine[kind="info"] {{ color:{T.MUTED}; }}
+QLabel#checkLine[kind="aviso"] {{ color:{T.WARN}; }}
+QLabel#checkLine[kind="mal"] {{ color:{T.DANGER}; }}
 QProgressBar#progBar {{ background:{T.BG}; border:none; border-radius:2px; max-height:4px; }}
 QProgressBar#progBar::chunk {{ background:{T.ACCENT}; border-radius:2px; }}
 """
@@ -111,7 +124,7 @@ def dir_size(path: Path, cap: int = 400_000) -> int:
     return total
 
 
-def install_dir(st: pa.Status) -> Optional[Path]:
+def install_dir(st: pa.Status) -> Path | None:
     """La carpeta donde está instalado (la de su .exe, o la de su icono)."""
     for x in (st.exe, st.icon):
         if x and Path(x).exists():
@@ -173,6 +186,7 @@ class _Bridge(QObject):
     got = Signal(str, object, object)   # (clave, bajado, total) mientras se baja un instalador
     installed = Signal(str, bool, str)  # (clave, bien, texto) al terminar de instalar
     stage = Signal(str, int, int, str)  # (clave, paso, pasos, qué) mientras se desinstala o instala
+    checked = Signal(str, bool, str)    # (clave, bien, texto) al terminar de mirar el perfil en su app (Imagen)
 
 
 class CuentaDialog(QDialog):
@@ -211,8 +225,11 @@ class CuentaDialog(QDialog):
         tl.setWordWrap(True)
         head.addWidget(tl, 1)
         lay.addLayout(head)
-        sub = QLabel(f"Cuando {name} pida iniciar sesión, RawFlow escribe tu correo y tu contraseña y sigue solo "
-                     "(también después de reinstalarlo, como en un equipo nuevo).", objectName="rfText")
+        # (21-dic-2026, «para todos los programas») en los que RawFlow no puede escribirla, se dice por qué
+        sub = QLabel((f"Cuando {name} pida iniciar sesión, RawFlow escribe tu correo y tu contraseña y sigue solo "
+                      "(también después de reinstalarlo, como en un equipo nuevo).") if cuentas.auto(key) else
+                     (f"Se guarda aquí, a mano para cuando {name} la pida. RawFlow no la escribe por ti: "
+                      f"{cuentas.NOTA.get(key, 'no ve su pantalla de entrada')}."), objectName="rfText")
         sub.setWordWrap(True)
         sub.setMinimumWidth(420)
         lay.addWidget(sub)
@@ -223,7 +240,8 @@ class CuentaDialog(QDialog):
         self.mail.setPlaceholderText("tu@correo.com")
         self.mail.setAccessibleName("Correo")
         lay.addWidget(self.mail)
-        lay.addWidget(QLabel("CONTRASEÑA", objectName="cuKey"))
+        lay.addWidget(QLabel("CONTRASEÑA O CLAVE DE LICENCIA" if key == "jpegmini" else "CONTRASEÑA",
+                             objectName="cuKey"))
         self.pw = QLineEdit()
         self.pw.setEchoMode(QLineEdit.EchoMode.Password)
         self.pw.setPlaceholderText("•••••••• (guardada)" if have else "tu contraseña")
@@ -303,7 +321,7 @@ class CuentaDialog(QDialog):
 class ProgramTile(QFrame):
     """Una fila: icono | nombre, paso, qué hace y su carpeta | estado | acción | ⋯"""
 
-    def __init__(self, page: "ProgramsPage", st: pa.Status):
+    def __init__(self, page: ProgramsPage, st: pa.Status):
         super().__init__(objectName="progRow")
         self.page, self.st = page, st
         self.size_text = ""
@@ -318,7 +336,7 @@ class ProgramTile(QFrame):
         lay = QHBoxLayout()
         lay.setSpacing(14)
         outer.addLayout(lay)
-        self.details: Optional[QFrame] = None             # su ficha (se arma al abrirla)
+        self.details: QFrame | None = None             # su ficha (se arma al abrirla)
         self.startup = pa.startup_items(st.prog) if st.installed else []
         self.icon = QLabel(objectName="progIconBox")
         self.icon.setFixedSize(54, 54)
@@ -388,7 +406,7 @@ class ProgramTile(QFrame):
             self.act.clicked.connect(lambda: self.page.ask_install(self.st))
         self.act.setIconSize(QSize(15, 15))
         self.act.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.act.setMinimumWidth(128)
+        self.act.setMinimumWidth(142)              # («Desinstalar» entero también con dos etiquetas en la fila)
         lay.addWidget(self.act, 0, Qt.AlignmentFlag.AlignVCenter)
         self.more = QPushButton("", objectName="progMore")
         self.more.setIcon(_qta("ph.dots-three-vertical-bold", T.MUTED))
@@ -456,6 +474,12 @@ class ProgramTile(QFrame):
         if pk:
             rows.append(("PREAJUSTE" if pk != "nube" else "PERFIL", ("✓ " if pk == "ok" else "⚠ " if pk in (
                 "falta", "sin_datos") else "") + ptxt))
+        if st.installed and st.prog.key == "imagen":       # (23-dic-2026) cuáles tiene marcadas ahora mismo
+            from rawflow import imagen_win as iw
+            now = iw.tools_now()
+            rows.append(("HERRAMIENTAS", "RawFlow activa en cada evento: " + iw.tools_names() if now is None else
+                         ("⚠ " if [k for k in iw.TOOLS_ON if k not in now] else "✓ ") + "Activadas ahora: "
+                         + (iw.tools_names(now) or "ninguna (RawFlow las activa al crear el próximo evento)")))
         try:
             pl = pa.plan(st.prog)
             lines = [x.lstrip("• ") for x in pl.lines()]
@@ -478,9 +502,13 @@ class ProgramTile(QFrame):
         self.account_btn = None
         if st.prog.key in cuentas.NAMES:
             mail = cuentas.email(st.prog.key)
-            rows.append(("CUENTA", (f"{cuentas.masked(mail)} · guardada en la bóveda de Windows: RawFlow inicia "
-                                    "sesión solo") if mail else "Sin cuenta guardada: si pide iniciar sesión, RawFlow "
-                                                                "se para y te avisa"))
+            if cuentas.auto(st.prog.key):
+                rows.append(("CUENTA", (f"{cuentas.masked(mail)} · guardada en la bóveda de Windows: RawFlow inicia "
+                                        "sesión solo") if mail else "Sin cuenta guardada: si pide iniciar sesión, "
+                                                                    "RawFlow se para y te avisa"))
+            else:                                  # (se guarda, pero RawFlow no la escribe: se dice por qué)
+                rows.append(("CUENTA", (f"{cuentas.masked(mail)} · guardada en la bóveda de Windows" if mail else
+                                        "Sin cuenta guardada") + f". RawFlow no la escribe: {cuentas.NOTA[st.prog.key]}"))
         found = self.page.deep.get(st.prog.key)
         if found is not None:
             extra = (pl.count() - pa.plan(st.prog).count()) if pl is not None else 0
@@ -488,7 +516,7 @@ class ProgramTile(QFrame):
                                              f"{max(extra, 0)} restos más que la lista fija"))
         if st.prog.note:
             rows.append(("NOTA", st.prog.note))
-        self.detail_vals: Dict[str, QLabel] = {}
+        self.detail_vals: dict[str, QLabel] = {}
         self.deep_btn = None
         if st.installed or (pl is not None and pl.count()):
             self.deep_btn = QPushButton("Buscar otra vez" if self.page.deep.get(st.prog.key) is not None
@@ -573,6 +601,66 @@ class ProgramTile(QFrame):
             self.meta.setText(text)
 
 
+class CheckCard(QFrame):
+    """(23-dic-2026, «mejora el chequeo de los programas para revisar que los perfiles estén instalados correctamente») El
+    resultado del «Chequeo» encima de la lista: cada programa con lo que se miró, renglón a renglón. Antes solo quedaba
+    una frase recortada en cada fila y el resto se escondía en su globo de ayuda."""
+    ICONS = {"ok": ("ph.check-bold", T.OK), "puesto": ("ph.magic-wand", T.ACCENT), "info": ("ph.info", T.FAINT),
+             "aviso": ("ph.warning", T.WARN), "mal": ("ph.x-bold", T.DANGER)}
+
+    def __init__(self, page: ProgramsPage, title: str, kind: str, rows):
+        """`rows`: [(nombre, [(«ok» | «puesto» | «info» | «aviso» | «mal», texto)])], en el orden de los pasos."""
+        super().__init__(objectName="progCheck")
+        self.setProperty("kind", kind)
+        self.lines: list = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 10, 14)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.title = QLabel(title, objectName="checkTitle")
+        head.addWidget(self.title)
+        from rawflow import timing
+        head.addWidget(QLabel(f"a las {timing.clock()}", objectName="checkWhen"), 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch(1)
+        self.btn_close = QPushButton("", objectName="progMore")
+        self.btn_close.setIcon(_qta("ph.x", T.MUTED))
+        self.btn_close.setIconSize(QSize(15, 15))
+        self.btn_close.setFixedSize(28, 28)
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.setToolTip("Cerrar")
+        self.btn_close.setAccessibleName("Cerrar el resultado del chequeo")
+        self.btn_close.clicked.connect(page.hide_card)
+        head.addWidget(self.btn_close)
+        lay.addLayout(head)
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(4)
+        g.setColumnStretch(2, 1)
+        r = 0
+        for i, (name, lines) in enumerate(rows):
+            if i:
+                g.setRowMinimumHeight(r, 6)                  # (un respiro entre programas)
+                r += 1
+            nl = QLabel(name, objectName="checkName")
+            nl.setMinimumWidth(128)
+            g.addWidget(nl, r, 0, Qt.AlignmentFlag.AlignTop)
+            for k, text in lines:
+                icon, color = self.ICONS[k]
+                ic = QLabel()
+                ic.setPixmap(_qta(icon, color).pixmap(14, 14))
+                ic.setFixedWidth(18)
+                g.addWidget(ic, r, 1, Qt.AlignmentFlag.AlignTop)
+                tl = QLabel(text, objectName="checkLine")
+                tl.setProperty("kind", k)
+                tl.setWordWrap(True)
+                tl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                g.addWidget(tl, r, 2)
+                self.lines.append((name, k, text))
+                r += 1
+        lay.addLayout(g)
+
+
 class _Stat(QFrame):
     def __init__(self, icon: str, label: str):
         super().__init__(objectName="progStat")
@@ -599,7 +687,7 @@ class ProgramsPage(QWidget):
         super().__init__(parent)
         self.log, self.busy = log, busy
         self.setStyleSheet(TILE_QSS)
-        self.tiles: Dict[str, ProgramTile] = {}
+        self.tiles: dict[str, ProgramTile] = {}
         self._bridge = _Bridge()
         self._bridge.done.connect(self._finished)
         self._bridge.line.connect(self._line)               # (el registro se toca solo desde el hilo principal)
@@ -608,11 +696,16 @@ class ProgramsPage(QWidget):
         self._bridge.got.connect(self._got)
         self._bridge.installed.connect(self._installed)
         self._bridge.stage.connect(self._stage)
-        self.deep: Dict[str, object] = {}                  # clave → resultado de «Buscar a fondo»
-        self.deep_busy: Optional[str] = None
+        self._bridge.checked.connect(self._checked)
+        self.deep: dict[str, object] = {}                  # clave → resultado de «Buscar a fondo»
+        self.deep_busy: str | None = None
         self._batch = 0
-        self._sizes: Dict[str, int] = {}
-        self.working: Optional[str] = None
+        self._sizes: dict[str, int] = {}
+        self.working: str | None = None
+        self.checking: str | None = None                # el programa cuya app se abrió para el «Chequeo» (Imagen)
+        self.check_res: dict[str, object] = {}             # clave → preajustes.Chequeo del último «Chequeo»
+        self.card: CheckCard | None = None              # su resultado, encima de la lista
+        self._chk_stop = self._chk_quiet = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
@@ -634,6 +727,18 @@ class ProgramsPage(QWidget):
         self.btn_check.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_check.clicked.connect(self.check_all)
         bar.addWidget(self.btn_check)
+        # (22-dic-2026, el usuario: «crea un botón a la par de buscar actualización que diga Chequeo y revise que todos los
+        # programas tengan su perfil hecho»)
+        self.btn_profiles = QPushButton("Chequeo", objectName="progAct")
+        self.btn_profiles.setIcon(_qta("ph.checks", T.TEXT))
+        self.btn_profiles.setIconSize(QSize(15, 15))
+        self.btn_profiles.setToolTip("Abre el perfil de cada programa y mira que esté bien puesto: «CINEMA» en DxO, Retouch4me "
+                                     "(con sus módulos) y Luminar, «CLEAN & CRISP» y sus 5 herramientas en Imagen, y lo que "
+                                     "necesitan Bridge, CineSlide y JPEGmini. Lo que falte, lo pone")
+        self.btn_profiles.setAccessibleName("Chequeo de los perfiles")
+        self.btn_profiles.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_profiles.clicked.connect(self.check_profiles)
+        bar.addWidget(self.btn_profiles)
         self.btn_refresh = QPushButton("", objectName="progAct")
         self.btn_refresh.setIcon(_qta("ph.arrow-counter-clockwise", T.TEXT))
         self.btn_refresh.setIconSize(QSize(15, 15))
@@ -643,6 +748,8 @@ class ProgramsPage(QWidget):
         self.btn_refresh.clicked.connect(self.refresh)
         bar.addWidget(self.btn_refresh)
         lay.addLayout(bar)
+        self.card_box = QVBoxLayout()
+        lay.addLayout(self.card_box)
         self.list = QVBoxLayout()
         self.list.setSpacing(8)
         lay.addLayout(self.list)
@@ -678,6 +785,12 @@ class ProgramsPage(QWidget):
             self.tiles[busy].set_busy(True, "Trabajando… (sigue en marcha)")
             self.tiles[busy].set_state("Trabajando…", "busy")
         self._update_count()
+        if not self.checking:                               # (lista nueva: lo del «Chequeo» de antes ya no cuenta…
+            self.check_res = {}
+            self._drop_card()
+        for k in self.check_res:                            # …salvo que siga en marcha con la app de Imagen)
+            if k != self.checking:
+                self._show_check(k)
         self._measure([s for s in sts if s.installed])
 
     def _update_count(self):
@@ -702,7 +815,12 @@ class ProgramsPage(QWidget):
 
         def work():
             for key, d in todo:
-                self._bridge.size.emit(batch, key, dir_size(d) if d else 0)
+                try:
+                    if batch != self._batch:               # (22-dic-2026) lista rehecha: esta medida ya no la espera nadie
+                        return
+                    self._bridge.size.emit(batch, key, dir_size(d) if d else 0)
+                except RuntimeError:                       # la página se cerró mientras medía
+                    return
         threading.Thread(target=work, daemon=True, name="programas-tamano").start()
 
     def _size_ready(self, batch: int, key: str, n):
@@ -716,6 +834,8 @@ class ProgramsPage(QWidget):
                 t.detail_vals["OCUPA"].setText(t.size_text)
             if self.working != key:
                 t.set_meta()
+                if key in self.check_res:                  # (lo que dijo el «Chequeo» sigue a la vista)
+                    t.meta.setText(self.check_res[key].text)
         if len(self._sizes) == sum(1 for x in self.tiles.values() if x.st.installed):
             self.stat_disk.num.setText(human_size(sum(self._sizes.values())))
 
@@ -812,7 +932,7 @@ class ProgramsPage(QWidget):
         n = res.count("nueva")
         self.stat_upd.num.setText(str(n) if n else "Al día")
 
-    def _open_dir(self, d: Optional[Path]):
+    def _open_dir(self, d: Path | None):
         if not d:
             return
         from PySide6.QtCore import QUrl
@@ -846,6 +966,184 @@ class ProgramsPage(QWidget):
         if tile:
             tile.meta.setText(text)
         return ok
+
+    # ---------------------------------------------------------------- chequeo de los perfiles (22-dic-2026)
+    _CHECK_PILL = {"listo": ("✓ Listo", "ok"), "puesto": ("✓ Arreglado", "ok"), "aviso": ("⚠ Revisar", "warn"),
+                   "abrir": ("⚠ Por abrir", "warn"), "mal": ("⚠ Falta algo", "error"), "imagen": ("Sin revisar", "warn")}
+    _WITH_PROFILE = ("dxo", "imagen", "arams", "luminar")
+
+    def check_profiles(self) -> bool:
+        """«Chequeo»: cada programa instalado, por dentro (preajustes.examine): su perfil, lo que lleva y lo que necesita. Lo
+        que se puede arreglar se arregla al momento; el perfil de Imagen vive en su cuenta: si no consta que esta cuenta lo
+        tenga, se pregunta y se abre la app. Con la app abierta el botón dice «Parar». → True si empezó o terminó."""
+        from rawflow import preajustes
+        from rawflow.ux_dialogos import ask, tell
+        if self.checking:
+            self.stop_check()
+            return False
+        if self.busy():
+            tell(self.window(), "Hay un evento en marcha",
+                 "RawFlow ya comprueba cada perfil en su paso. Para revisarlos todos, espera a que termine.", "warn")
+            return False
+        if self.working or self.deep_busy:
+            tell(self.window(), "Espera un momento", "Está terminando otro trabajo con un programa.", "info")
+            return False
+        res = {k: preajustes.examine(k) for k, t in self.tiles.items() if t.st.installed}
+        if any(r.kind == "puesto" for r in res.values()):
+            self.refresh()                                 # (su ficha y su aviso «Falta preajuste», al día)
+        self._drop_card()
+        self.check_res = res
+        for k in self.check_res:
+            self._show_check(k)
+        if "imagen" in res and res["imagen"].kind == "imagen":
+            from rawflow import imagen_win
+            name = imagen_win.expected_profile()
+            where = " en el monitor de la izquierda" if len(QApplication.screens()) > 1 else ""
+            if ask(self.window(), "¿Revisar el perfil de Imagen AI?",
+                   f"El perfil «{name}» vive en tu cuenta de Imagen: para verlo hay que abrir la app. RawFlow la abre{where}, lo "
+                   "busca en la Biblioteca de perfiles y, si falta, lo añade. Es gratis: no sube fotos, no crea "
+                   "proyectos y nunca entra en la Tienda.\n\nLas herramientas no van en el perfil: RawFlow las marca al "
+                   f"crear el proyecto de cada evento ({imagen_win.tools_names()}).\n\n"
+                   "Tarda cerca de un minuto y pulsa unas cuantas veces; "
+                   "puedes pararlo con el mismo botón.", "Revisar Imagen", "Ahora no", "question"):
+                self._check_app("imagen")
+                return True
+        self._check_done()
+        return True
+
+    def _show_check(self, key: str):
+        tile, got = self.tiles.get(key), self.check_res[key]
+        if tile is not None:
+            text, kind = self._CHECK_PILL[got.kind]
+            if key in self._WITH_PROFILE:
+                text = {"listo": "✓ Perfil listo", "puesto": "✓ Perfil puesto"}.get(got.kind, text)
+            tile.set_state(text, kind)
+            tile.meta.setText(got.text)
+            tile.setToolTip("\n".join(x for _, x in got.lines) or got.text)
+
+    def _check_app(self, key: str, runner=None):
+        """El perfil de Imagen, en su app y en otro hilo. Con dos monitores, todo en el de la izquierda (como en un
+        evento): el otro queda libre y el teclado se devuelve."""
+        self.working = self.checking = key
+        self._chk_stop = False
+        self.btn_profiles.setText("Parar")
+        self.btn_profiles.setIcon(_qta("ph.stop", T.TEXT))
+        tile = self.tiles.get(key)
+        if tile is not None:
+            tile.set_state("Revisando…", "busy")
+            tile.set_busy(True, "Abriendo Imagen AI…")
+        self._quiet(True)
+
+        def work():
+            try:
+                if runner is None:
+                    from rawflow import imagen_win
+                    good, text = imagen_win.ensure_profile(self._bridge.line.emit, lambda: self._chk_stop)
+                else:
+                    good, text = runner(self._bridge.line.emit, lambda: self._chk_stop)
+            except Exception as e:  # noqa: BLE001
+                good, text = False, f"{type(e).__name__}: {e}"
+            self._bridge.checked.emit(key, good, text)
+        threading.Thread(target=work, daemon=True, name=f"chequeo-{key}").start()
+
+    def stop_check(self, event: bool = False):
+        """Para el «Chequeo» de Imagen. `event`: empieza un evento, que ya puso él su monitor de trabajo (no tocarlo)."""
+        if not self.checking:
+            return
+        self._chk_stop = True
+        self._chk_quiet = self._chk_quiet and not event
+        self.btn_profiles.setEnabled(False)
+        self.btn_profiles.setText("Parando…")
+
+    def _quiet(self, on: bool):
+        if sys.platform != "win32" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+            return
+        try:
+            from rawflow import winscreen
+            if on:
+                hide_from_capture(self.window())           # (si RawFlow queda encima de Imagen, se lee Imagen)
+                mons = winscreen.monitors()
+                self._chk_quiet = len(mons) > 1
+                if self._chk_quiet:
+                    winscreen.set_work(mons[0], quiet=True)
+            elif self._chk_quiet:
+                self._chk_quiet = False
+                winscreen.set_work(None, quiet=False)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"    (modo tranquilo no disponible: {e})")
+
+    def _checked(self, key: str, good: bool, text: str):
+        from rawflow import preajustes
+        stopped = self._chk_stop or text.startswith("Cancelado")
+        self.working = self.checking = None
+        self._chk_stop = False
+        self._quiet(False)
+        self.btn_profiles.setEnabled(True)
+        self.btn_profiles.setText("Chequeo")
+        self.btn_profiles.setIcon(_qta("ph.checks", T.TEXT))
+        text = text[:1].upper() + text[1:]
+        if good:
+            got = preajustes.examine(key)                 # (ya consta en su cuenta: con sus herramientas y su plan)
+            if got.kind == "imagen":                      # (su registro no dice qué cuenta es: vale lo que se vio en la app)
+                got = preajustes.Chequeo("listo", text, [("ok", text)])
+            if "añadido" in text:
+                got.kind, got.text = "puesto", text
+                got.lines.insert(0, ("puesto", "Tu cuenta no tenía el perfil: añadido ahora"))
+        elif stopped:
+            got = preajustes.Chequeo("imagen", "Chequeo parado: su perfil queda sin revisar",
+                                     [("aviso", "Chequeo parado: su perfil queda sin revisar")])
+        else:
+            got = preajustes.Chequeo("mal", text, [("mal", text)])
+        self.check_res[key] = got
+        tile = self.tiles.get(key)
+        if tile is not None:
+            tile.set_busy(False)
+        self._show_check(key)
+        self._check_done()
+
+    def _check_done(self) -> str:
+        """El resumen: al registro, en un aviso y, con todo lo que se miró, en la tarjeta de encima de la lista."""
+        name = lambda k: self.tiles[k].st.prog.name if k in self.tiles else k      # noqa: E731
+        res = self.check_res
+        made = [name(k) for k, r in res.items() if r.kind == "puesto"]
+        bad = [k for k, r in res.items() if r.kind not in ("listo", "puesto")]
+        for k, r in res.items():
+            self.log(f"{'✓' if k not in bad else '⚠'} Chequeo · {name(k)}: " + " | ".join(x for _, x in r.lines))
+        if not res:
+            text = "Chequeo: no hay programas instalados"
+        elif not bad:
+            text = f"Chequeo: {len(res)} de {len(res)} bien" + (f" · arreglado ahora: {', '.join(made)}" if made else "")
+        else:
+            text = f"Chequeo: {len(res) - len(bad)} de {len(res)} bien · mira {', '.join(name(k) for k in bad)}"
+        self.log(text)
+        self._drop_card()
+        if res:
+            from rawflow import anim
+            rows = [(name(k), res[k].lines if k in res else [("info", "No está instalado en este equipo")]) for k in self.tiles]
+            kind = "ok" if not bad else "error" if any(res[k].kind == "mal" for k in bad) else "warn"
+            self.card = CheckCard(self, text.replace("Chequeo: ", "Chequeo · ", 1), kind, rows)
+            self.card.hide()
+            self.card_box.addWidget(self.card)
+            anim.reveal(self.card)
+        try:
+            from rawflow import ux
+            ux.toast(self.window().centralWidget() if hasattr(self.window(), "centralWidget") else self.window(),
+                     text, "warn" if bad else "ok")
+        except Exception:  # noqa: BLE001
+            pass
+        return text
+
+    def hide_card(self):
+        if self.card is not None:
+            from rawflow import anim
+            anim.conceal(self.card)
+
+    def _drop_card(self):
+        if self.card is not None:
+            self.card_box.removeWidget(self.card)
+            self.card.hide()
+            self.card.deleteLater()
+            self.card = None
 
     # ---------------------------------------------------------------- volver a instalar
     def ask_install(self, st: pa.Status) -> bool:
@@ -954,7 +1252,7 @@ class ProgramsPage(QWidget):
             tile.setToolTip(text)
         self._show_report(key)
         from rawflow import cuentas
-        if good and key in cuentas.NAMES and not cuentas.email(key) and tile is not None and self.isVisible():
+        if good and cuentas.auto(key) and not cuentas.email(key) and tile is not None and self.isVisible():
             from PySide6.QtCore import QTimer                # (después del aviso: la ventana de la cuenta)
             QTimer.singleShot(600, self, lambda: self.edit_account(self.tiles[key].st, after_install=True)
                               if key in self.tiles else None)
@@ -1022,7 +1320,9 @@ class ProgramsPage(QWidget):
         """Cada paso de desinstalar o instalar: al registro y, en la fila, en qué va."""
         self.log(text)
         tile = self.tiles.get(self.working or "")
-        if tile is not None and text.startswith(tile.st.prog.name + ":"):
+        if tile is not None and self.checking:              # («Imagen: compruebo el perfil…»)
+            tile.meta.setText(text.strip().removeprefix("Imagen: "))
+        elif tile is not None and text.startswith(tile.st.prog.name + ":"):
             tile.meta.setText(text.split(":", 1)[1].strip())
 
     def _finished(self, key: str, good: bool, text: str):

@@ -1,4 +1,9 @@
+import os
 import sys
+
+# (22-dic-2026) Al cargarse, numpy reserva 32 MB por cada hilo que piensa usar (24 en un i7-14700F: 740 MB) para cuentas
+# grandes que RawFlow no hace. Con 4 hilos son 100, y las suyas tardan lo mismo. Va antes de cualquier otro import.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
 if __name__ == "__main__":
     if "--escuchar" in sys.argv or "--bloqueo" in sys.argv:   # Windows (RawFlow.exe): escucha «Esc ×3» para cancelar

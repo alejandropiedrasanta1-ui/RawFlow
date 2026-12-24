@@ -17,7 +17,6 @@ import sys
 import threading
 import time
 from ctypes import wintypes
-from typing import List, Optional, Tuple
 
 if sys.platform == "win32":
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -41,7 +40,7 @@ def dpi_aware() -> None:
         pass
 
 
-def virtual_rect() -> Tuple[int, int, int, int]:
+def virtual_rect() -> tuple[int, int, int, int]:
     """(x, y, ancho, alto) de todas las pantallas juntas."""
     g = user32.GetSystemMetrics
     return g(76), g(77), g(78), g(79)
@@ -162,7 +161,7 @@ _PERSON = {"base": (0, 0), "poll": 0}
 _VKS = tuple(range(1, 255))
 
 
-def _key_states() -> List[int]:
+def _key_states() -> list[int]:
     return [user32.GetAsyncKeyState(vk) for vk in _VKS]       # (todas: leerlas borra su «pulsada desde la otra vez»)
 
 
@@ -305,7 +304,7 @@ def _blank(shot) -> bool:
     return data.count(data[:4]) * 4 == len(data)
 
 
-def capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -> Tuple[int, int, int, int, bytes]:
+def capture(rect: tuple[int, int, int, int] | None = None, scale: int = 1) -> tuple[int, int, int, int, bytes]:
     """Captura (x, y, ancho, alto) del escritorio → (x, y, ancho, alto, BGRA de arriba abajo). Con `scale` > 1 la
     imagen sale ampliada (ancho y alto × scale): la letra pequeña de algunas apps se lee mucho mejor así. Las
     ventanas de RawFlow (pantalla de proceso, «Parar»…) se ocultan solo durante la captura. Con «Apagar monitores»
@@ -332,7 +331,7 @@ def _capture_hiding_ours(rect, scale: int):
                 _hide_ours(False)
 
 
-def _capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -> Tuple[int, int, int, int, bytes]:
+def _capture(rect: tuple[int, int, int, int] | None = None, scale: int = 1) -> tuple[int, int, int, int, bytes]:
     dpi_aware()
     x, y, sw, sh = rect or virtual_rect()
     w, h = sw * scale, sh * scale
@@ -372,7 +371,7 @@ def _capture(rect: Optional[Tuple[int, int, int, int]] = None, scale: int = 1) -
         user32.ReleaseDC(None, sdc)
 
 
-def wait_stable(rect: Optional[Tuple[int, int, int, int]], min_s: float = 1.0, max_s: float = 4.0,
+def wait_stable(rect: tuple[int, int, int, int] | None, min_s: float = 1.0, max_s: float = 4.0,
                 settle: float = 0.8, should_stop=None) -> float:
     """5-dic-2026 (4.65, mejora 9): en vez de esperar un tiempo FIJO a que una app «termine de dibujar», se espera a
     que esa zona de la pantalla deje de cambiar `settle` s seguidos (mínimo `min_s`, como mucho `max_s`: nunca más
@@ -465,10 +464,10 @@ def _crop(w: int, bgra: bytes, x: int, y: int, cw: int, ch: int) -> bytes:
     return b"".join(mv[(y + r) * w * 4 + x * 4:(y + r) * w * 4 + (x + cw) * 4] for r in range(ch))
 
 
-def _lines(res, x0: float, y0: float) -> List[dict]:
+def _lines(res, x0: float, y0: float) -> list[dict]:
     """Las palabras de un mismo renglón se juntan solo si están pegadas: dos botones en la misma fila
     («Cancelar» … «Guardar») salen por separado."""
-    out: List[dict] = []
+    out: list[dict] = []
     for line in res.lines:
         grupo: list = []
 
@@ -491,7 +490,7 @@ def _lines(res, x0: float, y0: float) -> List[dict]:
     return out
 
 
-def ocr(rect: Optional[Tuple[int, int, int, int]] = None, shot=None, scale: int = 1) -> List[dict]:
+def ocr(rect: tuple[int, int, int, int] | None = None, shot=None, scale: int = 1) -> list[dict]:
     """Texto a la vista → [{"t", "x", "y", "w", "h"}] en píxeles del escritorio.
     Una ventana grande se lee por trozos solapados: el OCR de Windows se deja rótulos (medido: en una ventana de
     3462×1462 no veía «Atrás» ni «Siguiente» del pie del diálogo; leyendo esa franca aparte, sí)."""
@@ -507,7 +506,7 @@ def ocr(rect: Optional[Tuple[int, int, int, int]] = None, shot=None, scale: int 
         nx = max(1, -(-(w - TILE_OVER) // (TILE_W - TILE_OVER)))
         ny = max(1, -(-(h - TILE_OVER) // (TILE_H - TILE_OVER)))
         tw, th = -(-(w + (nx - 1) * TILE_OVER) // nx), -(-(h + (ny - 1) * TILE_OVER) // ny)
-        found: List[dict] = []
+        found: list[dict] = []
         for j in range(ny):
             for i in range(nx):
                 tx = min(max(0, i * (tw - TILE_OVER)), w - tw)
@@ -515,7 +514,7 @@ def ocr(rect: Optional[Tuple[int, int, int, int]] = None, shot=None, scale: int 
                 found += _lines(_recognize(tw, th, _crop(w, bgra, tx, ty, tw, th)), x0 + tx, y0 + ty)
     # en los solapes un rótulo sale dos veces (o cortado en uno de los trozos): se queda el más largo
     found.sort(key=lambda b: -len(b["t"]))
-    out: List[dict] = []
+    out: list[dict] = []
     for b in found:
         dup = False
         for o in out:
@@ -565,7 +564,7 @@ def _send(*inputs: _INPUT) -> None:
 #   · el teclado se le devuelve a su ventana en cuanto RawFlow lleva un rato sin tocar nada (o en cuanto ella mueve
 #     el ratón o teclea), para que lo que escriba no acabe en Luminar.
 QUIET = [False]
-WORK: List[Optional[Tuple[int, int, int, int]]] = [None]      # (x, y, ancho, alto) en píxeles reales
+WORK: list[tuple[int, int, int, int] | None] = [None]      # (x, y, ancho, alto) en píxeles reales
 APP_EXES: set = set()                                          # .exe que maneja RawFlow (en minúsculas)
 _OURS = [0]                                                    # GetTickCount de lo último que mandó RawFlow
 IDLE_MS = 400                                                  # quieto al menos esto antes de un clic
@@ -573,17 +572,17 @@ GIVE_BACK_S = 3.0                                              # sin acciones de
 # (revisión 26-nov-2026: con 0,6-2 s y «en cuanto mueva el ratón» se cerraban los menús ENTRE dos pasos —Archivo →
 # Exportar a—. Ahora solo tras 3 s sin acciones y nunca con un menú abierto; si la persona TECLEA con una app de
 # RawFlow delante, winlock se traga la tecla y pide give_back_now(): eso protege de verdad.)
-_FOCUS = {"user": None, "last": 0.0, "thread": None, "busy": 0}
+_FOCUS = {"user": None, "last": 0.0, "thread": None, "busy": 0, "past": []}   # past: sus últimas ventanas, la de ahora 1.ª
 _FLOCK = threading.RLock()                                     # nada de devolver el teclado a mitad de una acción
 if sys.platform == "win32":
     kernel32.GetTickCount.restype = wintypes.DWORD             # (era c_long: negativo tras 24,8 días encendido)
 _MODS = (0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C)       # botones del ratón · Mayús · Ctrl · Alt · Windows
 
 
-def monitors() -> List[Tuple[int, int, int, int]]:
+def monitors() -> list[tuple[int, int, int, int]]:
     """Rectángulos (x, y, ancho, alto) de cada monitor, en píxeles reales, de izquierda a derecha."""
     dpi_aware()
-    out: List[Tuple[int, int, int, int]] = []
+    out: list[tuple[int, int, int, int]] = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
     def each(_h, _dc, r, _l):
@@ -594,11 +593,11 @@ def monitors() -> List[Tuple[int, int, int, int]]:
     return sorted(out)
 
 
-def set_work(rect: Optional[Tuple[int, int, int, int]], quiet: bool = True) -> None:
+def set_work(rect: tuple[int, int, int, int] | None, quiet: bool = True) -> None:
     with _FLOCK:
         WORK[0] = rect
         QUIET[0] = bool(quiet and rect)
-        _FOCUS["user"], _FOCUS["last"], _FOCUS["busy"] = None, 0.0, 0
+        _FOCUS["user"], _FOCUS["last"], _FOCUS["busy"], _FOCUS["past"] = None, 0.0, 0, []
         _SAVED[0] = None
         th = _AWAY.get("thread")
         if QUIET[0] and sys.platform == "win32" and not (th and th.is_alive()):
@@ -642,7 +641,7 @@ _SHELL_EXES = ("shellexperiencehost.exe", "searchhost.exe", "startmenuexperience
                "lockapp.exe", "searchapp.exe", "shellhost.exe")
 
 
-def free_monitor() -> Optional[Tuple[int, int, int, int]]:
+def free_monitor() -> tuple[int, int, int, int] | None:
     """El monitor que queda libre para la persona (el más grande que no es el de trabajo)."""
     r = WORK[0]
     others = [m for m in monitors() if m != r]
@@ -687,7 +686,7 @@ def keep_users_away() -> int:
     return n
 
 
-def _target(rect, src, dst) -> Tuple[int, int, int, int]:
+def _target(rect, src, dst) -> tuple[int, int, int, int]:
     """Dónde queda una ventana `rect` llevada del monitor `src` (None: se centra) al `dst`: mismo tamaño si cabe y
     el mismo sitio relativo, siempre ENTERA dentro de `dst`."""
     x, y, ww, hh = rect
@@ -718,7 +717,7 @@ def _move_into(hwnd, rect, src, dst, rezoom: bool, fill: bool = False) -> None:
         user32.ShowWindow(hwnd, 3)                                      # SW_MAXIMIZE (en ese monitor)
 
 
-def work_area(mon: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+def work_area(mon: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
     """(x, y, ancho, alto) del monitor `mon` sin su barra de tareas (lo que ocupa una ventana maximizada ahí)."""
     class _MI(ctypes.Structure):
         _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
@@ -830,7 +829,7 @@ def _hook_stop() -> None:
         user32.PostThreadMessageW(tid, 0x0012, 0, 0)                    # WM_QUIT
 
 
-def windows_rect(hwnd) -> Optional[Tuple[int, int, int, int]]:
+def windows_rect(hwnd) -> tuple[int, int, int, int] | None:
     r = wintypes.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
         return None
@@ -843,8 +842,78 @@ def windows_rect(hwnd) -> Optional[Tuple[int, int, int, int]]:
 MOVE_USERS = [False]
 
 
+def _class_of(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(wintypes.HWND(hwnd), buf, 128)
+    return buf.value.lower()
+
+
+def _remember(hwnd, exe: str) -> bool:
+    """(22-dic-2026, revisión) Apunta `hwnd` como la ventana de la persona, y se acuerda de las 5 últimas: con una sola,
+    si la cerraba y Windows ponía delante Imagen o Luminar, ya no había a quién devolverle el teclado. Las pasajeras
+    (menú Inicio, buscador, Alt+Tab, selector de archivos, permisos de Windows) no se apuntan. El escritorio, sí."""
+    if exe in _SHELL_EXES or exe in SYSTEM_PROMPTS or _class_of(hwnd) in _SHELL_CLASSES[2:]:
+        return False
+    with _FLOCK:
+        _FOCUS["user"] = hwnd
+        _FOCUS["past"] = [hwnd] + [h for h in _FOCUS.get("past") or [] if h != hwnd][:4]
+    return True
+
+
+def _person_window():
+    """La ventana de la persona a la que devolver el teclado: la última que siga abierta y a la vista."""
+    for h in [_FOCUS["user"]] + list(_FOCUS.get("past") or []):
+        v = wintypes.HWND(h)
+        if h and user32.IsWindow(v) and user32.IsWindowVisible(v) and not user32.IsIconic(v):
+            return h
+    h = _FOCUS["user"]                                  # todas minimizadas: la última, si sigue abierta
+    return h if h and user32.IsWindow(wintypes.HWND(h)) else None
+
+
+def _note_user() -> str:
+    """(22-dic-2026, prueba real de 5 fotos: Imagen tuvo el teclado 188 de los 193 s del paso 4, y también mientras DxO
+    y la Selección IA trabajaban) La ventana de la persona solo se apuntaba al ir a hacer un clic (begin_action); si la
+    app se ponía delante SOLA al abrirse, para entonces ya no se sabía a quién devolverle el teclado. Ahora se mira cada
+    0,5 s: la última ventana suya queda apuntada y, si una app del evento tiene el teclado sin que RawFlow esté haciendo
+    nada con ella, empieza la cuenta de GIVE_BACK_S. No si la persona está usando ese monitor (la abrió ella para mirar).
+    Devuelve «persona», «app» o ''."""
+    with _FLOCK:
+        if _FOCUS["busy"]:
+            return ""
+    fg = user32.GetForegroundWindow()
+    if not fg:
+        return ""
+    pid, exe = _exe_of_hwnd(fg)
+    if not exe or pid == os.getpid():
+        return ""
+    if not is_event_app(exe):
+        with _FLOCK:
+            if not _FOCUS["busy"]:
+                _remember(fg, exe)
+        return "persona"
+    if user_active(2000) and _inside(WORK[0], *cursor_pos()):
+        return ""
+    with _FLOCK:
+        if _FOCUS["user"] and not _FOCUS["last"] and not _FOCUS["busy"]:
+            _FOCUS["last"] = time.monotonic()
+            _start_give_back()
+    return "app"
+
+
+def _start_give_back() -> None:
+    th = _FOCUS["thread"]
+    if th is None or not th.is_alive():
+        th = threading.Thread(target=_give_back_loop, daemon=True, name="teclado-a-la-persona")
+        _FOCUS["thread"] = th
+        th.start()
+
+
 def _away_loop() -> None:
     while QUIET[0]:
+        try:
+            _note_user()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if MOVE_USERS[0]:
                 keep_users_away()
@@ -907,7 +976,7 @@ class _PT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
 
-def cursor_pos() -> Tuple[int, int]:
+def cursor_pos() -> tuple[int, int]:
     p = _PT()
     user32.GetCursorPos(ctypes.byref(p))
     return p.x, p.y
@@ -918,7 +987,7 @@ def _set_cursor(x: int, y: int) -> None:
     _CUR_T[0] = kernel32.GetTickCount()           # (para «Apagar monitores»: este movimiento es de RawFlow)
 
 
-def _exe_of_hwnd(hwnd) -> Tuple[int, str]:
+def _exe_of_hwnd(hwnd) -> tuple[int, str]:
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
     h = kernel32.OpenProcess(0x1000, False, pid.value)
@@ -984,8 +1053,8 @@ def begin_action(should_stop=None) -> None:
         fg = user32.GetForegroundWindow()
         if fg:
             pid, exe = _exe_of_hwnd(fg)
-            if pid != _os.getpid() and exe not in APP_EXES:
-                _FOCUS["user"] = fg
+            if exe and pid != _os.getpid() and not is_event_app(exe):
+                _remember(fg, exe)
     wait_user_idle(should_stop=should_stop)
     with _FLOCK:                              # (20-dic-2026, nº 147) desde aquí RawFlow tiene el ratón y el teclado
         if not BUSY["since"]:
@@ -1009,11 +1078,7 @@ def end_action() -> None:
         if not _FOCUS["busy"] and BUSY["since"]:          # (nº 147) acabó una acción: se suma lo que duró
             BUSY["total"] += time.monotonic() - BUSY["since"]
             BUSY["since"], BUSY["n"] = 0.0, BUSY["n"] + 1
-        th = _FOCUS["thread"]
-        if th is None or not th.is_alive():
-            th = threading.Thread(target=_give_back_loop, daemon=True, name="teclado-a-la-persona")
-            _FOCUS["thread"] = th
-            th.start()
+        _start_give_back()
 
 
 class _GTI(ctypes.Structure):
@@ -1039,17 +1104,20 @@ def _give_back(now_: bool) -> bool:
     with _FLOCK:
         if not QUIET[0] or _FOCUS["busy"]:
             return False
-        last, user = _FOCUS["last"], _FOCUS["user"]
-        if not user or (not now_ and (not last or time.monotonic() - last < GIVE_BACK_S)):
+        last = _FOCUS["last"]
+        if not _FOCUS["user"] or (not now_ and (not last or time.monotonic() - last < GIVE_BACK_S)):
             return False
         try:
-            fg = user32.GetForegroundWindow()
-            if not fg or fg == user or _exe_of_hwnd(fg)[1] not in APP_EXES:
+            user, fg = _person_window(), user32.GetForegroundWindow()
+            if not fg or fg == user or not is_event_app(_exe_of_hwnd(fg)[1]):
                 _FOCUS["last"] = 0.0
                 return False
             if not now_ and _in_menu(fg):            # menú abierto: RawFlow está a mitad de algo
                 return False
-            if user32.IsWindow(wintypes.HWND(user)):
+            if not now_ and user_active(2000) and _inside(WORK[0], *cursor_pos()):
+                _FOCUS["last"] = 0.0                 # (22-dic-2026, revisión) está usando ESE monitor: no se le quita
+                return False                         # (cuando lo deje quieto, _note_user empieza la cuenta otra vez)
+            if user:
                 _FOCUS["last"] = 0.0
                 return _force_foreground(user)
         except Exception:  # noqa: BLE001
@@ -1142,10 +1210,10 @@ def move(x: float, y: float) -> None:
 CLICK_IDLE_MS = 120          # quieto esto antes de un clic de RawFlow (el clic ya es atómico: ver click)
 
 
-AVOID: List[int] = []     # ventanas de RawFlow que reciben clics (botón «Parar»): se apartan si un clic cae encima
+AVOID: list[int] = []     # ventanas de RawFlow que reciben clics (botón «Parar»): se apartan si un clic cae encima
 
 
-def _out_of_the_way(x: float, y: float) -> List[int]:
+def _out_of_the_way(x: float, y: float) -> list[int]:
     """Esconde un momento las ventanas de AVOID que tapan (x, y): el clic de RawFlow va a la app de debajo, no al
     botón «Parar» (revisión 26-nov-2026: se lo tragaba, y dos seguidos en 4 s paraban el evento)."""
     hidden = []
@@ -1209,7 +1277,7 @@ def click(x: float, y: float, n: int = 1, right: bool = False, restore: bool = T
                 user32.ShowWindow(hwnd, 4)                          # SW_SHOWNOACTIVATE: vuelve sin coger el foco
 
 
-_SAVED: List[Optional[Tuple[int, int]]] = [None]     # dónde tenía la persona el cursor antes de los clics
+_SAVED: list[tuple[int, int] | None] = [None]     # dónde tenía la persona el cursor antes de los clics
 
 
 def restore_cursor() -> None:
@@ -1307,11 +1375,11 @@ def system_prompt() -> str:
     return ""
 
 
-def windows(title_part: str = "", exe: str = "") -> List[dict]:
+def windows(title_part: str = "", exe: str = "") -> list[dict]:
     """Ventanas visibles de primer nivel cuyo título contiene `title_part` y/o cuyo programa es `exe` (p. ej.
     «ImagenAI.exe»): [{"hwnd", "title", "pid", "exe", "rect": (x, y, w, h)}], la de delante primero."""
     dpi_aware()
-    found: List[dict] = []
+    found: list[dict] = []
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -1360,15 +1428,52 @@ def windows(title_part: str = "", exe: str = "") -> List[dict]:
     return found
 
 
-def minimize_quiet(exe_prefixes: Tuple[str, ...]) -> int:
+def minimize_quiet(exe_prefixes: tuple[str, ...]) -> int:
     """Minimiza SIN activarlas (no roba el foco ni el ratón) las ventanas visibles de los programas cuyo .exe empieza
     por alguno de `exe_prefixes` (en minúsculas). Para lo que trabaja solo y no hace falta ver (DxO por lotes).
-    Devuelve cuántas minimizó."""
+    Devuelve cuántas minimizó.
+    (22-dic-2026) Si una de ellas está DELANTE (JPEGmini se pone delante al abrirse y se queda con el teclado), esa se
+    minimiza con SW_MINIMIZE: Windows activa entonces la ventana siguiente —la de la persona— y el teclado vuelve a
+    ella. Con SW_SHOWMINNOACTIVE seguiría «activa» aunque minimizada."""
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    fg = user32.GetForegroundWindow()
     n = 0
     for w in windows():
         if not w["min"] and w["exe"].lower().startswith(exe_prefixes):
-            user32.ShowWindow(w["hwnd"], 7)                         # SW_SHOWMINNOACTIVE
+            user32.ShowWindow(w["hwnd"], 6 if w["hwnd"] == fg else 7)   # SW_MINIMIZE / SW_SHOWMINNOACTIVE
+            n += 1
+    return n
+
+
+def keep_away(exe_prefixes: tuple[str, ...], memo: dict, minimize: bool = True) -> bool:
+    """(22-dic-2026, «sin que me toque el mouse o el teclado para el monitor derecho») Para un programa que trabaja solo
+    y se empeña en ponerse delante (JPEGmini: al abrirse y otra vez al empezar, incluso minimizado). Cada vez que se
+    llama: si una ventana suya tiene el teclado, se le devuelve a la última ventana que la persona tenía delante
+    (`memo["user"]`, que esta función va apuntando entre llamadas). True si lo devolvió. Con `minimize`, además sus
+    ventanas se minimizan sin activarlas (JPEGmini no: minimizado tarda un 30 % más).
+    Medido con 5 fotos: JPEGmini tenía el teclado 2,2 s de 3,9 (todo su trabajo); así, 0,06-0,10 s."""
+    if minimize:
+        minimize_quiet(exe_prefixes)
+    fg = user32.GetForegroundWindow()
+    if not fg:
+        return False
+    if not _exe_of_hwnd(fg)[1].startswith(exe_prefixes):
+        memo["user"] = fg                                           # la ventana de la persona (o de RawFlow): se apunta
+        return False
+    user = memo.get("user")
+    if user and user32.IsWindow(wintypes.HWND(user)):
+        return _force_foreground(user)
+    return False
+
+
+def restore_quiet(exe_prefixes: tuple[str, ...]) -> int:
+    """Lo contrario de minimize_quiet: vuelve a mostrar, SIN activarlas, las ventanas minimizadas de esos programas
+    (para leerlas: una minimizada no se puede capturar). Devuelve cuántas mostró."""
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    n = 0
+    for w in windows():
+        if w["min"] and w["exe"].lower().startswith(exe_prefixes):
+            user32.ShowWindow(w["hwnd"], 4)                         # SW_SHOWNOACTIVATE
             n += 1
     return n
 
@@ -1437,6 +1542,41 @@ def activate(hwnd: int, maximize: bool = True, primary: bool = False) -> bool:
     return user32.GetForegroundWindow() == hwnd
 
 
+def modal_over(hwnd: int) -> list[dict]:
+    """(22-dic-2026) Las ventanas que tienen BLOQUEADA a `hwnd`: si está deshabilitada, las otras de su mismo programa que
+    sí atienden, también las que no tienen título (windows() no las ve). [{"hwnd", "title", "pid", "exe", "rect"}], la de
+    delante primero; [] si no está bloqueada. El aviso de versión nueva de Luminar es así: una ventana suelta, sin título
+    y sin dueño, que se queda DETRÁS al traer Luminar delante: se ve normal, pero no hace caso a ningún clic."""
+    user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    if not hwnd or user32.IsWindowEnabled(hwnd):
+        return []
+    pid0, exe = _exe_of_hwnd(hwnd)
+    out: list[dict] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _l):
+        if h != hwnd and user32.IsWindowVisible(h) and user32.IsWindowEnabled(h):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(wintypes.HWND(h), ctypes.byref(pid))
+            r = windows_rect(h)
+            if pid.value == pid0 and r and r[2] >= 120 and r[3] >= 60:
+                buf = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(wintypes.HWND(h), buf, 256)
+                out.append({"hwnd": h, "title": buf.value, "pid": pid0, "exe": exe, "rect": r})
+        return True
+    user32.EnumWindows(each, 0)
+    return out
+
+
+def raise_quiet(hwnd: int) -> None:
+    """Pone una ventana encima de las demás SIN activarla (no le quita el teclado a nadie): para poder leerla."""
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, wintypes.UINT]
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)       # HWND_TOP · NOSIZE NOMOVE NOACTIVATE
+
+
 def close_window(hwnd: int) -> None:
     """Cierra una ventana como si se pulsara su X (no fuerza nada)."""
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -1470,7 +1610,7 @@ def set_clipboard(text: str) -> None:
         user32.CloseClipboard()
 
 
-def get_clipboard() -> Optional[str]:
+def get_clipboard() -> str | None:
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.GetClipboardData.restype = wintypes.HANDLE
     user32.GetClipboardData.argtypes = [wintypes.UINT]
@@ -1528,7 +1668,7 @@ def _dlg_edit(hwnd):
     return found[0] if found else None
 
 
-def _msg(hwnd, msg: int, wp: int = 0, lp: int = 0, ms: int = 3000) -> Optional[int]:
+def _msg(hwnd, msg: int, wp: int = 0, lp: int = 0, ms: int = 3000) -> int | None:
     """SendMessage con tiempo límite (un programa colgado no cuelga a RawFlow). None = no contestó."""
     user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                                            wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
@@ -1537,7 +1677,7 @@ def _msg(hwnd, msg: int, wp: int = 0, lp: int = 0, ms: int = 3000) -> Optional[i
     return int(r.value) if ok else None
 
 
-def dialog_text(edit) -> Optional[str]:
+def dialog_text(edit) -> str | None:
     n = _msg(edit, 0x000E)                                          # WM_GETTEXTLENGTH
     if n is None:
         return None

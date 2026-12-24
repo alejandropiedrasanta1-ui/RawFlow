@@ -22,7 +22,6 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
@@ -197,7 +196,7 @@ def album_current(alb: Path, final: Path) -> bool:
     return alb.stat().st_mtime >= newest - 60
 
 
-def event_root(path: Path) -> "Path | None":
+def event_root(path: Path) -> Path | None:
     """Si una carpeta arrastrada es un evento de RawFlow (o una de sus carpetas), el evento; si no, None."""
     path = Path(path)
     # (14-dic-2026) también los de antes, con número («1 Original»): al seguir o revisar se renombran solos
@@ -210,7 +209,7 @@ def event_root(path: Path) -> "Path | None":
     return None
 
 
-def event_raws(ev: Path) -> List[Path]:
+def event_raws(ev: Path) -> list[Path]:
     """(11-dic-2026, «Proyecto nuevo») Las fotos originales de un evento (o de una carpeta que lo parece): los RAW de
     «1 Original», sueltos o ya en «Fotos buenas»/«Fotos malas»; nunca los DNG de DxO (su carpeta «DNGs») ni la basura
     de macOS («._…», «.DS_Store»)."""
@@ -221,7 +220,7 @@ def event_raws(ev: Path) -> List[Path]:
             if new == RAW_DIR and (Path(ev) / old).is_dir():
                 raw = Path(ev) / old
                 dng = (raw / Path(DNG_DIR).name).resolve()
-    out: List[Path] = []
+    out: list[Path] = []
     if not raw.is_dir():
         return out
     for q in sorted(raw.rglob("*")):
@@ -238,16 +237,17 @@ def event_raws(ev: Path) -> List[Path]:
 
 def event_cleaned(ev: Path, off=()) -> bool:
     """(7-dic-2026) ¿Evento terminado y ya limpio? Al acabar bien se borran los RAW y los JPEG de paso (Imagen AI,
-    Retouch4me…) y en «1 Original» quedan solo los DNG: sin esas carpetas, lo que falta no se puede medir como antes
-    (se rehacía Bridge y Retouch4me). Mientras un evento trabaja, sus RAW siguen ahí hasta el final: sin RAW, con DNG
-    y con fotos entregadas solo puede ser uno ya terminado."""
+    Retouch4me…) y en «Original» quedan solo los DNG: sin esas carpetas, lo que falta no se puede medir como antes
+    (se rehacía Bridge y Retouch4me). Mientras un evento trabaja, sus RAW siguen ahí hasta el final: sin RAW por hacer, con
+    DNG y con fotos entregadas solo puede ser uno ya terminado. (23-dic-2026) Una mala que recuperas después deja su DNG en
+    «DNGs», sin entregar (core.DONE_MARK): aún hay trabajo."""
     ev = Path(ev)
     raw = ev / RAW_DIR
     if not raw.is_dir() or (ev / IMAGEN_DIR).is_dir() or (ev / JPEG_SIN_DIR).is_dir():
         return False
-    if any(q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS and "-DxO" not in q.stem
-           and not q.name.startswith(".") and not (q.parent == raw and core.is_named_dng(q))
-           for q in raw.rglob("*")):
+    if core.good_raws(ev):                             # (las de «Fotos malas» están apartadas: no son trabajo)
+        return False
+    if core.delivered_finals(ev) and not core.all_delivered(ev):
         return False
     # (14-dic-2026) los DNG van sueltos en «Original» con el nombre del evento («… -7.dng»): también es terminado
     if not core.processed_stems(ev / DNG_DIR) and not core.named_dngs(ev):
@@ -262,13 +262,32 @@ def resume_step(ev: Path, off=()):
     None = la carpeta no tiene fotos en «1 Original»."""
     off = set(off)
     core.migrate_event_layout(ev)                      # evento de antes de 4.15: carpetas 1-5
+    core.adopt_delivered(ev, deliver_dir(ev, off))     # (23-dic-2026) uno terminado antes, con sus RAW devueltos a mano
+    if core.delivered_finals(ev) and not new_finals(ev / FINAL_DIR, core.delivered_finals(ev)):      # (24-dic-2026: entregó en «Original/
+        core.bring_finals(ev, deliver_dir(ev, off))                                                  # Retouch4me»: a «Fotos finales»)
+    if core.move_job_left(ev) is not None:             # (23-dic-2026) se cortó copiando: primero, las que faltan
+        return STEP_MOVE, "copiar fotos de la memoria"
+    if core.all_delivered(ev):                         # (23-dic-2026) entregado, pero se cortó (la luz) antes de quitar los
+        core.finish_event(ev, deliver_dir(ev, off))    # JPEG de paso y los RAW: se acaba ahora; si no, se retocaba todo
+        core.clean_original(ev, deliver_dir(ev, off))  # otra vez
+    core.separate_twins(ev)                            # (23-dic-2026) añadidos a uno terminado: los de otra cámara con el mismo
+    movidos = core.only_new(ev, deliver_dir(ev, off))  # número, aparte; y lo ya entregado, fuera de las carpetas de trabajo
+    if core.renamed_finals(ev):                        # (con el nombre de su parte: el que se quedó a medias, y la lista al día)
+        from rawflow import partes
+        partes.completar(ev, deliver_dir(ev, off), bool(movidos))
     core.park_bad_dngs(ev)                             # (7-dic-2026) cada DNG de DxO en su sitio (malas / recuperadas)
     raw, dngs, img, final = folders(ev, STEP_IMG not in off, off)
     goods = core.good_raws(ev)
     done = core.processed_stems(dngs)
-    if not goods and not done:                         # (7-dic-2026) sin RAW pero con DNG: ya se borraron los originales
-        return None
-    if event_cleaned(ev, off):                         # (7-dic-2026) terminado y limpio: nada que seguir
+    limpio = event_cleaned(ev, off)
+    if limpio:                                         # (23-dic-2026) se cortó, o le diste a «Parar», justo antes de ponerles nombre
+        from rawflow import partes
+        falta = partes.pendiente(ev)
+        if falta is not None and core._last_final(deliver_dir(ev, off)) <= falta:      # (ya lo tienen todas: las acabó `completar`)
+            partes.pendiente(ev, quita=True)
+        elif falta is not None:
+            return STEP_MINI, "el nombre de las fotos finales (Maquillaje, Iglesia, Recepción)"
+    if not goods and not done or limpio:               # (sin RAW por hacer ni DNG: vacía, o ya entregada; o, 7-dic-2026, terminada y limpia)
         return None
     sueltas = [q for q in goods if q.parent == raw]    # aún sin separar en buenas y malas
     from rawflow import seleccion
@@ -284,12 +303,13 @@ def resume_step(ev: Path, off=()):
     n_dng = len([q for q in dngs.glob("*.dng") if core.dng_base(q) not in aparte])
     if len(core.jpg_stems(img)) < n_dng:
         return STEP_IMG, "JPEG"
-    n_fin = len([q for q in final.glob("*.jp*g") if not q.name.startswith(".")]) if final.is_dir() else 0
+    antes = core.delivered_finals(ev)                  # (23-dic-2026) las que ya entregó no cuentan: las de ahora van detrás
+    n_fin = len(new_finals(final, antes))
     if n_fin < len(core.jpg_stems(img)):
         return STEP_RET, "fotos finales"
     if luminar_on(off):
         lum = ev / LUM_DIR
-        n_lum = len([q for q in lum.glob("*.jp*g") if not q.name.startswith(".")]) if lum.is_dir() else 0
+        n_lum = len(new_finals(lum, antes))
         if luminar_mod().available()[0] and n_lum < n_fin:
             return STEP_LUM, "las fotos de Luminar"
     if STEP_PRES not in off and not presentation_current(ev / PRES_DIR, deliver_dir(ev, off)):
@@ -299,6 +319,21 @@ def resume_step(ev: Path, off=()):
         if jpegmini_win.available()[0] and jpegmini_win.pending(deliver_dir(ev, off)):
             return STEP_MINI, "JPEGmini (fotos más ligeras)"
     return STEP_IMG, ""
+
+
+def new_finals(folder: Path, antes: int = 0) -> list[Path]:
+    """Las fotos finales de esa carpeta que son de ESTE pase: sin las `antes` primeras (1.jpg … N.jpg), que un evento ya terminado
+    entregó y no se tocan (core.delivered_finals), ni lo que tú hayas puesto ahí después (tu portada, las finales con el nombre
+    del cliente): en un segundo pase solo cuentan los números nuevos y las que se llaman como un JPEG de paso."""
+    if not folder.is_dir():
+        return []
+    out = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg") and not p.name.startswith(".")
+           and not (core.final_number(p) or antes + 1) <= antes]
+    if antes and any(core.final_number(p) is None for p in out):
+        ev = folder.parent.parent if folder.parent.name == RAW_DIR else folder.parent
+        paso = core.jpg_stems(ev / IMAGEN_DIR) | core.jpg_stems(ev / JPEG_SIN_DIR)
+        out = [p for p in out if core.final_number(p) is not None or p.stem.lower() in paso]
+    return out
 
 
 def folders(event: Path, imagen: bool = True, off=()):
@@ -326,6 +361,51 @@ def stage_manager(on: bool):
 # Nunca se cierran: RawFlow, el Finder y lo que es parte de macOS.
 # Al empezar un evento se cierra TODO lo demás, sin excepción (pedido del usuario): solo sigue RawFlow y lo que es
 # parte de macOS. Las ventanas del Finder también se cierran.
+CARD_WAIT = 90.0         # s que el paso 1 espera a que vuelva una memoria que se soltó mientras copiaba
+
+
+def event_gone_text(ev_dir) -> str:
+    """La carpeta del evento no se ve: su disco se desconectó, o la moviste."""
+    ev = Path(ev_dir)
+    if not core.disk_there(ev):
+        return (f"El disco del evento ya no está ({core.disk_name(ev)}).\nConéctalo otra vez y pulsa «Reintentar»: sigue "
+                "donde se quedó.")
+    return (f"La carpeta «{ev.name}» ya no está en su sitio.\nSi la moviste o le cambiaste el nombre, arrástrala aquí: sigue "
+            "donde se quedó.")
+
+
+def move_missing_text(n: int, total: int = 0, why: str = "", carpeta: str = "") -> str:
+    """(23-dic-2026) El paso 1 no puede seguir: faltan fotos y su memoria (o su carpeta) no está."""
+    faltan = f"{'falta' if n == 1 else 'faltan'} {n:,}" + (f" de {total:,} fotos" if total else " foto" if n == 1 else " fotos")
+    if carpeta:
+        return (f"Ya no está la carpeta «{carpeta}»: {faltan}.\nDevuélvela a su sitio y pulsa «Reintentar»: copia solo las que "
+                "faltan. (Si la borraste tú, «Reintentar» te deja seguir sin ellas.)")
+    return ((f"{why}: {faltan}." if why else f"{faltan[0].upper()}{faltan[1:]} por copiar: su memoria no está puesta.")
+            + "\nPonla y pulsa «Reintentar»: copia solo las que faltan.")
+
+
+NOTA_1 = ".rawflow_paso1.json"       # en la carpeta del evento, hasta que acaba bien
+
+
+def note1(ev_dir, avisos=None, sin_copiar=(0, 0)) -> dict:
+    """(23-dic-2026) Lo que avisó el paso 1 («2 fotos no se pudieron leer de la memoria») se dice al FINAL; si otro paso fallaba
+    antes y pulsabas «Reintentar», ya no lo decía nadie: ni la tarjeta, ni el resumen de la cola. Con `avisos`, lo guarda (vacío:
+    lo olvida); sin ellos, lo lee."""
+    import json
+    f = Path(ev_dir) / NOTA_1
+    try:
+        if avisos is None:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            return {"avisos": [str(a) for a in d["avisos"]], "sin_copiar": (int(d["sin_copiar"][0]), int(d["sin_copiar"][1]))}
+        if avisos:
+            f.write_text(json.dumps({"avisos": list(avisos), "sin_copiar": list(sin_copiar)}, ensure_ascii=False), encoding="utf-8")
+        else:
+            f.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+    return {}
+
+
 def disk_full_text(raw: Path, ok: int, left: int) -> str:
     """(21-dic-2026) El aviso de disco lleno en el paso 1: dónde, cuántas ya están, que las demás siguen en la memoria
     y qué hacer."""
@@ -486,6 +566,28 @@ def _under_claude(pid: int) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return False
+
+
+def _claude_env(p) -> bool:
+    """¿Es una tarea que lanzó Claude Code, aunque ya no cuelgue de él? (22-dic-2026, prueba real de 5 fotos: al empezar
+    se cerraron `bash`, `gh`, `pwsh` y `python` de otras sesiones de Claude. Una tarea en segundo plano pierde a su
+    padre cuando este acaba y `under_kept` ya no la reconoce, pero sigue llevando la marca CLAUDECODE en su entorno.)"""
+    try:
+        return bool(p.environ().get("CLAUDECODE"))
+    except Exception:  # noqa: BLE001  (de otro usuario, protegido o ya cerrado)
+        return False
+
+
+# (22-dic-2026) Las herramientas de Git (bash, grep, tail, timeout, git…) se pasan el entorno entre ellas a su manera: desde
+# fuera no se les ve la marca CLAUDECODE, y al empezar la boda de las 18:24 se cerraron cuatro de otra sesión de Claude.
+_GIT_TOOL = re.compile(r"\\(?:git|portablegit|msys64|cygwin64)\\(?:usr\\bin|bin|cmd|mingw64\\bin|mingw64\\libexec\\git-core)"
+                       r"\\[^\\]+\.exe$", re.IGNORECASE)
+
+
+def _git_tool(exe: str) -> bool:
+    """¿Es una herramienta de línea de órdenes de Git? No gastan nada (unos MB) y suelen estar a mitad de algo (un commit,
+    una copia, una prueba larga): el barrido de segundo plano no las cierra, las lance quien las lance."""
+    return bool(_GIT_TOOL.search((exe or "").replace("/", "\\")))
 
 
 def _kill_tree(p) -> None:
@@ -701,7 +803,7 @@ def _own_tree() -> set:
     return out
 
 
-def background_sweep(log=lambda s: None, keep_extra=(), protected=(), filtro=None) -> List[str]:
+def background_sweep(log=lambda s: None, keep_extra=(), protected=(), filtro=None) -> list[str]:
     """Termina (con sus subprocesos) todo lo que sigue corriendo en segundo plano de este usuario y NO es de Windows:
     Adobe (Creative Cloud, CoreSync, IPCBroker…), telemetrías y actualizadores de programas, Claude, Ollama, docks…
     Nunca: lo que está en la carpeta de Windows, `protected`, `_KEEP_WIN`, los ventiladores/antivirus
@@ -747,6 +849,8 @@ def background_sweep(log=lambda s: None, keep_extra=(), protected=(), filtro=Non
                     or kept(p.info) or under_kept(p.pid)):
                 continue
             if filtro is not None and not filtro(p):
+                continue
+            if _git_tool(exe) or _claude_env(p):
                 continue
             targets.append(p)
         except psutil.Error:
@@ -853,7 +957,7 @@ def stop_vms(log=lambda s: None, wait: float = 0.0) -> bool:
     if not on:
         return True
     wait = wait or VM_STOP_WAIT
-    log(f"Apagando {len(on)} máquina(s) virtual(es) para dejar el Mac entero a RawFlow…")
+    log(core.segun(len(on), "Apagando {n} [máquina virtual|máquinas virtuales] para dejar el Mac entero a RawFlow…"))
     for u in on:
         subprocess.Popen([vp.UTMCTL, "stop", u, "--request"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     t0 = time.time()
@@ -909,7 +1013,7 @@ CRASH_TITLES = ("informe de errores", "error report", "crash report", "rapport d
 CRASH_EVERY = 8.0                                  # s entre vistazos
 
 
-def crashed_programs(procs, wer_cmdlines, wins, keys) -> List[tuple]:
+def crashed_programs(procs, wer_cmdlines, wins, keys) -> list[tuple]:
     """Los programas del paso que se cayeron: [(pid, nombre, por qué)]. `procs` = [(pid, nombre)], `wer_cmdlines` =
     líneas de comando de los WerFault.exe (el aviso de Windows lleva «-p <pid>» del caído), `wins` = [(pid, título)]
     de las ventanas visibles. Función pura (se prueba sin programas)."""
@@ -930,7 +1034,7 @@ def crashed_programs(procs, wer_cmdlines, wins, keys) -> List[tuple]:
     return out
 
 
-def _crash_scan(keys) -> List[tuple]:
+def _crash_scan(keys) -> list[tuple]:
     """Vistazo de verdad (Windows): procesos, avisos de WerFault y ventanas visibles."""
     import psutil
     procs, wer = [], []
@@ -969,7 +1073,7 @@ def _crash_kill(pid: int, wer_too: bool = True) -> None:
         pass
 
 
-def _dxo_usage() -> Optional[float]:
+def _dxo_usage() -> float | None:
     """Trabajo hecho por DxO hasta ahora: segundos de procesador + MB leídos/escritos (None: no se puede medir)."""
     try:
         import psutil
@@ -1224,7 +1328,7 @@ def ram_warning(free_bytes: int = None) -> str:
     if gb >= RAM_MIN_GB:
         return ""
     return (f"⚠ Solo quedan {gb:.1f} GB de memoria libre antes de DxO (conviene {RAM_MIN_GB:.0f} o más): cierra lo que "
-            "no uses para que no vaya lento.").replace(".", ",", 1)
+            "no uses para que no vaya lento.")
 
 
 def _device_of(path):
@@ -1281,8 +1385,8 @@ class Pipeline(QThread):
     review = Signal(str)               # 29-nov-2026: carpeta del evento → ventana «Fotos malas» para revisar lo apartado
     closing_soon = Signal(str)         # (4.81, mejora 54) «Chrome, Word»: se cierran en CLOSE_GRACE s (salvo «No cerrar»)
 
-    def __init__(self, event: Path, files: List[core.RawFile], dxo_path: str, preset: str,
-                 eject: List[str], start: int = 0, parent=None, off=(), copy_roots=()):
+    def __init__(self, event: Path, files: list[core.RawFile], dxo_path: str, preset: str,
+                 eject: list[str], start: int = 0, parent=None, off=(), copy_roots=()):
         super().__init__(parent)
         self.ev_dir, self.files, self.dxo_path, self.preset = event, files, dxo_path, preset
         self.eject, self.start_at = eject, start
@@ -1298,7 +1402,7 @@ class Pipeline(QThread):
         self.keep_apps = False          # (4.81) «No cerrar» del aviso: esta vez no se cierra ningún programa
         self._archiver = None           # (compatibilidad) archivado en segundo plano
         self._preps = {}                # «abrir antes» (27-nov-2026): nombre → [hilo, resultado, error]
-        self._to_archive: List[str] = []        # proyectos de Imagen ya descargados, para archivar
+        self._to_archive: list[str] = []        # proyectos de Imagen ya descargados, para archivar
         import threading
         self.review_done = threading.Event()    # la ventana de revisión de «Fotos malas» se cerró (o siguió sola)
         self.review_ui = False                  # True = hay una ventana conectada a «review» (la app)
@@ -1364,7 +1468,7 @@ class Pipeline(QThread):
                 break
         if box[0].is_alive() or box[2] is not None:
             if box[2] is not None and str(box[2]) != "Cancelado.":
-                self.detail.emit(f"   (preparar {name} antes no salió: {str(box[2]).splitlines()[0][:90]}; "
+                self.detail.emit(f"   (preparar {name} antes no salió: {core.error_text(box[2], 90)}; "
                                  "se hace en su paso)")
             return None
         return box[1]
@@ -1456,9 +1560,25 @@ class Pipeline(QThread):
     def _run_steps(self):
         i = self.start_at
         try:
+            import shutil as _sh
+            for d in Path(self.ev_dir).glob(".presentacion-fotos-*"):      # (de un corte a mitad del video: sus enlaces no dejaban
+                _sh.rmtree(d, ignore_errors=True)                         # trabajar a JPEGmini)
             movidas = core.migrate_event_layout(self.ev_dir)       # evento de antes de 4.15: carpetas 1-5
             if movidas:
                 self.detail.emit("Carpetas en el orden de los pasos: " + ", ".join(movidas))
+            core.adopt_delivered(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+            self._had = core.delivered_finals(self.ev_dir)      # (las que ya entregó antes de este pase)
+            if self._had and not new_finals(self.ev_dir / FINAL_DIR, self._had):      # (las entregó en «Original/Retouch4me»: a su sitio)
+                core.bring_finals(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+            if not getattr(self, "files", None) and core.all_delivered(self.ev_dir):      # (se cortó antes de limpiar)
+                core.finish_event(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+                core.clean_original(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+            core.separate_twins(self.ev_dir)
+            n = core.only_new(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+            self._had = core.delivered_finals(self.ev_dir)      # (y las que pusiste tú con número, «683.jpg»: no cambian de nombre)
+            if n:                               # (un evento terminado antes: sus DNG, sueltos y con el número de su foto)
+                self.summary["dng_renombrados"] = n
+                self.detail.emit(f"«{RAW_DIR}»: {n:,} DNG que seguían en «{DNG_DIR}», ya sueltos y con el número de su foto final")
             import os
             stop_after = int(os.environ.get("RAWFLOW_PARAR_TRAS", "0") or 0)   # solo para pruebas
             steps = (self._move, self._dxo, self._select, self._imagen, self._retouch, self._luminar, self._present,
@@ -1470,9 +1590,16 @@ class Pipeline(QThread):
                 self.detail.emit("Este evento ya terminó: en «Original» quedan solo los DNG y las fotos finales "
                                  "están entregadas. No hay nada que rehacer.")
                 self._rename_dngs()             # (14-dic-2026) uno terminado antes: sus DNG también, sueltos y renombrados
+                Pipeline._name_finals(self, solo_acabar=True)      # (se cortó antes, o a mitad, de nombrar las finales)
                 live.reset()
                 self.finished_all.emit(str(self.ev_dir), "")
                 return
+            if self.start_at > STEP_MOVE:       # (23-dic-2026) lo que avisó su paso 1, también tras un reintento
+                nota = note1(self.ev_dir)
+                if nota:
+                    self.summary["avisos"] = nota["avisos"] + self.summary.get("avisos", [])
+                    if any(nota["sin_copiar"]):
+                        self.summary["sin_copiar"] = nota["sin_copiar"]
             for k in range(self.start_at):
                 self.step.emit(k, "done")
                 self._verify_step(k, "done")       # lo de antes también se comprueba (y se ve)
@@ -1519,12 +1646,14 @@ class Pipeline(QThread):
                 self._audit_imagen()            # nada se entrega sin Imagen: si falta, vuelve al paso 3
                 self._final_check()
                 self._tag_finals()              # (17-dic-2026) momento, orientación y evento en cada final (XMP)
-                self._delete_originals()        # (7-dic-2026) todo salió bien: quedan solo los DNG de DxO
+                self._finish_original()         # (7-dic-2026) todo salió bien: quedan solo los DNG de DxO
             self._close_apps()
             self._clean_traces()
             self._rename_dngs()                 # (14-dic-2026, pedido) los DNG, sueltos en «Original» y renombrados
+            Pipeline._name_finals(self)         # (23-dic-2026, pedido) las finales: Maquillaje, Iglesia, Recepción
             restore_stage_manager()
             Pipeline._cpu_note(self)
+            note1(self.ev_dir, [])              # (ya se dice al acabar)
             self.finished_all.emit(str(self.ev_dir), "")
         except Exception as e:  # noqa: BLE001
             live.reset()
@@ -1540,6 +1669,8 @@ class Pipeline(QThread):
             try:                                # (4.65) y el motor de Retouch4me que se calentaba
                 from rawflow import retouch_engine
                 retouch_engine.warm_stop()
+                if getattr(self, "_ahead", None) is not None:      # (23-dic-2026) y el que adelantaba fotos
+                    self._ahead.stop()
             except Exception:  # noqa: BLE001
                 pass
             try:                                # aunque se pare (error o Esc ×3): nada abierto (Imagen se abre
@@ -1553,7 +1684,7 @@ class Pipeline(QThread):
             last = len(STEPS) - 1
             self.step.emit(min(i, last), "error")
             self.summary["failed_step"] = max(0, min(int(getattr(e, "step", i)), last))   # p. ej. faltan fotos de DxO
-            self.finished_all.emit(str(self.ev_dir), str(e))
+            self.finished_all.emit(str(self.ev_dir), core.error_text(e))     # (vacío querría decir «✓ Listo»)
 
     def _crash_watch_start(self) -> None:
         """(15-dic-2026, mejora 611) Un hilo por evento: cada CRASH_EVERY s mira si el programa del paso activo se cayó
@@ -1582,7 +1713,9 @@ class Pipeline(QThread):
         self._crash_thread.start()
 
     # ---- reparación automática
-    RETRIES = {STEP_DXO: 3, STEP_IMG: 4, STEP_RET: 4, STEP_LUM: 3, STEP_PRES: 3, STEP_MINI: 2}   # manejan otras apps: se reintentan
+    # (23-dic-2026) la Selección IA también: decía «se reintenta y, si no, se para» y no estaba aquí, así que un tropiezo
+    # pasajero (una foto abierta en otro programa, la IA que se cierra) paraba el evento entero en el paso 3
+    RETRIES = {STEP_DXO: 3, STEP_SEL: 2, STEP_IMG: 4, STEP_RET: 4, STEP_LUM: 3, STEP_PRES: 3, STEP_MINI: 2}
 
     def _f(self):
         """Carpetas de ESTE evento (los JPEG del paso 3 van a «JPEG sin Imagen» si Imagen está desactivado)."""
@@ -1627,15 +1760,15 @@ class Pipeline(QThread):
                     raise
                 self.retried.add(i)
                 secs = time.monotonic() - t_try                # (nº 151) lo que costó el intento fallido
+                why = core.error_text(e, 160)                  # (23-dic-2026: nunca vacío)
                 summ = getattr(self, "summary", None)
-                (summ if isinstance(summ, dict) else {}).setdefault("reintentos", []).append({"paso": i, "intento": k, "segundos": round(secs, 1),
-                                                                  "causa": str(e).splitlines()[0][:160] if str(e) else
-                                                                  type(e).__name__})
-                self.detail.emit(Pipeline.retry_line(i, k, tries, secs, str(e).splitlines()[0] if str(e) else type(e).__name__))
-                self.detail.emit(f"Se trabó ({str(e).splitlines()[0][:80]}). Reparando… intento {k + 1} de {tries}")
+                (summ if isinstance(summ, dict) else {}).setdefault("reintentos", []).append(
+                    {"paso": i, "intento": k, "segundos": round(secs, 1), "causa": why})
+                self.detail.emit(Pipeline.retry_line(i, k, tries, secs, why))
+                self.detail.emit(f"Se trabó ({why[:80].rstrip('. ')}). Reparando… intento {k + 1} de {tries}")
                 self._reset_app(i)
 
-    def _out_jpegs(self, i: int) -> List[Path]:
+    def _out_jpegs(self, i: int) -> list[Path]:
         """Los JPEG que deja el paso `i` (Imagen/Bridge, Retouch4me o Luminar). De Imagen, solo los que vienen de un DNG
         del evento: un JPEG de la cámara que esté ahí ni se mira ni se toca."""
         _, dngs, img, final = self._f()
@@ -1645,7 +1778,7 @@ class Pipeline(QThread):
         folder = final if i == STEP_RET else self.ev_dir / LUM_DIR if i == STEP_LUM else None
         if folder is None or not folder.is_dir():
             return []
-        return [p for p in folder.glob("*.jp*g") if not p.name.startswith(".")]
+        return new_finals(folder, core.delivered_finals(self.ev_dir))    # (una ya entregada no se podría rehacer: ni se mira)
 
     def _mend_cut(self, i: int, fn, state: str) -> str:
         """(14-dic-2026, «previene errores o reintentos, verifica cada paso») Al acabar Imagen, Retouch4me o Luminar se
@@ -1661,9 +1794,10 @@ class Pipeline(QThread):
         if not cut:
             return state
         names = ", ".join(p.name for p in cut[:5]) + ("…" if len(cut) > 5 else "")
-        self.detail.emit(f"⚠ {len(cut)} foto(s) salieron cortadas a medias ({names}): las borro y las rehago…")
+        self.detail.emit(core.segun(len(cut), "⚠ {n} foto[s] [salió|salieron] cortada[s] a medias") + f" ({names}): "
+                         + core.segun(len(cut), "[la borro y la|las borro y las] rehago…"))
         for p in cut:
-            p.unlink(missing_ok=True)
+            core.unlink_retry(p)
         self.retried.add(i)
         state = self._with_retries(i, fn)
         files = self._out_jpegs(i)
@@ -1671,10 +1805,11 @@ class Pipeline(QThread):
         self.summary["enteras"][i] = len(files) - len(again)
         if again:
             for p in again:                     # tampoco se quedan: «Reintentar» las rehace y ninguna rota se entrega
-                p.unlink(missing_ok=True)
-            raise RuntimeError(f"{len(again)} foto(s) siguen saliendo cortadas a medias "
-                               f"({', '.join(p.name for p in again[:5])}). «Reintentar» desde este paso las rehace.")
-        self.detail.emit(f"   ✓ rehechas: {len(cut)} foto(s), ahora enteras")
+                core.unlink_retry(p)
+            raise RuntimeError(core.segun(len(again), "{n} foto[s] [sigue|siguen] saliendo cortada[s] a medias ")
+                               + f"({', '.join(p.name for p in again[:5])}). «Reintentar» desde este paso "
+                               + core.segun(len(again), "[la|las] rehace."))
+        self.detail.emit(core.segun(len(cut), "   ✓ rehecha[s]: {n} foto[s], ahora entera[s]"))
         return state
 
     def _warn(self, text: str):
@@ -1687,7 +1822,7 @@ class Pipeline(QThread):
         lo que no se pudo se aparta (queda dicho al final) y el evento termina. None = no hay nada que salvar."""
         import shutil
         raw, dngs, img, final = self._f()
-        why = str(err).splitlines()[0][:100]
+        why = core.error_text(err, 100)
         # todas las del evento: sueltas en «1 Original» o ya en «Fotos buenas» (contando solo las sueltas, tras la
         # Selección IA salía 0 y nunca se apartaba nada: una sola foto que fallara paraba el evento entero)
         n_all = len(core.good_raws(self.ev_dir))
@@ -1700,12 +1835,13 @@ class Pipeline(QThread):
         try:
             if i == STEP_DXO and self.dxo_path:                # DxO: RAW que no revela (p. ej. archivo dañado)
                 pend = core.pending_raws(self.ev_dir, exts=core.dxo_extensions(self.dxo_path))
-                if not few(len(pend)) or not core.processed_stems(dngs):
+                ya = core.delivered_finals(self.ev_dir) and len(pend) <= 5      # (añadidas a un evento ya entregado: son pocas)
+                if not ya and (not few(len(pend)) or not core.processed_stems(dngs)):
                     return None                                # no salió NINGÚN DNG: DxO no funciona → parar
                 names = [Path(p).name for p in pend]
                 core.apartar(self.ev_dir, [Path(p).stem for p in pend], "DxO no pudo revelarla")
-                self._warn(f"{len(pend)} foto(s) que DxO no pudo revelar se quedan en «{RAW_DIR}» "
-                           f"({', '.join(names[:5])}): el resto sigue.")
+                self._warn(core.segun(len(pend), "{n} foto[s] que DxO no pudo revelar se [queda|quedan] en ")
+                           + f"«{RAW_DIR}» ({', '.join(names[:5])}): el resto sigue.")
                 return "done"
             # 26-nov-2026, REGLA del usuario: «no debe saltarse los pasos». Desde aquí NINGÚN paso se da por hecho
             # si falló: el evento se para en él (Reintentar desde ese paso). Solo DxO aparta (arriba) los RAW que no
@@ -1719,8 +1855,8 @@ class Pipeline(QThread):
                 if not few(len(pend)):
                     return None
                 core.apartar(self.ev_dir, [core.dng_base(q) for q in pend], "Imagen/Bridge no la exportó")
-                self._warn(f"{len(pend)} foto(s) que Bridge no pudo exportar se quedan como DNG en «{DNG_DIR}» "
-                           f"({', '.join(q.name for q in pend[:3])}): el resto sigue.")
+                self._warn(core.segun(len(pend), "{n} foto[s] que Bridge no pudo exportar se [queda|quedan] como DNG en ")
+                           + f"«{DNG_DIR}» ({', '.join(q.name for q in pend[:3])}): el resto sigue.")
                 return "done"
             if i == STEP_RET:                                  # Retouch4me: se entrega sin retocar
                 src = sorted(p for p in img.glob("*.jp*g") if not p.name.startswith("."))
@@ -1731,14 +1867,15 @@ class Pipeline(QThread):
                 falta = [p for p in src if p.stem.lower() not in hechas]
                 if falta and not few(len(falta)):
                     return None                                # Retouch4me no va con casi ninguna: parar aquí
-                if not falta and all(p.stem.isdigit() for p in final.glob("*.jp*g")):
+                if not falta and all(core.final_number(p) is not None for p in final.glob("*.jp*g")):
                     return None
                 for p in falta:
                     shutil.copy2(p, final / p.name)
                 self._number_finals(final)
                 if falta:
-                    self._warn(f"{len(falta)} foto(s) van sin retocar, tal como salieron de Imagen "
-                               f"({', '.join(p.stem for p in falta[:5])}): Retouch4me falló con ellas ({why}).")
+                    self._warn(core.segun(len(falta), "{n} foto[s] [va|van] sin retocar, tal como [salió|salieron] de Imagen ")
+                               + f"({', '.join(p.stem for p in falta[:5])}): Retouch4me falló con "
+                               + core.segun(len(falta), "[ella|ellas]") + f" ({why}).")
                 self.summary["final"] = len(src)
                 return "done"
             if i == STEP_LUM:                                  # Luminar: las finales de Retouch4me siguen valiendo
@@ -1758,6 +1895,8 @@ class Pipeline(QThread):
     def _reset_app(self, i: int):
         """Cierra la app que se trabó para empezar el paso limpio."""
         import subprocess
+        if i == STEP_IMG:
+            Pipeline._ahead_quit(self)
         if core.SYSTEM == "Windows":
             if i == STEP_DXO:                        # DxO en Windows: cerrar PureRAW para reintentar
                 try:
@@ -1855,7 +1994,8 @@ class Pipeline(QThread):
             raise RuntimeError(f"Luminar exportó {n} de {len(src)} fotos.")
         # 4-dic-2026: Luminar copia la nota de JPEGmini de su origen; las suyas son nuevas → sin nota (ver strip_mark)
         from rawflow import jpegmini_win
-        sin = sum(jpegmini_win.strip_mark(q) for q in out.glob("*.jp*g"))
+        # (23-dic-2026: solo a las de ahora; sin la nota, JPEGmini volvía a comprimir, con pérdida, todas las ya entregadas)
+        sin = sum(jpegmini_win.strip_mark(q) for q in new_finals(out, core.delivered_finals(self.ev_dir)))
         if sin:
             self.detail.emit(f"   (quité la nota «ya optimizada» de JPEGmini que Luminar copió en {sin} fotos)")
         self.summary["luminar"] = n
@@ -1887,6 +2027,12 @@ class Pipeline(QThread):
             self.detail.emit("La presentación ya estaba hecha.")
             return "done"
         if not pres_ok and out.is_dir() and any(out.glob("*.mp4")):
+            antes = core.delivered_finals(self.ev_dir)
+            hay = (len([q for q in final.glob("*.jp*g") if not q.name.startswith(".")]) - len(new_finals(final, antes))) if final.is_dir() else 0
+            if hay * 2 < antes:                         # (23-dic-2026) te llevaste las entregadas a otro disco: los videos de toda la
+                self._warn(f"En «{final.name}» solo hay {hay:,} de las {antes:,} fotos que entregó este evento: dejo los videos como "   # boda
+                           "están, con las de antes.")                                                          # quedaban en 1 foto
+                return "done"
             self.detail.emit("Las fotos finales cambiaron después del video: rehago la presentación.")
         if not any(final.glob("*.jp*g")):
             if core.SYSTEM != "Darwin":             # Windows: sin Imagen ni Retouch4me no hay fotos finales; no es un fallo
@@ -1894,11 +2040,16 @@ class Pipeline(QThread):
                 self.summary["sin_presentacion"] = True
                 return "skip"
             raise RuntimeError("No hay fotos finales para la presentación.")
+        fotos = [q for q in final.glob("*.jp*g") if not q.name.startswith(".")]
+        self.work[STEP_PRES] = (len(fotos), _bytes(fotos))   # (22-dic-2026) su ritmo se aprende con las que usa (las
+        #                                                      finales), no con todos los RAW del evento
         tmp = self.ev_dir / (".presentacion-" + str(int(time.time())))
         cs_data.mkdir(parents=True, exist_ok=True)
         import shutil
         made = []
         src = self._mini_alongside(final)               # (4.65) JPEGmini a la vez, con CineSlide sobre una copia
+        if src == final:
+            src = self._in_order(final)
         ok = False
         try:
             if mcp:
@@ -2076,7 +2227,7 @@ class Pipeline(QThread):
         if rc != 0 or not made:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
-            raise RuntimeError("CineSlide no pudo crear el video" + (f": {locals().get('last_err', '')}" or "."))
+            raise RuntimeError("CineSlide no pudo crear el video" + (f": {e}" if (e := locals().get("last_err")) else "."))
         return made
 
     # ---- (4.65) JPEGmini a la vez que CineSlide
@@ -2116,10 +2267,12 @@ class Pipeline(QThread):
             snap.mkdir()
             t0 = time.monotonic()
             self.status.emit(f"Preparando {len(fotos):,} fotos para CineSlide y JPEGmini a la vez…")
+            from rawflow import partes
+            orden = partes.en_orden(final)              # (con el nombre de su parte: numeradas por la hora, ver _in_order)
             for p in fotos:
                 if self._stop:
                     raise RuntimeError("Cancelado.")
-                shutil.copy2(p, snap / p.name)
+                shutil.copy2(p, snap / (f"{orden.index(p) + 1}{p.suffix.lower()}" if orden else p.name))
             self.detail.emit(f"CineSlide y JPEGmini a la vez: copia para CineSlide en {time.monotonic() - t0:.0f} s "
                              f"({need / 1e9:,.1f} GB)")
         except RuntimeError:
@@ -2129,7 +2282,7 @@ class Pipeline(QThread):
         except Exception as e:  # noqa: BLE001
             if snap is not None:
                 shutil.rmtree(snap, ignore_errors=True)
-            self.detail.emit(f"(JPEGmini irá después de CineSlide: {str(e).splitlines()[0][:80]})")
+            self.detail.emit(f"(JPEGmini irá después de CineSlide: {core.error_text(e, 80)})")
             return final
         res = {"r": None, "e": None, "t0": time.monotonic(), "t1": None}
 
@@ -2198,7 +2351,9 @@ class Pipeline(QThread):
             self.no_learn.add(STEP_MINI)               # este paso solo esperó el final: su tiempo no es el de JPEGmini
             if err is not None:
                 raise err                              # se reintenta como siempre (solo las que falten)
-            if r and r.get("n"):
+            if r is None:                              # (23-dic-2026) su hilo murió sin decir por qué: no está hecho
+                raise RuntimeError("JPEGmini se cortó mientras trabajaba a la vez que CineSlide.")
+            if r.get("n"):
                 from rawflow.timing import record
                 record("mini", r["n"], r.get("bytes_in", 0), r.get("seconds", secs))   # lo que tardó JPEGmini (a la vez)
                 r = self._mini_first_in(deliver_dir(self.ev_dir, self.off), r)
@@ -2266,7 +2421,7 @@ class Pipeline(QThread):
         return core.SYSTEM == "Darwin" and Path("/Applications/ImagenAI.app").exists() and not imagen.get_api_key()
 
     @staticmethod
-    def _drop_jpgs_without_imagen(img: Path) -> List[str]:
+    def _drop_jpgs_without_imagen(img: Path) -> list[str]:
         """Un JPEG de «Imagen AI» sin las ediciones de Imagen no vale (se exportó sin ellas): se borra para que el
         paso 3 lo rehaga con Imagen. Devuelve sus nombres."""
         if not img.is_dir():
@@ -2295,28 +2450,35 @@ class Pipeline(QThread):
         haga SOLO esas; al acabar se numeran otra vez igual que antes (mismo orden: fecha del RAW)."""
         if not final.is_dir():
             return 0
-        fotos = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
-                 and not p.name.startswith(".")]
+        antes = core.delivered_finals(self.ev_dir)
+        fotos = new_finals(final, antes)
         srcs = {p.stem.lower(): p for p in img.glob("*.jp*g") if not p.name.startswith(".")}
         all_src_ok = not core.without_imagen(srcs.values())
         malas = [p for p in fotos if not self._final_ok(p, srcs, all_src_ok)]
         if not malas:
             return 0
-        moved = self._unnumber_finals(final, srcs)
+        moved = self._unnumber_finals(final, srcs, antes)
         malas_set = {moved.get(p, p) for p in malas}
         for p in malas_set:
+            if antes and p in malas and core.final_number(p) is None:       # (con su nombre desde antes: puede ser tuya)
+                q = p.with_name(f"{p.stem} (antes){p.suffix}")
+                if not q.exists():
+                    _rename(p, q)
+                    continue
             p.unlink(missing_ok=True)
-        self._warn(f"{len(malas_set)} foto(s) finales estaban sin las ediciones de {self._quien()} (o de un JPEG que se rehízo): "
-                   "se rehacen y conservan su número.")
+        self._warn(core.segun(len(malas_set), "{n} [foto final estaba|fotos finales estaban] sin las ediciones de ")
+                   + f"{self._quien()} (o de un JPEG que se rehízo): "
+                   + core.segun(len(malas_set), "se [rehace y conserva|rehacen y conservan] su número."))
         return len(malas_set)
 
     @staticmethod
-    def _unnumber_finals(final: Path, srcs: dict) -> dict:
+    def _unnumber_finals(final: Path, srcs: dict, antes: int = 0) -> dict:
         """Las finales numeradas (1.jpg, 2.jpg…) vuelven a llamarse como su foto (lo dicen sus metadatos), para hacer
-        solo las que faltan; al acabar se numeran igual que antes. Devuelve {antes: ahora}."""
+        solo las que faltan; al acabar se numeran igual que antes. Las `antes` primeras ya se entregaron: no se tocan.
+        Devuelve {antes: ahora}."""
         nombre = {}
-        for p in final.iterdir():
-            if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg") and p.stem.isdigit():
+        for p in new_finals(final, antes):
+            if core.final_number(p) is not None:
                 st = core.source_stem(p)
                 if not st or st not in srcs:
                     raise RuntimeError(f"No sé de qué foto es la final «{p.name}»: no puedo rehacer solo las que "
@@ -2356,10 +2518,11 @@ class Pipeline(QThread):
                 return ret
             self.progress.emit(-1)
             self.status.emit(what.format(n=f"{len(pend):,}"))
+            Pipeline._ahead_start(self)                       # (23-dic-2026) Retouch4me, con las que vayan saliendo
             imagen_win.bridge_only(self.ev_dir, DNG_DIR, self.detail.emit, self.stopped, img, self.progress.emit)
             left = self._pending_dngs(dngs, img)
             if left:
-                raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")
+                raise RuntimeError(core.segun(len(left), "Bridge no exportó {n} foto[s]") + f" ({', '.join(q.name for q in left[:3])}).")
             self.summary[key] = len(core.jpg_stems(img))
             return ret
         for t in self._tanda_dirs(dngs):                  # tandas de un intento con Imagen: sus DNG vuelven
@@ -2383,7 +2546,7 @@ class Pipeline(QThread):
         quit_apps(_bridge_names())
         left = self._pending_dngs(dngs, img)
         if left:
-            raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")
+            raise RuntimeError(core.segun(len(left), "Bridge no exportó {n} foto[s]") + f" ({', '.join(q.name for q in left[:3])}).")
         self.summary[key] = len(core.jpg_stems(img))
         return ret
 
@@ -2446,7 +2609,7 @@ class Pipeline(QThread):
         if con_imagen:                                    # Imagen activado: el candado es el mismo
             malos = self._drop_jpgs_without_imagen(img)
             if malos:
-                raise LaneFailed(f"{len(malos)} foto(s) no llevan las ediciones de {self._quien()} "
+                raise LaneFailed(core.segun(len(malos), "{n} foto[s] no [lleva|llevan] las ediciones de ") + f"{self._quien()} "
                                  f"({', '.join(malos[:3])}): no se entregan sin editar.", STEP_IMG)
         falta = self._pending_dngs(dngs, img)
         if falta:
@@ -2457,14 +2620,14 @@ class Pipeline(QThread):
         if con_imagen:
             self._drop_finals_to_redo(final, img)
         final.mkdir(parents=True, exist_ok=True)
-        fotos = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
-                 and not p.name.startswith(".")]
+        antes = core.delivered_finals(self.ev_dir)
+        fotos = new_finals(final, antes)
         if len(fotos) >= len(src):
             self._number_finals(final)
             self.detail.emit("Retouch4me desactivado: las fotos finales ya estaban.")
             return "off"
-        if any(p.stem.isdigit() for p in fotos):
-            self._unnumber_finals(final, {p.stem.lower(): p for p in src})
+        if any(core.final_number(p) is not None for p in fotos):
+            self._unnumber_finals(final, {p.stem.lower(): p for p in src}, antes)
         hechas = {p.stem.lower() for p in final.glob("*.jp*g")}
         nuevas = [p for p in src if p.stem.lower() not in hechas]
         quit_apps(["Retouch4me Arams"])
@@ -2498,8 +2661,12 @@ class Pipeline(QThread):
             jpgs = [q for q in img.glob("*.jp*g") if not q.name.startswith(".")] if img.is_dir() else []
             fin = [q for q in final.glob("*.jp*g") if not q.name.startswith(".")] if final.is_dir() else []
             if i == STEP_MOVE:
-                n = len(goods) + n_bad
+                n, ya = len(goods) + n_bad, core.delivered_finals(self.ev_dir)
                 res = ("ok", f"{n:,} fotos en «{RAW_DIR}» · copiadas y verificadas", f"{n:,} fotos")
+                if ya:                                  # (23-dic-2026) segundo pase: decía «362 copiadas y verificadas» por 150
+                    n = len(core.pending_dngs(self.ev_dir)) or len(core.good_raws(self.ev_dir))
+                    res = ("ok", core.segun(n, "{n} foto[s] recuperada[s] o nueva[s] · [va|van]") + f" detrás de las {ya:,} ya entregadas",
+                           core.segun(n, "{n} foto[s]"))
             elif i == STEP_SEL:
                 if STEP_SEL in self.off:
                     res = ("off", f"desactivada · pasan las {len(goods):,}", "pasan todas")
@@ -2508,8 +2675,10 @@ class Pipeline(QThread):
                 elif state == "off":                    # este equipo no puede analizar las fotos: no «✓ N buenas»
                     res = ("off", f"no disponible aquí · pasan las {len(goods):,}", "no disponible")
                 else:
+                    # (22-dic-2026) con 0 malas no se manda a mirar una carpeta que no existe
                     res = ("ok", f"{len(goods):,} buenas · {n_bad:,} malas (en «{RAW_DIR}/{core.BAD_SUBFOLDER}», "
-                                 "con su motivo)", f"{len(goods):,} buenas · {n_bad:,} malas")
+                                 "con su motivo)" if n_bad else f"las {len(goods):,} son buenas · ninguna apartada",
+                           f"{len(goods):,} buenas · {n_bad:,} malas")
             elif i == STEP_DXO:
                 n, want = len(core.processed_stems(dngs)), max(0, len(goods) - len(aparte))
                 # (14-dic-2026) y que sean los pedidos: DeepPRIME XD3, comprimidos en JPEG XL (los que menos pesan)
@@ -2518,7 +2687,7 @@ class Pipeline(QThread):
                 que = (" · " + " · ".join(malas)) if malas else (f" · DeepPRIME XD3 comprimidos, {mb:.0f} MB de media"
                                                                   if mb >= 1 else "")
                 res = ("ok" if n >= want and not malas else "warn",
-                       f"{n:,} de {want:,} DNG completos" + (f" · {len(aparte)} apartada(s)" if aparte else "") + que,
+                       f"{n:,} de {want:,} DNG completos" + (core.segun(len(aparte), " · {n} apartada[s]") if aparte else "") + que,
                        f"{n:,} DNG" if n >= want and not malas else
                        f"{n:,} de {want:,} DNG" if n < want else f"{n:,} DNG sin XD3 comprimido")
             elif i == STEP_IMG:
@@ -2542,11 +2711,13 @@ class Pipeline(QThread):
                     res = ("off", "omitido en este equipo", "omitido")
                 else:
                     ok = len(fin) >= len(jpgs)
-                    res = ("ok" if ok else "warn", f"{len(fin):,} retocadas · numeradas del 1 al {len(fin):,}",
+                    nn = [k for q in fin if (k := core.final_number(q)) is not None]
+                    res = ("ok" if ok else "warn", f"{len(fin):,} retocadas · numeradas del {min(nn, default=1):,} al "
+                           f"{max(nn, default=len(fin)):,}",
                            f"{len(fin):,} retocadas")
             elif i == STEP_LUM:
                 lum = self.ev_dir / LUM_DIR
-                n_lum = len([q for q in lum.glob("*.jp*g") if not q.name.startswith(".")]) if lum.is_dir() else 0
+                n_lum = len(new_finals(lum, core.delivered_finals(self.ev_dir)))
                 if STEP_LUM in self.off:
                     res = ("off", "desactivado · se entregan las de Retouch4me", "sin Luminar")
                 elif not luminar_on(self.off):         # (4-dic-2026) el Mac: decía «4 de 4 con Luminar» sin Luminar
@@ -2567,7 +2738,8 @@ class Pipeline(QThread):
                     res = ("off", "desactivado · sin presentación", "sin video")
                 elif vids and presentation_current(out, final):
                     mb = sum(v.stat().st_size for v in vids) / 1e6
-                    res = ("ok", f"horizontal y vertical · {mb:,.0f} MB · con las {len(fin):,} finales · 3 s por foto",
+                    n_f = len([q for q in final.glob("*.jp*g") if not q.name.startswith(".")]) if final.is_dir() else 0
+                    res = ("ok", f"horizontal y vertical · {mb:,.0f} MB · con las {n_f:,} finales · 3 s por foto",
                            "videos al día")
                 elif state == "skip" and not fin:
                     res = ("off", "omitido en este equipo", "omitido")
@@ -2625,6 +2797,15 @@ class Pipeline(QThread):
     def _final_check(self):
         """Revisión final (después del candado): cuántas fotos finales y todas con Imagen."""
         _, _, _, final = self._f()
+        ret, entrega = self.ev_dir / FINAL_DIR, deliver_dir(self.ev_dir, self.off)
+        if ret.is_dir() and entrega.is_dir() and ret.resolve() != entrega.resolve():
+            # (23-dic-2026) si Luminar se apagó a mitad, las retocadas se quedaban ahí: se daban por entregadas y se borraban
+            faltan = sorted((p.name for p in new_finals(ret, core.delivered_finals(self.ev_dir)) if not (entrega / p.name).is_file()),
+                            key=lambda n: (len(n), n))
+            if faltan:
+                raise LaneFailed(core.segun(len(faltan), "{n} foto[s] retocada[s] no [llegó|llegaron] a ")
+                                 + f"«{entrega.name}» ({', '.join(faltan[:5])}): «Reintentar» la{'s' if len(faltan) > 1 else ''} pone.",
+                                 STEP_RET)
         n = len([q for q in final.glob("*.jp*g") if not q.name.startswith(".")]) if final.is_dir() else 0
         if self._imagen_app() and STEP_IMG not in self.off:
             quien = self._quien()
@@ -2642,71 +2823,139 @@ class Pipeline(QThread):
             return
         srcs = {p.stem.lower(): p for p in img.glob("*.jp*g") if not p.name.startswith(".")}
         all_src_ok = not core.without_imagen(srcs.values())
-        malas = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
-                 and not p.name.startswith(".") and not self._final_ok(p, srcs, all_src_ok)]
+        malas = [p for p in new_finals(final, core.delivered_finals(self.ev_dir)) if not self._final_ok(p, srcs, all_src_ok)]
         if malas:
-            raise LaneFailed(f"{len(malas)} foto(s) finales sin las ediciones de {self._quien()} "
+            raise LaneFailed(core.segun(len(malas), "{n} [foto final|fotos finales] sin las ediciones de ") + f"{self._quien()} "
                              f"({', '.join(p.name for p in malas[:5])}): el evento no se entrega así. "
                              f"«Reintentar» las rehace con {self._quien()}.", STEP_IMG)
 
     # ---- al terminar
-    def _delete_originals(self):
-        """(7-dic-2026, pedido: «elimina las originales y deja solo la de DxO») Con el evento entregado y revisado, cada
-        RAW cuyo DNG de DxO está completo se borra para siempre (los de la memoria ya los quitó Mover). Las fotos malas
-        se borran después (core.clean_original: en «1 Original» quedan solo los DNG). Lo que DxO no reveló se queda. Si algo falla, avisa y no para el evento."""
+    def _finish_original(self):
+        """(7-dic-2026, pedido: en «Original», solo las fotos de DxO) Con el evento entregado y revisado, cada RAW cuyo DNG está
+        completo se borra para siempre (los de la memoria ya los quitó Mover), y los JPEG de paso también. (23-dic-2026: «los RAW
+        sí elimínalos, lo que no debes son los DNG») Un DNG nunca: los de las apartadas quedan en «Fotos malas», con su motivo.
+        Lo que DxO no reveló se queda. Si algo falla, avisa y no para el evento."""
         if not self.dxo_path or STEP_DXO in getattr(self, "off", ()):
             return
+        final = core.bring_finals(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+        from rawflow import partes
+        partes.apunta(self.ev_dir, getattr(self, "_had", 0))      # (si se corta desde aquí, antes de ponerles nombre, al reabrirlo se hace)
         try:
-            n, freed, kept = core.delete_originals(self.ev_dir)
+            n, freed, kept = core.finish_event(self.ev_dir, final)
         except Exception as e:  # noqa: BLE001
-            self._warn(f"No pude borrar los RAW originales ({str(e).splitlines()[0][:80]}): siguen en «{RAW_DIR}».")
+            self._warn(f"No pude borrar los RAW originales ({core.error_text(e, 80)}): siguen en «{RAW_DIR}».")
             return
+        malas = len(core.bad_dngs(self.ev_dir))
         if n:
             self.summary["originales_borrados"] = n
-            self.detail.emit(f"RAW originales borrados: {n:,} ({core.human_size(freed)} liberados) · quedan solo los "
-                             "DNG de DxO, comprimidos")
+            self.detail.emit(f"RAW originales borrados: {n:,} ({core.human_size(freed)} liberados) · quedan sus DNG de DxO"
+                             + (core.segun(malas, " ({n} apartada[s], en ") + f"«{core.BAD_SUBFOLDER}»)" if malas else ""))
         if kept:
             self.summary["originales_quedan"] = kept
             self.detail.emit(f"{len(kept)} RAW sin DNG de DxO se quedan en «{RAW_DIR}» ({', '.join(kept[:3])}"
                              f"{'…' if len(kept) > 3 else ''})")
-        try:                                    # (7-dic-2026, pedido) en «1 Original» quedan solo los DNG comprimidos
-            k, size = core.clean_original(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
+        try:                                    # (7-dic-2026, pedido) fuera los JPEG de paso
+            k, size = core.clean_original(self.ev_dir, final)
         except Exception as e:  # noqa: BLE001
-            self._warn(f"No pude limpiar «{RAW_DIR}» ({str(e).splitlines()[0][:80]}).")
+            self._warn(f"No pude limpiar «{RAW_DIR}» ({core.error_text(e, 80)}).")
             return
+        abiertas = [d.name for d in (self.ev_dir / IMAGEN_DIR, self.ev_dir / JPEG_SIN_DIR, self.ev_dir / FINAL_DIR)
+                    if d.is_dir() and d.resolve() != Path(final).resolve()
+                    and not (d == self.ev_dir / FINAL_DIR and core.kept_retouched(self.ev_dir, final))]      # (esa no se quita a propósito)
+        if abiertas:                            # (23-dic-2026) un visor con una foto abierta: se decía «quedan solo los DNG»
+            self._warn(f"No pude quitar «{'», «'.join(abiertas)}» de «{RAW_DIR}»: algo de dentro está abierto en otro programa. "
+                       "Las fotos finales están bien; ciérralo y bórrala tú.")
         if k:
             self.summary["limpieza_original"] = k
-            self.detail.emit(f"«{RAW_DIR}»: fuera Imagen AI, Retouch4me y Fotos malas ({k:,} archivos, "
+            self.detail.emit(f"«{RAW_DIR}»: fuera los JPEG de paso, de Bridge y Retouch4me ({k:,} archivos, "
                              f"{core.human_size(size)}) · quedan solo los DNG")
 
     def _tag_finals(self):
         """(17-dic-2026, «etiquetas en las fotos») Palabras clave en cada foto final: el momento (IA local), si es
         vertical u horizontal y el tipo de evento (ver etiquetas.py). En su sitio: mismo tamaño y fecha. Si falla,
         avisa y no para nada: las fotos están bien, solo sin etiquetas."""
+        self._lugar = {}                       # (lo que la IA ve en cada foto, para _name_finals)
         if os.environ.get("RAWFLOW_ETIQUETAS") == "0":
             return
         try:
             from rawflow import etiquetas
             final = deliver_dir(self.ev_dir, getattr(self, "off", ()))
+            antes = core.delivered_finals(self.ev_dir)             # (23-dic-2026) las ya entregadas llevan las suyas
             c = etiquetas.tag_folder(final, self.ev_dir.name, self.detail.emit,
-                                     lambda: bool(getattr(self, "_stop", False)))
+                                     lambda: bool(getattr(self, "_stop", False)),
+                                     solo={q.name for q in new_finals(final, antes)} if antes else None, lugar=self._lugar)
             if c:
                 self.summary["etiquetas"] = c
         except Exception as e:  # noqa: BLE001
-            self._warn(f"No pude poner las etiquetas en las fotos finales ({str(e).splitlines()[0][:80]}): "
+            self._warn(f"No pude poner las etiquetas en las fotos finales ({core.error_text(e, 80)}): "
                        "las fotos están bien, solo sin etiquetas.")
+
+    def _name_finals(self, solo_acabar: bool = False):
+        """(23-dic-2026, pedido: «renombra las fotos finales por 3 categorías: maquillaje, iglesia, recepción» · «Sí, siempre») Lo último del
+        evento: hasta aquí todo va por número. Ver partes.py. Si falla, avisa: las fotos están bien, solo que numeradas."""
+        off = getattr(self, "off", ())
+        if STEP_DXO in off:
+            return
+        try:
+            from rawflow import etiquetas, partes
+            final, falta = deliver_dir(self.ev_dir, off), partes.pendiente(self.ev_dir)
+            if solo_acabar and falta is None:
+                partes.completar(self.ev_dir, final, bool(self.summary.get("dng_renombrados")))
+                return
+            if core._last_final(final) > core.delivered_finals(self.ev_dir):      # (no se pudo cerrar: al reabrirlo se sigue, y por número)
+                return
+            lugar, antes = dict(getattr(self, "_lugar", None) or {}), getattr(self, "_had", 0) if falta is None else falta
+            if not antes and partes.toca(self.ev_dir.name):
+                fotos = [q for q in final.glob("*.jp*g") if not q.name.startswith(".")]
+                sin = sorted(q for q in fotos if q.name not in lugar)
+                if len(fotos) >= partes.MINIMO and len(sin) > len(fotos) / 5:      # (sin etiquetas, o las de un pase que se cortó antes de
+                    mo = etiquetas.momentos(sin, lambda: bool(getattr(self, "_stop", False)))      # nombrarlas: se miran solo para esto)
+                    if getattr(self, "_stop", False) and not mo:      # («Parar» justo aquí: se nombran al reabrirlo)
+                        self._warn("Las fotos finales siguen numeradas: lo paraste antes de ponerles su nombre (Maquillaje, Iglesia, Recepción). "
+                                   "Para ponérselo, arrastra la carpeta del evento y pulsa «Seguir».")
+                        return
+                    if not mo and etiquetas.WHY.get("tipo") == "fallo":      # (la IA falló hoy: se quedaban numeradas para siempre)
+                        partes.apunta(self.ev_dir, antes)
+                        self._warn(f"Las fotos finales siguen numeradas: la IA local falló ({etiquetas.WHY.get('motivo', '')[:80]}). Para ponerles "
+                                   "su nombre (Maquillaje, Iglesia, Recepción), arrastra la carpeta del evento y pulsa «Seguir».")
+                        return
+                    lugar.update({f.name: x for f, x in zip(sin, mo[3]) if x} if mo and len(mo) > 3 else {})
+            cuenta = partes.al_terminar(self.ev_dir, final, lugar, antes, self.detail.emit)
+            partes.pendiente(self.ev_dir, quita=True)
+            if cuenta:
+                self.summary["partes"] = cuenta
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"No pude poner a las fotos finales el nombre de su parte ({core.error_text(e, 80)}): siguen numeradas.")
+
+    def _in_order(self, final: Path) -> Path:
+        """(23-dic-2026) CineSlide pone las fotos por su nombre: con «Iglesia 001.jpg» y «Maquillaje 001.jpg» el video empezaría en la
+        iglesia. Una carpeta de paso con las mismas fotos (enlaces, o copias) numeradas por la hora; la de siempre si van numeradas."""
+        import shutil
+        from rawflow import partes
+        orden = partes.en_orden(final)
+        if not orden:
+            return final
+        d = self.ev_dir / f".presentacion-fotos-{int(time.time())}"
+        d.mkdir()
+        for i, q in enumerate(orden, 1):
+            try:
+                os.link(q, d / f"{i}{q.suffix.lower()}")
+            except OSError:                                  # (un disco sin enlaces: exFAT, de red)
+                shutil.copy2(q, d / f"{i}{q.suffix.lower()}")
+        return d
 
     def _rename_dngs(self):
         """(14-dic-2026, pedido: «saca los DNGs de la carpeta y déjalos dentro de Original renombrados así: Boda - 5 dic
-        2026 -1, -2, -3…») Solo con el evento entregado, revisado y limpio (sin RAW ni JPEG de paso): cada DNG con el
-        número de su foto final. Si algo falla, avisa y no para el evento."""
+        2026 -1, -2, -3…») Solo con el evento entregado, revisado y limpio (sin JPEG de paso): cada DNG con el número de su
+        foto final. Si algo falla, avisa y no para el evento."""
         off = getattr(self, "off", ())
-        if STEP_DXO in off or not event_cleaned(self.ev_dir, off):
+        ya = core.delivered(self.ev_dir)       # (23-dic-2026, revisión) con un RAW que DxO no reveló, los demás se quedaban en «DNGs»
+        if STEP_DXO in off or not (ya or event_cleaned(self.ev_dir, off)):
             return
         try:
-            n, avisos = core.rename_dngs(self.ev_dir, deliver_dir(self.ev_dir, off))
+            n, avisos = core.rename_dngs(self.ev_dir, deliver_dir(self.ev_dir, off), ya or None)
         except Exception as e:  # noqa: BLE001
-            self._warn(f"No pude renombrar los DNG ({str(e).splitlines()[0][:80]}): siguen en «{DNG_DIR}».")
+            self._warn(f"No pude renombrar los DNG ({core.error_text(e, 80)}): siguen en «{DNG_DIR}».")
             return
         if n:
             self.summary["dng_renombrados"] = n
@@ -2732,6 +2981,8 @@ class Pipeline(QThread):
                 t.rmdir()
             except OSError:
                 pass
+        for d in (IMAGEN_DIR, JPEG_SIN_DIR):            # (23-dic-2026) lo de las fotos adelantadas, si quedó algo
+            shutil.rmtree(self.ev_dir / d / ".rawflow_adelanto", ignore_errors=True)
         for p in list(self.ev_dir.rglob("*.part")) + list(self.ev_dir.rglob(".rf-*")):
             p.unlink(missing_ok=True)
         shutil.rmtree(Path.home() / "Library/Application Support/RawFlow/retouch", ignore_errors=True)
@@ -2771,12 +3022,23 @@ class Pipeline(QThread):
 
     # ---- 1
     def _move(self):
+        antes = len(self.summary.get("avisos", []))
+        state = self._move_inner()
+        note1(self.ev_dir, self.summary.get("avisos", [])[antes:], self.summary.get("sin_copiar") or (0, 0))
+        return state
+
+    def _move_inner(self):
         raw, *_ = self._f()
+        if not self.files and self.start_at == STEP_MOVE:    # (23-dic-2026) la lista de su carpeta dice que faltan y
+            job = core.move_job_left(self.ev_dir)            # nadie decidió seguir sin ellas: medio evento, nunca
+            if job is not None:
+                raise RuntimeError(move_missing_text(len(job[0]) + len(job[1])))
         if not self.files and getattr(self, "premoved", False) and any(raw.glob("*")):
             # (4.65) la memoria traía varios eventos y las fotos de este ya se copiaron mientras iba el anterior
             n = len(core.good_raws(self.ev_dir))
             self.summary["moved"] = n
             self.no_learn.add(STEP_MOVE)               # (no tardó nada: no es el tiempo de copiar)
+            core.move_job_done(self.ev_dir)
             self._eject_now(f"{n:,} fotos ya en «{RAW_DIR}» (copiadas mientras se procesaba el evento anterior)")
             return "done"
         if not self.files:
@@ -2787,9 +3049,23 @@ class Pipeline(QThread):
                                f"estaban en «{RAW_DIR}». Si quedaron fotos en la memoria, no están incluidas.")
                 return "skip"
             raise RuntimeError("No hay fotos RAW para mover.")
-        total = sum(f.size for f in self.files) or 1
         t0 = time.monotonic()
         self.status.emit(f"Moviendo {len(self.files):,} fotos a «{RAW_DIR}»…")
+        antes = core.move_job_left(self.ev_dir)              # de un intento anterior: las que ya no se esperan
+        aqui = {(os.path.basename(f.path).lower(), f.size) for f in self.files}
+        sin = [f for f in antes[1] if (os.path.basename(f.path).lower(), f.size) not in aqui] if antes else []
+        if sin:
+            self._warn(f"{'1 foto se quedó' if len(sin) == 1 else f'{len(sin):,} fotos se quedaron'} en una memoria que no "
+                       "estaba puesta: el evento sigue sin ellas.")
+        # (23-dic-2026) cómo está cada una AHORA: su memoria pudo volver con otra letra, o la borraste, la moviste o le
+        # pusiste estrellas después de que RawFlow la leyera
+        vols, roots = {f.vol for f in self.files if f.vol}, set(getattr(self, "copy_roots", ()))
+        hay, perdidas, self.eject, self.copy_roots = (core.photos_left(self.ev_dir, self.files, self.eject, roots)
+                                                      or ([], [], list(self.eject), roots))
+        self.files = hay + perdidas
+        eject, roots = list(self.eject), set(self.copy_roots)
+        total = sum(f.size for f in hay) or 1
+        core.move_job_save(self.ev_dir, self.files, eject, roots)       # (si se corta aquí, su carpeta sabe cuáles faltan)
 
         def prog(done: int, name: str):
             el = max(0.5, time.monotonic() - t0)
@@ -2801,8 +3077,6 @@ class Pipeline(QThread):
             live.set("mover", f"{core.human_size(speed)}/s  ·  {core.human_size(done)} de {core.human_size(total)}")
             live.set_eta(STEP_MOVE, eta)
 
-        copiar = [f for f in self.files if f.drive in getattr(self, "copy_roots", ())]
-        mover = [f for f in self.files if f.drive not in getattr(self, "copy_roots", ())]
         # Para aprender la velocidad REAL de copia solo cuenta lo que viene de OTRO disco (la memoria, o una carpeta
         # arrastrada de otro disco). Lo que ya está en el disco del evento solo cambia de carpeta (11 GB en 8 s): anotado
         # como «copia» inflaba la velocidad y las tarjetas se estimaban un 20 % más rápidas de lo que son (30-nov-2026).
@@ -2810,71 +3084,154 @@ class Pipeline(QThread):
 
         def lejos(f) -> bool:
             if f.drive not in lejos_de:
-                lejos_de[f.drive] = (f.drive in getattr(self, "copy_roots", ()) or dev is None
-                                     or _device_of(f.path) != dev)
+                lejos_de[f.drive] = f.drive in self.copy_roots or dev is None or _device_of(f.path) != dev
             return lejos_de[f.drive]
-        slow = [f for f in self.files if lejos(f)]
+        slow = [f for f in hay if lejos(f)]
         self.work[STEP_MOVE] = (len(slow), sum(f.size for f in slow))
 
         pre = self._select_while_copying(len(slow))     # (4.65) la Selección IA mide mientras se copia
+        de_otra = set()                                 # memorias que no son del evento, con sus mismas fotos
 
-        def pasada(grupo, move, cb):
-            return (core.move_files_parallel(grupo, raw, cb, self.stopped, move=move,
+        def pasada(fotos, base=0):
+            """Las de la memoria se mueven; las de una carpeta de OTRO disco se copian (el original se queda)."""
+            st = core.CopyStats()
+            for move in (True, False):
+                grupo = [f for f in fotos if (f.drive not in self.copy_roots) == move]
+                if not grupo or self._stop:
+                    continue
+                if st.disk_full or st.dest_gone:        # (ni se empiezan: siguen en su carpeta)
+                    st.failed += len(grupo)
+                    continue
+                de_otra.update(f.drive for f in grupo if f.vol and f.vol not in vols)
+                s = core.move_files_parallel(grupo, raw, lambda d, name, b=base: prog(b + d, name), self.stopped, move=move,
                                              on_file=pre.add if pre is not None else None)
-                    if grupo else core.CopyStats())
-        st = pasada(mover, True, prog)
-        if st.failed and not self._stop and not st.disk_full:   # un fallo de lectura suelto: otra pasada con esas
-            again = [f for f in mover if os.path.exists(f.path)]
-            if again:
-                self.detail.emit(f"{st.failed} fotos no se leyeron bien: lo intento otra vez…")
-                time.sleep(2)
-                st2 = pasada(again, True, None)
-                st.copied += st2.copied
-                st.skipped += st2.skipped
-                st.failed, st.errors = st2.failed, st2.errors
-                st.disk_full = st2.disk_full
-        if copiar and not self._stop and not st.disk_full:   # carpeta arrastrada de OTRO disco: se copia (y se queda)
-            base = sum(f.size for f in mover)
-            st_c = pasada(copiar, False, lambda d, n: prog(base + d, n))
-            if st_c.failed and not self._stop and not st_c.disk_full:   # otra pasada: las copiadas se saltan
-                self.detail.emit(f"{st_c.failed} fotos no se leyeron bien: lo intento otra vez…")
-                time.sleep(2)
-                st_c = pasada(copiar, False, None)
-            st.copied += st_c.copied
-            st.skipped += st_c.skipped
-            st.failed += st_c.failed
-            st.errors += st_c.errors
-            st.disk_full = st.disk_full or st_c.disk_full
-        elif copiar and st.disk_full:             # (ni se empiezan: siguen en su carpeta)
-            st.failed += len(copiar)
-        self.summary["moved"] = st.copied + st.skipped
+                base += sum(f.size for f in grupo)
+                s.copied, s.skipped, s.failed = s.copied + st.copied, s.skipped + st.skipped, s.failed + st.failed
+                s.errors, s.kept, s.dest_gone = st.errors + s.errors, st.kept + s.kept, st.dest_gone or s.dest_gone
+                st = s
+            return st
+        st = pasada(hay)
+        # Las que no se leyeron, en otras pasadas mientras vayan saliendo. (23-dic-2026) Era UNA sola: si el lector se
+        # soltaba dos veces, el evento seguía con las que dio tiempo a copiar y la memoria se expulsaba como terminada
+        mal, fuera, faltaban, mirar = [], [], len(self.files) + 1, bool(st.failed or perdidas)
+        while mirar and not self._stop and not st.disk_full and not st.dest_gone:
+            left, perdidas, fuera = self._card_back(eject, roots, vols)
+            ya = core.EventPhotos(self.ev_dir)
+            mal = [f for f in left if not ya(f)]
+            n = len(mal) + len(perdidas)
+            if self._stop or fuera or not mal or n >= faltaban:
+                break
+            faltaban = n
+            self.detail.emit(f"{len(mal):,} fotos no se leyeron bien: lo intento otra vez…" if len(mal) > 1 else
+                             "1 foto no se leyó bien: lo intento otra vez…")
+            time.sleep(2)
+            s = pasada(left, max(0, total - sum(f.size for f in left)))
+            s.copied, s.skipped = s.copied + st.copied, s.skipped + st.skipped
+            st, mal, mirar = s, [], bool(s.failed)
+        # (las copiadas que aún estaban en la memoria se cuentan otra vez al repetir la pasada: las hechas, por resta)
+        faltan = len(perdidas) + (st.failed if st.disk_full else len(mal))
+        hechas = st.copied + st.skipped if self._stop else len(self.files) - faltan
+        self.summary["moved"] = hechas
         if self._stop:
             raise RuntimeError("Cancelado.")
         if st.disk_full:
             # (21-dic-2026) se llenó el disco a mitad: antes decía «no se pudieron leer de la memoria», seguía el
             # evento sin ellas (con el disco lleno, DxO fallaba después) y expulsaba la memoria. Ahora se para AQUÍ,
             # sin expulsarla, para liberar espacio y «Reintentar» (las ya copiadas se saltan)
-            raise RuntimeError(disk_full_text(raw, st.copied + st.skipped, st.failed))
-        if st.failed:
-            if not st.copied + st.skipped:        # no se pudo leer nada: la memoria no responde
-                raise RuntimeError(f"{st.failed} fotos no se pudieron copiar:\n" + "\n".join(st.errors[:8]))
-            names = [e.split(":")[0] for e in st.errors if "no se pudo borrar" not in e][:5]
-            self._warn(f"{st.failed} foto(s) no se pudieron leer de la memoria y siguen en ella "
-                       f"({', '.join(names)}): el resto del evento sigue sin ellas.")
-        sin_borrar = [e for e in st.errors if "no se pudo borrar" in e]
-        if sin_borrar:                            # copiadas, pero la memoria no deja borrar (seguro puesto, protegidas…)
-            self._warn(f"{len(sin_borrar)} foto(s) se copiaron bien pero siguen también en la memoria (no deja "
-                       "borrarlas: ¿tiene el seguro puesto o están protegidas?). Bórralas tú antes de reutilizarla.")
-        hint = core.slow_reader_hint(self.work[STEP_MOVE][1], total, time.monotonic() - t0)
+            raise RuntimeError(disk_full_text(raw, hechas, faltan))
+        if st.dest_gone:                          # (23-dic-2026) «El lector no deja leer 1,044 fotos», y era el disco
+            raise RuntimeError(event_gone_text(self.ev_dir) + " De la memoria no se borró nada sin copiar.")
+        if fuera:                                 # (23-dic-2026) seguía el evento con las que dio tiempo a copiar
+            if all(core.card_there(f) for f in fuera):
+                raise RuntimeError(move_missing_text(len(fuera), len(self.files), carpeta=Path(fuera[0].path).parent.name))
+            raise RuntimeError(move_missing_text(len(fuera), len(self.files), "La memoria se desconectó mientras se copiaba"))
+        if len(mal) > max(5, len(self.files) // 50):     # (23-dic-2026) tantas no son fotos malas: es el lector
+            raise RuntimeError(f"El lector no deja leer {len(mal):,} de {len(self.files):,} fotos.\nPon la memoria en otro "
+                               "lector o en otro puerto USB y pulsa «Reintentar»: copia solo las que faltan. (Para seguir "
+                               "sin ellas, sácala antes de «Reintentar».)")
+        if core.too_many_gone(len(perdidas), len(self.files)) and core.good_raws(self.ev_dir):
+            raise RuntimeError(f"{len(perdidas):,} de las {len(self.files):,} fotos ya no están en su memoria: ¿las borraste o "
+                               "las moviste?\nPulsa «Reintentar»: pregunta si seguir sin ellas.")
+        if (mal or perdidas) and not core.good_raws(self.ev_dir):     # (23-dic-2026) antes, contando solo las de este
+            raise RuntimeError(f"{len(mal)} fotos no se pudieron copiar:\n" + "\n".join(st.errors[:8]) if mal else       # intento
+                               f"Ya no está en su memoria ninguna de las {len(perdidas):,} fotos: ¿las borraste o las moviste?")
+        if mal or perdidas or sin:                # (para el resumen de la cola: ese evento no salió entero)
+            self.summary["sin_copiar"] = (len(mal), len(perdidas) + len(sin))
+        if mal:
+            una = len(mal) == 1
+            self._warn(f"{'1 foto no se pudo' if una else f'{len(mal)} fotos no se pudieron'} leer de la memoria y "
+                       f"{'sigue' if una else 'siguen'} en ella ({', '.join(os.path.basename(f.path) for f in mal[:5])}): "
+                       f"el resto del evento sigue sin {'ella' if una else 'ellas'}.")
+        if perdidas:
+            una = len(perdidas) == 1
+            nombres = ", ".join(os.path.basename(f.path) for f in perdidas[:5]) + ("…" if len(perdidas) > 5 else "")
+            self._warn(f"{'1 foto ya no estaba' if una else f'{len(perdidas):,} fotos ya no estaban'} en su memoria (¿"
+                       f"{'la' if una else 'las'} borraste después de ponerla?): el evento sigue sin "
+                       f"{'ella' if una else 'ellas'} ({nombres}).")
+        if de_otra:
+            self._warn("La memoria se soltó y las fotos que faltaban se copiaron de otra que tiene las mismas ("
+                       + ", ".join(sorted(de_otra)) + "): esa no se ha tocado.")
+        if st.kept:                               # copiadas, pero la memoria no deja borrar (seguro puesto, protegidas…)
+            una = len(st.kept) == 1
+            fuera_ya = not any(core.card_there(f) or not f.vol for f in st.kept)      # …o la sacaste antes de tiempo
+            self._warn(f"{'1 foto se copió' if una else f'{len(st.kept):,} fotos se copiaron'} bien pero "
+                       f"{'sigue' if una else 'siguen'} también en {'su' if fuera_ya else 'la'} memoria ("
+                       + ("la sacaste antes de que terminara de borrarlas"[:-1 if una else None] if fuera_ya else
+                          f"no deja {'borrarla' if una else 'borrarlas'}: ¿tiene el seguro puesto o "
+                          f"{'está protegida' if una else 'están protegidas'}?")
+                       + f"). {'Bórrala' if una else 'Bórralas'} tú antes de reutilizarla.")
+        hint = ("" if STEP_MOVE in self.no_learn else        # (se esperó a la memoria: ese tiempo no es del lector)
+                core.slow_reader_hint(self.work[STEP_MOVE][1], total, time.monotonic() - t0))
         if hint:                                  # (4.65, mejora 8) el lector es lo que frena el paso 1
             self.detail.emit(hint)
             self.summary["lector"] = hint
-        self._eject_now(f"{st.copied + st.skipped:,} fotos en «{RAW_DIR}»")
+        core.move_job_done(self.ev_dir)
+        self._eject_now(f"{hechas:,} fotos en «{RAW_DIR}»", {f.path for f in mal})
 
-    def _eject_now(self, msg: str = ""):
-        """Suelta las memorias de este evento en cuanto sus fotos ya están en el disco (y lo dice)."""
-        out, bad, items = [], [], []
-        for mp in self.eject:                     # soltar la memoria en cuanto se sacaron las fotos
+    def _card_back(self, eject, roots, vols):
+        """(23-dic-2026) Las que no se leyeron: (las que se ven, para otra pasada; las que no; de estas, las de una memoria
+        que no está puesta o de una carpeta que ya no existe). Si la memoria se soltó (el lector, el cable), espera un
+        momento a que vuelva, con la letra que sea; si no vuelve y otra tiene las mismas fotos, valen las de esa."""
+        t0, antes = time.monotonic(), None
+        while True:
+            left, lost, nuevo_eject, nuevas = (core.photos_left(self.ev_dir, self.files, eject, roots)
+                                               or ([], [], eject, roots))
+            fuera = core.card_missing(left, lost)
+            sin = [f for f in fuera if not core.card_there(f)] + [f for f in left if f.vol and f.vol not in vols]
+            espera = CARD_WAIT - (time.monotonic() - t0)
+            if sin and espera > 0 and not self._stop:
+                n, antes = len(sin), None
+                self.no_learn.add(STEP_MOVE)
+                self.detail.emit(f"⚠ La memoria se desconectó: {'falta 1 foto' if n == 1 else f'faltan {n:,} fotos'}. "
+                                 f"Vuelve a ponerla y sigo solo ({espera:.0f} s)…")
+                time.sleep(1)
+                continue
+            # «ya no está» vale si se ve igual dos veces: si la memoria volvía justo mientras se miraba, las de las
+            # carpetas ya miradas pasaban por borradas
+            ahora = sorted(f.path for f in lost)
+            if lost and ahora != antes and not self._stop and espera > -15:
+                antes = ahora
+                time.sleep(1)
+                continue
+            self.eject, self.copy_roots = list(nuevo_eject), set(nuevas)
+            return left, lost, fuera
+
+    def _eject_now(self, msg: str = "", dichas=()):
+        """Suelta las memorias de este evento en cuanto sus fotos ya están en el disco (y lo dice). (23-dic-2026) La que aún
+        tiene fotos sin copiar, no: pudiste seguir disparando con ella después de ponerla en la cola, o es otra tarjeta en
+        ese lector; y «ya puedes sacarla» suena a que está todo. `dichas`: las que ya se dijo que no se pudieron leer."""
+        out, bad, items, ya = [], [], [], core.EventPhotos(self.ev_dir)
+        for mp in core.own_cards(self.eject, self.files):     # soltar la memoria en cuanto se sacaron las fotos
+            malas: list = []
+            quedan = [f.path for f in core.scan_drive(mp, skip_events=True, unread=malas) if not ya(f)]
+            if quedan or malas:
+                name, n = Path(mp).name or str(mp).rstrip("\\/"), sum(q not in dichas for q in quedan)
+                if n:
+                    self._warn(core.segun(n, "En %s queda[|n] {n} foto[s] que no está[|n] en este evento: no la expulso. "
+                                             "Cópiala[s] antes de borrar la memoria." % name))
+                msg += f" · {name} no se expulsa: " + (core.segun(len(quedan), "queda[|n] {n} foto[s] sin copiar") if quedan else
+                                                       "no se deja leer entera")
+                continue
             self.detail.emit(f"Expulsando {Path(mp).name}…")
             if core.SYSTEM == "Darwin":           # desmontar sin expulsar: así se ve cuándo la retiras
                 disk = core.release_drive(mp)
@@ -2929,7 +3286,9 @@ class Pipeline(QThread):
     # ---- 2
     def _select(self):
         try:
-            return self._select_inner()
+            state = self._select_inner()
+            self._sel_antes = self._sel_dec = None  # (23-dic-2026) hecha: si el evento vuelve a este paso, de cero
+            return state
         finally:
             self._select_prefetch_stop()            # (4.65) lo medido al copiar ya se usó (o ya no sirve)
 
@@ -2940,11 +3299,17 @@ class Pipeline(QThread):
         from rawflow import seleccion
         raw, dngs, *_ = self._f()
         good = raw / core.GOOD_SUBFOLDER
+        hechas = core.delivered(self.ev_dir)           # (23-dic-2026) las que un evento terminado ya entregó: ni se miran
         top = sorted(q for q in raw.iterdir() if q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS
-                     and not q.name.startswith(".")) if raw.is_dir() else []
+                     and not q.name.startswith(".") and q.stem.lower() not in hechas
+                     and not core.is_named_dng(q)) if raw.is_dir() else []
         motor = seleccion.engine()                     # «mac», «win» o «» (este equipo no puede analizar)
         off = STEP_SEL in self.off or not motor
-        if not top:
+        # (23-dic-2026) segundo intento: lo que el primero ya apartó cuenta, y lo que ya decidió no se decide otra vez
+        antes, dec = getattr(self, "_sel_antes", None), getattr(self, "_sel_dec", None)
+        if antes is None:
+            self._sel_antes = {q.name for q, _ in seleccion.bad_photos(raw)}
+        if not top and dec is None:
             core.park_bad_dngs(self.ev_dir)            # (las recuperadas a mano: su DNG vuelve con las buenas)
             if good.is_dir():
                 self.detail.emit("Las fotos ya estaban separadas en buenas y malas.")
@@ -2955,7 +3320,28 @@ class Pipeline(QThread):
                 core.park_bad_dngs(self.ev_dir)
             self.detail.emit("Selección IA desactivada: pasan todas las fotos.")
             return "off"
-        done: set = set()                              # (7-dic-2026) DxO ya va antes: las sueltas tienen DNG y se miran igual
+        if dec is None:
+            dec = self._select_decide(raw, motor, top, antes is None)
+            if antes is not None:
+                dec = {**{q.name: why for q, why in seleccion.bad_photos(raw) if q.name not in antes}, **dec}
+            self._sel_dec = dec
+        n_good = seleccion.move_rest_to_good(raw)          # las que quedan (las buenas) → «Fotos buenas»
+        if antes is not None:
+            n_good = len(core.good_raws(self.ev_dir))
+        dec = self._review_bad(raw, dec)
+        core.park_bad_dngs(self.ev_dir)                    # (7-dic-2026) el DNG de cada mala, aparte: Imagen no lo ve
+        self.summary["descartadas"] = self.summary.get("descartadas", 0) + len(dec)
+        self.summary.setdefault("malas", {}).update(dec)            # {foto: motivo}, para el resumen final
+        self.detail.emit(f"Selección IA: {n_good:,} buenas · {len(dec):,} malas"
+                         + (f" ({seleccion.summary(dec)}) en «{RAW_DIR}/{core.BAD_SUBFOLDER}», con su motivo; "
+                            "se pueden recuperar" if dec else ""))
+        return "done"
+
+    def _select_decide(self, raw: Path, motor: str, top, first: bool = True) -> dict[str, str]:
+        """Mira las fotos sueltas de «Original» y aparta las malas: {foto: motivo}. `first`: no es un reintento."""
+        from rawflow import seleccion
+        # (7-dic-2026) DxO ya va antes: las sueltas tienen DNG y se miran igual. (23-dic-2026) Menos las ya entregadas
+        done: set = core.delivered(self.ev_dir) | {q.stem.lower() for q in core.named_dngs(self.ev_dir)}
         dec = {}
         try:
             rf = None                                  # Windows: sin ayudante (seleccion_win, dentro de RawFlow)
@@ -2968,30 +3354,23 @@ class Pipeline(QThread):
             live.set("ia", f"analizando {n_new:,} fotos" + (" con la IA del Mac" if motor == "mac" else ""))
             t_sel = time.monotonic()
             dec = seleccion.run(raw, rf, done, self.detail.emit, self.stopped, self.progress.emit)
-            if n_new and not self._stop:               # lo que tardó de verdad en mirarlas (sin la pausa de revisión):
+            if n_new and first and not self._stop:     # lo que tardó de verdad en mirarlas (sin la pausa de revisión):
                 from rawflow.timing import record             # así su estimación sale de este equipo, no de un número fijo
                 record("sel", n_new, 0, time.monotonic() - t_sel)
         except Exception as e:  # noqa: BLE001
             if self._stop or str(e) == "Cancelado.":
                 raise RuntimeError("Cancelado.")
             if _real_apps():                          # (regla: ningún paso se salta) → se reintenta y, si no, se para
-                raise RuntimeError(f"Selección IA no pudo analizar las fotos ({str(e).splitlines()[0][:80]}).")
-            self.detail.emit(f"(Selección IA no pudo analizar: {str(e).splitlines()[0][:80]}; pasan todas)")
+                why = core.error_text(e, 160)
+                raise RuntimeError(f"Selección IA no pudo analizar las fotos ({why}).") from e
+            self.detail.emit(f"(Selección IA no pudo analizar: {core.error_text(e, 80)}; pasan todas)")
         finally:
             live.set("ia", "")
-        n_good = seleccion.move_rest_to_good(raw)          # las que quedan (las buenas) → «Fotos buenas»
-        dec = self._review_bad(raw, dec)
-        core.park_bad_dngs(self.ev_dir)                    # (7-dic-2026) el DNG de cada mala, aparte: Imagen no lo ve
-        self.summary["descartadas"] = self.summary.get("descartadas", 0) + len(dec)
-        self.summary.setdefault("malas", {}).update(dec)            # {foto: motivo}, para el resumen final
-        self.detail.emit(f"Selección IA: {n_good:,} buenas · {len(dec):,} malas"
-                         + (f" ({seleccion.summary(dec)}) en «{RAW_DIR}/{core.BAD_SUBFOLDER}», con su motivo; "
-                            "se pueden recuperar" if dec else ""))
-        return "done"
+        return dec
 
     REVIEW_MAX = 3600                  # s: tope de la pausa de revisión (la ventana ya sigue sola a los 2 min sin tocarla)
 
-    def _review_bad(self, raw: Path, dec: Dict[str, str]) -> Dict[str, str]:
+    def _review_bad(self, raw: Path, dec: dict[str, str]) -> dict[str, str]:
         """29-nov-2026 (pedido): antes de DxO, la ventana «Fotos malas» se abre sola para que veas lo apartado y
         recuperes lo que valga (una a una o por motivo). Si no la tocas en 2 min, sigue sola (ver la ventana). Las
         recuperadas pasan a «Fotos buenas» y entran en DxO como las demás; nunca se vuelven a apartar."""
@@ -2999,8 +3378,8 @@ class Pipeline(QThread):
         if not dec or not self.review_ui or self._stop:
             return dec
         self.review_done.clear()
-        self.status.emit(f"Selección IA: {len(dec):,} apartadas · revísalas en la ventana «Fotos malas» "
-                         "(sigue sola en 2 min)")
+        self.status.emit(f"{len(dec):,} apartada{'s' if len(dec) != 1 else ''} · revísalas en «Fotos malas» "
+                         "(sigue sola en 2 min)")      # (22-dic-2026: con «Selección IA: » delante salía cortado)
         self.review.emit(str(self.ev_dir))
         t0 = time.monotonic()
         while not self.review_done.wait(0.5):
@@ -3008,12 +3387,15 @@ class Pipeline(QThread):
                 raise RuntimeError("Cancelado.")
             if time.monotonic() - t0 > self.REVIEW_MAX:
                 break
-        from rawflow.timing import record                     # la pausa real: cuenta en el tiempo estimado del paso 2
-        record("revision", len(dec), 0, time.monotonic() - t0)
         quedan = {p.name for p, _ in seleccion.bad_photos(raw)}
+        from rawflow.timing import record                     # la pausa real: cuenta en el tiempo estimado del paso 2
+        # (23-dic-2026) con las que SIGUEN apartadas: de ahí sale cuántas quedan en tus eventos (timing.kept_history), y
+        # las que recuperaste también se retocan
+        record("revision", sum(k in quedan for k in dec), 0, time.monotonic() - t0)
         back = [k for k in dec if k not in quedan]
         if back:
-            self.detail.emit(f"Fotos malas: {len(back)} recuperada(s) por ti → «Fotos buenas» (siguen con Imagen)")
+            self.detail.emit(core.segun(len(back), "Fotos malas: {n} recuperada[s] por ti → «Fotos buenas» ([sigue|siguen] "
+                                                   "con Imagen)"))
         return {k: v for k, v in dec.items() if k in quedan}
 
     # ---- 3
@@ -3044,7 +3426,7 @@ class Pipeline(QThread):
         if broken:
             self.detail.emit(f"{len(broken)} DNG cortados de un intento anterior: se vuelven a hacer.")
         raws = core.pending_raws(self.ev_dir, exts=ok_ext)
-        if not raws and other and not core.processed_stems(dngs):
+        if not raws and other and not core.processed_stems(dngs) and not core.delivered_finals(self.ev_dir):
             raise RuntimeError(f"PureRAW no admite estos RAW ({exts}). Quedan en «Original».")
         if not raws:
             self.detail.emit("Los DNG ya estaban hechos.")
@@ -3133,7 +3515,14 @@ class Pipeline(QThread):
             if now - changed > 12 and now - dlg_t > 6:      # ¿parado en un aviso de PureRAW?
                 dlg_t = now
                 gear = self._dxo_dialog(stop)
-                if gear and gear.startswith("aviso cerrado: "):       # (20-dic-2026) actualización, novedades…
+                if gear and gear.startswith("sesión: "):              # (21-dic-2026) pedía iniciar sesión
+                    if gear[8:] != "ok":
+                        raise RuntimeError(gear[8:])
+                    self.detail.emit("DxO pedía iniciar sesión: entré con tu cuenta guardada y sigue…")
+                    dlg_resets += 1
+                    if dlg_resets <= DXO_DIALOG_RESETS:
+                        changed = now
+                elif gear and gear.startswith("aviso cerrado: "):     # (20-dic-2026) actualización, novedades…
                     self.detail.emit(f"DxO tenía un aviso delante: lo dejé para luego («{gear[15:]}») y sigue…")
                     # (21-dic-2026, revisión) solo las 3 primeras veces sin avanzar: si el «aviso» no se va (o no era
                     # un aviso), el vigilante sigue contando y salta «DxO dejó de avanzar» en vez de esperar sin fin
@@ -3197,7 +3586,7 @@ class Pipeline(QThread):
             return None
 
     # ---- por tandas: Imagen sube mientras DxO trabaja (nunca dos trabajos de GPU a la vez)
-    def _tanda_plan(self, dngs: Path, raws: List[str]) -> int:
+    def _tanda_plan(self, dngs: Path, raws: list[str]) -> int:
         """Fotos por tanda si este evento sube a Imagen por tandas mientras DxO trabaja; 0 = todo seguido. Solo en un
         evento nuevo (sin DNG, sin JPEG de Imagen, sin tandas a medias), en Mac con Imagen por su app."""
         from rawflow import imagen
@@ -3250,10 +3639,10 @@ class Pipeline(QThread):
         except Exception as e:  # noqa: BLE001
             if self._stop or str(e) == "Cancelado.":
                 raise RuntimeError("Cancelado.")
-            self.detail.emit(f"   (Imagen: la {t.name.lower()} se sube al terminar DxO: {str(e).splitlines()[0][:70]})")
+            self.detail.emit(f"   (Imagen: la {t.name.lower()} se sube al terminar DxO: {core.error_text(e, 70)})")
 
     @staticmethod
-    def _tanda_dirs(dngs: Path) -> List[Path]:
+    def _tanda_dirs(dngs: Path) -> list[Path]:
         if not dngs.is_dir():
             return []
         return sorted((d for d in dngs.iterdir() if d.is_dir() and d.name.startswith(core.TANDA_PREFIX)),
@@ -3261,7 +3650,7 @@ class Pipeline(QThread):
                       else 999)
 
     @staticmethod
-    def _pending_dngs(dngs: Path, img: "Path | None" = None) -> List[Path]:
+    def _pending_dngs(dngs: Path, img: Path | None = None) -> list[Path]:
         """DNG de «1 Original/DNGs» que aún no tienen su JPEG de Imagen/Bridge en «Imagen AI» (sin las apartadas)."""
         ev = core.event_of_dngs(dngs)
         have = core.jpg_stems(img if img is not None else ev / IMAGEN_DIR)
@@ -3269,7 +3658,7 @@ class Pipeline(QThread):
         return sorted(q for q in dngs.glob("*.dng") if core.dng_base(q) not in have and core.dng_base(q) not in skip)
 
     @staticmethod
-    def _new_tanda(dngs: Path, files: List[Path]) -> Path:
+    def _new_tanda(dngs: Path, files: list[Path]) -> Path:
         """«1 Original/DNGs/Tanda N» con enlaces a esos DNG (instantáneo, no ocupa disco). Imagen trabaja ahí.
         N nunca se repite en el evento (ni en los reintentos): cada tanda es un proyecto distinto en Imagen."""
         import shutil
@@ -3324,6 +3713,23 @@ class Pipeline(QThread):
                 self._to_archive.append(name)
 
     _BRIDGE_N = re.compile(r"Bridge: [\d.,]+ de ([\d.,]+) JPEG")
+    # (22-dic-2026, boda real: «Imagen AI editando 682 fotos…» mientras ni siquiera podía entrar en Imagen; y en «XV años -
+    # 19 dic», los 6 min que tardó en subir) lo que dice su detalle → el estado grande. {n}: «682 fotos» o «las fotos»
+    _IMG_PHASES = (("Imagen: abriendo la app", "Abriendo Imagen AI…"),
+                   ("Imagen: pide iniciar sesión", "Entrando en Imagen AI con tu cuenta…"),
+                   ("Imagen: compruebo el perfil", "Imagen AI: comprobando tu perfil…"),
+                   ("Imagen: el perfil «", "Imagen AI: poniendo tu perfil…"),
+                   ("Imagen: retomo el proyecto", "Imagen AI: sigo con el proyecto que ya tenía {n}…"),
+                   ("Imagen: creando el proyecto", "Imagen AI: creando el proyecto con {n}…"),
+                   ("Imagen: subiendo y editando", "Subiendo {n} a Imagen AI…"),
+                   ("Subiendo a Imagen:", "Subiendo {n} a Imagen AI…"),
+                   ("Imagen editando en la nube", "Imagen AI editando {n} en la nube…"),
+                   ("Imagen: descargando ediciones", "Imagen AI descargando las ediciones…"))
+
+    def _imagen_begin(self, n: int) -> None:
+        """Empieza un intento del paso 4 con `n` fotos: el estado parte de cero («Preparando…») y sigue al detalle."""
+        self._img_total, self._img_said = n, None
+        self.status.emit("Preparando Imagen AI…")
 
     def _imagen_detail(self, t: str):
         """El detalle del paso 4 y, con él, EN QUÉ va de verdad. (20-dic-2026, el usuario: «ya empezó a exportar de
@@ -3332,19 +3738,17 @@ class Pipeline(QThread):
         descargando las ediciones, y luego Bridge exportando (con cuántos JPEG en cuanto los cuenta)."""
         self.detail.emit(t)
         s = (t or "").strip()
-        new = None
-        if s.startswith("Imagen: descargando ediciones"):
-            new = "Imagen AI descargando las ediciones…"
-        elif s.startswith("Bridge: exportando JPEG"):
+        total = getattr(self, "_img_total", 0) or 0
+        new = next((txt.format(n=f"{total:,} foto{'s' if total != 1 else ''}" if total else "las fotos")
+                    for ini, txt in Pipeline._IMG_PHASES if s.startswith(ini)), None)
+        if s.startswith("Bridge: exportando JPEG"):
             new = "Bridge exportando los JPEG…"
         elif s.startswith("Bridge: "):
             m = self._BRIDGE_N.match(s)
-            if m and getattr(self, "_img_status", None) != m.group(1):     # (una vez por cuenta, no en cada foto)
-                self._img_status = m.group(1)
+            if m:
                 new = f"Bridge exportando {m.group(1)} JPEG…"
-        if new:
-            if "JPEG…" not in new or "los JPEG" in new:
-                self._img_status = None
+        if new and new != getattr(self, "_img_said", None):               # (una vez por fase, no en cada foto)
+            self._img_said = new
             self.status.emit(new)
 
     def _finish_imagen(self, dngs: Path):
@@ -3367,15 +3771,53 @@ class Pipeline(QThread):
                 self.detail.emit(f"   (no pude archivar «{name}» en Imagen: {e})")
         quit_apps(["ImagenAI"] + _bridge_names())
 
+    def _ahead_start(self) -> None:
+        """(23-dic-2026) Mientras Bridge exporta, un motor de Retouch4me va retocando las fotos que ya salieron (ver
+        retouch_engine.Ahead). Solo en Windows y con el evento aún sin ninguna retocada. Apagado de fábrica hasta medirlo
+        con Bridge en un evento real: ⚙ › General lo enciende (RAWFLOW_ADELANTO=1)."""
+        old = getattr(self, "_ahead", None)
+        if old is not None and old.alive():           # (un reintento, y aún no había empezado a trabajar: sigue el mismo)
+            return
+        self._ahead = None
+        if (core.SYSTEM != "Windows" or STEP_RET in self.off or not _real_apps()
+                or os.environ.get("RAWFLOW_ADELANTO") != "1"):
+            return
+        try:
+            from rawflow import retouch_engine
+            _, dngs, img, final = self._f()
+            if (not (final.is_dir() and any(final.glob("*.jp*g"))) and retouch_engine.ahead_allowed(img)
+                    and retouch_engine.usable()[0]):
+                self._ahead = retouch_engine.Ahead(img, final, len(list(dngs.glob("*.dng"))), self.detail.emit,
+                                                   self.stopped).start()
+        except Exception as e:  # noqa: BLE001  (es un adelanto: si no se puede, Retouch4me las hace en su paso)
+            self.detail.emit(f"   (Retouch4me no pudo adelantar fotos: {core.error_text(e, 100)})")
+
+    def _ahead_quit(self) -> None:
+        """(23-dic-2026, revisión independiente) Bridge falló con Retouch4me adelantando fotos: por si era él quien
+        estorbaba, el intento siguiente (y «Reintentar») va solo. Con él, los 4 intentos caían igual y el evento se
+        paraba en Imagen; antes del adelanto el segundo salía."""
+        a = getattr(self, "_ahead", None)
+        if a is not None:                              # (aunque no hubiera arrancado: con Bridge cerrado para reintentar, la
+            a.quit()                                   # tarjeta queda libre y se la quedaba el motor antes que él)
+            self._ahead = None
+            if a.worked:
+                self.detail.emit("   (Retouch4me deja de adelantar fotos: Bridge va solo en el intento siguiente)")
+
     # ---- 4
     def _imagen(self):
+        if core.delivered_finals(self.ev_dir) and not core.pending_dngs(self.ev_dir):
+            self.detail.emit("Ninguna foto nueva que editar: las que había ya están entregadas.")
+            return "done"
         if STEP_IMG in self.off:
             return self._bridge_only()
         if editor() == "rawflow":                         # (8-dic-2026) sin Imagen: edita RawFlow
             return self._rawflow_edit()
         _, dngs, img, _ = self._f()
-        if STEP_RET not in self.off and _real_apps():   # (4.65) Retouch4me prepara su motor mientras Imagen va por la
-            try:                                        # nube (la tarjeta gráfica está libre); solo si Imagen trabaja
+        a = getattr(self, "_ahead", None)
+        if STEP_RET not in self.off and _real_apps() and not (a is not None and a.alive()):
+            # (4.65) Retouch4me prepara su motor mientras Imagen va por la nube (la tarjeta gráfica está libre); solo si
+            # Imagen trabaja y su motor no está ya adelantando fotos (un reintento de Bridge)
+            try:
                 if self._pending_dngs(dngs, img):
                     from rawflow import retouch_engine
                     retouch_engine.warm_up(self.detail.emit)
@@ -3398,10 +3840,10 @@ class Pipeline(QThread):
                 self.detail.emit("Imagen ya estaba hecho.")
                 return "done"
             self.progress.emit(-1)
-            self.status.emit(f"Imagen AI editando {len(hechos):,} fotos…" if hechos else "Imagen AI editando…")
-            self._img_status = None
+            Pipeline._imagen_begin(self, len(hechos))
             tipo = imagen_type()
             self._prep_result("imagen", timeout=150)       # (se abrió mientras DxO acababa: que termine antes)
+            Pipeline._ahead_start(self)                    # (23-dic-2026) Retouch4me, con las que Bridge vaya sacando
             imagen_win.run(self.ev_dir, DNG_DIR, self._imagen_detail, should_stop=self.stopped, photo_type=tipo,
                            out_dir=img, progress=self.progress.emit,
                            charge_ok=os.environ.get("RAWFLOW_PRUEBA_SIN_COBRO") != "1")   # solo pruebas: no descargar
@@ -3412,7 +3854,7 @@ class Pipeline(QThread):
             self.summary["imagen"] = len(core.jpg_stems(img))
             left = self._pending_dngs(dngs, img)
             if left:
-                raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")
+                raise RuntimeError(core.segun(len(left), "Bridge no exportó {n} foto[s]") + f" ({', '.join(q.name for q in left[:3])}).")
             return "done"
         n_dng = len([p for p in dngs.glob("*") if p.suffix.lower() == ".dng"])
         mac_ui = core.SYSTEM == "Darwin" and not imagen.get_api_key() and Path("/Applications/ImagenAI.app").exists()
@@ -3482,7 +3924,7 @@ class Pipeline(QThread):
                 imagen_ui.run(self.ev_dir, DNG_DIR, self.detail.emit, should_stop=self.stopped, out_dir=img,
                               photo_type=imagen_type(), progress=self.progress.emit, archive=False)
         else:
-            self.status.emit(f"Imagen AI editando {n_dng:,} fotos…" if n_dng else "Imagen AI editando…")
+            Pipeline._imagen_begin(self, n_dng)
             imagen_ui.run(self.ev_dir, DNG_DIR, self._imagen_detail, should_stop=self.stopped, out_dir=img,
                           photo_type=imagen_type(), progress=self.progress.emit, archive=False)
         self._finish_imagen(dngs)                             # archivar y cerrar Imagen y Bridge
@@ -3494,11 +3936,15 @@ class Pipeline(QThread):
         self._shadow(dngs)                                    # (15-dic-2026, mejora 86) RawFlow a la sombra de Imagen
         left = self._pending_dngs(dngs, img)                  # ¿Bridge se dejó alguna? → reintento solo con esas
         if left:
-            raise RuntimeError(f"Bridge no exportó {len(left)} foto(s) ({', '.join(q.name for q in left[:3])}).")
+            raise RuntimeError(core.segun(len(left), "Bridge no exportó {n} foto[s]") + f" ({', '.join(q.name for q in left[:3])}).")
 
     # ---- 5
     def _retouch(self):
         _, dngs, img, final = self._f()
+        ahead, self._ahead = getattr(self, "_ahead", None), None
+        if ahead is not None and ahead.alive():       # (23-dic-2026) el que adelantaba acaba la foto que tiene y cierra
+            self.status.emit("Retouch4me acabando la foto que adelantaba…")
+            ahead.finish()
         from rawflow import arams_ui
         no_mac = core.SYSTEM != "Darwin"
         if no_mac and STEP_RET not in self.off:   # Windows: solo por el motor directo (sin la ventana de Arams)
@@ -3528,7 +3974,8 @@ class Pipeline(QThread):
         if self._imagen_app() and STEP_IMG not in self.off:   # CANDADO: Retouch4me JAMÁS con una foto sin Imagen
             malos = self._drop_jpgs_without_imagen(img)
             if malos:
-                raise LaneFailed(f"{len(malos)} foto(s) no llevan las ediciones de {self._quien()} ({', '.join(malos[:3])}"
+                raise LaneFailed(core.segun(len(malos), "{n} foto[s] no [lleva|llevan] las ediciones de ")
+                                 + f"{self._quien()} ({', '.join(malos[:3])}"
                                  f"{'…' if len(malos) > 3 else ''}): no se retocan sin editar.", STEP_IMG)
         falta = self._pending_dngs(dngs, img)
         if falta:                                 # DNG sin su JPEG de Imagen/Bridge: eso no lo arregla Retouch4me
@@ -3536,21 +3983,27 @@ class Pipeline(QThread):
         src = sorted(img.glob("*.jp*g"))
         if self._imagen_app() and STEP_IMG not in self.off:
             self._drop_finals_to_redo(final, img)             # finales sin Imagen / de un JPEG ya rehecho
-        if final.is_dir() and src and len([p for p in final.glob("*.jp*g") if not p.name.startswith(".")]) >= len(src):
+        antes = core.delivered_finals(self.ev_dir)            # (23-dic-2026) 1.jpg … N.jpg ya entregadas: ni cuentan ni se tocan
+        if src and len(new_finals(final, antes)) >= len(src):
             self._number_finals(final)
             self.detail.emit("Las fotos finales ya estaban retocadas.")
             return "done"
-        if final.is_dir() and any(p.stem.isdigit() for p in final.glob("*.jp*g")):
+        if any(core.final_number(p) is not None for p in new_finals(final, antes)):
             try:                                      # ya numeradas y falta alguna: que se llamen como su foto,
-                self._unnumber_finals(final, {p.stem.lower(): p for p in src})   # así SOLO se hace la que falta
+                self._unnumber_finals(final, {p.stem.lower(): p for p in src}, antes)   # así SOLO se hace la que falta
             except RuntimeError:
                 # No se sabe de qué foto es cada final numerada: se rehacen TODAS. Las numeradas de antes se quitan:
                 # si se quedaran, al numerar otra vez se juntarían con las nuevas y cada foto saldría DOS veces.
-                viejas = [p for p in final.glob("*.jp*g") if p.stem.isdigit()]
+                viejas = [p for p in new_finals(final, antes) if core.final_number(p) is not None]
                 for p in viejas:
                     p.unlink(missing_ok=True)
                 self.detail.emit(f"No se sabe de qué foto es cada una de las {len(viejas)} finales numeradas: "
                                  "se rehacen todas (sin duplicar ninguna).")
+        try:                                      # (23-dic-2026) las que se adelantaron mientras Bridge exportaba
+            from rawflow import retouch_engine
+            retouch_engine.hand_over(img, final, self.detail.emit)
+        except Exception as e:  # noqa: BLE001
+            self.detail.emit(f"   (no pude usar las fotos adelantadas: {core.error_text(e, 100)}; se hacen ahora)")
         hechas = {p.stem.lower() for p in final.glob("*.jp*g")} if final.is_dir() else set()
         todo = [p for p in src if p.stem.lower() not in hechas]
         self.work[STEP_RET] = (len(todo), _bytes(todo))   # el motor se salta las que ya estaban retocadas
@@ -3585,11 +4038,15 @@ class Pipeline(QThread):
 
     def _number_finals(self, final: Path):
         """Renombra las fotos finales 1.jpg, 2.jpg, 3.jpg… en el orden en que se tomaron
-        (fecha del RAW original; si no se encuentra, por nombre)."""
+        (fecha del RAW original; si no se encuentra, por nombre). (23-dic-2026) En un evento que ya terminó, detrás de las
+        entregadas: con 682, la siguiente es 683.jpg."""
         import re
-        fotos = [p for p in final.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")
-                 and not p.name.startswith(".")]
-        if not fotos or all(re.fullmatch(r"\d+", p.stem) for p in fotos):
+        antes = core.delivered_finals(self.ev_dir)
+        for p in final.glob(".rf-*.jp*g"):             # (23-dic-2026) se cortó numerando: esas ya se hicieron otra vez con su nombre;
+            if re.fullmatch(r"\.rf-\d+\.jpe?g", p.name.lower()):      # aquí, en Windows, el paso se paraba siempre («ya existe»)
+                core.unlink_retry(p)
+        fotos = new_finals(final, antes)
+        if not fotos or all(core.final_number(p) is not None for p in fotos):
             return
         cuando = {}
         for r in core.good_raws(self.ev_dir):          # sueltos en «1 Original» o en «Fotos buenas»
@@ -3613,6 +4070,8 @@ class Pipeline(QThread):
                 except OSError:
                     pass
             raise
-        for i, t in enumerate(tmp, 1):
+        for i, t in enumerate(tmp, antes + 1):
             _rename(t, final / f"{i}{t.suffix}")
-        self.detail.emit(f"Fotos finales numeradas del 1 al {len(tmp)}.")
+        core.note_numbers(self.ev_dir, {core.dng_base(p): i for i, p in enumerate(fotos, antes + 1)})     # (para nombrar sus DNG)
+        self.detail.emit(f"Fotos finales numeradas del {antes + 1} al {antes + len(tmp)}."
+                         + (f" (Las {antes:,} ya entregadas siguen igual.)" if antes else ""))

@@ -23,7 +23,7 @@ import sys
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 
 from rawflow import luminar_win as lw          # lo que no depende del sistema (preajustes, catálogo, nombres…)
 
@@ -57,7 +57,7 @@ LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/Laun
               "lsregister")
 
 
-def _bases() -> List[Path]:
+def _bases() -> list[Path]:
     home = Path.home()
     return [Path("/Applications"), home / "Applications", Path("/Applications/Setapp"), Path("/Applications/Skylum")]
 
@@ -73,8 +73,8 @@ def _rank(p: Path):
     return (0 if n.startswith("luminar neo") else 1, "/trash/" in str(p).lower(), len(str(p)), str(p))
 
 
-def _candidates() -> List[Path]:
-    found: List[Path] = []
+def _candidates() -> list[Path]:
+    found: list[Path] = []
     for base in _bases():
         if not base.is_dir():
             continue
@@ -116,7 +116,7 @@ def _names_from(app: Path) -> None:
     EXE = str(info.get("CFBundleExecutable") or APP)
 
 
-def app_path() -> Optional[Path]:
+def app_path() -> Path | None:
     """Luminar Neo.app: en Aplicaciones (o una carpeta dentro), la del usuario, Setapp, Spotlight o el registro de apps
     de macOS. Encontrada, se recuerda mientras exista; no encontrada, se vuelve a mirar pasados RECHECK_S segundos."""
     if sys.platform != "darwin":
@@ -135,7 +135,7 @@ def app_path() -> Optional[Path]:
     return p
 
 
-def _data_dirs() -> List[Path]:
+def _data_dirs() -> list[Path]:
     """Carpetas de datos de Luminar en el Mac (la normal y la de la App Store, que va «en su contenedor»)."""
     home = Path.home() / "Library"
     out = []
@@ -148,7 +148,7 @@ def _data_dirs() -> List[Path]:
 
 
 @lru_cache(maxsize=1)
-def _preset_files() -> Tuple[Path, ...]:
+def _preset_files() -> tuple[Path, ...]:
     found = []
     for d in _data_dirs():
         try:
@@ -162,7 +162,7 @@ def _preset_files() -> Tuple[Path, ...]:
     return tuple(found)
 
 
-def _user_presets() -> List[str]:
+def _user_presets() -> list[str]:
     out = []
     for f in _preset_files():
         try:
@@ -172,12 +172,12 @@ def _user_presets() -> List[str]:
     return out
 
 
-def find_preset() -> Optional[str]:
+def find_preset() -> str | None:
     have = {n.lower(): n for n in _user_presets()}
     return next((have[p.lower()] for p in PRESETS if p.lower() in have), None)
 
 
-def available() -> Tuple[bool, str]:
+def available() -> tuple[bool, str]:
     if sys.platform != "darwin":
         return False, "solo en el Mac"
     from rawflow import imagen_win
@@ -211,7 +211,7 @@ def _osa(script: str, timeout: int = 30) -> str:
     return r.stdout.strip()
 
 
-def menu_dump() -> List[List[str]]:
+def menu_dump() -> list[list[str]]:
     """Todos los menús de Luminar, hasta 3 niveles: [["Archivo", "Catálogo", "Nuevo…"], …]."""
     script = f'''
 set out to ""
@@ -247,7 +247,7 @@ def _starts(name: str, cands) -> bool:
     return any(n.startswith(norm(c)) for c in cands)
 
 
-def find_menu(last, parent=(), menus=None) -> Optional[List[str]]:
+def find_menu(last, parent=(), menus=None) -> list[str] | None:
     """La ruta del menú cuyo último rótulo empieza por uno de `last` (y su padre por uno de `parent`, si se da)."""
     for path in menus if menus is not None else menu_dump():
         if len(path) >= 2 and _starts(path[-1], last) and (not parent or _starts(path[-2], parent)):
@@ -259,7 +259,7 @@ def _q(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def click_menu(path: List[str]) -> None:
+def click_menu(path: list[str]) -> None:
     ref = f'menu bar item "{_q(path[0])}" of menu bar 1'
     for item in path[1:-1]:
         ref = f'menu item "{_q(item)}" of menu 1 of {ref}'
@@ -281,7 +281,7 @@ def _menu(s, last, parent=(), what: str = "") -> None:
 
 
 # ---------------------------------------------------------------- ventana
-def _rect() -> Tuple[float, float, float, float]:
+def _rect() -> tuple[float, float, float, float]:
     from rawflow.imagen_ui import _win
     x, y, w, h = _win(APP)
     return float(x), float(y), float(w), float(h)
@@ -302,7 +302,7 @@ def _esc(s) -> None:
     s.keys("53")                         # Esc
 
 
-def _find_any(s, texts, boxes, exact=False, region=None, r=None) -> List[dict]:
+def _find_any(s, texts, boxes, exact=False, region=None, r=None) -> list[dict]:
     out = []
     for t in texts:
         out += [b for b in s.find(t, exact=exact, boxes=boxes) if not region or _inside(b, region, r)]
@@ -389,7 +389,7 @@ def close(wait: int = 30) -> None:
 
 # ---------------------------------------------------------------- el paso
 def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: False,
-        progress=lambda f: None, prepared: Optional[Path] = None) -> int:
+        progress=lambda f: None, prepared: Path | None = None) -> int:
     """Todo el paso (como luminar_win.run). Devuelve cuántas fotos hay en `out` con el preajuste comprobado."""
     from rawflow.imagen_ui import Screen, UIError, check_permissions
     event_dir, src, out = Path(event_dir), Path(src), Path(out)
@@ -407,7 +407,7 @@ def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fal
         _open(s, log)
         _new_catalog(s, lw._catalog_for(event_dir), log)
         _add_folder(s, src, n, log)
-        same: List[str] = []
+        same: list[str] = []
         for vez in range(2):
             _select_all(s)
             _apply_preset(s, log)
@@ -423,10 +423,11 @@ def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fal
             log(f"   («{PRESET}» no se pegó en {len(same)} de {n} fotos: vuelvo a aplicarlo y exportar)")
             shutil.rmtree(tmp, ignore_errors=True)
         if same:
-            log(f"Luminar: {len(same)} foto(s) casi no cambian con «{PRESET}» ({', '.join(same[:5])}): se dejan así.")
-        if out.exists():
-            shutil.rmtree(out)
-        tmp.rename(out)
+            from rawflow import core
+            log(core.segun(len(same), "Luminar: {n} foto[s] casi no [cambia|cambian] con ") + f"«{PRESET}» ({', '.join(same[:5])}): "
+                + core.segun(len(same), "se [deja|dejan] así."))
+        from rawflow import core
+        core.swap_finals(tmp, out, core.delivered_finals(event_dir))      # (las que un evento terminado ya entregó se quedan)
         log(f"✓  Luminar: {n:,} fotos con «{PRESET}» en «{out.name}».")
         return len(lw._jpgs(out))
     finally:
@@ -626,7 +627,7 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
     from rawflow.imagen_ui import UIError, norm
     out.mkdir(parents=True, exist_ok=True)
     before = {p.name for p in lw._jpgs(out)}
-    boxes: List[dict] = []
+    boxes: list[dict] = []
     for _ in range(3):
         _select_all(s)
         r = _rect()
@@ -709,7 +710,7 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
 
 
 # ---------------------------------------------------------------- comprobar que se aplicó
-def _small(p: Path, w: int = 96) -> Optional[bytes]:
+def _small(p: Path, w: int = 96) -> bytes | None:
     """La foto en pequeño (RGB, `w` de ancho), con Qt: en el Mac no hay OpenCV."""
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QImage, QImageReader
@@ -728,7 +729,7 @@ def _small(p: Path, w: int = 96) -> Optional[bytes]:
     return b"".join(bits[y * bpl:y * bpl + row] for y in range(img.height()))
 
 
-def changed(src: Path, out: Path, min_diff: float = 2.0) -> Tuple[int, List[str]]:
+def changed(src: Path, out: Path, min_diff: float = 2.0) -> tuple[int, list[str]]:
     """Como luminar_win._changed (diferencia media de píxeles en pequeño: sin el preajuste ≈1, con él ≈5), sin
     OpenCV. (cuántas cambiaron, las que no)."""
     from concurrent.futures.thread import ThreadPoolExecutor

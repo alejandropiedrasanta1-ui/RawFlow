@@ -17,7 +17,6 @@ import random
 import time
 from concurrent.futures.thread import ThreadPoolExecutor    # (3.15: el de «concurrent.futures» llega perezoso)
 from pathlib import Path
-from typing import List, Optional
 
 WHITE_RATIO = 0.25       # fotos con caras en las que alguien va de blanco: ≥ esto → Boda
 XV_RATIO = 0.15          # ≤ esto → XV años; en medio, dudoso: no se decide (mejor sin tipo que con el equivocado)
@@ -98,7 +97,7 @@ def _white_under(im, f) -> bool:
     return float(((v > 165) & (s < 45)).mean()) > 0.30
 
 
-def detect(files: List[Path], seed: Optional[int] = None, budget: float = BUDGET) -> dict:
+def detect(files: list[Path], seed: int | None = None, budget: float = BUDGET) -> dict:
     """{"kind": "Boda" | "XV años" | "", "ratio", "faces", "photos", "secs"} mirando fotos al azar de `files`."""
     t0 = time.monotonic()
     raws = [Path(p) for p in files if Path(p).suffix.lower() in RAW_EXT] or [Path(p) for p in files]

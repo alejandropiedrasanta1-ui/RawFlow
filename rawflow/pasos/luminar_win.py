@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 
 EXE = "Luminar Neo.exe"
 PRESETS = ("CINEMA AJUSTE", "CINEMA")    # el primero que exista en Mis preajustes (26-nov-2026: el del usuario es «CINEMA»)
@@ -29,7 +30,7 @@ DATA = _ROAM / "Luminar Neo"
 Log = Callable[[str], None]
 
 
-def app_path() -> Optional[Path]:
+def app_path() -> Path | None:
     for base in (os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
         if not base:
             continue
@@ -39,7 +40,7 @@ def app_path() -> Optional[Path]:
     return None
 
 
-def _user_presets() -> List[str]:
+def _user_presets() -> list[str]:
     """Nombres de Mis preajustes (cada preajuste es una carpeta .lnp con su template.lmps en JSON)."""
     out = []
     for f in (DATA / "Data" / "Presets" / "Users").glob("*.lnp/template.lmps"):
@@ -50,13 +51,13 @@ def _user_presets() -> List[str]:
     return out
 
 
-def find_preset() -> Optional[str]:
+def find_preset() -> str | None:
     """El nombre, tal cual está en Luminar, del primero de PRESETS que exista; None si ninguno."""
     have = {n.lower(): n for n in _user_presets()}
     return next((have[p.lower()] for p in PRESETS if p.lower() in have), None)
 
 
-def preset_exists(name: Optional[str] = None) -> bool:
+def preset_exists(name: str | None = None) -> bool:
     if name is None:
         return find_preset() is not None
     return name.lower() in {n.lower() for n in _user_presets()}
@@ -72,7 +73,7 @@ def _is_item(text: str, name: str) -> bool:
     return t == n
 
 
-def available() -> Tuple[bool, str]:
+def available() -> tuple[bool, str]:
     if sys.platform != "win32":
         return False, "solo en Windows"
     from rawflow import imagen_win
@@ -115,7 +116,7 @@ def prepare(event_dir: Path, log: Log, should_stop=lambda: False) -> Path:
 
 
 def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: False,
-        progress=lambda f: None, prepared: Optional[Path] = None) -> int:
+        progress=lambda f: None, prepared: Path | None = None) -> int:
     with _lit(log):
         return _run(event_dir, src, out, log, should_stop, progress, prepared)
 
@@ -166,7 +167,7 @@ def _still_prepared(s, cat: Path, log: Log = lambda m: None) -> bool:
 
 
 def _run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: False,
-         progress=lambda f: None, prepared: Optional[Path] = None) -> int:
+         progress=lambda f: None, prepared: Path | None = None) -> int:
     """Todo el paso. Devuelve cuántas fotos hay en `out` al terminar (con el preajuste comprobado).
     `prepared`: catálogo vacío ya abierto por prepare() (si ya no está, se abre todo como siempre)."""
     from rawflow import imagen_win as iw
@@ -211,12 +212,11 @@ def _run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fa
         from rawflow import core
         rotas = [p.name for p in _jpgs(tmp) if core.jpeg_cut(p)]
         if rotas:
-            raise iw.UIError(f"Luminar dejó {len(rotas)} foto(s) cortadas a medias ({', '.join(rotas[:5])}).")
+            raise iw.UIError(core.segun(len(rotas), "Luminar dejó {n} foto[s] cortada[s] a medias ") + f"({', '.join(rotas[:5])}).")
         if same:
-            log(f"Luminar: {len(same)} foto(s) casi no cambian con «{PRESET}» ({', '.join(same[:5])}): se dejan así.")
-        if out.exists():
-            shutil.rmtree(out)
-        tmp.rename(out)
+            log(core.segun(len(same), "Luminar: {n} foto[s] casi no [cambia|cambian] con ") + f"«{PRESET}» ({', '.join(same[:5])}): "
+                + core.segun(len(same), "se [deja|dejan] así."))
+        core.swap_finals(tmp, out, core.delivered_finals(event_dir))      # (las que un evento terminado ya entregó se quedan)
         log(f"✓  Luminar: {n:,} fotos con «{PRESET}» en «{out.name}».")
         return len(_jpgs(out))
     finally:
@@ -272,7 +272,7 @@ def catalog_dir() -> Path:
 
 
 # ------------------------------------------------------------------------------------------------- pantalla
-def _jpgs(folder: Path) -> List[Path]:
+def _jpgs(folder: Path) -> list[Path]:
     return sorted(p for p in Path(folder).glob("*.jp*g") if not p.name.startswith(".")) if Path(folder).is_dir() else []
 
 
@@ -301,7 +301,7 @@ def _state() -> str:
     no se sabe qué lo retiene (¿motores de Retouch4me vivos, la tarjeta llena, otra app?). Nunca falla: '' si no sabe."""
     if os.environ.get("RAWFLOW_SIN_APPS") == "1":   # (las pruebas: sin nvidia-smi ni el segundo de espera)
         return ""
-    parts: List[str] = []
+    parts: list[str] = []
     try:
         from rawflow import retouch_engine as r4m
         g = r4m._gpu_snapshot()
@@ -496,6 +496,7 @@ def _open(s, log: Log) -> None:
     _check_signed_in(s)
     # (y termina de cargar el catálogo anterior) 4.65: hasta que la ventana deja de cambiar (2-6 s; antes 6 fijos)
     ws.wait_stable(s.rect or w["rect"], min_s=2.0, max_s=6.0, settle=1.2, should_stop=s.should_stop)
+    _close_modal(s)                                   # (22-dic-2026) su aviso de versión nueva sale unos segundos después
     if _updating(s) and not getattr(s, "_lum_updated", False):
         _wait_update(s, log)
         s._lum_updated = True
@@ -535,6 +536,19 @@ LUM_PROMO = ("luminar ultimate", "pasate a", "actualiza a", "hazte pro", "cyber 
              "descuento", "precio especial", "solo hoy", "regalo")
 
 
+def _sin_rotulo(s, boxes) -> list[dict]:
+    """(22-dic-2026, visto en las capturas de la prueba real) Con una versión pendiente, Luminar deja un rótulo fijo
+    «Actualización disponible» en su barra de arriba. No tapa nada, pero junto a cualquier «Cerrar» u «Omitir» de la
+    pantalla parecía un aviso y se habría pulsado ese botón: aquí no cuenta."""
+    from rawflow import imagen_win as iw
+    boxes = [b for b in boxes if "novedades en el mercado" not in iw.norm(b["t"])]     # (el de su tienda, siempre a la vista)
+    try:
+        top = s.window()["rect"][1]
+    except Exception:  # noqa: BLE001
+        return boxes
+    return [b for b in boxes if not (iw.norm(b["t"]).strip() == "actualizacion disponible" and b["y"] < top + 70)]
+
+
 def _close_ads(s, log: Log, boxes=None) -> bool:
     """(11-dic-2026, revisión) Un anuncio de Skylum encima de Luminar (oferta, «Upgrade», Black Friday…) taparía el
     menú y el paso fallaría con «No encuentro…». Como en Imagen: si hay palabras de anuncio Y un botón de RECHAZAR
@@ -542,7 +556,7 @@ def _close_ads(s, log: Log, boxes=None) -> bool:
     de Luminar está en la misma barra). Sin botón de rechazar no se toca nada. True si cerró uno."""
     from rawflow import imagen_win as iw
     try:
-        boxes = s.ocr() if boxes is None else boxes
+        boxes = _sin_rotulo(s, s.ocr() if boxes is None else boxes)
     except Exception:  # noqa: BLE001
         return False
     t = iw.norm(" ".join(b["t"] for b in boxes))
@@ -560,12 +574,84 @@ def _close_ads(s, log: Log, boxes=None) -> bool:
     return True
 
 
+def _news_panel(boxes) -> dict | None:
+    """El título de la ventana «Novedades en 1.29.3» de Luminar («Siguiente» / «Actualizar Ahora» y una ✕), si está."""
+    from rawflow import imagen_win as iw
+    ts = [(iw.norm(b["t"]).strip(), b) for b in boxes or ()]
+    if not any("ahora" in t and ("actual" in t or "actus" in t) for t, _ in ts):    # (el OCR lee «Actuslizar Ahora»)
+        return None
+    # («Novedades» solo o con su versión en la misma lectura; «Novedades en el Mercado» es un rótulo fijo de Luminar)
+    return next((b for t, b in ts if re.match(r"novedades( en \d|$)", t)), None)
+
+
+def _close_modal(s) -> int:
+    """(22-dic-2026, prueba real) El aviso «Hay disponible una nueva versión» y «Novedades» son ventanas APARTE, sin
+    título ni dueño, que dejan deshabilitada la principal. Al traer Luminar delante se quedan detrás: la pantalla se veía
+    normal y ningún clic hacía nada (2 intentos de 3 min cada uno). Ver imagen_win.close_modal."""
+    from rawflow import imagen_win as iw
+    return iw.close_modal(s, "Luminar", _news_panel)
+
+
+def _clear_notices(s, tries: int = 4) -> int:
+    """(22-dic-2026, prueba real de 5 fotos) Skylum sacó la 1.29.3 y Luminar abrió con «Hay disponible una nueva versión ·
+    Recordar más tarde / Instalar actualización» encima de «Novedades»: tapaban el menú, «No encuentro Archivo» 3 veces
+    y evento parado, con el ratón y el teclado ocupados 6 min y medio. _close_ads ya sabía cerrar el primero, pero solo
+    se miraba al ABRIR y el aviso sale unos segundos después. Ahora, cada vez que se va a usar el menú.
+    «Novedades» no tiene botón de dejarlo: Esc y, si sigue, su ✕ (arriba a la derecha de ESE panel, que va centrado).
+    Nunca «Instalar actualización» ni «Actualizar Ahora». Devuelve cuántos cerró."""
+    n, por_esc = _close_modal(s), False
+    for _ in range(tries):
+        try:
+            boxes = s.ocr()
+        except Exception:  # noqa: BLE001
+            return n
+        if _close_ads(s, s.log, boxes):
+            n += 1
+            continue
+        t = _news_panel(boxes)
+        if t is None:
+            break
+        if not por_esc:
+            s.esc()
+            por_esc = True
+            time.sleep(0.8)
+            continue
+        from rawflow import winscreen as ws
+        w = s.window()
+        sc = ws.dpi_scale(w["hwnd"]) if w else 1.0
+        x = 2 * (s.rect[0] + s.rect[2] / 2) - (t["x"] - 24 * sc) - 14 * sc      # (borde derecho del panel, menos 14 px)
+        s.log("   (Luminar: cierro «Novedades», que tapaba el menú, con su ✕)")
+        s.click(x, t["y"] - 44 * sc)
+        n += 1
+        time.sleep(1.0)
+    return n
+
+
 def _check_signed_in(s) -> None:
     from rawflow import imagen_win as iw
     try:
-        msg = _blocked(s.ocr())
+        boxes = s.ocr()
+        msg = _blocked(boxes)
     except Exception:  # noqa: BLE001
         return
+    if msg == SIGN_IN_MSG and not getattr(s, "_lum_login", False):
+        # (21-dic-2026, «para todos los programas») con la cuenta guardada en ⚙ › Programas › Luminar Neo, RawFlow
+        # entra solo (rawflow/pasos/sesion.py: el correo, «Continuar», la contraseña); una vez por apertura
+        from rawflow import sesion
+        s._lum_login = True
+        r = sesion.entrar(s, "luminar", "Luminar", boxes)
+        if r == sesion.HECHO:
+            time.sleep(3)
+            try:
+                msg = _blocked(s.ocr())
+            except Exception:  # noqa: BLE001
+                msg = ""
+            if not msg:
+                s.log("Luminar: sesión iniciada con tu cuenta guardada.")
+                return
+        if r != sesion.SIN_CUENTA:                 # (tras escribir la cuenta: sin captura, puede verse el correo)
+            raise iw.UIError(sesion.aviso(r if r != sesion.HECHO else "no_entro", "Luminar", "Luminar Neo"))
+        msg = sesion.aviso(r, "Luminar", "Luminar Neo", SIGN_IN_MSG)
     if msg:
         iw.diag(s, "luminar-licencia")
         raise iw.UIError(msg)
@@ -686,6 +772,7 @@ def _menu_walk(s, path, then: str) -> None:
 
     for k in range(8):                               # (con un catálogo grande, Luminar tarda en responder al abrir)
         s.front(force=True)                          # Luminar delante (otra ventana o Alt+Tab se llevan el clic)
+        _clear_notices(s)                            # (22-dic-2026) un aviso encima no deja abrir el menú
         if (k and k % 2 == 0) or _search_open(s.ocr()):
             # (20-dic-2026, MEJORAS-400 nº 221, prueba de 2 fotos) el OCR leyó «Buscar en sus fato!»: la búsqueda tapaba
             # el menú y no se reconocía (8 vueltas y «No encuentro Archivo»). Ahora también por su otro renglón, que sí
@@ -775,7 +862,7 @@ def _filename_edit(hwnd):
     return found[0] if found else None
 
 
-def _filename_field_text(hwnd) -> Optional[str]:
+def _filename_field_text(hwnd) -> str | None:
     """(10-dic-2026, «Boda - 9 dic 2026») Lo escrito en «Nombre de archivo», leído a Windows (WM_GETTEXT), no a la
     pantalla: la ruta estaba bien escrita, pero medio campo salía resaltado en azul y el OCR solo leía «umlnarneo»;
     el paso 6 se paró. None = no se pudo leer (entonces, el OCR como antes)."""
@@ -796,7 +883,7 @@ def _filename_field_text(hwnd) -> Optional[str]:
         return None
 
 
-def _field_ok(want, got: Optional[str]) -> bool:
+def _field_ok(want, got: str | None) -> bool:
     """¿El campo dice la ruta pedida? (mayúsculas y espacios de los lados no cuentan)"""
     return got is not None and got.strip().lower() == str(want).strip().lower()
 
@@ -918,6 +1005,8 @@ def _new_catalog(s, path: Path, log: Log) -> None:
         b = s.find("Sí", exact=True, boxes=boxes) or s.find("Reemplazar", boxes=boxes)   # ya existía: reemplazar
         if b:
             s.click_box(b[0])
+        elif _close_ads(s, log, boxes):              # (22-dic-2026: el aviso de versión nueva sale cuando quiere)
+            continue
         time.sleep(1)
     iw.diag(s, "luminar-catalogo")
     raise iw.UIError("Luminar no abrió el catálogo nuevo (vacío).")
@@ -932,13 +1021,13 @@ def _select_all(s) -> None:
     time.sleep(1.0)
 
 
-def _apply_preset(s, log: Log, name: Optional[str] = None) -> None:
+def _apply_preset(s, log: Log, name: str | None = None) -> None:
     """Pestaña Preajustes (barra derecha) → Mis Preajustes → el preajuste (con las fotos seleccionadas)."""
     from rawflow import imagen_win as iw
     name = name or PRESET
     right = (0.8, 0.05, 1.0, 0.95)
-    for _ in range(4):
-        boxes = s.ocr()
+    for k in range(6):
+        boxes = _read_panel(s, right, k)
         if any(_is_item(b["t"], name) for b in boxes if s.inside(b, right)):
             break
         mis = s.find("Mis Preajustes", boxes=boxes, region=right)
@@ -956,7 +1045,11 @@ def _apply_preset(s, log: Log, name: Optional[str] = None) -> None:
         else:
             s.keys("t")                              # atajo de la vista Preajustes
             time.sleep(1.5)
-    item = [b for b in s.ocr() if _is_item(b["t"], name) and s.inside(b, right)]
+    item = []
+    for k in range(3):
+        item = [b for b in _read_panel(s, right, k) if _is_item(b["t"], name) and s.inside(b, right)]
+        if item:
+            break
     if not item:
         iw.diag(s, "luminar-preajuste")
         raise iw.UIError(f"No encuentro el preajuste «{name}» en Mis preajustes de Luminar.")
@@ -968,14 +1061,22 @@ def _apply_preset(s, log: Log, name: Optional[str] = None) -> None:
 
 def _wait_item(s, name: str, region, timeout: float) -> bool:
     """(nº 221) ¿Sale el preajuste `name` en `region` antes de `timeout` s? (lee cada ~0,5 s)"""
-    t0 = time.time()
+    t0, k = time.time(), 0
     while time.time() - t0 < timeout:
         if s.should_stop():
             return False
-        if any(_is_item(b["t"], name) for b in s.ocr() if s.inside(b, region)):
+        if any(_is_item(b["t"], name) for b in _read_panel(s, region, k) if s.inside(b, region)):
             return True
+        k += 1
         time.sleep(0.5)
     return False
+
+
+def _read_panel(s, region, k: int = 0) -> list[dict]:
+    """(22-dic-2026, prueba real de 5 fotos: «No encuentro el preajuste CINEMA» con «Mis Preajustes» a la vista) Con una
+    foto clara llenando la ventana, el OCR de la ventana ENTERA se dejaba los rótulos del panel (0 de 3 en las capturas
+    del fallo); leyendo solo el panel los ve siempre (9 de 9) y tarda la tercera parte. Cada vuelta, a otro tamaño."""
+    return s.ocr(scale=(1, 2, 3)[k % 3], region=region)
 
 
 def _acciones(s, item: str) -> None:
@@ -1033,7 +1134,7 @@ def _sync_all(s, n: int, log: Log) -> None:
     time.sleep(2)
 
 
-def _changed(src: Path, out: Path, min_diff: float = 2.0) -> Tuple[int, List[str]]:
+def _changed(src: Path, out: Path, min_diff: float = 2.0) -> tuple[int, list[str]]:
     """¿Cada foto exportada cambió respecto a su original de Retouch4me? (diferencia media de píxeles en pequeño; sin
     el preajuste, volver a guardar el JPEG da ≈0,8-1,1; con «CINEMA AJUSTE», ≈5). (cuántas cambiaron, las que no)."""
     import cv2
@@ -1056,7 +1157,7 @@ def _changed(src: Path, out: Path, min_diff: float = 2.0) -> Tuple[int, List[str
     return len(fotos) - len(same), same
 
 
-def _settled(files: List[Path], most: float = 3.0) -> None:
+def _settled(files: list[Path], most: float = 3.0) -> None:
     """Espera a que los archivos más nuevos dejen de crecer (dos lecturas iguales seguidas), como mucho `most` s."""
     def mtime(q):
         try:
@@ -1081,7 +1182,7 @@ def _settled(files: List[Path], most: float = 3.0) -> None:
         time.sleep(0.4)
 
 
-def _whole(files: List[Path], log: Log, should_stop=lambda: False, most: float = 60.0) -> List[Path]:
+def _whole(files: list[Path], log: Log, should_stop=lambda: False, most: float = 60.0) -> list[Path]:
     """(14-dic-2026, «previene errores o reintentos, verifica cada paso») Con todas ya en la carpeta, espera a que cada
     JPEG esté ENTERO (su marca de fin), como mucho `most` s: antes bastaba con que las 4 más nuevas no crecieran en 3 s,
     y una que Luminar aún escribía (100 % de calidad, a un disco lento) pasaba cortada a las fotos finales. Devuelve
@@ -1114,7 +1215,7 @@ def _count(text: str, n: int) -> int:
     return k
 
 
-def _menu_all(boxes: List[dict], ocr=None) -> bool:
+def _menu_all(boxes: list[dict], ocr=None) -> bool:
     """(11-dic-2026, «Boda - 5 dic 2026», 1.111 fotos) El OCR de Windows no lee «1111»: la cabecera gris del menú
     Exportar, «1111 fotos seleccionadas», desaparece ENTERA de la lectura (a cualquier escala, con o sin contraste);
     sin el número lee «fotos seleccionadas» al momento. Se pasó 54 min reintentando con el menú abierto y las 1.111

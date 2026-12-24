@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 import sys
 import time
-from typing import Optional
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, Qt, QTimer,
                             QVariantAnimation)
@@ -322,7 +321,7 @@ def _stop_height(w: QWidget) -> None:
             pass
 
 
-def _grow(w: QWidget, ms: int, start: Optional[int] = None) -> None:
+def _grow(w: QWidget, ms: int, start: int | None = None) -> None:
     """(14-dic-2026) El widget crece desde `start` (0) hasta su alto mientras aparece: lo de debajo baja suave en
     vez de saltar. Al acabar recupera sus límites (y el alto lo vuelve a decidir su columna)."""
     lim = getattr(getattr(w, "_rf_height", None), "_rf_lim", None) or (w.minimumHeight(), w.maximumHeight())
@@ -607,7 +606,7 @@ class _Check(QWidget):
         p.end()
 
 
-def draw_check(label: QWidget, color: Optional[str], animate: bool = True) -> None:
+def draw_check(label: QWidget, color: str | None, animate: bool = True) -> None:
     """(20-dic-2026, MEJORAS-400 nº 50) Una palomita que se dibuja sobre `label` (a la izquierda, donde iba el «●»).
     color None la quita. Si ya hay una, no se vuelve a dibujar."""
     old = getattr(label, "_rf_check", None)

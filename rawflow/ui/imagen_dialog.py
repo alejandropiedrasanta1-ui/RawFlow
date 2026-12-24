@@ -1,6 +1,8 @@
 """Diálogo «Configurar Imagen»: clave API (en el Llavero del Mac; cifrada en Windows), perfil y tipo de fotografía."""
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout)
@@ -56,7 +58,7 @@ class ImagenDialog(QDialog):
         erow.addRow("Editar con", self.editor)
         lay.addLayout(erow)
         self.rf_note = QLabel("RawFlow pone en cada DNG los ajustes que pondría Imagen con tu perfil (aprendidos de "
-                              "4.178 fotos de 8 eventos que editó Imagen): nivela la exposición, las altas luces y los "
+                              "4,178 fotos de 8 eventos que editó Imagen): nivela la exposición, las altas luces y los "
                               "blancos de cada toma y pone el balance de blancos que pondría Imagen (también con cámaras "
                               "que no conoce). Después Bridge exporta los JPEG y "
                               "siguen a Retouch4me como siempre. Sin internet, sin subir fotos y sin pagar por foto. "
@@ -92,7 +94,14 @@ class ImagenDialog(QDialog):
         self.ptype.addItems(list(imagen.PHOTO_TYPES))
         self.ptype.setCurrentText(settings.value("imagen_type", imagen.DEFAULT_TYPE))
         form.addRow("Tipo de fotografía", self.ptype)
-        form.addRow("Herramientas", QLabel("Recortar · Enderezar · Máscara de sujeto", objectName="muted"))
+        # (22-dic-2026) en Windows, manejando la app, son cinco (imagen_win.TOOLS_ON); con clave API, las tres primeras
+        win = sys.platform == "win32"
+        tools = QLabel("Recortar · Enderezar · Máscara de sujeto" + (" · Dientes · Fondo" if win else ""), objectName="muted")
+        if win:
+            from rawflow import imagen_win
+            tools.setToolTip("RawFlow las marca al crear el proyecto de cada evento: " + imagen_win.tools_names()
+                             + ".\nCon clave API, solo las tres primeras.")
+        form.addRow("Herramientas", tools)
         lay.addLayout(form)
 
         self.msg = QLabel("¿No tienes clave? Pídela al soporte de Imagen (support@imagen-ai.com) "

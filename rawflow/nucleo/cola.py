@@ -22,7 +22,7 @@ import os
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from collections.abc import Iterable
 
 ESPERA_ENTRE = 1500          # ms entre un evento y el siguiente (como los varios eventos de una memoria)
 
@@ -66,7 +66,27 @@ class Resultado:
     segundos: float = 0.0
     avisos: int = 0
     no_empezado: bool = False     # la cola se paró antes de llegar a él
-    trabajo: Optional[Trabajo] = None
+    trabajo: Trabajo | None = None
+    sueltas: int = 0              # (23-dic-2026) fotos que ya no estaban en su memoria o carpeta: salió sin ellas
+    ilegibles: int = 0            # …y las que no se pudieron leer: siguen en su memoria
+    textos: list = field(default_factory=list)      # …y qué decía cada aviso: «1 aviso» a secas no servía de nada
+
+    @property
+    def entero(self) -> bool:
+        """¿Acabó bien, y con todas sus fotos?"""
+        return self.ok and not self.sueltas and not self.ilegibles
+
+
+# ------------------------------------------------------------------ sus memorias y carpetas
+def claves(trabajos: Iterable[Trabajo]) -> set:
+    """(23-dic-2026) Las memorias de esos eventos, cada una por cuál es (core.volume_id): otra tarjeta en la misma letra no es
+    ella, y ella en otra letra, sí. Las carpetas arrastradas, y una memoria que no se sabe cuál es, por su ruta."""
+    from rawflow import core
+    out: set = set()
+    for t in trabajos:
+        ids = {f.drive: f.vol for f in t.files if f.vol and not core._is_folder(f.drive)}
+        out |= {ids.get(k, k) for k in t.keys} | set(ids.values())
+    return out
 
 
 # ------------------------------------------------------------------ carpetas
@@ -100,7 +120,7 @@ def hora(ts: float) -> str:
     return clock(ts)
 
 
-def cabecera(trabajos: List[Trabajo], ahora: Optional[float] = None) -> str:
+def cabecera(trabajos: list[Trabajo], ahora: float | None = None) -> str:
     """«3 eventos · 2,140 fotos · ≈ 6 h 10 min · termina hacia las 4:50 AM» (sin estimación: sin las dos últimas)."""
     n = len(trabajos)
     if not n:
@@ -134,12 +154,16 @@ def parar(err: str) -> str:
 
 
 # ------------------------------------------------------------------ resumen de la mañana
-def resumen(resultados: List[Resultado], t0: float, t1: float) -> Tuple[str, List[str], str]:
+def resumen(resultados: list[Resultado], t0: float, t1: float) -> tuple[str, list[str], str]:
     """(título, una línea por evento, pie) para la tarjeta de la mañana, el registro y «ultima_cola.txt»."""
+    from rawflow import core
     ok = [r for r in resultados if r.ok]
     hechos = [r for r in resultados if not r.no_empezado]
+    cortos = sum(not r.entero for r in ok)
     if ok and len(ok) == len(resultados):
-        titulo = "Cola terminada: todo bien" if len(ok) > 1 else "Cola terminada"
+        titulo = ((f"Cola terminada: a {cortos} eventos les faltaron fotos" if cortos > 1 else
+                   "Cola terminada: a un evento le faltaron fotos") if cortos else
+                  "Cola terminada: todo bien" if len(ok) > 1 else "Cola terminada")
     elif not ok:
         titulo = "Cola terminada: ningún evento acabó bien"
     else:
@@ -148,7 +172,13 @@ def resumen(resultados: List[Resultado], t0: float, t1: float) -> Tuple[str, Lis
     for r in resultados:
         if r.ok:
             lineas.append(f"✓ {r.nombre}: {r.fotos:,} {r.que} · {dur(r.segundos)}"
-                          + (f" · {r.avisos} aviso{'s' if r.avisos != 1 else ''}" if r.avisos else ""))
+                          + ((f" · {r.sueltas:,} fotos ya no estaban en su sitio" if r.sueltas > 1 else
+                              " · 1 foto ya no estaba en su sitio") if r.sueltas else "")
+                          + (core.segun(r.ilegibles, " · {n} foto[s] no se [pudo|pudieron] leer de su memoria") if r.ilegibles
+                             else "")
+                          + (f" · {r.avisos} aviso{'s' if r.avisos != 1 else ''}" if r.avisos else "")
+                          + "".join(f"\n      {first_line(x, 170)}" for x in r.textos[:3])
+                          + (f"\n      (y {len(r.textos) - 3} más, en el registro)" if len(r.textos) > 3 else ""))
         elif r.no_empezado:
             lineas.append(f"– {r.nombre}: no empezó ({r.error})")
         elif r.error.strip() == "Cancelado.":
@@ -168,17 +198,17 @@ def first_line(err: str, n: int = 110) -> str:
     return line if len(line) <= n else line[: n - 1] + "…"
 
 
-def texto(resultados: List[Resultado], t0: float, t1: float) -> str:
+def texto(resultados: list[Resultado], t0: float, t1: float) -> str:
     """El resumen entero en texto (para el registro y «ultima_cola.txt»)."""
     titulo, lineas, pie = resumen(resultados, t0, t1)
     return "\n".join([titulo, *("  " + x for x in lineas), pie] if pie else [titulo, *("  " + x for x in lineas)])
 
 
 # ------------------------------------------------------------------ reintentar
-def para_reintentar(resultados: List[Resultado]) -> List[Trabajo]:
-    """Los eventos que no acabaron, listos para otra cola: cada uno desde el paso donde se detuvo (el paso 1, con las
-    fotos que aún sigan en la memoria o la carpeta); los que no empezaron, enteros."""
-    out: List[Trabajo] = []
+def para_reintentar(resultados: list[Resultado]) -> list[Trabajo]:
+    """Los eventos que no acabaron, listos para otra cola: cada uno desde el paso donde se detuvo (el paso 1, con todas sus
+    fotos: `preparar` mira al empezar cuáles faltan y si su memoria está puesta); los que no empezaron, enteros."""
+    out: list[Trabajo] = []
     for r in resultados:
         t = r.trabajo
         if r.ok or t is None:
@@ -186,7 +216,7 @@ def para_reintentar(resultados: List[Resultado]) -> List[Trabajo]:
         if r.no_empezado:
             out.append(t)
         elif r.paso_i == 0:
-            out.append(replace(t, files=[f for f in t.files if os.path.exists(f.path)], start=0))
+            out.append(replace(t, start=0))
         elif Path(t.dest).is_dir():
             out.append(replace(t, files=[], eject=[], start=r.paso_i))
     return out
@@ -197,20 +227,20 @@ ARCHIVO = "cola.json"        # junto a registro.log
 
 
 def _job_dict(t: Trabajo) -> dict:
-    return {"dest": str(t.dest), "files": [[f.path, int(f.size), float(f.mtime), f.drive] for f in t.files],
+    from rawflow import core
+    return {"dest": str(t.dest), "files": [core.photo_row(f) for f in t.files],
             "eject": list(t.eject), "roots": sorted(t.roots), "keys": list(t.keys), "origen": t.origen,
             "start": int(t.start), "est_s": float(t.est_s)}
 
 
 def _job_from(d: dict) -> Trabajo:
     from rawflow import core
-    return Trabajo(dest=Path(d["dest"]), files=[core.RawFile(str(p), int(s), float(m), str(dr))
-                                                for p, s, m, dr in d.get("files") or []],
+    return Trabajo(dest=Path(d["dest"]), files=[core.photo_from(x) for x in d.get("files") or []],
                    eject=list(d.get("eject") or []), roots=set(d.get("roots") or []), keys=tuple(d.get("keys") or ()),
                    origen=str(d.get("origen") or ""), start=int(d.get("start") or 0), est_s=float(d.get("est_s") or 0))
 
 
-def guardar(path: Path, trabajos: List[Trabajo], actual: Optional[Trabajo] = None) -> None:
+def guardar(path: Path, trabajos: list[Trabajo], actual: Trabajo | None = None) -> None:
     """La cola en disco (cada vez que cambia). Sin nada que guardar, el archivo se borra."""
     import json
     path = Path(path)
@@ -229,7 +259,7 @@ def guardar(path: Path, trabajos: List[Trabajo], actual: Optional[Trabajo] = Non
         pass
 
 
-def cargar(path: Path) -> Tuple[Optional[Trabajo], List[Trabajo]]:
+def cargar(path: Path) -> tuple[Trabajo | None, list[Trabajo]]:
     """(el que estaba en marcha o None, los que esperaban) de una cola guardada; (None, []) si no hay o no se lee."""
     import json
     try:
@@ -240,16 +270,97 @@ def cargar(path: Path) -> Tuple[Optional[Trabajo], List[Trabajo]]:
         return None, []
 
 
-def retomar(actual: Optional[Trabajo], resume) -> Optional[Trabajo]:
-    """El evento que iba cuando RawFlow se cerró, listo para seguir: si quedan fotos en su memoria o carpeta, sigue
-    copiándolas (paso 1); si no, desde el paso que le falta según su carpeta (`resume(carpeta)` → paso o None si ya
-    está terminado). None = no hay nada que seguir."""
+def _vacia(d: Path) -> bool:
+    """¿Ese evento aún no tiene ni una foto? (su carpeta no existe, RawFlow se cerró antes de copiar nada, o solo hay
+    cosas tuyas: con el contrato en PDF dentro se daba por empezado y decía «No hay fotos RAW para mover»)"""
+    from rawflow import core
+    try:
+        suyas = [q for q in Path(d).iterdir() if q.is_dir() and core.is_event_dir(q.name)]
+    except OSError:
+        return True
+    return not any(q.is_file() and not q.name.startswith(".") for c in suyas for q in c.rglob("*"))
+
+
+def _por_copiar(t: Trabajo, resume):
+    """Lo que le falta al paso 1 de ese evento, como core.photos_left (None = nada: sigue desde el paso que toque)."""
+    from rawflow import core
+    dest = Path(t.dest)
+    lista = (dest / core.MOVE_JOB).is_file()
+    job = core.move_job_left(dest)                 # la lista que deja el paso 1 mientras copia
+    if job is not None or lista or not t.files:
+        return job
+    if _vacia(dest):                               # sin empezar
+        return core.photos_left(dest, t.files, t.eject, t.roots)
+    # empezado y sin lista: su paso 1 acabó (o no se pudo guardar, con el disco lleno). Solo cuentan las que siguen a la
+    # vista sin copiar; y si el evento ya está terminado y limpio, ninguna
+    r, ya = core.photos_left(dest, t.files, t.eject, t.roots), core.EventPhotos(dest)
+    quedan = [f for f in r[0] if not ya(f)] if r else []
+    from rawflow import partes                     # (solo le falta el nombre de sus finales: también está terminado)
+    return (quedan, [], r[2], r[3]) if quedan and partes.pendiente(dest) is None and resume(dest) is not None else None
+
+
+def retomar(actual: Trabajo | None, resume) -> Trabajo | None:
+    """El evento que iba cuando RawFlow se cerró, listo para seguir: si le faltan fotos por copiar, desde el paso 1 con
+    todas ellas, también las de una memoria que no está puesta (`preparar` lo mira otra vez al empezar); si no, desde el
+    paso que le falta según su carpeta (`resume(carpeta)` → paso o None si ya está terminado). None = no hay nada que
+    seguir. (23-dic-2026: sin la memoria delante seguía con medio evento y olvidaba las que faltaban.)"""
+    from rawflow import core
     if actual is None:
         return None
-    quedan = [f for f in actual.files if os.path.exists(f.path)]
-    if quedan:
-        return replace(actual, files=quedan, start=0)
+    if not actual.start:
+        actual = replace(actual, dest=core.event_renamed(actual.dest, actual.files))
+    job = None if actual.start else _por_copiar(actual, resume)
+    if job is not None:
+        return replace(actual, files=job[0] + job[1], eject=job[2], roots=set(job[3]), start=0)
     if not Path(actual.dest).is_dir():
         return None
     step = resume(Path(actual.dest))
     return None if step is None else replace(actual, files=[], eject=[], start=int(step))
+
+
+def preparar(t: Trabajo, resume, skip=()) -> tuple[Trabajo, list, list]:
+    """Un evento de la cola justo antes de empezar, con sus fotos como están AHORA (puede llevar horas esperando, o venir
+    de un cierre a mitad). Devuelve (el trabajo, las que faltan porque su memoria no está puesta, las que ya no están en
+    una que sí). Con las segundas no se empieza: saldría medio evento. Las terceras las borraste tú: sigue sin ellas, y lo
+    dicen el evento y el resumen de la cola."""
+    from rawflow import core
+    if t.start:
+        return t, [], []
+    t = replace(t, dest=core.event_renamed(t.dest, t.files, skip))
+    for _ in range(2):                             # «ya no está» vale si se ve igual dos veces: la memoria podía estar
+        job = _por_copiar(t, resume)               # volviendo justo mientras se miraba
+        if job is None:                            # todo copiado (o un evento sin fotos que mirar)
+            step = resume(Path(t.dest)) if Path(t.dest).is_dir() else 0
+            return replace(t, files=[], eject=[], start=int(step or 0)), [], []
+        left, lost, eject, roots = job
+        if t.files:                                # (las que ya dijiste que no: están en la lista de la carpeta, y «Reintentar» repetía el
+            suyas = {(os.path.basename(f.path).lower(), f.size) for f in t.files}      # mismo error siempre)
+            lost = [f for f in lost if (os.path.basename(f.path).lower(), f.size) in suyas]
+        fuera = core.card_missing(left, lost)
+        if fuera or not lost:
+            break
+    return replace(t, files=left + lost, eject=eject, roots=set(roots), start=0), fuera, [] if fuera else lost
+
+
+def mismo(a, b) -> bool:
+    """¿Son la misma carpeta de evento?"""
+    return bool(a) and bool(b) and os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def sin(t: Trabajo, fotos) -> Trabajo:
+    """Ese evento sin esas fotos."""
+    fuera = {f.path for f in fotos}
+    return replace(t, files=[f for f in t.files if f.path not in fuera])
+
+
+def total(t: Trabajo) -> int:
+    """De cuántas fotos es ese evento: las ya copiadas y las que le quedan."""
+    from rawflow import core
+    ya = core.EventPhotos(Path(t.dest))
+    return len(ya) + sum(not ya(f) for f in t.files)
+
+
+def faltan_text(n: int, total: int, carpeta: str = "") -> str:
+    """Por qué no empezó ese evento de la cola: su memoria no está puesta, o ya no existe esa carpeta."""
+    return ("sus fotos no están" if n >= total else f"{'falta' if n == 1 else 'faltan'} {n:,} de sus {total:,} fotos") \
+        + (f" (ya no existe la carpeta «{carpeta}»)" if carpeta else ": pon su memoria y reinténtalo")

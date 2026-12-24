@@ -16,7 +16,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List
+from collections.abc import Callable
 
 UTM_APP = Path("/Applications/UTM.app")
 UTMCTL = UTM_APP / "Contents/MacOS/utmctl"
@@ -53,9 +53,9 @@ def utm_version() -> str:
         return "?"
 
 
-def find_isos(max_depth: int = 4) -> List[Path]:
+def find_isos(max_depth: int = 4) -> list[Path]:
     """ISOs en Documentos, Descargas y Escritorio (las más nuevas primero)."""
-    out: List[Path] = []
+    out: list[Path] = []
     for base in SEARCH_DIRS:
         if not base.is_dir():
             continue
@@ -127,7 +127,7 @@ def default_name(info: IsoInfo) -> str:
 # --------------------------------------------------------------------------
 # UTM
 # --------------------------------------------------------------------------
-def _run(cmd: List[str], timeout: int = 120) -> str:
+def _run(cmd: list[str], timeout: int = 120) -> str:
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if p.returncode != 0:
         raise VMError((p.stderr or p.stdout).strip() or f"falló: {' '.join(cmd[:2])}")
@@ -146,7 +146,7 @@ def _automation_error(e: Exception) -> VMError:
     return VMError(f"No pude hablar con UTM: {t}")
 
 
-def list_vms() -> List[dict]:
+def list_vms() -> list[dict]:
     """[{uuid, status, name}] de las VMs de UTM, por AppleScript (utmctl de respaldo).
     Lanza VMError si no se puede saber: así nunca se crea una VM con un nombre repetido.
     No lee la carpeta privada de UTM: una app compilada no tiene permiso para eso."""
@@ -193,7 +193,7 @@ class VMSpec:
     cores: int
     disk_gb: int
     info: IsoInfo = field(repr=False, default=None)  # type: ignore[assignment]
-    extra_isos: List[Path] = field(default_factory=list)   # CDs adicionales (respuestas, drivers)
+    extra_isos: list[Path] = field(default_factory=list)   # CDs adicionales (respuestas, drivers)
     press_boot_key: bool = True                            # pulsa sola «Press any key to boot from CD»
 
 

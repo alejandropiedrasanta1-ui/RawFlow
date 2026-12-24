@@ -13,12 +13,11 @@ from __future__ import annotations
 import csv
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 HIST = Path.home() / "Library/Application Support/RawFlow/tiempos.csv"
 
 # Medido en las pruebas (MacBook Air M5, 2 fotos Sony ARW de 24 MP / 50 MB) — punto de partida.
-SEED: Dict[str, Tuple[float, float]] = {        # fase: (segundos fijos, segundos por foto)
+SEED: dict[str, tuple[float, float]] = {        # fase: (segundos fijos, segundos por foto)
     "dxo": (6.0, 11.5),
     "imagen": (200.0, 2.0),                      # crear proyecto + subir + editar en la nube + descargar
     "bridge": (22.0, 3.0),                       # abrir Bridge + exportar JPEG calidad 12
@@ -97,8 +96,8 @@ def record(phase: str, n: int, nbytes: int, seconds: float):
         pass
 
 
-def _history() -> Dict[str, List[Tuple[int, int, float]]]:
-    out: Dict[str, List[Tuple[int, int, float]]] = {}
+def _history() -> dict[str, list[tuple[int, int, float]]]:
+    out: dict[str, list[tuple[int, int, float]]] = {}
     try:
         with open(HIST, newline="") as f:
             for r in csv.DictReader(f):
@@ -128,7 +127,7 @@ def _wmedian(pairs) -> float:
     return pairs[-1][0]
 
 
-def _robust_line(pts, low: float = 0.05) -> Tuple[float, float]:
+def _robust_line(pts, low: float = 0.05) -> tuple[float, float]:
     """(fijo, por foto) de la recta que mejor explica las mediciones SIN dejarse arrastrar por una rara (Theil-Sen
     ponderado: la pendiente es la mediana de las pendientes entre cada par de eventos de distinto tamaño, y cada par
     pesa lo que se diferencian sus tamaños: comparar un evento de 5 fotos con uno de 838 dice mucho más del ritmo por
@@ -141,7 +140,7 @@ def _robust_line(pts, low: float = 0.05) -> Tuple[float, float]:
     return fixed, spp
 
 
-def model(phase: str, hist=None) -> Tuple[float, float, int]:
+def model(phase: str, hist=None) -> tuple[float, float, int]:
     """(segundos fijos, segundos por foto, nº de mediciones usadas)."""
     keep = 6 if phase == "ret" else 30               # Retouch4me: el Mac (sin ventilador) se calienta → lo reciente
     pts = [(n, s) for n, _, s in (hist if hist is not None else _history()).get(phase, [])][-keep:]
@@ -172,7 +171,7 @@ RECIENTE_PESO = 0.3      # cada evento anterior pesa un 30 % menos que el siguie
 RECIENTE_N = 8           # eventos de verdad que cuentan para el ritmo reciente
 
 
-def rate(phase: str, hist, big: bool) -> Tuple[float, float]:
+def rate(phase: str, hist, big: bool) -> tuple[float, float]:
     """(segundos fijos, segundos por foto) para estimar una fase. `big`: el evento es de verdad (> GRANDE fotos).
     (20-dic-2026, el usuario: «sigue puliendo para que dé datos más precisos») Con un evento de verdad, el ritmo por
     foto es la mediana PONDERADA de los últimos RECIENTE_N eventos de verdad (lo reciente pesa más): el ritmo cambia
@@ -230,6 +229,56 @@ def _tanda1(n: int) -> int:
         return 0
 
 
+SEL_STEP = 2             # el paso de la Selección IA (pipeline.STEP_SEL): los de después solo trabajan con las buenas
+KEEP_LAST = 3            # eventos que cuentan para «cuántas fotos quedan tras la Selección»
+
+
+def kept_history() -> list[tuple[int, int]]:
+    """[(fotos, buenas)] de cada evento de verdad (> GRANDE fotos) que pasó por la Selección IA, en orden. Sale de lo ya
+    anotado en tiempos.csv: tras «sel» va «revision» (cuántas se apartaron) o, si no se apartó ninguna, el paso siguiente
+    con las fotos que usó."""
+    rows = []
+    try:
+        with open(HIST, newline="") as f:
+            for r in csv.DictReader(f):
+                try:
+                    rows.append((r["fase"], int(r["fotos"])))
+                except (KeyError, ValueError, TypeError):
+                    pass
+    except OSError:
+        return []
+    out = []
+    for k, (ph, n) in enumerate(rows):
+        if ph != "sel" or n <= GRANDE:
+            continue
+        for ph2, n2 in rows[k + 1:]:
+            if ph2 in ("sel", "move", "move_disco", "dxo"):
+                break                                  # empezó otro evento: de este no se sabe
+            if ph2 == "revision" and 0 < n2 < n:
+                out.append((n, n - n2))
+                break
+            if ph2 in ("subida", "nube", "imagen", "bridge", "ret", "lum", "pres", "mini") and GRANDE < n2 <= n:
+                out.append((n, n2))
+                break
+    return out
+
+
+def keep_ratio() -> float:
+    """(22-dic-2026, «Boda - 12 dic 2026»: 1.044 fotos, 362 apartadas, y Retouch4me seguía diciendo «≈ 3 h 55 min», lo de
+    las 1.044) Qué parte de las fotos queda tras la Selección IA: la mediana de los KEEP_LAST últimos eventos (en este
+    PC, 79 %, 69 % y 65 %). Sin eventos medidos, 1: se cuentan todas, como antes. Medido con los 7 eventos de
+    tiempos.csv que tienen lo de después: contar solo las buenas baja el error de lo que falta de un 18 % a un 11 %."""
+    rows = kept_history()[-KEEP_LAST:]
+    return _median([g / n for n, g in rows]) if rows else 1.0
+
+
+def kept_n(n: int, keep: float = None) -> int:
+    """Con cuántas de `n` fotos trabajarán los pasos de después de la Selección (eventos pequeños: todas)."""
+    if n <= GRANDE:
+        return n
+    return max(1, min(n, int(round(n * (keep_ratio() if keep is None else keep)))))
+
+
 def upload_bps(hist=None) -> float:
     # (b > 0: una subida anotada con 0 bytes daba velocidad 0 y la estimación fallaba al dividir entre ella)
     pts = [(b, s) for _, b, s in (hist if hist is not None else _history()).get("subida", []) if s > 2 and b > 0][-10:]
@@ -264,7 +313,7 @@ def move_seconds(to_copy: int, disk_bytes: int, n: int, hist=None) -> float:
     return max(2.0, (to_copy - disk) / _move_bps(h) + disk / _disk_bps(h))
 
 
-def _versioned_rows() -> List[Tuple[str, int, float, str]]:
+def _versioned_rows() -> list[tuple[str, int, float, str]]:
     """[(fase, fotos, segundos, versión)] de tiempos.csv; las filas de antes (sin versión) no salen. La 6.ª columna
     se lee también en los archivos viejos, cuya cabecera solo tiene 5."""
     out = []
@@ -287,13 +336,13 @@ def _vkey(v: str):
     return tuple(int(x) if x.isdigit() else 0 for x in v.split("."))
 
 
-def regressions(rows=None, min_n: int = 2, limit: float = 0.15) -> List[str]:
+def regressions(rows=None, min_n: int = 2, limit: float = 0.15) -> list[str]:
     """(20-dic-2026, MEJORAS-400 nº 300) Pasos que van MÁS LENTOS con la versión nueva de RawFlow que con la anterior:
     mediana de segundos por foto (eventos de verdad, > GRANDE fotos) de la última versión con `min_n` eventos frente a
     la anterior con otros tantos; avisa si es más de un `limit` peor. Sin datos suficientes, nada."""
     import statistics
     rows = _versioned_rows() if rows is None else rows
-    by: Dict[str, Dict[str, List[float]]] = {}
+    by: dict[str, dict[str, list[float]]] = {}
     for ph, n, s, v in rows:
         if n > GRANDE and s > 0:
             by.setdefault(ph, {}).setdefault(v, []).append(s / n)
@@ -307,20 +356,20 @@ def regressions(rows=None, min_n: int = 2, limit: float = 0.15) -> List[str]:
         new, old = ok[-1], ok[-2]
         a, b = statistics.median(vs[new]), statistics.median(vs[old])
         if a > b * (1 + limit):
-            c = lambda x: f"{x:.2f}".replace(".", ",")      # noqa: E731
+            c = lambda x: f"{x:.2f}"                        # noqa: E731
             out.append(f"{names.get(ph, ph)}: {c(a)} s por foto con la {new}, {c(b)} con la {old} "
                        f"(+{(a / b - 1) * 100:.0f} %)")
     return out
 
 
 def backtest(hist=None, phases=("dxo", "imagen", "bridge", "ret", "lum", "pres", "mini", "sel"),
-             recent: int = 6) -> Dict[str, Tuple[float, int]]:
+             recent: int = 6) -> dict[str, tuple[float, int]]:
     """(20-dic-2026, MEJORAS-400 nº 180) Cuánto acierta la estimación con los eventos de VERDAD guardados: cada evento
     (> GRANDE fotos) se predice solo con lo medido ANTES que él, como habría pasado ese día. → {fase: (error medio en
     %, eventos probados)} de los `recent` últimos (los primeros eventos, con casi nada medido antes, fallaban mucho
     más y no dicen cómo acierta hoy); fases con menos de 3 eventos probados no salen."""
     h = hist if hist is not None else _history()
-    out: Dict[str, Tuple[float, int]] = {}
+    out: dict[str, tuple[float, int]] = {}
     for ph in phases:
         rows = h.get(ph, [])
         errs = []
@@ -343,20 +392,23 @@ class Estimator:
         self.s = settings
 
     def estimate(self, n: int, nbytes: int, move_bytes: int = None, review: bool = False,
-                 disk_bytes: int = 0) -> List[float]:
+                 disk_bytes: int = 0, keep: float = None) -> list[float]:
         """`move_bytes`: lo que de verdad hay que COPIAR desde otro disco o memoria (None = todo). Lo que ya está en el
         disco del evento (una carpeta arrastrada del mismo disco) solo cambia de carpeta: instantáneo.
         `review`: la Selección IA abrirá la ventana «Fotos malas» (su pausa cuenta en el paso 3).
-        `disk_bytes`: (nº 101) de lo que hay que copiar, lo que viene de un disco y no de una tarjeta."""
+        `disk_bytes`: (nº 101) de lo que hay que copiar, lo que viene de un disco y no de una tarjeta.
+        `keep`: (22-dic-2026) qué parte de las fotos queda tras la Selección (None = lo de tus últimos eventos si la
+        Selección va a trabajar; 1 = todas, ya separadas)."""
         if n <= 0:
             return [0, 0, 0, 0, 0, 0, 0]
         h = _history()
+        m = kept_n(n, keep) if review or keep is not None else n       # las buenas: Imagen y todo lo de después
 
         def p(ph):
             f, spp = rate(ph, h, n > GRANDE)           # (20-dic-2026) el ritmo de los últimos eventos de verdad
-            return f + spp * n
+            return f + spp * (n if ph == "dxo" else m)
         # Imagen: lo medido (crear proyecto + editar + descargar) + la SUBIDA de los DNG a la velocidad real
-        dng_bytes = nbytes * DNG_PER_RAW
+        dng_bytes = nbytes * DNG_PER_RAW * m / n
         small = sum(b for _, b, _ in h.get("imagen", [])[-5:]) / max(1, len(h.get("imagen", [])[-5:]))
         upload = max(0.0, dng_bytes - small) / upload_bps(h)
         import sys
@@ -374,20 +426,23 @@ class Estimator:
         if _rawflow_edits():
             # (8-dic-2026, prueba real: «estimado 3:44», fue 1:01) edita RawFlow: sin nube ni subida; nivelar va a
             # ~0,1 s por foto (medido) y luego Bridge exporta, como siempre
-            est[3] = 2.0 + RAWFLOW_SPP * n + p("bridge")
+            est[3] = 2.0 + RAWFLOW_SPP * m + p("bridge")
         elif k:     # por tandas: la subida a Imagen va mientras DxO trabaja; después solo la última tanda + Bridge
             f_img, spp_img, _ = model("imagen", h)
             est[3] = f_img + spp_img * k + upload * (k / n) + p("bridge")
         return est
 
     def estimate_event(self, ev, n: int, nbytes: int, start: int = 0, move_bytes: int = None,
-                       review: bool = False, off=(), disk_bytes: int = 0) -> List[float]:
+                       review: bool = False, off=(), disk_bytes: int = 0) -> list[float]:
         """Como estimate(), pero solo con lo que de verdad FALTA en esa carpeta de evento: pasos ya hechos = 0,
         DxO solo los DNG que faltan, Imagen solo Bridge si ya editó, Retouch4me solo las que faltan…"""
         from pathlib import Path
-        est = self.estimate(n, nbytes, move_bytes, review, disk_bytes)
+        # (22-dic-2026) antes de la Selección, `n` son todas y luego quedarán menos; después, `n` ya son las buenas
+        keep = keep_ratio() if review and start <= SEL_STEP else 1.0
+        est = self.estimate(n, nbytes, move_bytes, review, disk_bytes, keep)
         if n <= 0:
             return est
+        m = kept_n(n, keep)
         h = _history()
 
         def p(ph, k):
@@ -412,40 +467,45 @@ class Estimator:
             has_pres = pres.is_dir() and any(pres.glob("*.mp4"))
             lum = ev / core.LUMINAR_SUBFOLDER
             n_lum = len([q for q in lum.glob("*.jp*g")]) if lum.is_dir() else 0
+            # (23-dic-2026) segundo pase (150 recuperadas de una boda de 682): Retouch4me y Luminar solo hacen las nuevas, pero el
+            # video se rehace con las 832. Decía «CineSlide: estimado 53 s» y tardó 3:43
+            finales = n_lum
+            ya = min(core.delivered_finals(ev), n_lum)
+            n_lum -= ya
             if done_dng:                                       # sin DNG aún: lo de estimate() (tandas incluidas)
                 est[1] = p("dxo", pend_dng)                   # (7-dic-2026) DxO es el paso 2; la Selección, el 3
-            if n_img >= n:
+            if n_img >= m:
                 est[3] = 0.0
             elif (dngs / ".rawflow_imagen_ok").exists():
-                est[3] = p("bridge", n)                       # Imagen ya editó: solo falta Bridge
+                est[3] = p("bridge", m)                       # Imagen ya editó: solo falta Bridge
             elif (dngs / ".rawflow_imagen_proyecto").exists() and not _rawflow_edits():
                 # (9-dic-2026, «XV años» retomado desde el paso 4: «estimado 15:34» con el proyecto ya subido y
                 # editado) proyecto ya creado y subido: falta lo que quede de nube + bajar + Bridge
                 age = time.time() - (dngs / ".rawflow_imagen_proyecto").stat().st_mtime
-                est[3] = max(0.0, p("nube", n) - age) + p("descarga", n) + p("bridge", n)
+                est[3] = max(0.0, p("nube", m) - age) + p("descarga", m) + p("bridge", m)
             # (revisión 4-dic) con Luminar desactivado, Retouch4me deja las suyas en «2 Fotos finales»: ahí se cuentan
             from rawflow.pipeline import luminar_on
             lum_off = not luminar_on(off)                       # (Mac sin Luminar Neo: como desactivado)
-            est[4] = p("ret", max(0, n - (n_lum if lum_off else n_fin)))
+            est[4] = p("ret", max(0, m - (n_lum if lum_off else n_fin)))
             ret_runs = est[4] > 0
             est[5] = 0.0 if n_fin and n_lum >= n_fin and not ret_runs else est[5]
             # (26-nov-2026: «cualquier .mp4» daba la presentación por hecha y CineSlide salía «estimado 0 s» aunque
             # hubiera que rehacerla; ahora, la misma comprobación que el paso: los dos videos y al día)
             try:
                 from rawflow.pipeline import presentation_current
-                has_pres = has_pres and presentation_current(pres, lum if n_lum else fin)
+                has_pres = has_pres and presentation_current(pres, lum if finales else fin)
             except Exception:  # noqa: BLE001
                 pass
             # 4-dic-2026 (prueba real desde el paso 6): con Luminar por hacer, sus fotos aún no existen: la presentación
             # se rehará y JPEGmini tendrá TODAS las nuevas (antes salían «estimado 0 s» los dos, mirando las viejas)
             lum_runs = not lum_off and est[5] > 0
             redo = lum_runs or (lum_off and ret_runs)           # fotos finales nuevas: presentación y JPEGmini, todo
-            est[6] = 0.0 if has_pres and not redo else est[6]
+            est[6] = 0.0 if has_pres and not redo else p("pres", m + ya) if ya else est[6]
             if len(est) > 7 and redo:
-                est[7] = p("mini", n)
-            elif len(est) > 7 and (n_lum or n_fin):            # JPEGmini: solo las finales que aún no pasaron
+                est[7] = p("mini", m)
+            elif len(est) > 7 and (finales or n_fin):          # JPEGmini: solo las finales que aún no pasaron
                 from rawflow import jpegmini_win
-                k = len(jpegmini_win.pending(lum if n_lum else fin))
+                k = len(jpegmini_win.pending(lum if finales else fin))
                 est[7] = p("mini", k)
         except Exception:  # noqa: BLE001
             pass
@@ -479,9 +539,10 @@ class Estimator:
     PHASE_NAMES = {"move": "Copia de la memoria", "move_disco": "Copia desde un disco", "sel": "Selección IA", "dxo": "DxO", "imagen": "Imagen AI",
                    "bridge": "Bridge", "ret": "Retouch4me", "lum": "Luminar", "pres": "CineSlide", "mini": "JPEGmini"}
 
-    def basis(self) -> List[str]:
+    def basis(self, n: int = 0, review: bool = False) -> list[str]:
         """Por paso, de dónde sale su tiempo estimado (para verlo al pasar el ratón): cuántas veces se midió en ESTE
-        equipo y cómo fue la última («838 fotos en 38:10»), o que aún es el punto de partida de RawFlow."""
+        equipo y cómo fue la última («838 fotos en 38:10»), o que aún es el punto de partida de RawFlow. Con las `n`
+        fotos del evento y la Selección IA por delante (`review`), también con cuántas se calculó (22-dic-2026)."""
         h = _history()
         out = []
         for phases in self.STEP_PHASES:
@@ -498,18 +559,22 @@ class Estimator:
                     parts.append(f"{self.PHASE_NAMES[ph]}: sin medir aún en este equipo (punto de partida de RawFlow)")
                     continue
                 k, b, s = rows[-1]
-                last = (f"{b / 1e9:.1f} GB a {b / s / 1e6:.0f} MB/s".replace(".", ",") if ph.startswith("move")
+                last = (f"{b / 1e9:.1f} GB a {b / s / 1e6:.0f} MB/s" if ph.startswith("move")
                         else f"{k:,} fotos en {fmt(s)}")
                 parts.append(f"{self.PHASE_NAMES[ph]}: medido {len(rows)} {'vez' if len(rows) == 1 else 'veces'} "
                              f"en este equipo (la última: {last})")
             out.append("\n".join(parts))
+        m = kept_n(n) if review else n
+        if 0 < m < n:
+            nota = f"\nCon ~{m:,} de las {n:,} fotos: las que suelen quedar tras la Selección IA"
+            out = [t + nota if i > SEL_STEP else t for i, t in enumerate(out)]
         return out
 
 
 MINI_OVERLAP = 0.7      # de lo que coinciden, lo que se ahorra (los dos tiran del procesador, limitado a 65 W en el PC)
 
 
-def overlap_mini(est: List[float], n: int) -> List[float]:
+def overlap_mini(est: list[float], n: int) -> list[float]:
     """(4.65) JPEGmini trabaja a la vez que CineSlide (pipeline._mini_alongside, con 40 fotos o más): su paso solo
     espera lo que le quede cuando CineSlide acaba. Sin medir aún el solape, se cuenta que ahorra el 70 % de lo que
     coinciden (no el 100 %: se quitan procesador el uno al otro)."""
@@ -608,7 +673,7 @@ class Pace:
 
     def __init__(self, window: int = 30):
         self.window = max(2, int(window))
-        self.marks: List[tuple] = []          # (momento, hechas)
+        self.marks: list[tuple] = []          # (momento, hechas)
 
     def add(self, done: int, now: float = None) -> None:
         now = time.monotonic() if now is None else now
@@ -625,7 +690,7 @@ class Pace:
     MIN_SPAN = 2        # (20-dic-2026, MEJORAS-400 nº 193) «quedan» solo con 3 fotos medidas: con 2, una sola
     #                     diferencia (la 2.ª foto llega a los 0,3 s de la 1.ª) daba «quedan 2 min» en un paso de 1 h
 
-    def per(self) -> Optional[float]:
+    def per(self) -> float | None:
         if len(self.marks) < 2:
             return None
         (t0, n0), (t1, n1) = self.marks[0], self.marks[-1]
@@ -633,7 +698,7 @@ class Pace:
             return None
         return (t1 - t0) / (n1 - n0) if n1 > n0 and t1 > t0 else None
 
-    def left(self, total: int) -> Optional[float]:
+    def left(self, total: int) -> float | None:
         p = self.per()
         return None if p is None or not self.marks else p * max(0, total - self.marks[-1][1])
 
@@ -649,12 +714,12 @@ class Countdown:
 
     def __init__(self, k: float = 0.25):
         self.k = k
-        self.v: Optional[float] = None        # la estimación suavizada de la última vez
+        self.v: float | None = None        # la estimación suavizada de la última vez
         self.t = 0.0                          # cuándo
-        self.s: Optional[float] = None        # lo que se MOSTRÓ (no sube por una nadería)
+        self.s: float | None = None        # lo que se MOSTRÓ (no sube por una nadería)
         self.ts = 0.0
 
-    def update(self, raw: Optional[float], now: float = None) -> Optional[float]:
+    def update(self, raw: float | None, now: float = None) -> float | None:
         now = time.monotonic() if now is None else now
         if raw is None:
             return None if self.v is None else max(0.0, self.v - (now - self.t))

@@ -13,8 +13,10 @@ import os as _os
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
 _os.environ["RAWFLOW_NIVELAR_DINO"] = "0"  # (17-dic-2026) ni la IA local al nivelar: lo mismo en cada equipo (pa45 la simula)
 _os.environ["RAWFLOW_ETIQUETAS"] = "0"     # (17-dic-2026) ni etiquetas en las finales de prueba (pa48 las prueba)
+_os.environ["RAWFLOW_PARTES"] = "0"        # (23-dic-2026) ni nombres por partes: preguntaría a la IA local de verdad
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -60,8 +62,29 @@ def prueba(titulo: str, solo_mac: str = "", solo_win: str = ""):
     return deco
 
 
+def _con_paciencia(self, a, _rename=Path.rename):
+    """Path.rename para las pruebas: con el PC cargado (o en GitHub) Windows tiene cogida un instante la carpeta que se acaba de leer, y las
+    que imitan cambiar una memoria de letra renombrándola daban «acceso denegado» (24-dic-2026). Lo que llama RawFlow, tal cual."""
+    for i in range(40 if sys._getframe(1).f_globals is globals() else 1):
+        try:
+            return _rename(self, a)
+        except PermissionError as e:
+            fallo = e
+            time.sleep(0.1)
+    raise fallo
+
+
+Path.rename = _con_paciencia
+
+
+def entrega(ev: Path) -> Path:
+    """Donde están sus finales: al acabar, «Fotos finales» (24-dic-2026: también sin Luminar); a medias, las de Retouch4me."""
+    from rawflow import pipeline
+    return pipeline.deliver_dir(Path(ev))
+
+
 def finales(ev: Path):
-    return sorted(int(q.stem) for q in td.fin_dir(ev).glob("*.jpg"))      # (en el Mac: «Fotos finales»)
+    return sorted(int(q.stem) for q in entrega(ev).glob("*.jpg"))
 
 
 def con_dng_y_jpg(ev: Path, n: int, jpg: bool = True):
@@ -135,7 +158,7 @@ def p01():
     nombres = [q.name for q in core.named_dngs(ev)]
     assert not core.good_raws(ev) and nombres == [f"{ev.name} -{i}.dng" for i in range(1, 13)], nombres
     assert not (ev / core.OUTPUT_SUBFOLDER).exists() and p.summary.get("dng_renombrados") == 12, p.summary
-    assert p.summary.get("originales_borrados") == 12, p.summary
+    assert p.summary.get("originales_borrados") == 12 and not core.originals(ev), p.summary
     assert finales(ev) == list(range(1, 13)), finales(ev)
 
 
@@ -1125,7 +1148,7 @@ def p46():
         p, estados = _correr_off(ev, 4, {4})
     assert "failed_step" not in p.summary, p.summary
     assert f.ret_calls == [] and (4, "off") in estados, (f.ret_calls, estados)
-    fin = td.fin_dir(ev)
+    fin = entrega(ev)
     assert finales(ev) == list(range(1, 6)) and all(q.read_bytes() == JPG_IMAGEN for q in fin.glob("*.jpg"))
     assert not core.without_imagen(fin.glob("*.jpg"))
     assert not (core.event_of_dngs(dngs) / core.IMAGEN_SUBFOLDER).exists()      # (7-dic-2026) JPEG de paso: borrados
@@ -1275,8 +1298,9 @@ def p51():
     for k in ("horizontal", "vertical"):
         td.write(ev / pl.PRES_DIR / f"Presentación {k}.mp4", b"MP4")
     assert pl.resume_step(ev) == (3, "")                             # terminado: revisar desde Imagen
-    assert core.delete_originals(ev)[0] == 3                         # (7-dic-2026) sin los RAW, igual de terminado
-    assert pl.resume_step(ev) == (3, "")
+    assert core.finish_event(ev, ev / core.FINAL_SUBFOLDER)[0] == 3            # (7-dic-2026) sin los RAW, igual de terminado
+    assert (ev / core.IMAGEN_SUBFOLDER).is_dir() and pl.resume_step(ev) is None      # (se cortó antes de limpiar: se limpia ahora)
+    assert not (ev / core.IMAGEN_SUBFOLDER).is_dir() and len(core.named_dngs(ev)) == 3 and not core.good_raws(ev)
     assert pl.resume_step(td.fresh("p51_vacio")) is None
 
 
@@ -1339,7 +1363,7 @@ def p53():
         p = td._correr(ev, 4)
     assert "failed_step" not in p.summary, p.summary
     assert [c[0] for c in f.ret_calls] == [1], f.ret_calls
-    assert finales(ev) == list(range(1, 7)) and core.source_stem(fin / "3.jpg") == "dsc1002"
+    assert finales(ev) == list(range(1, 7)) and core.source_stem(entrega(ev) / "3.jpg") == "dsc1002"
 
 
 @prueba("Carpetas del evento (4.59, pedido 4-dic-2026): SOLO Original · Fotos finales · Presentación de fotos; "
@@ -1620,7 +1644,9 @@ def p68():
             assert llamadas == ["Retouch4me"] and len(list(lum.glob("*.jpg"))) == 4, llamadas
             assert usadas == [core.LUMINAR_SUBFOLDER], usadas                       # la presentación, con Luminar
         elif caso == "apagado":
-            assert not llamadas and not lum.exists() and usadas == [Path(core.FINAL_SUBFOLDER).name], (llamadas, usadas)
+            assert not llamadas and usadas == [Path(core.FINAL_SUBFOLDER).name], (llamadas, usadas)
+            # (24-dic-2026) y al acabar, las de Retouch4me quedan en «Fotos finales»: en «Original», solo los DNG
+            assert len(list(lum.glob("*.jpg"))) == 4 and not fin.exists(), list(ev.rglob("*.jpg"))
         else:
             assert len(llamadas) == 0 and usadas == [Path(core.FINAL_SUBFOLDER).name], usadas
             assert any("Luminar" in a for a in p.summary.get("avisos", [])), p.summary
@@ -1724,23 +1750,24 @@ def p58():
         dngs = core.named_dngs(ev)                                 # (14-dic-2026) sueltos y renombrados
         assert not list(raw.rglob("*.ARW")), "(7-dic-2026) los RAW originales se borran: quedan solo sus DNG"
         assert p.summary.get("originales_borrados") == 5, p.summary
-        # (7-dic-2026, pedido) en «Original» quedan solo los DNG: fuera Fotos malas, Imagen AI, Retouch4me y marcas;
-        # (14-dic-2026) sueltos, «Evento -1.dng»…, sin la carpeta «DNGs»
+        # (7-dic-2026, pedido) en «Original», solo los DNG; (23-dic-2026) también el de la apartada, en «Fotos malas»;
+        # (14-dic-2026) los DNG sueltos, «Evento -1.dng»…, sin la carpeta «DNGs»
         entrega = deliver_dir(ev)                                  # (sin Luminar se entrega «Original/Retouch4me»)
-        quedan = sorted([q.name for q in dngs] + ([entrega.name] if entrega.parent == raw else []))
+        quedan = sorted([q.name for q in dngs] + ([entrega.name] if entrega.parent == raw else []) + [core.DONE_MARK]
+                        + ([] if falla else [core.BAD_SUBFOLDER]))
         assert sorted(q.name for q in raw.iterdir()) == quedan, sorted(q.name for q in raw.iterdir())
         assert p.summary.get("limpieza_original"), p.summary
         if falla:
             assert not mala.exists() and len(dngs) == 5 and finales(ev) == [1, 2, 3, 4, 5]
         else:
-            assert not mala.exists() and not mala.parent.exists()
+            assert mala.exists() and sorted(q.name for q in mala.parent.iterdir()) == [mala.name, "motivos.txt"]
             assert len(dngs) == 4, dngs                                                  # Imagen ni vio la mala
             assert finales(ev) == [1, 2, 3, 4] and p.summary.get("descartadas") == 1, p.summary
             assert p.summary["checks"][core.STEP_SEL][1].startswith("4 buenas · 1 malas"), p.summary["checks"]
 
 
-@prueba("(7-dic-2026) Limpieza de «Original» al acabar: fuera Imagen AI, JPEG sin Imagen, Retouch4me, Fotos malas y "
-        "las marcas; nunca la carpeta que se entrega, ni un RAW sin DNG, ni nada si no hay fotos finales")
+@prueba("(7-dic-2026) Limpieza de «Original» al acabar: fuera Imagen AI, JPEG sin Imagen, Retouch4me y las marcas; nunca "
+        "la carpeta que se entrega, ni «Fotos malas» (23-dic-2026), ni nada si no hay fotos finales")
 def p127():
     base = td.fresh("p127")
     raw = base / core.RAW_SUBFOLDER
@@ -1757,15 +1784,12 @@ def p127():
     assert core.clean_original(base, fin) == (0, 0) and (base / core.IMAGEN_SUBFOLDER).is_dir()   # sin finales: nada
     td.write(fin / "1.jpg", b"f" * 10)
     n, size = core.clean_original(base, fin)
-    assert n == 4 and size == 31, (n, size)
-    assert sorted(q.name for q in raw.iterdir()) == ["DNGs"] and (fin / "1.jpg").exists()
+    assert n == 2 and size == 20, (n, size)
+    assert sorted(q.name for q in raw.iterdir()) == ["DNGs", core.BAD_SUBFOLDER] and (fin / "1.jpg").exists()
+    assert sorted(q.name for q in (raw / core.BAD_SUBFOLDER).iterdir()) == ["B-DxO_DeepPRIME XD3.dng", "motivos.txt"]
     armar()                                                     # Luminar apagado: se entrega «Original/Retouch4me»
     core.clean_original(base, base / core.FINAL_SUBFOLDER)
-    assert sorted(q.name for q in raw.iterdir()) == ["DNGs", "Retouch4me"]
-    armar()                                                     # una mala sin DNG (única copia): «Fotos malas» se queda
-    td.write(raw / core.BAD_SUBFOLDER / "C.CR2", b"c" * 10)
-    core.clean_original(base, fin)
-    assert sorted(q.name for q in raw.iterdir()) == ["DNGs", core.BAD_SUBFOLDER]
+    assert sorted(q.name for q in raw.iterdir()) == ["DNGs", core.BAD_SUBFOLDER, "Retouch4me"]
 
 
 @prueba("Selección IA: una foto apartada que tú devuelves a «Original» nunca se vuelve a apartar")
@@ -3277,15 +3301,25 @@ def p95():
         threading.Timer(0.2, p.review_done.set).start()
     p.review.connect(ventana)
     p.review_ui = True
-    left = p._review_bad(raw, dict(dec))
+    from unittest import mock
+    from rawflow import timing
+    apuntado = []
+    with mock.patch.object(timing, "record", lambda *a: apuntado.append(a)):
+        left = p._review_bad(raw, dict(dec))
     assert vistas == [str(base)] and sorted(left) == ["M0.ARW", "M2.ARW"], (vistas, left)
+    assert [a[:2] for a in apuntado] == [("revision", 2)], apuntado    # (23-dic-2026) las recuperadas no son «apartadas»
     assert (raw / S.GOOD_NAME / "M1.ARW").exists()
 
 
 PRUEBA_MAX_S = 600
 
 
+_limpiar_ventanas = td.limpiar_ventanas                  # entre prueba y prueba (allí está el porqué)
+
+
 def main() -> int:
+    import gc
+    gc.disable()                                         # (22-dic-2026: ver td.limpiar_ventanas)
     ok = saltadas = 0
     print(f"PRUEBAS DE RAWFLOW ({len(PRUEBAS)} casos)\n", flush=True)
     import faulthandler
@@ -3305,6 +3339,7 @@ def main() -> int:
             print(f"  ✗ Prueba {n:>2}: {titulo}", flush=True)
             traceback.print_exc()
             sys.stderr.flush()
+        _limpiar_ventanas()
     shutil.rmtree(td.TMP, ignore_errors=True)
     faulthandler.cancel_dump_traceback_later()
     fallos = len(PRUEBAS) - ok - saltadas
@@ -3845,7 +3880,7 @@ def p105():
     # medido aquí (5-dic-2026): poca carga 200-240 %, todos los núcleos 145 % desde el primer segundo (sin punta)
     luz = [230.0, 241, 219, 201, 186, 233, 212, 216, 199, 203, 229, 231]
     v = cpu_limite.verdict([(146, 145), (144, 144), (123, 119)], 2112, luz)
-    assert "4,9 GHz con poca carga" in v and "se queda en 3,0 GHz" in v and "BIOS" in v, v
+    assert "4.9 GHz con poca carga" in v and "se queda en 3.0 GHz" in v and "BIOS" in v, v
     assert cpu_limite.verdict([(215, 210), (212, 205)], 2112, luz) == ""        # sin límite: todos los núcleos ~210 %
     assert cpu_limite.verdict([(146, 145)], 2112, luz) == ""                    # un solo tramo: no se dice
     assert "%" in cpu_limite.verdict([(209, 120), (205, 118)])                  # punta y caída, sin referencia ni MHz
@@ -4572,15 +4607,16 @@ def p124():
     assert S.ai_rows(Path(str(d) + os.sep))["X.jpg"]["gemma"][0] == 0.9
 
 
-@prueba("(7-dic-2026) Borrar los originales: solo el RAW con su DNG de DxO COMPLETO; el de la mala se cambia por su DNG "
-        "en «Fotos malas» (con su motivo); sin DNG o con el DNG cortado, el RAW se queda")
+@prueba("(7-dic-2026) Borrar los RAW: solo el que tiene su DNG de DxO COMPLETO; el de la mala se cambia por su DNG "
+        "en «Fotos malas» (con su motivo); sin DNG o con el DNG cortado, el RAW se queda. (23-dic-2026) Y ningún DNG se borra")
 def p125():
     from rawflow import seleccion as S
     ev = td.fresh("p125")
-    raw, dngs = ev / core.RAW_SUBFOLDER, ev / core.OUTPUT_SUBFOLDER
+    raw, dngs, fin = ev / core.RAW_SUBFOLDER, ev / core.OUTPUT_SUBFOLDER, ev / core.LUMINAR_SUBFOLDER
     for n in ("A.CR2", "B.CR2", "C.CR2", "D.CR2", "E.DNG"):
         td.write(raw / n, b"R" * 50)
     td.write(raw / "A.xmp", b"x")
+    td.write(fin / "2.jpg", b"J")
     S.apply(raw, {"B.CR2": "con ojos cerrados"})
     S.move_rest_to_good(raw)
     assert (raw / core.BAD_SUBFOLDER / "B.CR2").exists() and (raw / core.GOOD_SUBFOLDER / "A.xmp").exists()
@@ -4588,17 +4624,21 @@ def p125():
         td.write(dngs / f"{b}-DxO_DeepPRIME XD3.dng", td._mini_dng())
     td.write(dngs / "C-DxO_DeepPRIME XD3.dng", b"DNG" * 100)            # cortado: no cuenta
     assert core.park_bad_dngs(ev) == 1 and (core.parked_dir(ev) / "B-DxO_DeepPRIME XD3.dng").exists()
-    n, freed, kept = core.delete_originals(ev)
+    assert core.delivered(ev) == set() and core.delivered_finals(ev) == 0
+    n, freed, kept = core.finish_event(ev, fin)
     assert n == 3 and freed == 150 and sorted(kept) == ["C.CR2", "D.CR2"], (n, freed, kept)
     assert sorted(q.name for q in (raw / core.GOOD_SUBFOLDER).iterdir()) == ["C.CR2", "D.CR2"]                 # y el .xmp de A, con ella
     mala = raw / core.BAD_SUBFOLDER / "B-DxO_DeepPRIME XD3.dng"
-    assert mala.exists() and not (raw / core.BAD_SUBFOLDER / "B.CR2").exists()
+    assert mala.exists() and not (raw / core.BAD_SUBFOLDER / "B.CR2").exists() and core.bad_dngs(ev) == [mala]
     assert S.bad_photos(raw) == [(mala, "con ojos cerrados")], S.bad_photos(raw)
-    assert not core.parked_dir(ev).exists()
-    assert core.delete_originals(ev)[0] == 0                             # otra vez: nada más que borrar
+    assert not core.parked_dir(ev).exists() and len(list(ev.rglob("*.dng"))) == 4                              # (los 4 DNG de DxO)
+    assert core.delivered(ev) == {"a", "e"} and core.delivered_finals(ev) == 2
+    if sys.platform == "win32":                                          # (que la marca no se vea en el Explorador)
+        assert os.stat(raw / core.DONE_MARK).st_file_attributes & 0x2
+    assert core.finish_event(ev, fin)[0] == 0                            # otra vez: nada más que borrar
     mala.rename(raw / core.GOOD_SUBFOLDER / mala.name)                   # la pasas tú a mano a «Fotos buenas»:
     assert core.park_bad_dngs(ev) == 1 and (dngs / mala.name).exists()   # es un DNG hecho: va con los DNG, no a DxO
-    assert sorted(p.name for p in core.good_raws(ev)) == ["C.CR2", "D.CR2"]
+    assert sorted(p.name for p in core.good_raws(ev)) == ["C.CR2", "D.CR2"] and not core.all_delivered(ev)
 
 
 @prueba("(7-dic-2026, prueba real) Imagen en Windows: el OCR lee «RawF10w … nil» por «RawFlow … n11»; el proyecto se "
@@ -6739,7 +6779,12 @@ def opciones_general():
         for e in envs:
             os.environ.pop(e, None)
         op.reset(s)
-        assert all(op.is_on(s, o) for o in op.OPCIONES if o.kind == "switch")          # de fábrica: encendidas
+        assert all(op.is_on(s, o) == o.default for o in op.OPCIONES if o.kind == "switch")      # de fábrica: encendidas…
+        assert [o.key for o in op.OPCIONES if not o.default] == ["op_r4m_adelanto"]    # …menos lo que está por medir
+        op.set_switch(s, "op_r4m_adelanto", True)
+        assert os.environ["RAWFLOW_ADELANTO"] == "1" and op.is_on(s, op.BY_KEY["op_r4m_adelanto"])
+        op.reset(s)
+        assert "RAWFLOW_ADELANTO" not in os.environ and not op.is_on(s, op.BY_KEY["op_r4m_adelanto"])
         assert op.apply(s) == []                                                      # nada tocado: no se pone nada
         op.set_switch(s, "op_etiquetas", False)
         assert os.environ.get("RAWFLOW_ETIQUETAS") == "0" and not op.is_on(s, op.BY_KEY["op_etiquetas"])
@@ -7086,6 +7131,7 @@ def p164():
         p = td._correr(ev, core.STEP_RET)
     assert "failed_step" not in p.summary, p.summary
     assert [c[0] for c in f.ret_calls] == [1], f.ret_calls  # solo la cortada
+    fin = entrega(ev)
     assert finales(ev) == list(range(1, 7)) and core.source_stem(fin / "4.jpg") == "dsc1003"
     assert not any(core.jpeg_cut(q) for q in fin.glob("*.jpg"))
     assert core.STEP_RET in p.retried and p.summary["enteras"][core.STEP_RET] == 6, p.summary.get("enteras")
@@ -7117,7 +7163,7 @@ def p165():
         p._run_steps()
     msg = fin_[-1] if fin_ else ""
     assert p.summary.get("failed_step") == core.STEP_RET, p.summary
-    assert "cortadas a medias" in msg and "Reintentar" in msg, msg
+    assert "cortada a medias" in msg and "Reintentar" in msg, msg
     assert not any(core.jpeg_cut(q) for q in fin.glob("*.jpg")), "una cortada se quedó en las finales"
     assert [c[0] for c in f.ret_calls] == [1, 1], f.ret_calls      # una vez al momento, no más
     # lo que no es de un programa del evento no se juzga
@@ -7515,6 +7561,7 @@ def pa9():
     assert [q.name for q in core.named_dngs(ev)][:2] == ["Boda - 5 dic 2026 -1.dng", "Boda - 5 dic 2026 -2.dng"]
     assert core.good_raws(ev) == [] and pl.event_raws(ev) == []                         # no son fotos por procesar
     assert pl.event_cleaned(ev) and pl.resume_step(ev) is None                         # sigue terminado: nada que rehacer
+    fin = entrega(ev)                                                                   # (24-dic-2026: al abrirlo pasan a «Fotos finales»)
     par = find_pair(ev, fin)
     assert par is not None and par[0].stem.rsplit(" -", 1)[1] == par[1].stem, par      # «-k.dng» ↔ «k.jpg»
     assert core.rename_dngs(ev, fin) == (0, [])                                         # otra vez: nada
@@ -8089,7 +8136,7 @@ def pa22():
     assert rows[0]["cam"] == "sony ilce-7m3" and rows[0]["y"]["Exposure2012"] == 0.4 and len(rows[0]["f"]) == 45
     assert a.read_bytes().count(b"+0.40") == 1 and nivelar.MARK.encode() not in a.read_bytes()   # no se tocó
     t = nivelar.shadow_text(res)
-    assert t.startswith("Modo sombra: en 2 fotos") and " pasos de Imagen (color: 100 K)" in t and "," in t, t
+    assert t.startswith("Modo sombra: en 2 fotos") and " a 0." in t and " pasos de Imagen (color: 100 K)" in t, t
     assert nivelar.shadow([sin, rf], "Vacío", d / "sombra") is None and not (d / "sombra" / "Vacío.jsonl").exists()
     src = (Path(__file__).resolve().parent.parent / "rawflow" / "nucleo" / "pipeline.py").read_text(encoding="utf-8")
     i = src.index("self._finish_imagen(dngs)                             # archivar y cerrar")
@@ -8260,13 +8307,14 @@ def pa27():
         if d is not None:
             r["dino_emb"] = _huella(d)
         return r
-    # 1) CLIP las junta (0,04 a 3 s) pero DINOv2 ve otra pose (0,08): no son la misma; sin DINOv2, CLIP las junta
-    otra = [fila(1, 0, cb, db), fila(2, 3, _cerca(cb, 0.04, 1), _cerca(db, 0.08, 1))]
+    # 1) CLIP las junta (0,04 a 12 s) pero DINOv2 ve otra pose (0,15): no son la misma; sin DINOv2, CLIP las junta
+    # (23-dic-2026: aquí decía 0,08 a 3 s, y de 68 parejas así en dos bodas etiquetadas a ciegas, 87 de cada 100 SÍ lo eran)
+    otra = [fila(1, 0, cb, db), fila(2, 12, _cerca(cb, 0.04, 1), _cerca(db, 0.15, 1))]
     assert sel.repeat_groups(otra, sel.DUP_DIST_WIN) == [], sel.repeat_groups(otra, sel.DUP_DIST_WIN)
     sin = [{k: v for k, v in r.items() if k != "dino_emb" and not k.startswith("_")} for r in otra]
     assert sel.repeat_groups(sin, sel.DUP_DIST_WIN) == [[0, 1]]
-    # 2) la misma toma (DINOv2 0,02) aunque CLIP la vea lejos (0,12): se junta, y se queda una
-    misma = [fila(1, 0, cb, db), fila(2, 1.5, _cerca(cb, 0.12, 1), _cerca(db, 0.02, 1))]
+    # 2) la misma toma (DINOv2 0,02) aunque CLIP la vea lejos (0,10; 23-dic-2026: ahora cuentan las dos): se junta, y se queda una
+    misma = [fila(1, 0, cb, db), fila(2, 1.5, _cerca(cb, 0.10, 1), _cerca(db, 0.02, 1))]
     assert sel.repeat_groups(misma, sel.DUP_DIST_WIN) == [[0, 1]]
     assert len(sel.decide([dict(r) for r in misma])) == 1
     # 3) en vertical, a 40 s o con una sola huella: no / como antes
@@ -9565,7 +9613,7 @@ def pa50():
         p = I.plan()
         corto, larga, mal = I.plan_text(p)
         assert p["prueba"] and p["quedan"] == 0 and p["total"] == 2000, p
-        assert corto == "prueba: 0 de 2.000 fotos" and mal and "PRUEBA, quedan 0 de 2.000" in larga, (corto, larga)
+        assert corto == "prueba: 0 de 2,000 fotos" and mal and "PRUEBA, quedan 0 de 2,000" in larga, (corto, larga)
         assert "Editar con RawFlow" in larga and p["cuando"].utcoffset() is not None
         # el más nuevo sin nada del plan y el de antes en .gz con «trialPhotosLeft»: vale el .gz
         (d / "renderer.2026-12-18.log").unlink()
@@ -9587,7 +9635,7 @@ def pa50():
             w = ra.MainWindow()
             w._imagen_key = lambda: ""
             w._imagen_button()
-            assert w.btn_imagen.text() == "Imagen AI · prueba: 0 de 2.000 fotos", w.btn_imagen.text()
+            assert w.btn_imagen.text() == "Imagen AI · prueba: 0 de 2,000 fotos", w.btn_imagen.text()
             assert w.btn_imagen.property("tone") == "bad" and "PRUEBA" in w.btn_imagen.toolTip()
             falso.update(prueba=False, quedan=None, total=None)
             w._imagen_button()
@@ -9627,13 +9675,13 @@ def pa51():
                     '"cost":null,"trial":{"photos_for_trial":2000,"photos_left_before_export":0,'
                     '"photos_left_after_export":0,"exceeds_trial":true}}}\n')
         msg = I.trial_block(mark)
-        assert msg and msg.startswith(I.TRIAL_ERR) and "quedan 0 de 2.000 fotos de prueba" in msg, msg
-        assert "1.044" in msg and "Editar con RawFlow" in msg, msg
+        assert msg and msg.startswith(I.TRIAL_ERR) and "quedan 0 de 2,000 fotos de prueba" in msg, msg
+        assert "1,044" in msg and "Editar con RawFlow" in msg, msg
         mark2 = I._log_mark()
         with open(log, "a", encoding="utf-8") as h:
             h.write('[2026-12-18T18:31:25.922Z] warn: unified_download_blocked_by_trial {"0":{"method":"XMP",'
                     '"deliverable":5,"trial":{"photos_for_trial":2000,"photos_left_before_export":3}}}\n')
-        assert "quedan 3 de 2.000" in I.trial_block(mark2) and "tiene 5" in I.trial_block(mark2)
+        assert "quedan 3 de 2,000" in I.trial_block(mark2) and "tiene 5" in I.trial_block(mark2)
     # el evento: «Imagen no deja descargar…» para sin reintentar ni apartar fotos
     p = SimpleNamespace(_stop=False, RETRIES={4: 4}, retried=set(), detail=SimpleNamespace(emit=lambda *a: None),
                         _reset_app=lambda i: (_ for _ in ()).throw(AssertionError("no debe reintentar")),
@@ -9669,7 +9717,7 @@ def pa51():
         steps_off = set(w.steps_off)
         w.steps_off.discard(ra.STEP_IMG)
         try:
-            assert w._imagen_trial_ok(1044) is False and "quedan 0 de 2.000" in vistos[-1] and "1.044" in vistos[-1]
+            assert w._imagen_trial_ok(1044) is False and "quedan 0 de 2,000" in vistos[-1] and "1,044" in vistos[-1]
             elegido[0] = "yes"
             assert w._imagen_trial_ok(1044) is True and cambios == [True]                 # → Editar con RawFlow
             elegido[0] = "extra"
@@ -10269,14 +10317,14 @@ def pa63():
          ws._MON_DARK[0]) = g
     # el estado sigue a lo que pasa de verdad en el paso 4
     est, det = [], []
-    falso = type("P", (), {"_BRIDGE_N": pipeline.Pipeline._BRIDGE_N,
+    falso = type("P", (), {"_BRIDGE_N": pipeline.Pipeline._BRIDGE_N, "_img_total": 479,
                            "status": type("S", (), {"emit": staticmethod(est.append)})(),
                            "detail": type("S", (), {"emit": staticmethod(det.append)})()})()
     for linea in ("Imagen: subiendo y editando «X»…", "Imagen: descargando ediciones a los DNG…",
                   "Bridge: exportando JPEG a «Imagen AI»…", "Bridge: 0 de 479 JPEG", "Bridge: 1 de 479 JPEG  ·  quedan 9:00",
                   "Bridge: 2 de 479 JPEG  ·  quedan 8:58", "✓  Bridge: 479 JPEG en «Imagen AI»."):
         pipeline.Pipeline._imagen_detail(falso, linea)
-    assert est == ["Imagen AI descargando las ediciones…", "Bridge exportando los JPEG…",
+    assert est == ["Subiendo 479 fotos a Imagen AI…", "Imagen AI descargando las ediciones…", "Bridge exportando los JPEG…",
                    "Bridge exportando 479 JPEG…"], est
     assert len(det) == 7
     from PySide6.QtWidgets import QApplication
@@ -10306,8 +10354,9 @@ def _rs_con_reloj(W=960, H=540):
     import types
     from PySide6.QtCore import QRect
     _qt_app()
-    from rawflow import runscreen
+    from rawflow import live, runscreen
     from rawflow.pipeline import STEPS
+    live.reset()                                                        # (la cuenta «40 / 40» del evento de otra prueba no es suya)
     reloj = [9000.0]
     orig = runscreen.time
     runscreen.time = types.SimpleNamespace(monotonic=lambda: reloj[0], perf_counter=time.perf_counter,
@@ -10473,7 +10522,7 @@ def m400_ritmo_reciente():
         S = rs.speed_text
         assert S(1 / 14, 1 / 15) == "14 s/foto  ·  media 15 s", S(1 / 14, 1 / 15)
         assert S(1 / 15, 1 / 15.2) == "15 s/foto"
-        assert S(2.3, 2.0) == "2,3 fotos/s  ·  media 2,0" and S(0, 0) == ""
+        assert S(2.3, 2.0) == "2.3 fotos/s  ·  media 2.0" and S(0, 0) == ""
         i = [k for k, st in enumerate(pipeline.STEPS) if st[0] == "Retouch4me"][0]
         rs.set_step(i, "run")
         cuenta = [0]
@@ -10579,6 +10628,10 @@ def m400_reintento_formato():
     assert m.group(3) == "1" and m.group(4) == "3" and m.group(6) == "No se abrió el menú Archivo.", m.groups()
     assert [r["intento"] for r in p.summary["reintentos"]] == [1, 2]
     assert not problemas.is_problem("    " + fijas[0])         # no duplica el aviso «Se trabó…» de problemas
+    # (23-dic-2026) tampoco si la causa dice «reintento» (DxO), ni cuenta el resumen de un evento que acabó bien
+    causa = "DxO se cerró (2 de 5 hechos): reintento con los que faltan."
+    assert not problemas.is_problem(pl.Pipeline.retry_line(1, 1, 3, 33, causa)) and problemas.is_problem(f"Se trabó ({causa})")
+    assert not problemas.is_problem("Resumen: 500 fotos en 2 h 05 min · 4.0 fotos/min · sin reintentos")
 
 
 @prueba("(20-dic-2026, MEJORAS-400 nº 201-203, sin probar en vivo) Imagen y Bridge con menos lecturas: el botón rojo "
@@ -10718,7 +10771,7 @@ def m400_informe_reglas():
                                                                     "ojos cerrados": (1, 1)}, S.rule_report(a)
         assert dict((k, (x, y)) for k, x, y in S.rule_report())["movida"] == (2, 0)
         txt = S.rule_report_text(a)
-        assert "ojos cerrados: 1 apartada, 1 recuperada (100,0 %)" in txt, txt
+        assert "ojos cerrados: 1 apartada, 1 recuperada (100.0 %)" in txt, txt
     finally:
         for n in (S.APARTADAS_FILE, S.CORRECCIONES_FILE):
             (d / n).unlink(missing_ok=True)
@@ -10865,9 +10918,21 @@ def m400_espacio_fotos():
     QApplication.instance() or QApplication([])
     from rawflow import app as A
     gb = 10 ** 9
-    assert A.space_after(500 * gb, 100 * gb, 700) == "  ·  después, sitio para ~3.500 fotos más"
+    assert A.space_after(500 * gb, 100 * gb, 700) == "  ·  después, sitio para ~3,500 fotos más"
     assert A.space_after(3 * gb, 100 * gb, 700) == "  ·  después, casi lleno"
     assert A.space_after(0, 100 * gb, 700) == "" and A.space_after(5 * gb, 100 * gb, 0) == ""
+    # (23-dic-2026) el margen de 10 GB no es del evento: con 5 fotos decía «ocupará ~10.6 GB · sitio para ~60 fotos más»
+    from types import SimpleNamespace
+    from unittest import mock
+    dicho = []
+    w = SimpleNamespace(_busy=lambda: False, _dest=lambda: td.TMP, base_dir="", space_line=SimpleNamespace(
+        setText=dicho.append, setStyleSheet=lambda s: None, isVisible=lambda: True))
+    with mock.patch.object(A.shutil, "disk_usage", lambda p: SimpleNamespace(free=155 * 1024 ** 3)), \
+            mock.patch.object(A.anim, "leaving", lambda lbl: False):
+        A.MainWindow._space_text(w, 235 * 1024 ** 2, 5)
+        A.MainWindow._space_text(w, 80 * 1024 ** 3, 1000)
+    assert "ocupará ~611.0 MB" in dicho[0] and "sitio para ~1,200 fotos más" in dicho[0], dicho
+    assert "ocupará ~218.0 GB" in dicho[1] and "faltan ~63.0 GB" in dicho[1], dicho
 
 
 @prueba("(20-dic-2026, MEJORAS-400 nº 355) El motivo de «movida» lleva la cifra: cuánta nitidez tiene la cara más "
@@ -10877,7 +10942,7 @@ def m400_motivo_cifra():
     cara = {"px": 200, "nitn": 0.031, "ojoI": 0.3, "ojoD": 0.3, "conf": 0.95, "malla": 1.0, "x": 0.4, "y": 0.3,
             "w": 0.1, "h": 0.15}
     m = S._defect({"lum": 120, "quemado": 0, "caras": [cara], "personas": 1})
-    assert m.startswith("movida o desenfocada: ninguna cara está nítida (nitidez 0,031; nítida desde 0,05)"), m
+    assert m.startswith("movida o desenfocada: ninguna cara está nítida (nitidez 0.031; nítida desde 0.05)"), m
     assert S.kind(m) == "movida"
 
 
@@ -10892,7 +10957,7 @@ def m400_historial_csv():
               "segundos": 2634, "ok": False, "error": "Bridge no muestra los DNG."},
              {"fecha": "2026-12-20T20:05", "nombre": "Boda - 19 dic 2026", "fotos": 479, "segundos": 9000, "ok": True}]
     p = Path(tempfile.mkdtemp()) / "h.csv"
-    assert ux.history_csv(items, p) == 2
+    assert ux.history_csv(items, p, dec=",") == 2
     assert p.read_bytes().startswith(b"\xef\xbb\xbf")
     filas = list(csv.reader(p.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"))
     assert filas[0][:4] == ["fecha", "evento", "fotos", "minutos"]
@@ -11018,6 +11083,258 @@ def dxo_aviso_vigilante():
     assert "last, changed = done, now\n                dlg_resets = 0" in src
 
 
+@prueba("(21-dic-2026, «sigue puliendo») Las novedades tras actualizar van en su tarjeta, una por línea y por versión, "
+        "con TODAS las versiones que te saltaste (como mucho 10 líneas y «Y N cosas más»), hasta pulsar «Entendido»: "
+        "antes era un aviso de 12 s con 400-700 letras seguidas y solo de la última versión")
+def novedades_tarjeta():
+    import inspect
+    from unittest import mock
+    from rawflow import ux
+    nov = {"5.41": ["a1 xxxxxxxxxx", "a2 xxxxxxxxxx"], "5.40": ["b1 xxxxxxxxxx", "b2 xxxxxxxxxx", "b3 xxxxxxxxxx"],
+           "5.39": ["c1 xxxxxxxxxx"], "5.10": ["z xxxxxxxxxx"]}
+    with mock.patch.dict(ux.NOVEDADES, nov, clear=True):
+        assert ux.news_since("5.40", "5.41") == [("5.41", nov["5.41"])]
+        assert ux.news_since("5.38", "5.41") == [("5.41", nov["5.41"]), ("5.40", nov["5.40"]), ("5.39", nov["5.39"])]
+        assert ux.news_since("5.38", "5.41", limit=3) == [("5.41", nov["5.41"]), ("5.40", ["b1 xxxxxxxxxx"])]
+        assert ux.news_since("", "5.41") == [("5.41", nov["5.41"])]                   # sin versión vista: la actual
+        assert ux.news_since("5.41", "5.41") == [] and ux.news_since("5.9", "5.41")[-1][0] == "5.10"   # (5.10 > 5.9)
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        from rawflow import app as ra
+        w = ra.MainWindow()
+        try:
+            w._show_news(ux.news_since("5.38", "5.41", limit=4), "5.38")
+            d = w._news_dlg
+            txt = d.body.text()
+            assert "RawFlow 5.41" in txt and "RawFlow 5.40" in txt and "a1 xxxxxxxxxx" in txt and "b2 xxxxxxxxxx" in txt
+            assert "c1" not in txt
+            det = " ".join(lb.text() for lb in d.findChildren(type(d.body)))
+            assert "Desde la 5.38: 3 versiones nuevas." in det and "Y 2 cosas más" in det, det
+            assert d.yes_btn.text() == "Entendido" and d.no_btn is None
+            d.close()
+        finally:
+            w.shutdown()
+            w.close()
+            w.deleteLater()
+            app.processEvents()
+    src = inspect.getsource(ra.MainWindow._maybe_news_or_tour)
+    assert "self._show_news(groups, seen)" in src and "ux.toast(" not in src
+
+
+@prueba("(21-dic-2026, «el identificador de la PC, la IP, cosas únicas para identificar esta PC, su huella») Soporte "
+        "› «Este equipo»: la huella sale del hardware (igual cada vez, otra si cambia la placa; sin los números de serie "
+        "de relleno), nada sale a internet salvo «Ver IP pública», y el informe de soporte lleva solo nombre y huella")
+def huella_equipo():
+    import json as _json
+    import re
+    from unittest import mock
+    from rawflow import huella
+    hw = {"placa": {"Manufacturer": "ASUSTeK", "Product": "TUF Z790", "SerialNumber": "231200000012345"},
+          "bios": {"SerialNumber": "System Serial Number", "SMBIOSBIOSVersion": "1846"},
+          "producto": {"UUID": "A1B2C3D4-0102-0304-0506-101122AABBCC"},
+          "disco": {"Model": "KINGSTON SKC3000S1024G", "SerialNumber": "0026_B700_1122_3344."},
+          "gpu": ["NVIDIA GeForce RTX 5070 Ti"], "os": {"Caption": "Microsoft Windows 11 Pro", "BuildNumber": "26300"}}
+    assert huella.real("System Serial Number") == "" and huella.real("To be filled by O.E.M.") == ""
+    assert huella.real(" 0026_B700. ") == "0026_B700"
+
+    def red(*a, **k):
+        raise AssertionError("leer el equipo no debe salir a internet")
+    with mock.patch.object(huella, "_windows_hw", lambda: _json.loads(_json.dumps(hw))), \
+            mock.patch.object(huella, "_reg", lambda path, name: {"MachineGuid": "11aa22bb-33cc",
+                                                                 "ProcessorNameString": "Intel i7-14700F"}.get(name, "")), \
+            mock.patch("urllib.request.urlopen", red), mock.patch.object(huella.sys, "platform", "win32"):
+        d = huella.collect(fresh=True)
+        h = d["huella"]
+        assert re.fullmatch(r"RF-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}", h), h
+        assert d["bios_serie"] == "" and d["disco_serie"] == "0026_B700_1122_3344" and d["windows_id"] == "11aa22bb-33cc"
+        assert huella.collect(fresh=True)["huella"] == h                     # siempre la misma
+        assert huella.huella(dict(d, windows_id="otro")) == h                # reinstalar Windows: la misma
+        assert huella.huella(dict(d, placa_serie="OTRA-PLACA")) != h          # otra placa: otra
+        assert huella.huella({}) == ""
+        t = huella.text(d, public="203.0.113.7")
+        assert t.startswith(f"Huella del equipo: {h}") and "IP pública: 203.0.113.7" in t
+        assert "Nº de serie de la BIOS" not in t                             # (de relleno: no sale)
+        from rawflow import informe
+        line = informe._equipo()
+        assert line == f"Equipo: {d['nombre']} · huella {h}", line
+        assert "192.168" not in line and "0026_B700" not in line              # sin IP ni números de serie
+    huella._CACHE.clear()
+    # la tarjeta de Soporte
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra
+    w = ra.MainWindow()
+    try:
+        assert w.pc_huella.text() == "…" and getattr(w, "_pc_data", None) is None   # no se lee al arrancar
+        dd = dict(d, redes=[("Ethernet", "192.168.0.3", "10:11:22:AA:BB:CC"), ("Wi-Fi", "10.0.0.5", "AA:BB")],
+                  ip="192.168.0.3", memoria=64 * 1024 ** 3)
+        w._pc_fill(dd)
+        assert w.pc_huella.text() == h and w.pc_vals["mac"].text() == "10:11:22:AA:BB:CC"
+        assert w.pc_vals["ip"].text() == "192.168.0.3  ·  10.0.0.5 (Wi-Fi)" and w.pc_vals["memoria"].text() == "64 GB"
+        w._pc_copy(huella_only=True)
+        assert QApplication.clipboard().text() == h
+        w._pc_public_done("203.0.113.7")
+        assert w.pc_pub.text() == "203.0.113.7" and w.btn_pc_pub.isEnabled()
+        w._pc_copy()
+        assert "IP pública: 203.0.113.7" in QApplication.clipboard().text()
+        assert w._menu_search("huella").get("soporte", 0) >= 1               # (Ctrl+F la encuentra)
+        w._menu_search("")
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@prueba("(21-dic-2026, «PARA TODOS LOS PROGRAMAS») «Cuenta para iniciar sesión…» en los 7 programas; RawFlow entra "
+        "solo en Imagen, Luminar, DxO y JPEGmini (correo y contraseña juntos o en dos pantallas), nunca si pide un código, "
+        "si no ve el correo escrito o si la contraseña se leería en claro; en Bridge, Retouch4me y CineSlide la guarda y "
+        "dice por qué no puede escribirla")
+def cuentas_todos():
+    from unittest import mock
+    from rawflow import cuentas, sesion
+    assert set(cuentas.NAMES) == {"dxo", "imagen", "bridge", "arams", "luminar", "cineslide", "jpegmini"}
+    assert [k for k in cuentas.NAMES if cuentas.auto(k)] == ["dxo", "imagen", "luminar", "jpegmini"]
+    assert set(cuentas.NOTA) == {"bridge", "arams", "cineslide"}
+    B = lambda t, y=0: {"t": t, "x": 10, "y": y, "w": 80, "h": 20}               # noqa: E731
+
+    class Pantalla:
+        """Un programa simulado: pantallas en orden (Enter pasa a la siguiente); lo escrito se lee o no."""
+        def __init__(self, pantallas, se_ve_correo=True, se_ve_clave=False):
+            self.p, self.i, self.hecho, self.foco = pantallas, 0, [], None
+            self.ve_correo, self.ve_clave = se_ve_correo, se_ve_clave
+            self.log = lambda m: self.hecho.append(("log", m))
+
+        def ocr(self, *a, **k):
+            extra = []
+            for kind, t in self.hecho:
+                if kind == "escribe" and ((t == "ana@correo.com" and self.ve_correo) or
+                                          (t == "Secreta-123" and self.ve_clave)):
+                    extra.append(B(t, 300))
+            return list(self.p[min(self.i, len(self.p) - 1)]) + extra
+
+        def click_box(self, b, after=0.8, restore=True):
+            self.hecho.append(("clic", b["t"]))
+
+        def keys(self, combo):
+            self.hecho.append(("tecla", combo))
+            if combo == "enter":
+                self.i += 1
+
+        def type(self, text, delay=0.0):
+            self.hecho.append(("escribe", text))
+
+        def tecleado(self):
+            return [t for k, t in self.hecho if k == "escribe"]
+    una = [B("Iniciar sesión", 0), B("¿Olvidaste tu contraseña?", 60), B("Correo electrónico", 20),
+           B("Contraseña", 40), B("Continuar con Google", 80)]
+    dos = [[B("Usa el correo que introdujiste al comprar Luminar", 0), B("Introduce el correo electrónico", 20),
+            B("Continuar con Email", 40)], [B("Iniciar sesión", 0), B("Contraseña", 20)], [B("Catálogo", 0)]]
+    cuentas._FAKE["luminar"] = ("ana@correo.com", "Secreta-123")
+    try:
+        with mock.patch.object(sesion.time, "sleep", lambda s: None):
+            assert sesion.asks(una) and sesion.asks(dos[0]) and not sesion.asks([B("Iniciar sesión")])
+            assert sesion.field(una, sesion.MAIL_LABELS)["t"] == "Correo electrónico"     # no «con Google»
+            s = Pantalla([una, [B("Catálogo")]])                                           # una pantalla: Tab
+            assert sesion.entrar(s, "luminar", "Luminar", una) == sesion.HECHO
+            assert s.tecleado() == ["ana@correo.com", "Secreta-123"]
+            assert [h for h in s.hecho if h[0] == "tecla"] == [("tecla", "ctrl+a"), ("tecla", "tab"), ("tecla", "ctrl+a"),
+                                                               ("tecla", "enter")]
+            s = Pantalla(dos)                                                              # dos pantallas: Enter
+            assert sesion.entrar(s, "luminar", "Luminar", dos[0]) == sesion.HECHO
+            assert ("clic", "Contraseña") in s.hecho and s.tecleado() == ["ana@correo.com", "Secreta-123"]
+            s = Pantalla([dos[0], [B("Cargando…")], [B("Cargando…")], [B("Contraseña", 20)], [B("Catálogo")]])
+            pasos = iter([0, 0, 1, 1])                                                     # internet lento: tarda
+            s.ocr_orig = s.ocr
+
+            def lenta(*a, **k):
+                r = s.ocr_orig()
+                if s.i in (1, 2):
+                    s.i += next(pasos, 0)
+                return r
+            s.ocr = lenta
+            assert sesion.entrar(s, "luminar", "Luminar", dos[0]) == sesion.HECHO, s.hecho
+            assert s.tecleado() == ["ana@correo.com", "Secreta-123"]
+            s = Pantalla([dos[0], [B("Hemos enviado un código a tu correo", 0)]])          # pide código: para
+            assert sesion.entrar(s, "luminar", "Luminar", dos[0]) == sesion.CODIGO and s.tecleado() == ["ana@correo.com"]
+            s = Pantalla([una], se_ve_clave=True)                                          # se lee en claro: borra
+            assert sesion.entrar(s, "luminar", "Luminar", una) == sesion.EN_CLARO
+            acc = [h for h in s.hecho if h[0] != "log"]
+            assert acc[-2:] == [("tecla", "ctrl+a"), ("tecla", "backspace")] and ("tecla", "enter") not in s.hecho
+            s = Pantalla([una], se_ve_correo=False)                                        # el correo no se ve
+            assert sesion.entrar(s, "luminar", "Luminar", una) == sesion.NO_SE_VE and s.tecleado() == ["ana@correo.com"]
+            assert not any("Secreta" in str(h) for h in s.hecho)
+            s = Pantalla([una])
+            assert sesion.entrar(s, "dxo", "DxO PureRAW", una) == sesion.SIN_CUENTA and s.hecho == []   # sin cuenta
+            # Luminar: con la cuenta entra y sigue; sin ella, el aviso de siempre + «guárdala y entra solo»
+            from rawflow import luminar_win as lw
+            from rawflow import imagen_win as iw
+            s = Pantalla(dos)
+            lw._check_signed_in(s)                                                         # no lanza: entró
+            assert s.tecleado() == ["ana@correo.com", "Secreta-123"]
+            cuentas._FAKE.pop("luminar")
+            s = Pantalla(dos)
+            with mock.patch.object(iw, "diag", lambda *a, **k: None):
+                try:
+                    lw._check_signed_in(s)
+                    raise AssertionError("debía pararse")
+                except iw.UIError as e:
+                    assert "Luminar pide iniciar sesión" in str(e) and "RawFlow entra solo" in str(e), e
+            # DxO: entra una vez; si vuelve a pedirlo en 10 min, se para con qué hacer
+            cuentas._FAKE["dxo"] = ("ana@correo.com", "Secreta-123")
+            hechos = []
+            with mock.patch.object(iw, "Screen", lambda *a, **k: Pantalla([una, [B("DxO")]])), \
+                    mock.patch.object(iw.ws.user32, "ShowWindow", lambda *a: hechos.append(a), create=True):
+                iw._DXO_LOGIN_AT[0] = 0.0
+                assert iw._dxo_login({"exe": "PureRAWv6.exe", "hwnd": 1}) == "sesión: ok"
+                again = iw._dxo_login({"exe": "PureRAWv6.exe", "hwnd": 1})
+                assert again.startswith("sesión: DxO PureRAW pide iniciar sesión y no pude entrar"), again
+            iw._DXO_LOGIN_AT[0] = 0.0
+            # JPEGmini: su ventana pide activar → entra; si no pide nada, nada
+            from rawflow import jpegmini_win as jm
+            cuentas._FAKE["jpegmini"] = ("ana@correo.com", "Secreta-123")
+            jp = [B("Activa tu JPEGmini Pro", 0), B("Correo electrónico", 20), B("Clave de licencia", 40)]
+
+            class Win(Pantalla):
+                def window(self):
+                    return {"hwnd": 1}
+            with mock.patch.object(iw, "Screen", lambda *a, **k: Win([jp, [B("Arrastra tus fotos")]])):
+                assert jm._login_if_asked(lambda m: None) == "ok"
+            with mock.patch.object(iw, "Screen", lambda *a, **k: Win([[B("Arrastra tus fotos")]])):
+                assert jm._login_if_asked(lambda m: None) == ""
+    finally:
+        for k in ("luminar", "dxo", "jpegmini"):
+            cuentas._FAKE.pop(k, None)
+    import inspect
+    from rawflow import pipeline as pl
+    assert 'gear.startswith("sesión: ")' in inspect.getsource(pl.Pipeline)
+    # la pestaña Programas: la opción en el menú de los 7, y la ventana dice si RawFlow entra solo o por qué no
+    app = _qt_app()
+    from rawflow.programas_ui import CuentaDialog, ProgramsPage
+    pg = ProgramsPage()
+    try:
+        for key, tile in pg.tiles.items():
+            m = pg.show_menu(tile, None)
+            assert "Cuenta para iniciar sesión…" in [a_.text() for a_ in m.actions()], key
+            m.deleteLater()
+        from PySide6.QtWidgets import QLabel
+        txt = lambda d: " ".join(lb.text() for lb in d.findChildren(QLabel))    # noqa: E731
+        d = CuentaDialog(None, "bridge", "Adobe Bridge")
+        assert "RawFlow no la escribe por ti" in txt(d) and "navegador" in txt(d)
+        d.deleteLater()
+        d = CuentaDialog(None, "luminar", "Luminar Neo")
+        assert "RawFlow escribe tu correo y tu contraseña" in txt(d)
+        d.deleteLater()
+        d = CuentaDialog(None, "jpegmini", "JPEGmini Pro")
+        assert "CLAVE DE LICENCIA" in txt(d)
+        d.deleteLater()
+    finally:
+        pg.deleteLater()
+        app.processEvents()
+
+
 @prueba("(21-dic-2026, «prueba todas las funciones») Sin DxO el evento acaba en la Selección IA: el aviso, la línea de "
         "estado y el resumen de la cola dicen «10 fotos buenas», no «0 fotos finales»; con DxO, las fotos finales")
 def fotos_buenas_sin_dxo():
@@ -11034,7 +11351,7 @@ def fotos_buenas_sin_dxo():
         td.write(fin / f"{i + 1}.jpg", b"x")
     assert pl.result_count(ev, set()) == (2, "fotos finales")
     assert pl.result_count(td.TMP / "no-existe", {pl.STEP_DXO}) == (0, "fotos buenas")
-    for fn in (ra.MainWindow._on_finished, ra.MainWindow._after_finish, ra.MainWindow._queue_after):
+    for fn in (ra.MainWindow._on_finished, ra.MainWindow._after_finish, ra.MainWindow._queue_result):
         assert "result_count(" in inspect.getsource(fn), fn.__name__
     from rawflow import cola
     t, lineas, pie = cola.resumen([cola.Resultado("A", "a", True, fotos=10, que="fotos buenas", segundos=40)], 0, 40)
@@ -11054,6 +11371,7 @@ def cola_firme():
     rf = lambda p, s=1: core.RawFile(str(p), s, 1.5, "E:\\")      # noqa: E731
     # guardar y leer: lo mismo de vuelta
     mem = td.write(base / "mem" / "A.CR3", b"x")
+    os.utime(mem, (1.5, 1.5))                                        # (cada foto se reconoce por su tamaño y su fecha)
     t1 = cola.Trabajo(base / "Boda", files=[rf(mem), rf(base / "mem" / "B.CR3")], eject=["E:\\"], roots={"r"},
                       keys=("E:\\",), origen="EOS (E:)", start=0, est_s=3600)
     t2 = cola.Trabajo(base / "XV", keys=("D:\\x",), start=3)
@@ -11067,11 +11385,15 @@ def cola_firme():
     f.write_text("{roto", encoding="utf-8")
     assert cola.cargar(f) == (None, [])
     # el que iba: con fotos en la memoria, sigue copiando; sin ellas, desde el paso que le falta; terminado, nada
+    # (23-dic-2026: con TODAS las que faltan; sin su memoria delante, se dice al empezar en vez de seguir a medias)
     r = cola.retomar(t1, lambda ev: 99)
-    assert r.start == 0 and [Path(x.path).name for x in r.files] == ["A.CR3"]
+    assert r.start == 0 and [Path(x.path).name for x in r.files] == ["A.CR3", "B.CR3"]
+    listo, faltan, sueltas = cola.preparar(r, lambda ev: 99)
+    assert [Path(x.path).name for x in listo.files] == ["A.CR3", "B.CR3"] and not faltan and [Path(x.path).name for x in sueltas] == ["B.CR3"]
     mem.unlink()
-    assert cola.retomar(t1, lambda ev: 4) is None                    # (su carpeta no existe)
-    (base / "Boda").mkdir()
+    r = cola.retomar(t1, lambda ev: 4)                               # ni memoria ni carpeta: no se pierde de la cola
+    assert r.start == 0 and len(r.files) == 2 == len(cola.preparar(r, lambda ev: 4)[1])
+    td.write(base / "Boda" / core.RAW_SUBFOLDER / "A.CR3", b"x")
     r = cola.retomar(t1, lambda ev: 4)
     assert r.start == 4 and r.files == [] and r.eject == []
     assert cola.retomar(t1, lambda ev: None) is None and cola.retomar(None, lambda ev: 0) is None
@@ -11079,6 +11401,7 @@ def cola_firme():
     log_dir = ra.MainWindow.LOG.parent
     log_dir.mkdir(parents=True, exist_ok=True)
     td.write(mem, b"x")                                              # (el que iba aún tiene una foto en la memoria)
+    os.utime(mem, (1.5, 1.5))
     cola.guardar(log_dir / cola.ARCHIVO, [t2], actual=t1)
     w = ra.MainWindow()
     w.btn_auto.blockSignals(True)
@@ -11151,6 +11474,7 @@ def cola_nocturna():
     ev_b = base / "B"
     ev_b.mkdir()
     sigue = td.write(base / "mem" / "X.ARW", b"x")
+    os.utime(sigue, (0, 0))
     jb = cola.Trabajo(ev_b, files=[rf(sigue, 1)], eject=["E:\\"])
     jd = cola.Trabajo(base / "D", files=[rf(sigue, 1), rf(base / "ya-no.ARW", 1)])
     out = cola.para_reintentar([cola.Resultado("A", "", True, trabajo=cola.Trabajo(base / "A")),
@@ -11159,12 +11483,16 @@ def cola_nocturna():
                                 cola.Resultado("D", "", False, paso_i=0, trabajo=jd)])
     assert [o.nombre for o in out] == ["B", "C", "D"], out
     assert out[0].start == 5 and out[0].files == [] and out[0].eject == []        # B: desde Luminar, sin memoria
-    assert out[2].start == 0 and [Path(f.path).name for f in out[2].files] == ["X.ARW"]   # D: lo que sigue ahí
+    assert out[2].start == 0 and [Path(f.path).name for f in out[2].files] == ["X.ARW", "ya-no.ARW"]
+    listo, faltan, sueltas = cola.preparar(out[2], lambda ev: 0)                  # D: al empezar, con lo que sigue ahí
+    assert [Path(f.path).name for f in listo.files] == ["X.ARW", "ya-no.ARW"] and not faltan and len(sueltas) == 1
     # --- la ventana de verdad: dos carpetas arrastradas, con el MISMO nombre de evento
     src = base / "fuentes"
-    for name in ("Ana", "Sofia"):
+    for k, name in enumerate(("Ana", "Sofia")):
         for i in range(3):
             td.write(src / name / f"IMG_{i}.CR3", b"x" * 50)
+            hora = time.time() - 3600 * (k + 1)                      # (otra boda, a otra hora: con el mismo nombre, tamaño y
+            os.utime(src / name / f"IMG_{i}.CR3", (hora, hora))      # hora serían las mismas fotos, y no se añaden dos veces)
     w = ra.MainWindow()
     w.btn_auto.blockSignals(True)
     w.btn_auto.setChecked(False)
@@ -11314,8 +11642,8 @@ def disco_lleno_copia():
     assert "se llenó durante la copia" in t and "hay 2 fotos" in t and "las otras 3 siguen en la memoria" in t
     assert "no se borró ninguna" in t and "Reintentar" in t and "⚙ › Carpeta" not in t
     import inspect
-    src = inspect.getsource(pl.Pipeline._move)
-    i_full, i_eject = src.index("raise RuntimeError(disk_full_text("), src.index("self._eject_now(f\"{st.copied")
+    src = inspect.getsource(pl.Pipeline._move_inner)
+    i_full, i_eject = src.index("raise RuntimeError(disk_full_text("), src.index("self._eject_now(f\"{hechas")
     assert i_full < i_eject                                  # se para ANTES de expulsar la memoria
 
 
@@ -11526,7 +11854,7 @@ def m400_horquilla():
     from rawflow import app as A                                 # (y los otros tres arreglos de la revisión)
     src = inspect.getsource(A.MainWindow)
     assert 'self.LOG.parent / "diagnostico" / "pasos"' in src
-    assert 'if not err and not getattr(self, "_run_start", 0):' in src and "n_final or getattr" in src
+    assert 'if not err and not getattr(self, "_run_start", 0) and not getattr(self, "_run_had", 0):' in src and "n_final or getattr" in src
     from rawflow import imagen_win
     assert 'who = "Bridge" if "bridge" in self.exe.lower() else Path(self.exe).stem' in inspect.getsource(imagen_win.Screen)
 
@@ -11583,7 +11911,7 @@ def m400_ram_dxo():
     from rawflow import pipeline as pl, problemas
     gb = 1024 ** 3
     m = pl.ram_warning(int(5.5 * gb))
-    assert m.startswith("⚠ Solo quedan 5,5 GB de memoria libre antes de DxO") and problemas.is_problem(m), m
+    assert m.startswith("⚠ Solo quedan 5.5 GB de memoria libre antes de DxO") and problemas.is_problem(m), m
     assert pl.ram_warning(20 * gb) == ""
 
 
@@ -11627,7 +11955,7 @@ def m400_resumen_extra():
             {"nombre": "XV años - 13 dic 2026", "carpeta": "C:\\b", "fotos": 500, "segundos": 9000, "ok": True},
             {"nombre": "Boda - 19 dic 2026", "carpeta": "C:\\c", "fotos": 479, "segundos": 1000, "ok": False}]
     c = A.compare_previous(hist, "Boda - 19 dic 2026", "C:\\c", 479, 12000)
-    assert c.startswith("Frente a «Boda - 5 dic 2026» (312 fotos, 2,1 fotos/min): este, 2,4 fotos/min (+15 %)"), c
+    assert c.startswith("Frente a «Boda - 5 dic 2026» (312 fotos, 2.1 fotos/min): este, 2.4 fotos/min (+15 %)"), c
     assert A.compare_previous(hist, "Bautizo - 1 ene", "C:\\d", 100, 600) == ""
     tp = A.TimePanel()                                       # (183) el hueco entre un paso y el siguiente
     tp.begin_run([10] * 8, 0)
@@ -11778,13 +12106,13 @@ def m400_regresiones():
     filas = [("dxo", 400, 1200.0, "5.37"), ("dxo", 500, 1500.0, "5.37"),
              ("dxo", 400, 1440.0, "5.38"), ("dxo", 450, 1620.0, "5.38"), ("ret", 400, 6000.0, "5.38")]
     r = tm.regressions(filas)
-    assert r == ["DxO: 3,60 s por foto con la 5.38, 3,00 con la 5.37 (+20 %)"], r
+    assert r == ["DxO: 3.60 s por foto con la 5.38, 3.00 con la 5.37 (+20 %)"], r
     assert tm.regressions(filas[:3]) == []                     # con un solo evento de la nueva: aún no
     _qt_app()
     from rawflow import app as A                               # (nº 150) lo que gastó de la prueba de Imagen
     a = {"prueba": True, "quedan": 2000, "total": 2000, "cuando": 1}
     b = {"prueba": True, "quedan": 1521, "total": 2000, "cuando": 2}
-    assert A.imagen_cost_line(a, b) == "Imagen: este evento gastó 479 fotos de prueba · quedan 1.521 de 2.000"
+    assert A.imagen_cost_line(a, b) == "Imagen: este evento gastó 479 fotos de prueba · quedan 1,521 de 2,000"
     assert A.imagen_cost_line(a, {**b, "prueba": False}) == "" and A.imagen_cost_line(a, {**a}) == ""
     orig = tm.HIST
     tm.HIST = Path(tempfile.mkdtemp()) / "t.csv"
@@ -11844,23 +12172,19 @@ def m400_final_anim():
         fin()
 
 
-@prueba("(20-dic-2026, MEJORAS-400 nº 7) En la barra del paso en marcha, una marca fina donde la estimación decía que "
-        "debía ir a esta hora (si el relleno no llega, va retrasado); sin estimación, no hay marca")
+@prueba("(23-dic-2026, pedido con captura) La barra del paso en marcha, limpia: sin la rayita que señalaba dónde debía ir según la "
+        "estimación (MEJORAS-400 nº 7); más allá del relleno y su punta, toda la barra es del mismo color")
 def m400_marca_estimada():
-    from PySide6.QtCore import QRectF
     rs, reloj, fin = _rs_con_reloj()
     try:
-        r = QRectF(100, 50, 200, 10)
-        rs.set_expect(0.5)
-        assert rs._expect_x(r) == 200.0
-        rs.set_expect(1.7)
-        assert rs._expect_x(r) == 300.0                     # pasado de la estimación: al final de la barra
-        rs.set_expect(-1)
-        assert rs._expect_x(r) is None
+        assert not hasattr(rs, "set_expect") and not hasattr(rs, "_expect_x")
         rs.set_step(1, "run")
         rs.step_frac = rs._frac = 0.3
-        rs.set_expect(0.5)
-        assert _pinta(rs) is not None
+        im = _pinta(rs)
+        r = rs._run_rect(1, rs._seg_rects(rs.width(), rs.height())[1], reloj[0] + 9)
+        k = im.width() / rs.width()
+        fila = [im.pixelColor(round((r.left() + r.width() * x / 100) * k), round(r.center().y() * k)).getRgb()[:3] for x in range(55, 96)]
+        assert max(abs(a - b) for q in fila for a, b in zip(q, fila[0])) <= 12, fila
     finally:
         fin()
 
@@ -11947,6 +12271,6071 @@ def m400_motivo_xmp():
     assert S.restore(raw, ["A.ARW", "B.ARW"]) == 2
     buenas = raw / S.GOOD_NAME
     assert not (buenas / "A.xmp").exists() and not (bad / "A.xmp").exists() and (buenas / "B.xmp").exists()
+
+
+def _huella_api():
+    """Lo que Windows da sin otro proceso (`huella._win_api`) en el PC de mentira: unidades, pantallas e idioma."""
+    return {"vol": [("C:", "36C71122", "\\\\?\\Volume{d6cc0000-1111-2222-3333-444455556666}\\"),
+                    ("F:", "74713344", "\\\\?\\Volume{0A1B2C3D-0000-1111-2222-333344445555}\\"),
+                    ("H:", "AAAA0001", "\\\\?\\Volume{ffffffff-0000-1111-2222-333344445555}\\")],
+            "modos": ["3440×1440 a 60 Hz", "1920×1080 a 60 Hz"], "idioma": "es-GT"}
+
+
+def _huella_pc():
+    """(lo que contesta Windows, lo que hay en el registro) de un PC de mentira para las pruebas de «Este equipo»."""
+    hw = {"placa": {"Manufacturer": "ASUSTeK COMPUTER INC.", "Product": "TUF Z790", "SerialNumber": "231200000012345"},
+          "bios": {"SerialNumber": "System Serial Number", "SMBIOSBIOSVersion": "1846",
+                   "Manufacturer": "American Megatrends Inc."},
+          "producto": {"UUID": "A1B2C3D4-0102-0304-0506-101122AABBCC", "Vendor": "ASUS", "Name": "System Product Name"},
+          "equipo": {"Manufacturer": "ASUS", "Model": "System Product Name", "Domain": "WORKGROUP",
+                     "PartOfDomain": False},
+          "chasis": {"SerialNumber": "Default string"}, "cpu": {"ProcessorId": "BFEBFBFF000B0671"},
+          "ram": [{"Manufacturer": "G Skill Intl", "PartNumber": "F5-6400J3239G32G    ", "SerialNumber": "2D112233",
+                   "Capacity": 34359738368},
+                  {"Manufacturer": "G Skill Intl", "PartNumber": "F5-6400J3239G32G", "SerialNumber": "00000000",
+                   "Capacity": 34359738368}],
+          "disco": {"Model": "KINGSTON SKC3000S1024G", "SerialNumber": "0026_B700_1122_3344."}, "disco_n": 3,
+          "discos": [{"Index": 3, "Model": "KINGSTON SKC3000S1024G", "SerialNumber": "0026_B700_1122_3344.",
+                      "Size": 1024203640320, "InterfaceType": "SCSI", "MediaType": "Fixed hard disk media",
+                      "FirmwareRevision": "EIFK31.7"},
+                     {"Index": 0, "Model": "LITEON CV8", "SerialNumber": "002900112233", "Size": 128034708480,
+                      "InterfaceType": "IDE", "MediaType": "Fixed hard disk media", "FirmwareRevision": " V881 "},
+                     {"Index": 4, "Model": "Kingston DataTraveler 3.0 USB Device", "SerialNumber": "0000000005\x06\x18",
+                      "Size": 61985710080, "InterfaceType": "USB", "MediaType": "Removable Media",
+                      "FirmwareRevision": "0000"}],
+          "mapa": [{"l": "C:", "d": 3}, {"l": "F:", "d": 0}, {"l": "H:", "d": 4}],
+          # (MSFT_PhysicalDisk: 4 = SSD, 17 = NVMe, 11 = SATA; formato 8 = EUI, 3 = WWN, 0 = un texto del controlador)
+          "fisicos": [{"DeviceId": "3", "UniqueId": "eui.00000000000000000026B70011223344", "UniqueIdFormat": 8,
+                       "MediaType": 4, "BusType": 17, "SerialNumber": "0026_B700_1122_3344."},
+                      {"DeviceId": "0", "UniqueId": "5002300000112233", "UniqueIdFormat": 3, "MediaType": 4,
+                       "BusType": 11, "SerialNumber": "002900112233"},
+                      {"DeviceId": "4", "UniqueId": "{9c800000-1111-2222-3333-444455556677}", "UniqueIdFormat": 0,
+                       "MediaType": 0, "BusType": 7, "SerialNumber": "0000000005"}],
+          "red": [{"n": "Conexión de red Bluetooth", "d": "Bluetooth Device (Personal Area Network)",
+                   "f": "F0112233442A", "a": "F0112233442A"},
+                  {"n": "Wi-Fi 2", "d": "Intel(R) Wi-Fi 6E AX211", "f": "F01122334426", "a": "021122334455"},
+                  {"n": "Ethernet", "d": "Intel(R) Ethernet Controller I226-V", "f": "101122AABBCC", "a": "101122AABBCC"}],
+          "gpu": ["NVIDIA GeForce RTX 5070 Ti"],
+          "gpus": {"Name": "NVIDIA GeForce RTX 5070 Ti", "DriverVersion": "32.0.16.2147",       # (una sola: sin lista)
+                   "PNPDeviceID": "PCI\\VEN_10DE&DEV_2C05&SUBSYS_53151462&REV_A1\\E1D9"},
+          "pantallas": [{"f": "SAM", "m": "LF27T35", "s": "HCNR000042", "a": 2021},
+                        {"f": "GBT", "m": "GS34WQC", "s": "0", "a": 2025}],
+          "os": {"Caption": "Microsoft Windows 11 Pro", "BuildNumber": "26300"},
+          "sid_usuario": "S-1-5-21-111-222-333-1001", "sid_cuenta": "S-1-5-21-111-222-333-500",
+          "gpu_uuid": ["GPU-1a2b3c4d-5e6f"]}
+    reg = {"MachineGuid": "11aa22bb-33cc", "ProcessorNameString": "Intel i7-14700F", "UBR": "10253",
+           "Identifier": "Intel64 Family 6 Model 183 Stepping 1", "ProductId": "00330-80000-00000-AA000",
+           "InstallDate": "1795620000", "DisplayVersion": "26H2", "HwProfileGuid": "{a0000001}",
+           "ComputerHardwareId": "{2a000002}", "MachineId": "{BC000003}", "SusClientId": "69000004", "Enabled": "0",
+           "BIOSReleaseDate": "10/16/2026", "TaskManufacturerId": "1229870147", "TaskFirmwareVersion": "600.18.1040.2765",
+           "0": "ACPI\\MSFT0101\\1", "EkPub": "52534131" + "0a" * 8, "UEFISecureBootEnabled": "1",
+           "Dhcpv6DUID": "0001000132000000101122aabbcd", "RegisteredOwner": "Foto Estudio",
+           "TimeZoneKeyName": "Central America Standard Time"}
+    return hw, reg
+
+
+@prueba("(21-dic-2026, «pule más la huella pública con más datos e información que los programas ven para identificar "
+        "las PCs») «Este equipo» enseña además los SID, el ID de producto y la instalación de Windows, el perfil de "
+        "hardware, los ID de telemetría, Windows Update y publicidad, el ID del procesador, los módulos de memoria, los "
+        "discos internos y sus volúmenes (sin los USB), los adaptadores con su MAC de fábrica, la gráfica, las pantallas, "
+        "el TPM y el arranque seguro; por grupos, en la tarjeta y en «Copiar todo», y la huella sigue siendo la misma")
+def huella_mas_datos():
+    import hashlib
+    import json as _json
+    import re
+    from unittest import mock
+    from rawflow import huella
+    hw, reg = _huella_pc()
+    claves = [k for _t, filas in huella.SECCIONES for k, _r in filas]
+    assert len(claves) == len(set(claves)) >= 45 and all(r for _t, filas in huella.SECCIONES for _k, r in filas)
+    # (22-dic-2026, «continúa puliendo») cada fila dice qué es y de qué clase; las de la huella, justo las de su fórmula
+    assert set(huella.NOTAS) == set(claves) and all(len(n) > 20 for _c, n in huella.NOTAS.values())
+    assert {c for c, _n in huella.NOTAS.values()} == {c for c, _t in huella.CLASES}
+    assert {k for k, (c, _n) in huella.NOTAS.items() if c == "huella"} == set(huella._HUELLA)
+    assert huella._HUELLA == ("uuid", "placa_serie", "bios_serie", "cpu", "disco_serie")
+    assert '"' not in huella._PS                    # (va como argumento: una comilla doble lo partiría)
+    assert huella.real("0000000005\x06\x18") == "0000000005" and huella.real("Default string") == ""
+    assert huella._mac("101122AABBCC") == huella._mac("10-11-22-aa-bb-cc") == "10:11:22:AA:BB:CC"
+    assert huella._mac("000000000000") == "" and huella._mac("xx") == "" and huella._mac(None) == ""
+
+    def red(*a, **k):
+        raise AssertionError("leer el equipo no debe salir a internet")
+    with mock.patch.object(huella, "_windows_hw", lambda: _json.loads(_json.dumps(hw))), \
+            mock.patch.object(huella, "_reg", lambda path, name: reg.get(name, "")), \
+            mock.patch.object(huella, "_win_api", _huella_api), \
+            mock.patch("urllib.request.urlopen", red), mock.patch.object(huella.sys, "platform", "win32"):
+        d = huella.collect(fresh=True)
+    huella._CACHE.clear()
+    assert isinstance(d["tardo"], float) and "aviso" not in d
+    d.update(nombre="ESTUDIO", usuario="foto", ip="192.168.0.3", memoria=64 * 1024 ** 3,   # (lo de la máquina de pruebas)
+             redes=[("Ethernet", "192.168.0.3", "10:11:22:AA:BB:CC")], tardo=0.84)
+    # la huella: la fórmula de la 5.42, tal cual (UUID, placa, BIOS, procesador y disco del sistema)
+    hx = hashlib.sha256("|".join(["A1B2C3D4-0102-0304-0506-101122AABBCC", "231200000012345", "", "INTEL I7-14700F",
+                                  "0026_B700_1122_3344"]).encode("utf-8")).hexdigest().upper()[:16]
+    assert d["huella"] == "RF-" + "-".join(hx[i:i + 4] for i in range(0, 16, 4)), d["huella"]
+    assert huella.huella(dict(d, sid_equipo="otro", tpm_ek="otra", discos=[], adaptadores=[])) == d["huella"]
+    # Windows
+    assert d["sid_usuario"] == "S-1-5-21-111-222-333-1001" and d["sid_equipo"] == "S-1-5-21-111-222-333"
+    assert d["producto_id"] == "00330-80000-00000-AA000" and d["dominio"] == "WORKGROUP (grupo de trabajo)"
+    assert re.fullmatch(r"2[56]-nov-2026 \d\d:\d\d", d["instalado"]), d["instalado"]
+    assert d["sistema"] == "Windows 11 Pro · 26H2 · compilación 26300.10253", d["sistema"]
+    assert (d["perfil_hw"], d["hw_id"], d["sqm_id"], d["wu_id"]) == ("{a0000001}", "{2a000002}", "{BC000003}", "69000004")
+    assert d["publicidad_id"] == "Desactivado"      # (apagado en Windows: los programas no lo ven)
+    assert d["propietario"] == "Foto Estudio" and d["duid"] == "00-01-00-01-32-00-00-00-10-11-22-AA-BB-CD"
+    assert re.fullmatch(r"es-GT · Central America Standard Time \(UTC[+-]\d\d:\d\d\)", d["region"]), d["region"]
+    assert d["resolucion"] == "3440×1440 a 60 Hz  ·  1920×1080 a 60 Hz"
+    # placa, BIOS, procesador y memoria: lo de relleno no sale, pero se sabe qué dejó escrito el fabricante
+    assert d["equipo"] == "ASUS" and d["chasis_serie"] == "" and d["bios_serie"] == ""
+    assert d["relleno"] == {"bios_serie": "System Serial Number", "chasis_serie": "Default string"}, d["relleno"]
+    assert huella.vacios(d) == {"bios_serie": "el fabricante dejó «System Serial Number»",
+                                "chasis_serie": "el fabricante dejó «Default string»"} and huella.vacios({}) == {}
+    assert d["bios"] == "American Megatrends Inc. · 1846 · 16-oct-2026", d["bios"]
+    assert d["cpu_id"].startswith("BFEBFBFF000B0671 · Intel64 Family 6 Model 183 Stepping 1"), d["cpu_id"]
+    assert d["ram"] == ["32 GB · G Skill Intl · F5-6400J3239G32G · nº 2D112233",
+                        "32 GB · G Skill Intl · F5-6400J3239G32G"], d["ram"]
+    # discos: los internos, en su orden y marcado el del sistema; el USB y su volumen (H:) no son del equipo
+    # (con su tipo y su firmware, y aparte su identificador mundial: el del USB, que es un invento de Windows, no)
+    assert d["discos"] == [
+        "LITEON CV8 · 128 GB · SSD SATA · nº 002900112233 · firmware V881",
+        "KINGSTON SKC3000S1024G · 1024 GB · SSD NVMe · nº 0026_B700_1122_3344 · firmware EIFK31.7 · disco del sistema"
+    ], d["discos"]
+    assert d["discos_id"] == ["LITEON CV8 · 5002300000112233",
+                              "KINGSTON SKC3000S1024G · eui.00000000000000000026B70011223344"], d["discos_id"]
+    assert d["volumenes"] == "C: 36C7-1122  ·  F: 7471-3344", d["volumenes"]
+    assert d["vol_guid"] == ["C: d6cc0000-1111-2222-3333-444455556666",
+                             "F: 0a1b2c3d-0000-1111-2222-333344445555"], d["vol_guid"]
+    otro = _json.loads(_json.dumps(hw))             # (si el número de serie no casa, ese disco físico es de otro)
+    otro["fisicos"][0]["SerialNumber"] = "OTRO-DISCO"
+    with mock.patch.object(huella, "_windows_hw", lambda: otro), mock.patch.object(huella, "_win_api", dict), \
+            mock.patch.object(huella, "_reg", lambda path, name: reg.get(name, "")), \
+            mock.patch.object(huella.sys, "platform", "win32"):
+        d2 = huella.collect(fresh=True)
+    huella._CACHE.clear()
+    assert d2["discos_id"] == ["LITEON CV8 · 5002300000112233"] and "SSD NVMe" not in d2["discos"][1], d2["discos"]
+    assert d2["volumenes"] == "" and d2["vol_guid"] == [] and d2["resolucion"] == "" and d2["huella"] == d["huella"]
+    # red: la MAC de fábrica (y la que usa ahora si la cambiaron), el Bluetooth al final
+    assert d["adaptadores"] == [
+        "Ethernet · Intel(R) Ethernet Controller I226-V · 10:11:22:AA:BB:CC",
+        "Wi-Fi 2 · Intel(R) Wi-Fi 6E AX211 · F0:11:22:33:44:26 (ahora usa 02:11:22:33:44:55)",
+        "Conexión de red Bluetooth · Bluetooth Device (Personal Area Network) · F0:11:22:33:44:2A"], d["adaptadores"]
+    assert d["gpu"] == "NVIDIA GeForce RTX 5070 Ti" and d["gpu_uuid"] == ["GPU-1a2b3c4d-5e6f"]
+    assert d["gpu_id"] == ["VEN_10DE&DEV_2C05&SUBSYS_53151462 · controlador 32.0.16.2147"], d["gpu_id"]
+    assert d["pantallas"] == ["SAM LF27T35 · nº HCNR000042 · 2021", "GBT GS34WQC · 2025"], d["pantallas"]
+    # el TPM, del registro (sin ser administrador)
+    assert d["tpm"] == "TPM 2.0 · INTC · firmware 600.18.1040.2765", d["tpm"]
+    assert d["tpm_ek"] == hashlib.sha256(bytes.fromhex(reg["EkPub"])).hexdigest().upper() and len(d["tpm_ek"]) == 64
+    assert d["arranque_seguro"] == "Activado"
+    # el texto de cada fila y «Copiar todo», por grupos
+    v = huella.vista(d)
+    assert set(v) == set(claves) and all(isinstance(x, str) for x in v.values())
+    assert [k for k in claves if not v[k]] == ["bios_serie", "chasis_serie"], [k for k in claves if not v[k]]
+    t = huella.text(d)
+    assert t.startswith(f"Huella del equipo: {d['huella']}\nNombre del equipo: ")
+    assert "\n\nEQUIPO Y WINDOWS\n" in t and "\n\nSEGURIDAD\nTPM: TPM 2.0" in t
+    assert "\nMódulos de memoria:\n  32 GB · G Skill Intl · F5-6400J3239G32G · nº 2D112233\n  32 GB" in t
+    assert "SID del equipo: S-1-5-21-111-222-333\n" in t and "Nº de serie del chasis" not in t
+    assert t.count("Nombre del equipo") == 1 and "\nUsuario:" not in t      # (lo de la cabecera no se repite)
+    # la tarjeta
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra
+    w = ra.MainWindow()
+    try:
+        assert set(w.pc_vals) == set(w.pc_keys) == set(claves)
+        assert [s.text() for s, _k in w.pc_secs] == [x.upper() for x, _f in huella.SECCIONES]
+        assert all(lab.text() == "…" for lab in w.pc_vals.values())          # nada se lee al arrancar
+        with mock.patch.object(ra.sys, "platform", "win32"):
+            w._pc_fill(d)
+        assert w.pc_vals["sid_equipo"].text() == "S-1-5-21-111-222-333"
+        assert w.pc_vals["ram"].text().count("\n") == 1 and w.pc_vals["adaptadores"].text().count("\n") == 2
+        # una fila vacía dice por qué, si se sabe (y «Copiar todo» sigue sin llevarla)
+        assert w.pc_vals["chasis_serie"].text() == "— (el fabricante dejó «Default string»)"
+        assert not w.pc_vals["chasis_serie"].isHidden() and w.pc_vals["chasis_serie"].toolTip() == ""
+        assert not any(s.isHidden() for s, _k in w.pc_secs)
+        # cuántos datos hay y cuánto tardó; cada nombre lleva su punto de color y, al pasar el ratón, qué es
+        assert w.pc_estado.text() == f"{len(claves) - 2} de {len(claves)} datos · leídos en 0.8 s", w.pc_estado.text()
+        assert all(t in w.pc_leyenda.text().replace("&nbsp;", " ") for _c, t in huella.CLASES)
+        for k in claves:
+            assert "●" in w.pc_keys[k].text() and w.pc_keys[k].toolTip().startswith("<qt>"), k
+        assert ra.T.ACCENT in w.pc_keys["uuid"].text() and ra.T.OK in w.pc_keys["tpm_ek"].text()
+        assert ra.T.WARN in w.pc_keys["windows_id"].text() and ra.T.FAINT in w.pc_keys["hw_id"].text()
+        assert "Solo cambia al cambiar la placa" in w.pc_keys["uuid"].toolTip()
+        # los datos de una línea no se cortan por donde no deben (espacios que no cortan), y el dato sigue entero
+        nb = "\u00a0"
+        assert w.pc_vals["discos"].text().split("\n")[0] == (
+            f"LITEON CV8{nb}· 128{nb}GB{nb}· SSD SATA{nb}· nº{nb}002900112233{nb}· firmware{nb}V881")
+        assert w.pc_vals["discos"].text().endswith(f"{nb}· disco{nb}del{nb}sistema")
+        assert w.pc_vals["discos"].toolTip() == "\n".join(d["discos"]) and nb not in w.pc_vals["discos"].toolTip()
+        assert huella.pintar("3440×1440 a 60 Hz · x") == f"3440×1440{nb}a{nb}60{nb}Hz{nb}· x"
+        assert huella.pintar("64 GB") == "64 GB" and huella.pintar("a  ·  b 5 GB") == f"a  ·  b 5{nb}GB"
+        assert huella.pintar("") == "" and w.pc_vals["memoria"].text() == "64 GB"
+        # una tira larga sin espacios (las 64 letras de la clave del TPM) ensanchaba la tarjeta más que el panel:
+        # se pinta en dos mitades, y entera en la ayuda y en «Copiar todo»
+        ek = w.pc_vals["tpm_ek"]
+        assert ek.text() == d["tpm_ek"][:32] + "\n" + d["tpm_ek"][32:] and ek.toolTip() == d["tpm_ek"]
+        assert all(len(p) <= 48 for lab in w.pc_vals.values() for p in lab.text().split())
+        assert huella.partir("a" * 48 + " b") == "a" * 48 + " b" and huella.partir("") == ""
+        assert huella.partir("x\n" + "a" * 100) == "x\n" + "\n".join(["a" * 34, "a" * 34, "a" * 32])
+        w._pc_copy()
+        assert d["tpm_ek"] in QApplication.clipboard().text()
+        assert "\n\nRED\nAdaptadores de red (MAC de fábrica):\n  Ethernet" in QApplication.clipboard().text()
+        copiado = QApplication.clipboard().text()
+        assert "\nID mundial de los discos (EUI/WWN):\n  LITEON CV8 · 5002300000112233\n" in copiado
+        assert "\nDUID de DHCPv6: 00-01-00-01-32-00" in copiado and "Default string" not in copiado
+        assert "\u00a0" not in copiado and "Resolución de las pantallas: 3440×1440 a 60 Hz" in copiado
+        for palabra in ("tpm", "sid", "pantallas", "bluetooth", "arranque seguro", "firmware", "duid", "zona horaria"):
+            assert w._menu_search(palabra).get("soporte", 0) >= 1, palabra
+        w._menu_search("")
+        # «Volver a leer»: con datos ya leídos no se vuelve a preguntar sola; con el botón sí, en otro hilo
+        import time as _t
+        visto = []
+
+        def otra_vez(fresh=False):
+            visto.append(fresh)
+            return dict(d, nombre="OTRO-PC", tardo=1.26)
+        with mock.patch.object(huella, "collect", otra_vez), mock.patch.object(ra.sys, "platform", "win32"):
+            w._pc_load()
+            assert visto == [] and w.btn_pc_leer.isEnabled()
+            w._pc_load(fresh=True)
+            assert not w.btn_pc_leer.isEnabled() and w.pc_estado.text().startswith("Leyendo")
+            w._pc_load(fresh=True)                  # (dos clics seguidos: una sola lectura)
+            fin = _t.time() + 15
+            while w._pc_busy and _t.time() < fin:
+                app.processEvents()
+                _t.sleep(0.01)
+        assert visto == [True] and w.pc_vals["nombre"].text() == "OTRO-PC" and w.btn_pc_leer.isEnabled()
+        assert w.pc_estado.text().endswith("datos · leídos en 1.3 s"), w.pc_estado.text()
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@prueba("(21-dic-2026, «Este equipo» con más datos) Ningún dato rompe la tarjeta: si PowerShell no contesta o contesta "
+        "cualquier cosa, si el registro no deja leer o si no hay nvidia-smi, cada fila queda vacía («—») y lo demás se "
+        "pinta; las consultas van sin ventana; en el Mac no se toca nada de Windows y sus filas vacías no salen")
+def huella_sin_respuesta():
+    import json as _json
+    import subprocess as sp
+    from unittest import mock
+    from rawflow import huella
+    hw, reg = _huella_pc()
+    claves = [k for _t, filas in huella.SECCIONES for k, _r in filas]
+
+    def leer(hw_, reg_, api_=None):
+        with mock.patch.object(huella, "_windows_hw", lambda: _json.loads(_json.dumps(hw_))), \
+                mock.patch.object(huella, "_reg", lambda path, name: reg_.get(name, "")), \
+                mock.patch.object(huella, "_win_api", lambda: api_ or {}), \
+                mock.patch.object(huella.sys, "platform", "win32"):
+            d_ = huella.collect(fresh=True)
+        huella._CACHE.clear()
+        return d_
+    # 1) Windows no contesta nada (PowerShell bloqueado por una directiva, WMI roto) y el registro tampoco
+    d = leer({}, {})
+    assert d["huella"] == "" and d["nombre"] and all(huella.vista(d)[k] == "" for k in claves
+                                                     if k not in ("nombre", "usuario", "ip", "mac", "memoria", "cpu",
+                                                                  "cpu_id"))
+    assert huella.text(d).startswith("Huella del equipo: —\n")
+    # (22-dic-2026) … y la tarjeta lo avisa, en vez de dejar treinta «—» sin explicación
+    assert "PowerShell" in d["aviso"] and huella.resumen(d).endswith("\n" + d["aviso"]) and d["relleno"] == {}
+    # … pero con el registro a mano, lo del registro sale aunque PowerShell no conteste
+    d = leer({}, reg)
+    assert d["windows_id"] == "11aa22bb-33cc" and d["tpm"].startswith("TPM 2.0 · INTC") and d["producto_id"]
+    assert d["arranque_seguro"] == "Activado" and d["discos"] == [] and d["sid_equipo"] == ""
+    assert d["duid"].startswith("00-01-00-01") and d["propietario"] == "Foto Estudio" and d["discos_id"] == []
+    # (22-dic-2026) … también la placa, la BIOS y el sistema (lo que Windows copia de la BIOS al arrancar; el registro
+    # de Windows 11 sigue diciendo «Windows 10»), y las unidades y las pantallas, que no pasan por PowerShell. La
+    # huella no se inventa con datos a medias.
+    d = leer({}, dict(reg, BaseBoardManufacturer="ASUSTeK COMPUTER INC.", BaseBoardProduct="TUF Z790",
+                      BIOSVendor="American Megatrends Inc.", BIOSVersion="1846", SystemManufacturer="ASUS",
+                      SystemProductName="System Product Name", ProductName="Windows 10 Pro",
+                      CurrentBuildNumber="26300"), _huella_api())
+    assert d["placa"] == "ASUSTeK COMPUTER INC. TUF Z790" and d["equipo"] == "ASUS", (d["placa"], d["equipo"])
+    assert d["bios"] == "American Megatrends Inc. · 1846 · 16-oct-2026", d["bios"]
+    assert d["sistema"] == "Windows 11 Pro · 26H2 · compilación 26300.10253", d["sistema"]
+    assert d["volumenes"] == "C: 36C7-1122  ·  F: 7471-3344  ·  H: AAAA-0001", d["volumenes"]   # (sin saber cuál es USB)
+    assert len(d["vol_guid"]) == 3 and d["resolucion"].startswith("3440×1440 a 60 Hz") and d["region"].startswith("es-GT")
+    assert d["huella"] == "" and d["uuid"] == "" and "PowerShell" in d["aviso"]
+    assert isinstance(huella._win_api(), dict) and huella._utc().startswith("UTC")   # (de verdad: nada lanza)
+    # 2) contesta cualquier cosa: nada lanza y no se inventa ninguna fila
+    raro = {"placa": [1, 2], "bios": "x", "producto": None, "equipo": [], "cpu": 7, "os": 3, "gpu": None, "gpus": "x",
+            "ram": {"value": [{"Capacity": "x"}], "Count": 1}, "discos": [None, {"Index": "a", "Size": None}],
+            "disco": [], "disco_n": None, "mapa": 5, "vol": [{"DeviceID": None, "VolumeSerialNumber": 9}],
+            "red": [{"f": None, "a": 12}, "x"], "pantallas": [{"f": None}], "sid_usuario": None, "sid_cuenta": "S-1-5",
+            "gpu_uuid": None, "fisicos": [None, {"DeviceId": "a", "UniqueId": 7}, {"DeviceId": None}]}
+    d = leer(raro, {"InstallDate": "ayer", "TaskManufacturerId": "no", "EkPub": "zz", "BIOSReleaseDate": "13/40",
+                    "UBR": "x", "Dhcpv6DUID": "no es hexadecimal", "CurrentBuildNumber": "x"},
+             {"vol": [None, ("C:",), ("c:", "xyz", "sin llaves"), ("", "36C71122", "{x}")], "modos": [None, "", 5],
+              "idioma": None})
+    v = huella.vista(d)
+    for k in ("ram", "discos", "discos_id", "volumenes", "vol_guid", "adaptadores", "gpu_id", "gpu_uuid", "pantallas",
+              "sid_equipo", "instalado", "tpm_ek", "bios", "uuid", "placa_serie", "duid", "region", "propietario",
+              "sistema", "resolucion"):
+        assert v[k] == "", (k, v[k])
+    assert d["relleno"] == {} and "aviso" not in d  # (contestó: no es que no conteste)
+    d3 = leer({}, {}, {"vol": 5, "modos": "x"})     # (ni una lista: tampoco lanza)
+    assert d3["volumenes"] == "" and d3["resolucion"] == "" and d3["nombre"]
+    assert d["tpm"] == "TPM" and isinstance(huella.text(d), str)             # (hay TPM, sin más datos)
+    # 3) las consultas: sin ventana, sin teclado, con tope de tiempo; si PowerShell se cuelga o no existe, {}
+    vistos = []
+
+    def run(cmd, **kw):
+        vistos.append((cmd, kw))
+        raise sp.TimeoutExpired(cmd, kw.get("timeout"))
+    with mock.patch.object(huella.subprocess, "run", run), mock.patch.object(huella, "_nvidia", lambda: ["GPU-1"]):
+        assert huella._windows_hw() == {"gpu_uuid": ["GPU-1"]}
+    cmd, kw = vistos[0]
+    assert cmd[0] == "powershell" and "-NonInteractive" in cmd and kw["timeout"] <= 30
+    assert kw["creationflags"] == huella._SIN_VENTANA == getattr(sp, "CREATE_NO_WINDOW", 0)
+    assert kw["stdin"] == sp.DEVNULL and kw.get("capture_output")
+    for salida in ("", "no es json", "[1, 2]", "null"):
+        with mock.patch.object(huella.subprocess, "run", lambda *a, **k: mock.Mock(stdout=salida)), \
+                mock.patch.object(huella, "_nvidia", lambda: []):
+            assert huella._windows_hw() == {"gpu_uuid": []}, salida
+    with mock.patch.object(huella.shutil, "which", lambda n: None):
+        assert huella._nvidia() == []                                        # sin tarjeta NVIDIA: ni se intenta
+    with mock.patch.object(huella.shutil, "which", lambda n: "nvidia-smi"):
+        with mock.patch.object(huella.subprocess, "run", lambda *a, **k: mock.Mock(stdout="GPU-aa\nerror\n GPU-bb \n")):
+            assert huella._nvidia() == ["GPU-aa", "GPU-bb"]
+        with mock.patch.object(huella.subprocess, "run", run):
+            assert huella._nvidia() == []
+    assert huella._reg(r"SOFTWARE\RawFlow\NoExiste", "nada") == ""            # (y en el Mac, sin winreg: "")
+    assert huella._reg(r"HKCU\Software\RawFlow\NoExiste", "nada") == ""
+    # 4) el Mac: nada de Windows; la tarjeta esconde las filas (y los grupos) que allí no existen
+
+    def nunca(*a, **k):
+        raise AssertionError("en el Mac no se pregunta a Windows")
+    with mock.patch.object(huella, "_windows_hw", nunca), mock.patch.object(huella, "_reg", nunca), \
+            mock.patch.object(huella, "_mac_hw", lambda: {"uuid": "ABCD-1", "serie": "C02XYZ", "cpu": "Apple M2"}), \
+            mock.patch.object(huella.sys, "platform", "darwin"):
+        dm = huella.collect(fresh=True)
+    huella._CACHE.clear()
+    assert dm["huella"].startswith("RF-") and huella.vista(dm)["tpm"] == "" and "SEGURIDAD" not in huella.text(dm)
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from rawflow import app as ra
+    w = ra.MainWindow()
+    try:
+        with mock.patch.object(ra.sys, "platform", "darwin"):
+            w._pc_fill(dm)
+        assert not w.pc_vals["uuid"].isHidden() and not w.pc_keys["uuid"].isHidden()
+        assert w.pc_vals["tpm"].isHidden() and w.pc_keys["tpm"].isHidden() and w.pc_vals["sid_equipo"].isHidden()
+        ocultos = [s.text() for s, _k in w.pc_secs if s.isHidden()]
+        assert "SEGURIDAD" in ocultos and "DISCOS" in ocultos and "PLACA, BIOS Y PROCESADOR" not in ocultos, ocultos
+        with mock.patch.object(ra.sys, "platform", "win32"):                  # en Windows, vacía = «—», a la vista
+            w._pc_fill({})
+        assert w.pc_huella.text() == "—" and w.pc_vals["tpm"].text() == "—" and not w.pc_vals["tpm"].isHidden()
+        assert not any(s.isHidden() for s, _k in w.pc_secs)
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+_ENV_RAIZ = (("ProgramW6432", "PF"), ("ProgramFiles", "PF"), ("ProgramFiles(x86)", "PF86"), ("ProgramData", "PD"),
+             ("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local"), ("TEMP", "Local/Temp"), ("SystemRoot", "Win"),
+             ("USERPROFILE", "Home"), ("PUBLIC", "Public"))
+
+
+@prueba("Programas · desinstalar de raíz, más profundo (22-dic): los rastros que Windows guarda a su manera —programas "
+        "usados (UserAssist, en ROT13), icono de la bandeja, mosaicos del Inicio, listas de salto, avisos y "
+        "notificaciones por su identificador, mezclador de volumen (\\Device\\HarddiskVolumeN), «Abrir con» y cuadros de "
+        "abrir/guardar por su .exe, el .msi que guardó Windows— se reconocen por sus carpetas, su identificador o su "
+        ".exe exactos; nada de otros programas, ni instaladores de Descargas, ni la clave compartida de los mosaicos")
+def programas_rastros_de_windows():
+    import codecs
+    import tempfile
+    from rawflow import programas_admin as pa
+    tmp = Path(tempfile.mkdtemp())
+    env0 = {k: os.environ.get(k) for k, _ in _ENV_RAIZ}
+
+    def r13(s):
+        return codecs.encode(s, "rot13")
+    try:
+        for k, sub in _ENV_RAIZ:
+            os.environ[k] = str(tmp / sub)
+        lum, dxo, jm = f"{tmp}\\PF\\Skylum\\Luminar Neo", f"{tmp}\\PF\\DxO\\DxO PureRAW 6", f"{tmp}\\PF\\JPEGmini Pro 5"
+        sm = tmp / "PD/Microsoft/Windows/Start Menu/Programs"
+        cd = tmp / "Roaming/Microsoft/Windows/Recent/CustomDestinations"
+        for d in (Path(lum), Path(dxo), Path(jm), tmp / "Home/Desktop", sm / "DxO", sm / "Skylum", cd,
+                  tmp / "Win/Installer"):
+            d.mkdir(parents=True)
+        (sm / "DxO/DxO PureRAW 6.lnk").write_bytes(("x" + dxo + "\\PureRAWv6.exe").encode("utf-16-le"))
+        (sm / "Skylum/Luminar Neo.lnk").write_bytes(("x" + lum + "\\Luminar Neo.exe").encode("utf-16-le"))
+        (sm / "Skylum/Otro de Skylum.lnk").write_bytes("C:\\Otro\\otro.exe".encode("utf-16-le"))
+        (cd / "afed0439b07a1e6e.customDestinations-ms").write_bytes(
+            b"\x02\x00" + (jm + "\\JPEGmini Pro 5.exe").encode("utf-16-le") + b"\x00\x00\xab")
+        (cd / "mezcla.customDestinations-ms").write_bytes(
+            (jm + "\\JPEGmini Pro 5.exe").encode("utf-16-le") + b"\x00\x00\x01\x00" + "C:\\Otro\\otro.exe".encode("utf-16-le"))
+        (cd / "ajena.customDestinations-ms").write_bytes("C:\\Otro\\otro.exe".encode("utf-16-le"))
+        guid = "{C8C83F54-39FE-4B63-A86D-E6625379FDF7}"
+        pk = pa.packed_guid(guid.lower())
+        (tmp / "Win/Installer/eca0b83.msi").write_bytes(b"msi")
+        (tmp / "Win/Installer/otro.msi").write_bytes(b"msi")
+        pa._FAKE_DEV.clear()
+        pa._FAKE_DEV["\\device\\harddiskvolume8"] = str(tmp)[:2].lower()
+        resto = str(tmp)[2:]
+        PF, PF86, SMP = ("{6D809377-6AF0-444B-8957-A3773F02200E}", "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}",
+                         "{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}")
+        assert pa._norm(PF + "\\DxO\\x.exe") == f"{tmp}\\PF\\DxO\\x.exe" and pa._norm(PF86 + "\\a") == f"{tmp}\\PF86\\a"
+        assert pa._norm("{11111111-2222-3333-4444-555555555555}\\a") == "{11111111-2222-3333-4444-555555555555}\\a"
+        assert pa._norm("|\\Device\\HarddiskVolume8\\a\\b.exe%b") == f"|{str(tmp)[:2].lower()}\\a\\b.exe%b"
+        assert pa._norm("\\Device\\HarddiskVolume9\\a") == "\\Device\\HarddiskVolume9\\a"      # (unidad que no está)
+        CV = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion"
+        UA = CV + "\\Explorer\\UserAssist\\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count"
+        UL = CV + "\\Explorer\\UserAssist\\{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}\\Count"
+        TP = CV + "\\Start\\TileProperties"
+        NI = "HKCU\\Control Panel\\NotifyIconSettings"
+        PS = "HKCU\\Software\\Microsoft\\Internet Explorer\\LowRegistry\\Audio\\PolicyConfig\\PropertyStore"
+        TO = CV + "\\ApplicationAssociationToasts"
+        OW = CV + "\\Explorer\\FileExts\\.nef\\OpenWithList"
+        CID = CV + "\\Explorer\\ComDlg32\\CIDSizeMRU"
+        JL, SHC = CV + "\\Search\\JumplistData", CV + "\\UFH\\SHC"
+        IP = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UserData\\S-1-5-18\\Products"
+        ua_dxo, ua_lum = r13(PF + "\\DxO\\DxO PureRAW 6\\PureRAWv6.exe"), r13("Skylum.LuminarNeo")
+        ul_dxo, ul_viejo = r13(SMP + "\\DxO\\DxO PureRAW 6.lnk"), r13(
+            "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}\\DxO PureRAW 6.lnk")
+        vol = "{2}.\\\\?\\hdaudio#func_01&ven_10ec#5&1|\\Device\\HarddiskVolume"
+
+        def registro():
+            pa._FAKE_REG.clear()
+            pa._FAKE_REG.update({
+                UA: {ua_dxo: "", ua_lum: "", r13(f"{tmp}\\Home\\Downloads\\PureRAW_Setup.exe"): "",
+                     r13(PF + "\\Retouch4me\\Heal\\Heal.exe"): "", r13("Microsoft.Windows.Explorer"): ""},
+                UL: {ul_dxo: "", ul_viejo: "", r13(SMP + "\\Otro\\Otro.lnk"): ""},
+                f"{NI}\\1234567890": {"ExecutablePath": PF + "\\DxO\\DxO PureRAW 6\\PureRAWv6.exe",
+                                      "InitialTooltip": "DxO PureRAW"},
+                f"{NI}\\99": {"ExecutablePath": PF + "\\Otro\\otro.exe"},
+                TP: {},
+                f"{TP}\\W~Skylum.LuminarNeo": {"Tile": "1"},
+                f"{TP}\\W~Skylum.LuminarNeoOtro": {"Tile": "1"},
+                f"{TP}\\W~{PF}": {},
+                f"{TP}\\W~{PF}\\DxO": {},
+                f"{TP}\\W~{PF}\\DxO\\DxO PureRAW 6": {},
+                f"{TP}\\W~{PF}\\DxO\\DxO PureRAW 6\\PureRAWv6.exe": {"Tile": "1"},
+                f"{TP}\\W~{PF}\\Retouch4me": {},
+                f"{TP}\\W~{PF}\\Retouch4me\\Heal": {},
+                f"{TP}\\W~{PF}\\Retouch4me\\Heal\\Heal.exe": {"Tile": "1"},
+                f"{CV}\\Notifications\\Settings\\Skylum.LuminarNeo": {"ShowInActionCenter": "1"},
+                f"{CV}\\Notifications\\Settings\\Skylum.LuminarNeo.Otro": {"ShowInActionCenter": "1"},
+                f"{CV}\\PushNotifications\\Backup\\Skylum.LuminarNeo": {"appType": "app:desktop"},
+                f"{CV}\\PushNotifications\\Backup\\Otra.App": {"appType": "app:desktop"},
+                f"{PS}\\aaa111_0": {"": f"{vol}8{resto}\\PF\\Skylum\\Luminar Neo\\Luminar Neo.exe%b{{00000000}}"},
+                f"{PS}\\bbb222_0": {"": f"{vol}8{resto}\\PF\\Otro\\otro.exe%b{{00000000}}"},
+                f"{PS}\\ccc333_0": {"": f"{vol}9{resto}\\PF\\Skylum\\Luminar Neo\\Luminar Neo.exe%b{{00000000}}"},
+                JL: {"Skylum.LuminarNeo": "", PF + "\\DxO\\DxO PureRAW 6\\PureRAWv6.exe": "",
+                     "Microsoft.Windows.Explorer": "", "Skylum.LuminarNeo.Otro": ""},
+                SHC: {"0": f"{sm}\\DxO\\DxO PureRAW 6.lnk\n{dxo}\\PureRAWv6.exe\n",
+                      "1": "C:\\X\\Otro.lnk\nC:\\Otro\\otro.exe\n",
+                      "2": f"{tmp}\\Home\\Desktop\\Ya no está.lnk\n{PF}\\DxO\\DxO PureRAW 6\\PureRAWv6.exe\n-x"},
+                OW: {"a": "PureRAWv6.exe", "b": "Photoshop.exe", "MRUList": "ab"},
+                CV + "\\Explorer\\FileExts\\.jpg\\OpenWithList": {"a": "PureRAW.exe", "MRUList": "a"},
+                CID: {"0": "PureRAWv6.exe\x00\x01\x02", "1": "notepad.exe\x00", "MRUListEx": [0, 1, 0xFFFFFFFF]},
+                "HKLM\\SOFTWARE\\Classes\\.adobebridge\\OpenWithList\\Adobe Bridge.exe": {},
+                "HKLM\\SOFTWARE\\Classes\\.jpg\\OpenWithList\\Bridge.exe": {},
+                "HKLM\\SOFTWARE\\Classes\\DxO PureRAW 6 file\\shell\\open\\command": {
+                    "": f'"{dxo}\\PureRAWv6.exe" "%1"'},
+                "HKLM\\SOFTWARE\\Classes\\Paint.Picture": {"": "Imagen"},
+                TO: {"DxO PureRAW 6 file_.dng": "", "Applications\\PureRAWv6.exe_.nef": "", "PureRAW.Fantasma_.cr3": "",
+                     "jpegfile_.jpg": "", "Paint.Picture_.bmp": "", "jpegmini_jpegmini": "",
+                     "Applications\\JPEGmini Pro 5.exe_.jpg": "", "Applications\\PureRAW.exe_.jpg": ""},
+                f"{IP}\\{pk}\\InstallProperties": {"LocalPackage": f"{tmp}\\Win\\Installer\\eca0b83.msi"},
+                f"{IP}\\ffffffffffffffffffffffffffffffff\\InstallProperties": {
+                    "LocalPackage": f"{tmp}\\Win\\Installer\\otro.msi"},
+            })
+        registro()
+        # ---- DxO PureRAW: por sus carpetas («{carpeta conocida}\…»), su .exe exacto y su código de MSI
+        P = pa.BY_KEY["dxo"]
+        e = {"UninstallString": f"MsiExec.exe /X{guid}", "id": guid, "InstallLocation": dxo}
+        viejo = Path(f"{tmp}\\Home\\Desktop\\DxO PureRAW 6.lnk")           # (su desinstalador ya lo había borrado)
+        d = pa.deep_scan(P, e, lnks=[viejo])
+        vals = set(d.values)
+        assert (UA, ua_dxo) in vals and (UL, ul_dxo) in vals and (UL, ul_viejo) in vals, sorted(vals)
+        assert len([1 for k, _ in vals if "\\UserAssist\\" in k]) == 3, sorted(vals)   # ni Descargas, ni Heal, ni Otro
+        assert (UL, ul_viejo) not in pa.deep_scan(P, e).values            # (sin haberlo visto antes, no se adivina)
+        assert f"{NI}\\1234567890" in d.keys and f"{NI}\\99" not in d.keys, d.keys
+        assert f"{TP}\\W~{PF}\\DxO\\DxO PureRAW 6" in d.keys, d.keys
+        assert not any(k.lower() in (TP.lower(), f"{TP}\\W~{PF}".lower()) or "retouch4me" in k.lower() or
+                       "luminar" in k.lower() for k in d.keys), d.keys
+        assert f"{TP}\\W~{PF}\\DxO" in d.parents and f"{TP}\\W~{PF}" not in d.parents, d.parents   # (queda Heal)
+        assert str(sm / "DxO") in d.parents and str(sm) not in d.parents, d.parents
+        assert (JL, PF + "\\DxO\\DxO PureRAW 6\\PureRAWv6.exe") in vals and (JL, "Skylum.LuminarNeo") not in vals
+        assert {n for k, n in vals if k == SHC} == {"0", "2"}, sorted(vals)
+        assert {n for k, n in vals if k == OW} == {"a"} and {n for k, n in vals if k == CID} == {"0"}, sorted(vals)
+        assert not any(k.lower().endswith(".jpg\\openwithlist") for k, _ in vals)      # «PureRAW.exe»: puede ser de otro
+        assert "HKLM\\SOFTWARE\\Classes\\DxO PureRAW 6 file" in d.keys, d.keys
+        assert {n for k, n in vals if k == TO} == {"DxO PureRAW 6 file_.dng", "Applications\\PureRAWv6.exe_.nef",
+                                                   "PureRAW.Fantasma_.cr3"}, sorted(vals)
+        nombres = sorted(f.name for f in d.files)
+        assert nombres == ["DxO PureRAW 6.lnk", "eca0b83.msi"], nombres    # el .msi de SU instalación, no «otro.msi»
+        pl = pa.merge(pa.plan(P), d)
+        txt = "\n".join(pl.lines())
+        assert "UserAssist › " + PF + "\\DxO\\DxO PureRAW 6\\PureRAWv6.exe" in txt, txt   # legible, no en ROT13
+        assert ".nef\\OpenWithList › a" in txt and "ComDlg32\\CIDSizeMRU › 0" in txt and "(vacía)" in txt, txt
+        for f in pl.files:
+            assert pa._rm(f)
+        for k in pl.keys:
+            assert pa._reg_delete(k)
+        for k, n in pl.values:
+            assert pa._value_delete(k, n)
+        for x in pl.parents:
+            if x.upper().startswith(("HKCU\\", "HKLM\\")):
+                assert not pa._reg_children(x) and not pa._reg_values(x), x
+                pa._reg_delete(x)
+            else:
+                os.rmdir(x)
+        assert pa.remaining(pl).count() == 0, pa.remaining(pl).lines()
+        assert pa._FAKE_REG[OW] == {"b": "Photoshop.exe", "MRUList": "b"}, pa._FAKE_REG[OW]      # índices al día
+        assert pa._FAKE_REG[CID] == {"1": "notepad.exe\x00", "MRUListEx": [1, 0xFFFFFFFF]}, pa._FAKE_REG[CID]
+        assert not (sm / "DxO").exists() and (sm / "Skylum/Luminar Neo.lnk").exists() and sm.is_dir()
+        assert pa.reg_exists(f"{TP}\\W~{PF}\\Retouch4me\\Heal\\Heal.exe") and pa.reg_exists(f"{NI}\\99")
+        assert (tmp / "Win/Installer/otro.msi").exists() and not (tmp / "Win/Installer/eca0b83.msi").exists()
+        assert len(pa._FAKE_REG[UA]) == 4 and len(pa._FAKE_REG[UL]) == 1, (pa._FAKE_REG[UA], pa._FAKE_REG[UL])
+        # ---- Luminar Neo: por su identificador exacto (avisos, notificaciones, mosaico, lista de salto, UserAssist) y
+        # por el mezclador de volumen, que escribe la ruta como «\Device\HarddiskVolume8\…»
+        registro()
+        P = pa.BY_KEY["luminar"]
+        d = pa.deep_scan(P, {"InstallLocation": lum})
+        vals = set(d.values)
+        for k in (f"{TP}\\W~Skylum.LuminarNeo", f"{CV}\\Notifications\\Settings\\Skylum.LuminarNeo",
+                  f"{CV}\\PushNotifications\\Backup\\Skylum.LuminarNeo", f"{PS}\\aaa111_0"):
+            assert k in d.keys, (k, d.keys)
+        assert not any("otr" in k.lower() or k.endswith(("bbb222_0", "ccc333_0")) or "dxo" in k.lower()
+                       for k in d.keys), d.keys
+        assert (UA, ua_lum) in vals and (JL, "Skylum.LuminarNeo") in vals, sorted(vals)
+        assert not any(n == "Skylum.LuminarNeo.Otro" or "dxo" in codecs.decode(n, "rot13").lower() for _, n in vals)
+        assert [f.name for f in d.files] == ["Luminar Neo.lnk"] and d.parents == [], (d.files, d.parents)   # (queda Otro)
+        assert (JL, "Skylum.LuminarNeo") in pa.plan(P).values             # (y también en «Limpiar restos», sin buscar)
+        # ---- JPEGmini: su protocolo y su .exe en los avisos; su lista de salto (solo si no nombra a nadie más)
+        P = pa.BY_KEY["jpegmini"]
+        d = pa.deep_scan(P, {"InstallLocation": jm})
+        assert {n for k, n in d.values if k == TO} == {"jpegmini_jpegmini", "Applications\\JPEGmini Pro 5.exe_.jpg"}
+        assert [f.name for f in d.files] == ["afed0439b07a1e6e.customDestinations-ms"], d.files
+        # ---- Adobe Bridge: su clave de «Abrir con» por «Adobe Bridge.exe»; «Bridge.exe» a secas puede ser de otro
+        d = pa.deep_scan(pa.BY_KEY["bridge"], {"InstallLocation": f"{tmp}\\PF\\Adobe\\Adobe Bridge 2027"})
+        assert d.keys == ["HKLM\\SOFTWARE\\Classes\\.adobebridge\\OpenWithList\\Adobe Bridge.exe"], d.keys
+        assert d.values == [] and d.files == [], (d.values, d.files)
+    finally:
+        pa._FAKE_REG.clear()
+        pa._FAKE_DEV.clear()
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("Programas · desinstalar de raíz (22-dic): con el desinstalador oficial perdido (instalación rota) ya no se "
+        "queda en «sigue instalado»: quita su ficha de «Aplicaciones instaladas» y todos sus restos; si el desinstalador "
+        "existe, se usa como siempre. La carpeta del fabricante se quita con permiso SOLO si sigue vacía (nunca "
+        "«rmdir /s»)")
+def programas_desinstalador_perdido():
+    import tempfile
+    from rawflow import programas_admin as pa
+    tmp = Path(tempfile.mkdtemp())
+    env0 = {k: os.environ.get(k) for k, _ in _ENV_RAIZ}
+    try:
+        for k, sub in _ENV_RAIZ:
+            os.environ[k] = str(tmp / sub)
+        cs = tmp / "PF86/CineSlide"
+        (cs / "python").mkdir(parents=True)
+        (cs / "python/pythonw.exe").write_bytes(b"x")
+        un = f"{cs}\\unins000.exe"
+        # ¿perdido? solo con ruta completa a un .exe que ya no está, en una unidad que sí está
+        assert pa._uninstaller_gone(f'"{un}" /SILENT') and pa._uninstaller_gone(un + " /SILENT")
+        for cmd in ("", "x.exe /S", "MsiExec.exe /X{C8C83F54-39FE-4B63-A86D-E6625379FDF7} /qb /norestart",
+                    r'"C:\Windows\System32\MsiExec.exe" /X{C8C83F54-39FE-4B63-A86D-E6625379FDF7}',
+                    f"{cs}\\quitar.bat /todo", f'"{cs}\\python\\pythonw.exe" -m quitar',
+                    r'"C:\HDBox\Uninstaller.exe" --uninstall=1', r'"0:\nada\unins000.exe"'):
+            assert not pa._uninstaller_gone(cmd), cmd
+        U = "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+        ficha = {"DisplayName": "CineSlide", "DisplayVersion": "2.4", "machine": True, "id": "CineSlide_is1",
+                 "UninstallString": f'"{un}"', "QuietUninstallString": f'"{un}" /SILENT', "InstallLocation": "",
+                 "DisplayIcon": ""}
+        P = pa.BY_KEY["cineslide"]
+        pa._FAKE_ENTRIES[:] = [dict(ficha)]
+        pa._FAKE_REG.clear()
+        pa._FAKE_REG.update({f"{U}\\CineSlide_is1": {"DisplayName": "CineSlide"},
+                             f"{U}\\Otro_is1": {"DisplayName": "Otro"}})
+        assert pa.entry(P) is not None
+        assert pa._entry_key(pa.entry(P)) == f"{U}\\CineSlide_is1"
+        # 1) el desinstalador existe: se usa; si se cancela, no se borra nada (como siempre)
+        Path(un).write_bytes(b"x")
+        corridos, lineas = [], []
+        ok, txt = pa._uninstall(P, log=lineas.append, runner=lambda c, a: corridos.append(c) or 0)
+        assert not ok and "No borré nada" in txt and corridos == [f'"{un}" /SILENT'], (txt, corridos)
+        assert cs.is_dir() and pa.reg_exists(f"{U}\\CineSlide_is1")
+        # 2) ya no existe: no se intenta abrir; se limpia igual y su ficha desaparece
+        Path(un).unlink()
+        del corridos[:], lineas[:]
+        ok, txt = pa._uninstall(P, log=lineas.append, runner=lambda c, a: corridos.append(c) or 0)
+        assert ok and "desinstalado desde la raíz" in txt, (txt, lineas)
+        assert any("ya no existe" in x for x in lineas), lineas
+        assert len(corridos) == 1 and corridos[0].startswith("cmd.exe /c ") and "unins000" not in corridos[0], corridos
+        assert not cs.exists() and (tmp / "PF86").is_dir()
+        assert pa.entry(P) is None and not pa.reg_exists(f"{U}\\CineSlide_is1") and pa.reg_exists(f"{U}\\Otro_is1")
+        # 3) lo que pide permiso: la carpeta del fabricante, solo vacía
+        cmd = pa._admin_cmd([("empty", r"C:\Program Files\Skylum", ""), ("dir", r"C:\Program Files\Skylum\Luminar Neo", "")],
+                            None)
+        assert 'rmdir "C:\\Program Files\\Skylum"' in cmd and 'rmdir /s /q "C:\\Program Files\\Skylum"' not in cmd, cmd
+        assert 'rmdir /s /q "C:\\Program Files\\Skylum\\Luminar Neo"' in cmd, cmd
+    finally:
+        pa._FAKE_ENTRIES[:] = []
+        pa._FAKE_REG.clear()
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(22-dic-2026, prueba de 5 fotos «sin que me toque el mouse o el teclado para el monitor derecho») JPEGmini ya "
+        "no se queda con el teclado: si una ventana suya está delante, el teclado vuelve a la última ventana que la "
+        "persona tenía delante (winscreen.keep_away), nunca a una que ya no existe; minimize_quiet minimiza la de "
+        "delante con SW_MINIMIZE y las demás sin activar; en pruebas JPEGmini no toca ninguna ventana")
+def jpegmini_devuelve_el_teclado():
+    import types
+    from rawflow import jpegmini_win as jm, winscreen as ws
+    st = {"fg": 0, "shown": [], "alive": {100, 200, 201, 300}}
+    exes = {100: "chrome.exe", 200: "jpegmini pro 5.exe", 201: "jpegmini pro 5.exe", 300: "resolve.exe"}
+    forced = []
+
+    def val(h):
+        return h.value if hasattr(h, "value") else h
+
+    def force(h):
+        forced.append(h)
+        st["fg"] = h
+        return True
+
+    u = types.SimpleNamespace(GetForegroundWindow=lambda: st["fg"], IsWindow=lambda h: int(val(h) in st["alive"]),
+                              ShowWindow=lambda h, cmd: st["shown"].append((val(h), cmd)) or 1)
+    wins = [{"hwnd": h, "exe": e, "min": False, "title": "x", "pid": 1, "rect": (0, 0, 10, 10)}
+            for h, e in ((200, "JPEGmini Pro 5.exe"), (201, "JPEGmini Pro 5.exe"), (100, "chrome.exe"))]
+    names = ("user32", "_exe_of_hwnd", "_force_foreground", "windows", "keep_away")
+    saved = {n: getattr(ws, n) for n in names if hasattr(ws, n)}
+    ws.user32, ws._exe_of_hwnd, ws._force_foreground = u, lambda h: (1, exes.get(val(h), "")), force
+    ws.windows = lambda *a, **k: list(wins)
+    P = ("jpegmini",)
+    try:
+        memo = {}
+        st["fg"] = 100                                 # la persona, en su ventana: se apunta y no se toca nada
+        assert ws.keep_away(P, memo, minimize=False) is False and memo == {"user": 100} and not forced and not st["shown"]
+        st["fg"] = 200                                 # JPEGmini se pone delante: el teclado vuelve a esa ventana
+        assert ws.keep_away(P, memo, minimize=False) is True and forced == [100] and st["fg"] == 100 and not st["shown"]
+        st["fg"] = 300                                 # la persona cambió de ventana: vale la nueva
+        ws.keep_away(P, memo, minimize=False)
+        st["fg"] = 201
+        assert ws.keep_away(P, memo, minimize=False) is True and forced[-1] == 300
+        st["alive"].discard(300)                       # esa ventana ya se cerró: no se inventa otra
+        st["fg"], n = 200, len(forced)
+        assert ws.keep_away(P, memo, minimize=False) is False and len(forced) == n
+        st["fg"] = 0                                   # ninguna delante (Windows cambiando de ventana): nada
+        assert ws.keep_away(P, memo, minimize=False) is False and len(forced) == n
+        st["fg"] = 200                                 # sin ninguna ventana apuntada: nada
+        assert ws.keep_away(P, {}, minimize=False) is False and len(forced) == n and not st["shown"]
+        # con `minimize`: la de delante con SW_MINIMIZE (Windows activa la siguiente) y las demás sin activar
+        assert ws.minimize_quiet(P) == 2 and sorted(st["shown"]) == [(200, 6), (201, 7)], st["shown"]
+        wins[0]["min"] = True
+        del st["shown"][:]
+        assert ws.minimize_quiet(P) == 1 and st["shown"] == [(201, 7)], st["shown"]      # la ya minimizada, ni tocarla
+        del st["shown"][:]
+        assert ws.restore_quiet(P) == 1 and st["shown"] == [(200, 4)], st["shown"]       # mostrarla sin activarla
+        # en las pruebas (RAWFLOW_SIN_APPS=1) JPEGmini no mira ni mueve ninguna ventana
+        llamadas = []
+        ws.keep_away = lambda *a, **k: llamadas.append(a)
+        jm._window_away(True)
+        jm._window_away(False)
+        assert not llamadas and jm.MINIMIZE is False
+    finally:
+        for n in names:
+            if n in saved:
+                setattr(ws, n, saved[n])
+            elif hasattr(ws, n):
+                delattr(ws, n)
+
+
+@prueba("(22-dic-2026, «XV años - 19 dic 2026»: 4 motores fijados en Ajustes con DaVinci abierto y 3,8 GB libres → 10 min "
+        "sin una foto y 30 fotos en 26 min) Retouch4me: el número fijado es un MÁXIMO, nunca más motores de los que caben "
+        "en la tarjeta; si DaVinci se cierra a mitad, sigue con más motores sin gastar reinicios; y el ritmo sano de 3 "
+        "motores no hace pasar por «frenado» a 1")
+def retouch_motores_que_caben():
+    import json
+    import queue as q_
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import retouch_engine as re_
+    env0 = {k: os.environ.get(k) for k in ("RAWFLOW_SIN_APPS", "RAWFLOW_R4M_PROCESOS")}
+    libre = [3900.0]
+    reloj = [0.0]
+    dormir = SimpleNamespace(time=lambda: reloj[0], monotonic=lambda: reloj[0],
+                             sleep=lambda s: reloj.__setitem__(0, reloj[0] + s))
+
+    def motores(fijo, mb, fotos=500):
+        libre[0] = mb
+        os.environ["RAWFLOW_R4M_PROCESOS"] = fijo
+        re_.LAST_DECISION[0] = ""
+        return re_.processes(fotos), re_.LAST_DECISION[0]
+    try:
+        with mock.patch.object(re_, "_gpu_free_mb", lambda: libre[0]), mock.patch.object(re_, "time", dormir), \
+                mock.patch.object(re_.sys, "platform", "win32"):
+            os.environ["RAWFLOW_SIN_APPS"] = "0"           # (solo para decidir cuántos: aquí no se abre ningún motor)
+            n, txt = motores("4", 3900)                    # lo del 21-dic: 4 fijados, 3,8 GB libres
+            assert n == 1 and "3.8 GB libres" in txt and "tienes 4: no caben más" in txt, (n, txt)
+            assert motores("4", 9700)[0] == 2 and motores("4", 15950)[0] == 4 and motores("2", 15950)[0] == 2
+            n, txt = motores("", 12400)                    # Automático: como siempre
+            assert n == 3 and "Ajustes" not in txt, (n, txt)
+            assert motores("", 15950)[0] == 3 and motores("", 3900)[0] == 1 and motores("4", 15950, fotos=2)[0] == 2
+            assert motores("4", None)[0] == 4              # sin poder leer la tarjeta: lo fijado
+            # ¿caben más a mitad? Lo libre se mide con los motores ya cargados
+            os.environ["RAWFLOW_R4M_PROCESOS"] = "4"
+            assert re_._can_grow(1, 200, 11900) == 3 and re_._can_grow(3, 200, 15000) == 0
+            assert re_._can_grow(1, re_.GROW_MIN_LEFT - 1, 11900) == 0         # casi al final: no compensa
+            assert re_._can_grow(1, 200, 5000) == 0 and re_._can_grow(1, 200, None) == 0   # no cabe con margen · sin leer
+            os.environ["RAWFLOW_R4M_PROCESOS"] = "1"
+            assert re_._can_grow(1, 200, 15000) == 0       # fijado en 1: se respeta
+            os.environ["RAWFLOW_R4M_PROCESOS"], os.environ["RAWFLOW_SIN_APPS"] = "4", "1"
+            assert re_._can_grow(1, 200, 15000) == 0 and motores("3", 100)[0] == 3   # pruebas: nunca mira la tarjeta
+        with mock.patch.object(re_, "_gpu_free_mb", lambda: 100.0), mock.patch.object(re_.sys, "platform", "darwin"):
+            os.environ["RAWFLOW_SIN_APPS"], os.environ["RAWFLOW_R4M_PROCESOS"] = "0", "2"
+            assert re_.processes(500) == 2                 # Mac: lo fijado, como antes
+    finally:
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    # el paso entero, con motores simulados: DaVinci se cierra a mitad → de 1 a 3 motores con las que faltan
+    base = td.fresh("motores-que-caben")
+    src, dest = base / "Imagen AI", base / "Retouch4me"
+    for i in range(40):
+        td.write(src / f"F{i:02d}.jpg", b"J" * 2000)
+    arranques, segs = [], {1: 26, 3: 42}
+    a_medias = [False]                                     # ¿el motor está en mitad de una foto?
+
+    class Cola:
+        def __init__(self):
+            self.cosas = []
+
+        def put(self, x):
+            self.cosas.append(x)
+
+        def get(self, timeout=None):
+            if not self.cosas:
+                raise q_.Empty
+            w, linea, t, out = self.cosas.pop(0)
+            reloj[0] += t
+            a_medias[0] = bool(linea) and linea.startswith("PROG")
+            if out:
+                Path(out).write_bytes(b"R" * 200_000)
+            return w, linea
+
+    class Proc:
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    def motor(w, job_file, env_, lines):
+        job = json.loads(Path(job_file).read_text(encoding="utf-8"))
+        k = re_.RUN.get("motores_prueba", 1)
+        arranques.append((k, len(job["items"])))
+        lines.put((w, "READY", 0, None))
+        for j, it in enumerate(job["items"]):
+            lines.put((w, f"START {j}", 0, None))
+            lines.put((w, f"PROG {j} 0.5", segs[k] / 2, None))
+            lines.put((w, f"OK {j}", segs[k] / 2, it["out"]))
+        lines.put((w, "END", 0, None))
+        lines.put((w, None, 0, None))
+        return Proc()
+
+    def correr(libre_ahora, cuantos):
+        """El paso entero: `libre_ahora()` MB libres con los motores en marcha; `cuantos()` motores al arrancar."""
+        reloj[0] = 0.0
+        del arranques[:]
+        shutil.rmtree(dest, ignore_errors=True)
+
+        def procesos(n):
+            re_.RUN["motores_prueba"] = cuantos()
+            return cuantos()
+        cambios = {"_start_worker": motor, "plan": lambda p=None: [{"id": "Heal"}], "warm_wait": lambda log=None: None,
+                   "processes": procesos, "_may_grow": lambda k: k < 3, "_gpu_free_mb": libre_ahora,
+                   "WORK": base / "trabajo", "queue": SimpleNamespace(Queue=Cola, Empty=q_.Empty), "time": dormir,
+                   "_gpu_reset_recent": lambda *a: False, "gpu_hogs": lambda: [], "gpu_warning": lambda: "",
+                   "_resolve_cmdlines": lambda: [], "_kill_pid": lambda p: None}
+        viejo = {k: getattr(re_, k) for k in cambios}
+        log = []
+        try:
+            for k, v in cambios.items():
+                setattr(re_, k, v)
+            re_._HEALTHY.clear()
+            re_._HEALTHY_K.clear()
+            assert re_.retouch(src, dest, log.append) == 40
+        finally:
+            for k, v in viejo.items():
+                setattr(re_, k, v)
+            re_._HEALTHY.clear()
+            re_._HEALTHY_K.clear()
+        assert not any("de 3)" in m or "Diagnóstico" in m or "se frenó" in m for m in log), log
+        assert any(m.startswith("Retouch4me: resumen") and "sin reinicios" in m for m in log), log
+        return log
+    # DaVinci abierto los primeros 200 s: al soltar la tarjeta, de 1 a 3 motores, solo con las que faltaban
+    log = correr(lambda: 900.0 if reloj[0] < 200 else 11900.0 + 2000 * (not a_medias[0]),
+                 lambda: 1 if reloj[0] < 200 else 3)
+    assert arranques[0] == (1, 40) and len(arranques) == 4 and all(a[0] == 3 for a in arranques[1:]), arranques
+    hechas = 40 - sum(n for _, n in arranques[1:])
+    assert (200 + re_.GROW_WINDOW_S) // 26 <= hechas <= 20, (hechas, arranques)      # tras 90 s libre, no antes
+    assert sum("quedó libre (11.6 GB): sigo con 3 motores en vez de 1" in m for m in log) == 1, log
+    # la tarjeta no contesta (nvidia-smi colgado 5 s cada vez): se pregunta una vez por minuto, no en cada señal
+    preguntas = []
+    correr(lambda: preguntas.append(reloj[0]), lambda: 1)
+    assert len(arranques) == 1 and 2 <= len(preguntas) <= reloj[0] / 60 + 1, (len(preguntas), reloj[0])
+    # con motores de verdad (22-dic): entre foto y foto sueltan memoria y parecía que cabía otro; a mitad de foto, no
+    correr(lambda: 4000.0 if a_medias[0] else 10100.0, lambda: 1)
+    assert arranques == [(1, 40)], arranques
+    # si sumar no sirvió (al volver a contar caben los mismos), no se intenta más
+    log = correr(lambda: 11900.0, lambda: 1)
+    assert len(arranques) == 2 and sum("quedó libre" in m for m in log) == 1, (arranques, log)
+
+
+@prueba("(22-dic-2026, «mejora las animaciones de cada paso y sus barras de progreso») Pantalla de proceso: en el anillo "
+        "grande cada paso tiene su escena (las 9, distintas; quietas con «Reducir movimiento»); la barra en marcha mide casi "
+        "el doble, dice su % y vuelve a su sitio al acabar; el verde sigue desde donde iba; sin %, el tramo que corre no "
+        "llena más de media barra; y el icono pequeño del paso en marcha se ve siempre (faltaba sin foto «EN VIVO»)")
+def pasos_animados():
+    from PySide6.QtCore import QRect, QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter
+    _qt_app()
+    from rawflow import stepicons, theme as T
+
+    def escena(paso, t, anim=True):
+        im = QImage(160, 160, QImage.Format.Format_ARGB32_Premultiplied)
+        im.fill(0)
+        p = QPainter(im)
+        stepicons.scene(p, paso, 80, 80, 90, QColor(T.ACCENT), QColor("#FF5FC8"), t, anim)
+        p.end()
+        return bytes(im.constBits())
+    pasos = [*range(8), stepicons.BRIDGE]
+    vacia = bytes(160 * 160 * 4)
+    fijas = [escena(k, 0.0, False) for k in pasos]
+    assert len(set(fijas)) == 9 and vacia not in fijas                 # cada paso, la suya
+    for k, fija in zip(pasos, fijas):
+        assert escena(k, 7.3, False) == fija, k                         # quieta: no depende del reloj
+        # y en marcha se mueve (JPEGmini aguanta ~1 s apretada: por eso 4 y no 6)
+        assert len({escena(k, 0.3 + 0.37 * n) for n in range(6)}) >= 4, k
+        for n in range(24):                                             # sin salirse de su anillo (el recuadro que se repinta)
+            im = QImage(escena(k, n * 0.31), 160, 160, QImage.Format.Format_ARGB32_Premultiplied)
+            borde = [im.pixelColor(x, y).alpha() for x in range(0, 160, 4) for y in (2, 157)]
+            assert max(borde) == 0, (k, n)
+    W, H = 1920, 1080
+    rs, reloj, fin = _rs_con_reloj(W, H)
+
+    def corre(s):
+        for _ in range(max(1, int(s / 0.05))):
+            reloj[0] += 0.05
+            rs._frac = rs.step_frac if rs._frac < 0 else rs._frac + (rs.step_frac - rs._frac) * 0.4
+        return _pinta(rs, W, H)
+
+    def lima(img, r):
+        q = r.toAlignedRect()
+        return sum(1 for x in range(q.left(), q.right(), 2) for y in range(q.top(), q.bottom(), 2)
+                   if img.pixelColor(x, y).green() > 150 and img.pixelColor(x, y).blue() < 120)
+    try:
+        rs.set_step(0, "done")
+        rs.set_step(4, "run")
+        rs.set_step_frac(0.41)
+        rs.set_detail("Retouch4me: 205 de 500 retocadas")
+        img = corre(3)
+        assert getattr(rs, "_live_dot", None) is None                   # sin foto en vivo…
+        assert lima(img, rs._seg_icon_rect(W, H, 4)) > 20               # …el icono del paso en marcha está
+        a = rs._seg_rects(W, H)
+        an = [r.width() for r in a]
+        assert abs(an[4] / an[3] - 1.9) < 0.01 and max(an[:4] + an[5:]) - min(an[:4] + an[5:]) < 0.01, an
+        assert abs(a[-1].right() - (W - a[0].left())) < 0.5 and a[4].left() > a[3].right()
+        encima = QRectF(a[4].left(), a[4].top() - a[4].height() * 0.45 - rs._pct_h(H), a[4].width(), rs._pct_h(H) - 8)
+        assert lima(img, encima) > 15                                   # «41 %» encima de la barra…
+        assert rs._moving(reloj[0]).contains(encima.toAlignedRect())    # …y dentro de lo que se repinta
+        # un paso que acaba: su barra vuelve a medir como las demás y el verde sigue desde el 41 %, no desde 0
+        rs.set_step(4, "done")
+        assert abs(rs._left_at[4] - 0.41) < 0.02, rs._left_at
+        rs.set_step(5, "run")
+        reloj[0] += 0.02
+        _pinta(rs, W, H)
+        r4 = rs._seg_rects(W, H)[4]
+        img = _pinta(rs, W, H)
+        medio = img.pixelColor(int(r4.left() + r4.width() * 0.3), int(r4.center().y()))
+        assert medio.green() > 180, medio.name()                        # al 30 % ya hay relleno en el primer instante
+        reloj[0] += 2.5
+        b = [r.width() for r in rs._seg_rects(W, H)]
+        assert abs(b[4] - b[3]) < 0.01 and abs(b[5] / b[4] - 1.9) < 0.01, b
+        # sin %: el tramo que corre se ve, y nunca llena más de ~media barra (no parece un avance)
+        rs.set_step_frac(-1.0)
+        r5 = rs._run_rect(5, rs._seg_rects(W, H)[5], reloj[0])
+        q = QRect(int(r5.left()) + 12, int(r5.center().y()), int(r5.width()) - 24, 1)
+        llenos = []
+        for _ in range(24):
+            reloj[0] += 0.077
+            img = _pinta(rs, W, H)
+            llenos.append(sum(img.pixelColor(x, q.y()).green() > 125 for x in range(q.left(), q.right(), 3)) * 3 / q.width())
+        assert max(llenos) < 0.62 and max(llenos) > 0.2 and min(llenos) < 0.15, llenos
+        # con «Reducir movimiento»: mide lo mismo, sin crecer poco a poco, y nada late
+        rs._rm = rs.eco = True
+        rs.set_step(5, "done")
+        rs.set_step(6, "run")
+        c = [r.width() for r in rs._seg_rects(W, H)]
+        assert abs(c[6] / c[5] - 1.9) < 0.01 and rs._photo_beat(reloj[0]) == 0.0, c
+        _pinta(rs, W, H)
+        for ancho, alto in ((1366, 768), (3440, 1440)):                 # nombres y barras caben en otras pantallas
+            rr = rs._seg_rects(rs._content(ancho, alto)[1], alto)
+            assert all(x.left() >= y.right() + 7 for x, y in zip(rr[1:], rr)) and min(r.width() for r in rr) > 100, rr
+    finally:
+        fin()
+
+
+@prueba("(22-dic-2026, prueba real de 5 fotos: al empezar se cerraron «bash», «gh» y «python» de otras sesiones de Claude) El "
+        "barrido de segundo plano respeta las tareas de Claude aunque hayan perdido a su padre (llevan CLAUDECODE); lo demás, "
+        "se cierra como siempre")
+def barrido_respeta_claude():
+    import psutil
+    from unittest import mock
+    from rawflow import pipeline as pl
+    cerrados = []
+
+    class P:
+        def __init__(self, pid, name, env):
+            self.pid, self.env, self.vivo = pid, env, True
+            self.info = {"pid": pid, "ppid": 77777, "name": name, "exe": "C:\\Cosas\\" + name, "username": "yo"}
+
+        def environ(self):
+            if self.env is None:
+                raise psutil.AccessDenied(self.pid)
+            return self.env
+
+        def memory_info(self):
+            return type("M", (), {"rss": 1})()
+
+        def terminate(self):
+            cerrados.append(self.info["name"])
+            self.vivo = False
+
+        kill = terminate
+
+        def is_running(self):
+            return self.vivo
+
+        def status(self):
+            return "running"
+    procs = [P(1, "gh.exe", {"CLAUDECODE": "1"}), P(2, "python.exe", {"CLAUDECODE": "1", "PATH": "x"}),
+             P(3, "Blip.exe", {"PATH": "x"}), P(4, "Raro.exe", None)]
+    with mock.patch.object(psutil, "process_iter", lambda attrs=None: procs), \
+            mock.patch.object(psutil, "Process", lambda pid=None: type("Me", (), {"username": lambda self: "yo"})()), \
+            mock.patch.object(pl, "_own_tree", lambda: set()):
+        pl.background_sweep(lambda m: None)
+    assert sorted(cerrados) == ["Blip.exe", "Raro.exe"], cerrados
+
+
+@prueba("(22-dic-2026, prueba real de 5 fotos: «No encuentro Archivo en el menú de Luminar» 3 veces y evento parado) Luminar "
+        "abre con «Hay disponible una nueva versión» encima de «Novedades»: antes de usar el menú se cierran con «Recordar "
+        "más tarde» y con la ✕ del panel; NUNCA «Instalar actualización» ni «Actualizar Ahora»; sin avisos, no se toca nada")
+def luminar_avisos_antes_del_menu():
+    from unittest import mock
+    from rawflow import luminar_win as L, winscreen as ws
+    b = lambda t, x, y, w=100: {"t": t, "x": x, "y": y, "w": w, "h": 18}          # noqa: E731
+    base = [b("*luminar", -1902, 479), b("Catálogo", -1690, 485), b("Exportar", -210, 485)]
+    # lo que leyó el OCR de verdad (letras mal leídas incluidas)
+    nueva = [b("Hay disponible una nueva versión (", -1090, 872), b("Luminar 1.29.3 (18661) No", -1089, 901),
+             b("Instalar actualización", -834, 1114), b("Recordar más tarde", -1019, 1115)]
+    panel = [b("Novedades", -1285, 780), b("en 1.293", -1286, 818), b("Siguiente", -1217, 1178),
+             b("Actuslizar Ahora", -1236, 1210)]
+
+    class S:
+        rect = (-1928, 453, 1936, 1096)
+
+        def __init__(self, capas, esc_cierra=False):
+            self.capas, self.hecho, self.esc_cierra, self.logs = list(capas), [], esc_cierra, []
+
+        def ocr(self, *a, **k):
+            return base + [x for c in self.capas for x in c]
+
+        def log(self, m):
+            self.logs.append(m)
+
+        def window(self):
+            return {"hwnd": 1}
+
+        def click_box(self, q, after=0.0, **k):
+            self.hecho.append(q["t"])
+            if q["t"] == "Recordar más tarde":
+                self.capas.remove(nueva)
+
+        def esc(self):
+            self.hecho.append("esc")
+            if self.esc_cierra and self.capas == [panel]:
+                self.capas.remove(panel)
+
+        def click(self, x, y, **k):
+            self.hecho.append((round(x), round(y)))
+            if panel in self.capas and abs(x - (-1928 + 1305)) < 8 and abs(y - (453 + 283)) < 8:      # la ✕ de la captura
+                self.capas.remove(panel)
+    with mock.patch.object(L.time, "sleep", lambda s: None), mock.patch.object(ws, "dpi_scale", lambda h: 1.0):
+        s = S([panel, nueva])                                           # los dos, como en la captura
+        assert L._clear_notices(s) == 2 and not s.capas, (s.hecho, s.capas)
+        assert s.hecho[0] == "Recordar más tarde" and s.hecho[1] == "esc" and isinstance(s.hecho[2], tuple), s.hecho
+        s = S([nueva])                                                  # solo el de versión nueva (2.º y 3.er intento)
+        assert L._clear_notices(s) == 1 and s.hecho == ["Recordar más tarde"], s.hecho
+        s = S([panel], esc_cierra=True)                                 # si Esc basta, la ✕ ni se toca
+        L._clear_notices(s)
+        assert s.hecho == ["esc"] and not s.capas, s.hecho
+        s = S([])
+        assert L._clear_notices(s) == 0 and s.hecho == []
+        s = S([[b("Novedades en el Mercado", -1285, 780), b("Cityscape Power Presets & Bonus", 0, 0)]])
+        assert L._clear_notices(s) == 0 and s.hecho == []               # la vista normal del catálogo
+    import inspect
+    assert "_clear_notices(s)" in inspect.getsource(L._menu_walk)
+
+
+@prueba("(22-dic-2026, prueba real de 5 fotos: Imagen tuvo el teclado 188 de los 193 s del paso 4) Modo tranquilo: la ventana de "
+        "la persona queda apuntada siempre; si una app del evento se pone delante SOLA, a los 3 s el teclado vuelve; no si "
+        "la persona está usando ese monitor, ni a mitad de una acción de RawFlow")
+def teclado_vuelve_si_la_app_se_pone_delante():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import winscreen as ws
+    st = {"fg": 100, "t": 50.0, "activa": False, "cursor": (500, 500)}
+    exes = {100: (7, "chrome.exe"), 200: (8, "imagenai.exe"), 300: (os.getpid(), "rawflow.exe")}
+    vueltas = []
+
+    def vuelve(h):
+        vueltas.append(h)
+        st["fg"] = h
+        return True
+    val = lambda h: getattr(h, "value", h)                              # noqa: E731
+    u = SimpleNamespace(GetForegroundWindow=lambda: st["fg"], IsWindow=lambda h: 1, IsWindowVisible=lambda h: 1,
+                        IsIconic=lambda h: 0)
+    reloj = SimpleNamespace(monotonic=lambda: st["t"], sleep=lambda s: None, time=lambda: st["t"])
+    foco = {"user": None, "last": 0.0, "thread": None, "busy": 0}
+    with mock.patch.multiple(ws, user32=u, time=reloj, _FOCUS=foco, _force_foreground=vuelve, _in_menu=lambda h: False,
+                             _exe_of_hwnd=lambda h: exes[val(h)], user_active=lambda ms=0: st["activa"],
+                             cursor_pos=lambda: st["cursor"], _start_give_back=lambda: None, _class_of=lambda h: ""), \
+            mock.patch.object(ws, "QUIET", [True]), mock.patch.object(ws, "WORK", [(-1920, 0, 1920, 1080)]):
+        assert ws._note_user() == "persona" and foco["user"] == 100     # su Chrome queda apuntado
+        st["fg"] = 300
+        assert ws._note_user() == "" and foco["user"] == 100            # las ventanas de RawFlow no cuentan
+        st["fg"] = 200                                                  # Imagen se abre y se pone delante sola
+        assert ws._note_user() == "app" and foco["last"] == 50.0
+        st["t"] += 2
+        assert ws._note_user() == "app" and foco["last"] == 50.0 and not ws._give_back(False) and not vueltas
+        st["t"] += 1.2                                                  # 3,2 s: vuelve a Chrome
+        assert ws._give_back(False) and vueltas == [100] and foco["last"] == 0.0
+        st.update(fg=200, activa=True, cursor=(-900, 500))              # la persona está mirando Imagen en el izquierdo
+        assert ws._note_user() == "" and foco["last"] == 0.0
+        st.update(activa=False)
+        foco["busy"] = 1                                                # RawFlow a mitad de un clic
+        assert ws._note_user() == "" and foco["last"] == 0.0
+        foco["busy"] = 0
+        foco["user"] = None                                             # sin nada apuntado, no se inventa
+        assert ws._note_user() == "app" and foco["last"] == 0.0
+
+
+@prueba("(22-dic-2026, prueba real de 5 fotos) El aviso de versión nueva de Luminar es una ventana aparte, sin título, que "
+        "bloquea la principal y se queda DETRÁS: se veía normal y ningún clic hacía nada. Se cierra con un mensaje de "
+        "Windows, sin ratón ni teclado; un «Guardar como» o cualquier otra ventana suya no se toca. Y el panel de preajustes "
+        "se lee solo él, a varios tamaños (la ventana entera se dejaba «Mis Preajustes»)")
+def luminar_aviso_que_bloquea():
+    from unittest import mock
+    from rawflow import imagen_win as iw, luminar_win as L, winscreen as ws
+    b = lambda t, x=0, y=0: {"t": t, "x": x, "y": y, "w": 90, "h": 18}            # noqa: E731
+    aviso = [b("Hay disponible una nueva versión de Luminar"), b("Recordar más tarde"), b("Instalar actualización")]
+    nove = [b("Novedades"), b("Siguiente"), b("Actuslizar Ahora")]
+    guardar = [b("Guardar como"), b("Nombre de archivo"), b("Guardar"), b("Cancelar")]
+    leer, encima, cerradas, orden = {}, [], [], []
+
+    class S:
+        should_stop = staticmethod(lambda: False)
+
+        def __init__(self):
+            self.logs = []
+
+        def main_window(self):
+            return {"hwnd": 1}
+
+        def log(self, m):
+            self.logs.append(m)
+
+    def cerrar(h):
+        cerradas.append(h)
+        encima[:] = [m for m in encima if m["hwnd"] != h]
+    reloj = [0.0]
+    t = type("T", (), {"time": staticmethod(lambda: reloj[0]),
+                       "sleep": staticmethod(lambda s: reloj.__setitem__(0, reloj[0] + s))})
+    with mock.patch.object(L, "time", t), mock.patch.object(iw, "time", t), mock.patch.multiple(
+            ws, modal_over=lambda h: list(encima), raise_quiet=orden.append, close_window=cerrar,
+            ocr=lambda rect=None, scale=1: leer[rect],
+            click=lambda *a, **k: 1 / 0, keys=lambda *a, **k: 1 / 0):              # ni ratón ni teclado
+        for texto, espera in ((aviso, 1), (nove, 1), (guardar, 0)):
+            leer.clear(), encima.clear(), cerradas.clear(), orden.clear()
+            leer[(0, 0, 580, 306)] = texto
+            encima.append({"hwnd": 7, "title": "", "pid": 1, "exe": "luminar neo.exe", "rect": (0, 0, 580, 306)})
+            s = S()
+            assert L._close_modal(s) == espera and cerradas == [7] * espera and orden[:1] == [7], (texto, cerradas, orden)
+            assert bool(s.logs) == bool(espera)
+        leer[(0, 0, 580, 306)], leer[(0, 0, 700, 555)] = aviso, nove             # los dos a la vez, como en la prueba
+        encima[:] = [{"hwnd": 8, "title": "", "pid": 1, "exe": "", "rect": (0, 0, 580, 306)},
+                     {"hwnd": 9, "title": "", "pid": 1, "exe": "", "rect": (0, 0, 700, 555)}]
+        cerradas.clear()
+        assert L._close_modal(S()) == 2 and cerradas == [8, 9], cerradas
+        assert L._close_modal(S()) == 0                                          # sin nada que la bloquee
+    # una ventana habilitada no está bloqueada por nadie (y no se mira nada más)
+    with mock.patch.object(ws, "user32", mock.MagicMock(IsWindowEnabled=lambda h: 1)):
+        assert ws.modal_over(5) == [] and ws.modal_over(0) == []
+    # el panel: solo su trozo y cada vuelta a otro tamaño; «Mis Preajustes» solo sale ampliado
+    pedidos = []
+
+    class P:
+        rect = (0, 0, 1936, 1096)
+        should_stop = staticmethod(lambda: False)
+        abierto = False
+
+        def ocr(self, scale=1, region=None):
+            pedidos.append((scale, region))
+            if region is None or scale == 1:
+                return [b("Novedades en el Mercado", 1600, 600)]
+            return [b("Mis Preajustes", 1600, 300)] + ([b("CINEMA", 1600, 400)] if self.abierto else [])
+
+        def inside(self, q, r):
+            return True
+
+        def find(self, texto, exact=False, boxes=None, region=None):
+            return [q for q in boxes or [] if q["t"] == texto]
+
+        def click_box(self, q, after=0.0, **k):
+            self.pulsado = getattr(self, "pulsado", []) + [q["t"]]
+            self.abierto = True
+
+        def keys(self, c):
+            pass
+    p = P()
+    with mock.patch.object(L, "time", t), mock.patch.object(ws, "wait_stable", lambda *a, **k: None):
+        L._apply_preset(p, lambda m: None, "CINEMA")
+    assert p.pulsado == ["Mis Preajustes", "CINEMA"], p.pulsado
+    assert all(r is not None for _, r in pedidos) and {x for x, _ in pedidos} >= {1, 2}, pedidos
+
+
+@prueba("(22-dic-2026, «sigue puliendo») El final tiene su emblema: el anillo se cierra y se dibuja la ✓; si se detuvo, en rojo "
+        "con el icono del paso que falló, aunque el título sea largo (se achica para dejarle sitio); y el % de la barra no se "
+        "repite cuando el número gigante ya es ese %")
+def final_con_emblema():
+    from PySide6.QtCore import QRectF
+    W, H = 1920, 1080
+
+    def color(img, r, prueba):
+        q = r.toAlignedRect()
+        return sum(1 for x in range(q.left(), q.right(), 2) for y in range(q.top(), q.bottom(), 2)
+                   if prueba(img.pixelColor(x, y)))
+    verde = lambda c: c.green() > 170 and c.red() < 140                 # noqa: E731
+    rojo = lambda c: c.red() > 190 and c.green() < 140                  # noqa: E731
+    lima = lambda c: c.green() > 170 and c.blue() < 110                 # noqa: E731
+    for ok, titulo, texto, prueba in ((True, "¡Listo!", "500 fotos finales, 2 h 05 min", verde),
+                                      (False, "Se detuvo en Selección IA", "No pude leer las fotos.", rojo)):
+        rs, reloj, fin = _rs_con_reloj(W, H)
+        try:
+            rs.set_step(2, "run")
+            rs.set_step(2, "done" if ok else "error")
+            rs.finish(ok, titulo, texto, lambda: None, hold=60, total=500 if ok else 0)
+            reloj[0] += 0.02
+            _pinta(rs, W, H)
+            g = rs._ring_after(W, H, rs._fin_title())
+            assert g is not None, titulo                                # cabe, también tras un título largo
+            cx, cy, R = g
+            assert cx + R <= rs._lay(W, H)["gx"] + rs._lay(W, H)["avail"] + 0.5
+            dentro = QRectF(cx - R * 0.7, cy - R * 0.7, R * 1.4, R * 1.4)
+            assert color(_pinta(rs, W, H), dentro, prueba) == 0         # al principio, vacío…
+            reloj[0] += 3.0
+            assert color(_pinta(rs, W, H), dentro, prueba) > 60         # …y al rato, la ✓ o el icono del paso
+        finally:
+            fin()
+    rs, reloj, fin = _rs_con_reloj(W, H)                                # sin cuenta de fotos: el gigante ya es el %
+    try:
+        rs.set_step(4, "run")
+        rs.set_step_frac(0.5)
+        for _ in range(40):
+            reloj[0] += 0.05
+            _pinta(rs, W, H) if _ % 8 == 0 else None
+        img = _pinta(rs, W, H)
+        r = rs._seg_rects(W, H)[4]
+        encima = QRectF(r.left(), r.top() - r.height() * 0.45 - rs._pct_h(H), r.width(), rs._pct_h(H) - 8)
+        assert rs._last_big[1] == "%" and color(img, encima, lima) < 6, rs._last_big
+        rs.set_detail("Retouch4me: 250 de 500 retocadas")               # y con su cuenta, sí sale encima de la barra
+        reloj[0] += 1.0
+        assert color(_pinta(rs, W, H), encima, lima) > 15 and rs._last_big == ("250", "/ 500"), rs._last_big
+    finally:
+        fin()
+
+
+@prueba("(22-dic-2026, «sigue puliendo») Cualquier app (Bridge, Imagen, Luminar) bloqueada por una ventana suya sin título: antes "
+        "de cada clic se cierra si es un aviso de los que se dejan para luego; si es otra cosa no se toca y el registro dice "
+        "cuál, una vez por minuto; y el diagnóstico lo guarda")
+def app_bloqueada_por_su_aviso():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw, winscreen as ws
+    b = lambda t: {"t": t, "x": 0, "y": 0, "w": 90, "h": 18}                       # noqa: E731
+    st = {"habilitada": 0, "texto": [], "cerradas": [], "t": 1000.0}
+
+    def cerrar(h):
+        st["cerradas"].append(h)
+        st["habilitada"] = 1
+    reloj = SimpleNamespace(time=lambda: st["t"], sleep=lambda s: st.__setitem__("t", st["t"] + s), strftime=time.strftime)
+    env0 = os.environ.get("RAWFLOW_SIN_APPS")
+    logs = []
+    s = iw.Screen(logs.append, lambda: False, "Adobe Bridge.exe")
+    s.window = s.main_window = lambda: {"hwnd": 5, "rect": (0, 0, 1900, 1000), "title": "Bridge", "min": False}
+    try:
+        os.environ["RAWFLOW_SIN_APPS"] = "0"
+        with mock.patch.object(iw, "time", reloj), mock.patch.multiple(
+                ws, user32=SimpleNamespace(IsWindowEnabled=lambda h: st["habilitada"]), raise_quiet=lambda h: None,
+                modal_over=lambda h: [] if st["habilitada"] else [{"hwnd": 9, "title": "", "rect": (0, 0, 500, 300)}],
+                ocr=lambda rect=None, scale=1: st["texto"], close_window=cerrar):
+            st["texto"] = [b("Hay una nueva versión de Adobe Bridge"), b("Recordar más tarde"), b("Actualizar")]
+            s._unblock()
+            assert st["cerradas"] == [9] and len(logs) == 1 and "bloqueado" in logs[0], (st, logs)
+            st["t"] += 5
+            s._unblock()                                                # ya habilitada: ni se mira
+            assert len(logs) == 1 and st["cerradas"] == [9]
+            # otra cosa: no se cierra, se dice una vez y no se repite en cada clic
+            st.update(habilitada=0, cerradas=[], texto=[b("No se puede leer el disco"), b("Aceptar")])
+            for _ in range(5):
+                st["t"] += 3
+                s._unblock()
+            assert not st["cerradas"] and sum("No se puede leer el disco" in m for m in logs) == 1, logs
+            linea = iw._blocked_line({"hwnd": 5})
+            assert linea.startswith("BLOQUEADA") and "(0, 0, 500, 300)" in linea
+            st["habilitada"] = 1
+            assert iw._blocked_line({"hwnd": 5}) == ""
+            os.environ["RAWFLOW_SIN_APPS"] = "1"                        # en las pruebas no mira ventanas de verdad
+            st.update(habilitada=0)
+            s._unblock()
+            assert not st["cerradas"]
+    finally:
+        if env0 is None:
+            os.environ.pop("RAWFLOW_SIN_APPS", None)
+        else:
+            os.environ["RAWFLOW_SIN_APPS"] = env0
+        ws.APP_EXES.discard("adobe bridge.exe")
+
+
+@prueba("(22-dic-2026, revisión) Devolver el teclado: si la persona cierra su ventana, vuelve a la anterior que siga a la "
+        "vista; el menú Inicio, Alt+Tab y los permisos de Windows no se apuntan como suyos; y si está usando el monitor "
+        "del evento no se le quita, ni con la cuenta ya empezada (salvo que teclee)")
+def teclado_vuelve_a_la_anterior():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import winscreen as ws
+    st = {"fg": 100, "t": 50.0, "activa": False, "cursor": (500, 500), "vivas": {100, 110, 120}, "min": set()}
+    exes = {100: "chrome.exe", 110: "explorer.exe", 120: "winword.exe", 130: "searchhost.exe", 140: "consent.exe",
+            150: "explorer.exe", 200: "luminar neo.exe"}
+    clases = {150: "xamlexplorerhostislandwindow", 110: "progman"}
+    vueltas = []
+    val = lambda h: getattr(h, "value", h)                              # noqa: E731
+    u = SimpleNamespace(GetForegroundWindow=lambda: st["fg"], IsWindow=lambda h: val(h) in st["vivas"],
+                        IsWindowVisible=lambda h: val(h) in st["vivas"], IsIconic=lambda h: val(h) in st["min"])
+    reloj = SimpleNamespace(monotonic=lambda: st["t"], sleep=lambda s: None, time=lambda: st["t"])
+    foco = {"user": None, "last": 0.0, "thread": None, "busy": 0}
+    with mock.patch.multiple(ws, user32=u, time=reloj, _FOCUS=foco, _in_menu=lambda h: False,
+                             _force_foreground=lambda h: vueltas.append(h) or True, _class_of=lambda h: clases.get(h, ""),
+                             _exe_of_hwnd=lambda h: (7, exes[val(h)]), user_active=lambda ms=0: st["activa"],
+                             cursor_pos=lambda: st["cursor"], _start_give_back=lambda: None), \
+            mock.patch.object(ws, "QUIET", [True]), mock.patch.object(ws, "WORK", [(-1920, 0, 1920, 1080)]):
+        for h in (110, 100, 120, 130, 140, 150):                        # las tres últimas son pasajeras
+            st["fg"] = h
+            assert ws._note_user() == "persona"
+        assert foco["user"] == 120 and foco["past"] == [120, 100, 110], foco
+
+        def devuelve():
+            st["fg"], foco["last"] = 200, st["t"] - 5
+            return ws._give_back(False) and vueltas.pop()
+        assert devuelve() == 120
+        st["vivas"].discard(120)                                        # cerró Word: vuelve a Chrome
+        assert devuelve() == 100
+        st["min"].add(100)                                              # y con Chrome minimizado, al escritorio
+        assert devuelve() == 110
+        st["vivas"].clear()                                             # nada suyo abierto: no se inventa ni falla
+        assert devuelve() is False and not vueltas
+        st.update(vivas={100}, min=set(), activa=True, cursor=(-900, 500))   # está usando el monitor del evento
+        assert devuelve() is False and foco["last"] == 0.0 and not vueltas
+        assert ws._give_back(True) and vueltas == [100]                 # …pero si teclea, sí (winlock avisó)
+
+
+@prueba("(22-dic-2026, revisión) Dos versiones instaladas y una con la ficha rota: se usa el desinstalador de la SANA; si no "
+        "termina, no se borra nada; al terminar, se quitan los restos y las dos fichas. Y un proceso que no deja mirarse "
+        "no corta la desinstalación")
+def programas_dos_versiones():
+    import tempfile
+    import psutil
+    from rawflow import programas_admin as pa
+    tmp = Path(tempfile.mkdtemp())
+    env0 = {k: os.environ.get(k) for k, _ in _ENV_RAIZ}
+    try:
+        for k, sub in _ENV_RAIZ:
+            os.environ[k] = str(tmp / sub)
+        P = pa.BY_KEY["jpegmini"]
+        carpeta = Path(os.path.expandvars(P.paths[0] if hasattr(P, "paths") else r"%LOCALAPPDATA%\Programs\jpegmini-pro-5"))
+        carpeta.mkdir(parents=True)
+        un5, un4 = carpeta / "Uninstall JPEGmini Pro 5.exe", tmp / "viejo/unins000.exe"
+        un5.write_bytes(b"x")
+        U = "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+        f = lambda n, un: {"DisplayName": f"JPEGmini Pro {n}", "DisplayVersion": n, "machine": False, "id": f"jm{n}",   # noqa: E731
+                           "UninstallString": f'"{un}"', "QuietUninstallString": "", "InstallLocation": "", "DisplayIcon": ""}
+        pa._FAKE_ENTRIES[:] = [f("4", un4), f("5", un5)]                # la rota, la PRIMERA de la lista
+        pa._FAKE_REG.clear()
+        pa._FAKE_REG.update({f"{U}\\jm4": {"DisplayName": "JPEGmini Pro 4"}, f"{U}\\jm5": {"DisplayName": "JPEGmini Pro 5"},
+                             f"{U}\\Otro": {"DisplayName": "Otro"}})
+        assert pa._broken(pa._FAKE_ENTRIES[0]) and not pa._broken(pa._FAKE_ENTRIES[1])
+        corridos, lineas = [], []
+        ok, txt = pa._uninstall(P, log=lineas.append, runner=lambda c, a: corridos.append(c) or 0)     # cancelado
+        assert not ok and "No borré nada" in txt and corridos == [f'"{un5}"'], (txt, corridos)
+        assert un5.exists() and pa.reg_exists(f"{U}\\jm5") and pa.reg_exists(f"{U}\\jm4") and not any("ya no existe" in x for x in lineas)
+
+        def quita(cmd, admin):                                          # ahora sí: se quita la 5
+            if "Uninstall JPEGmini" in cmd:
+                un5.unlink()
+                pa._FAKE_ENTRIES[:] = [x for x in pa._FAKE_ENTRIES if x["id"] != "jm5"]
+                pa._FAKE_REG.pop(f"{U}\\jm5", None)
+            return 0
+        ok, txt = pa._uninstall(P, log=lineas.append, runner=quita)
+        assert ok, (txt, lineas)
+        assert pa.entry(P) is None and not pa.reg_exists(f"{U}\\jm4") and pa.reg_exists(f"{U}\\Otro") and not carpeta.exists()
+        # sus desinstaladores no se confunden con el programa (el de Luminar y el de CineSlide)
+        for n in ("Installer.exe", "CineSlide_Instalador.exe", "unins000.exe", "Setup.exe"):
+            assert pa._UNINSTALLER_RX.match(n), n
+        for n in ("TrustedInstaller.exe", "Luminar Neo.exe", "pythonw.exe"):
+            assert not pa._UNINSTALLER_RX.match(n), n
+
+        class Q:
+            def __init__(self, que):
+                self.que = que
+
+            def is_running(self):
+                if self.que in (psutil.AccessDenied, psutil.NoSuchProcess):
+                    raise self.que(1)
+                return self.que
+
+            def status(self):
+                return "running"
+        elevado, cerrado, ido = Q(psutil.AccessDenied), Q(False), Q(psutil.NoSuchProcess)
+        assert pa._wait_gone([elevado, cerrado, ido], 0.3) == [elevado] and pa._wait_gone([], 5) == []
+    finally:
+        pa._FAKE_ENTRIES[:] = []
+        pa._FAKE_REG.clear()
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(22-dic-2026, revisión) Retouch4me: una foto a medias que el motor aún tiene abierta no para el paso; y Luminar: el "
+        "rótulo fijo «Actualización disponible» de arriba no convierte cualquier «Cerrar» en un aviso, «Novedades en 1.29.3» "
+        "leído de una vez se reconoce, y un aviso que se cierra solo mientras se lee no gasta un intento")
+def revision_22_dic():
+    import tempfile
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw, luminar_win as L, retouch_engine as re_, winscreen as ws
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        medias = [tmp / f"{re_.TMP_PREFIX}{n}.jpg" for n in "ab"]
+        for x in medias + [tmp / "final.jpg"]:
+            x.write_bytes(b"x")
+        esperas, veces, de_verdad = [], [0], Path.unlink
+
+        def unlink(self, missing_ok=False):
+            if self.name == medias[0].name and veces[0] < 2:            # abierta por el motor, las dos primeras veces
+                veces[0] += 1
+                raise PermissionError(13, "en uso")
+            return de_verdad(self, missing_ok=missing_ok)
+        with mock.patch.object(Path, "unlink", unlink), \
+                mock.patch.object(re_, "time", SimpleNamespace(sleep=esperas.append)):
+            re_._drop_tmp(tmp)
+            assert [x.name for x in tmp.iterdir()] == ["final.jpg"] and len(esperas) == 2, esperas
+            medias[0].write_bytes(b"x")
+            veces[0] = -99                                              # no la suelta nunca: se sigue, sin error
+            re_._drop_tmp(tmp)
+            assert medias[0].exists() and len(esperas) <= 8
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    b = lambda t, x=0, y=500: {"t": t, "x": x, "y": y, "w": 90, "h": 18}            # noqa: E731
+    clics, logs = [], []
+    s = SimpleNamespace(window=lambda: {"hwnd": 5, "rect": (-1920, 461, 1920, 1040)}, log=logs.append, exe="Luminar Neo.exe",
+                        click_box=lambda c, after=0: clics.append(c["t"]), should_stop=lambda: False)
+    s.main_window = s.window
+    arriba = b("Actualización disponible", -1746, 493)
+    assert not L._close_ads(s, logs.append, [arriba, b("Cerrar", -300, 900), b("Novedades en el Mercado", -384, 1134)])
+    assert not clics
+    assert L._close_ads(s, logs.append, [arriba, b("Hay disponible una nueva versión ("), b("Recordar más tarde")])
+    assert clics == ["Recordar más tarde"]
+    assert L._close_ads(s, logs.append, [b("Actualización disponible", -900, 900), b("Más tarde")])   # en medio: sí es un aviso
+    ahora = b("Actualizar Ahora")
+    for t, es in (("Novedades", 1), ("Novedades en 1.29.3", 1), ("Novedades en el Mercado", 0), ("Sin novedades", 0)):
+        assert bool(L._news_panel([b(t), ahora])) == bool(es), t
+    del logs[:]
+
+    def ocr(rect=None, scale=1):
+        raise OSError("la ventana ya no existe")
+    with mock.patch.multiple(ws, modal_over=lambda h: [{"hwnd": 9, "title": "", "rect": (0, 0, 500, 300)}],
+                             raise_quiet=lambda h: None, ocr=ocr, close_window=lambda h: clics.append("cerrar")), \
+            mock.patch.object(iw, "time", SimpleNamespace(sleep=lambda s: None, time=time.time)):
+        assert L._close_modal(s) == 0 and "cerrar" not in clics and any("ya no existe" in m for m in logs), logs
+
+
+@prueba("(22-dic-2026, «desinstalé Imagen, creé una cuenta y el programa no hizo el perfil Clean y Crisp»; evento de 1.044 "
+        "fotos parado en el paso 4, 4 intentos) Cuenta nueva: «Acelera tu flujo de trabajo…» de la bienvenida ya no se toma "
+        "por el asistente; RawFlow añade el perfil desde la Biblioteca (también si sale «Echa un vistazo antes de editar») y "
+        "sigue a Proyectos; una vez por cuenta, y si no puede, sigue igual", solo_win="Imagen de Windows")
+def imagen_cuenta_nueva():
+    from unittest import mock
+    from rawflow import core, imagen_win as iw, winscreen as ws
+    R = (0, 0, 1942, 1102)
+    caja = lambda t, x, y, w=0: {"t": t, "x": x, "y": y, "w": w or 7 * len(t), "h": 12}      # noqa: E731
+    barra = [caja("Inicio", 47, 118), caja("Perfiles de", 36, 194), caja("Proyectos", 40, 281), caja("Tienda de", 35, 357),
+             caja("perfiles", 41, 369)]
+    # (lo que leyó el OCR de Windows en la captura real de las 19:32)
+    bienvenida = barra + [caja("Hola, TESTE:", 1701, 94), caja("Estado de tu prueba de", 1729, 154),
+                          caja("Quedan 1000/1000 ediciones", 1713, 190), caja("Suscribi", 1772, 282),
+                          caja("iBienvenido, TESTE!", 821, 366), caja("Para empezar, Sigue IOS pasos a continuación", 791, 392),
+                          caja("Añade un perfil de IA", 421, 608), caja("Crea un proyecto", 842, 608),
+                          caja("Acelera tu flujo de trabajo y concéntrate", 1211, 632), caja("en 10 que amas", 1272, 645),
+                          caja("Regala una galería", 1726, 441), caja("Añadir perfil", 864, 759)]
+    assert iw._welcome(bienvenida) and not iw._in_wizard(bienvenida)
+    assert not iw._in_wizard([caja("tu flujo de trabajo y concéntrate", 1260, 632)])          # (leído partido, ×2)
+    assert iw._in_wizard([caja("Tu flujo de trabajo", 560, 250)])                             # el asistente de verdad
+    assert not iw._welcome(bienvenida + [caja("Elige origen", 560, 250)])                     # con un asistente encima, no
+    assert iw._welcome([caja("Le damos la bienvenida, TESTE", 700, 366), caja("Para empezar, vamos a configurar un", 700, 392)])
+    assert not iw._welcome(barra + [caja("Hola, TESTE:", 1701, 94), caja("Proyectos activos", 200, 300)])
+    vacio = barra + [caja("Activos", 200, 90), caja("Archivados", 300, 90), caja("Empieza con un proyecto", 850, 500),
+                     caja("Nuevo proyecto", 880, 560)]
+    biblio = barra + [caja("Biblioteca de perfiles", 300, 110), caja("CLEAN & CRISP - JPEG", 780, 313),
+                      caja("Usar para", 890, 378), caja("CLEAN & CRISP", 198, 313), caja("Comparar", 151, 378),
+                      caja("Usar para", 308, 378)]
+    pant = {"bienvenida": bienvenida, "vacio": vacio, "biblio": biblio,
+            "tus": barra + [caja("Tus perfiles", 180, 110), caja("Biblioteca de perfiles", 300, 110)],
+            "aviso": [caja("Echa un vistazo antes de editar", 730, 300), caja("Comparar estilos", 1000, 760),
+                      caja("Continuar", 860, 760)],
+            "asistente": barra + [caja("Elige origen", 560, 250), caja("X", 1360, 250, 12)]}
+
+    def corre(aviso=True, tiene=True):
+        est, clics, logs, capt = {"v": "bienvenida"}, [], [], []
+        pasos = {("bienvenida", "Perfiles de"): "tus", ("tus", "Biblioteca de perfiles"): "biblio",
+                 ("biblio", "Usar para"): "aviso" if aviso else "asistente", ("aviso", "Continuar"): "asistente",
+                 ("asistente", "X"): "vacio"}
+
+        class S(iw.Screen):
+            def window(self):
+                return {"hwnd": 1, "rect": R, "min": False, "title": "Imagen AI"}
+            main_window = window
+
+            def ocr(self, scale=1, region=None):
+                self.rect = R
+                v = pant[est["v"]]
+                return v if tiene or est["v"] != "biblio" else [b for b in v if b["t"] != "CLEAN & CRISP"]
+
+            def ocr_tiles(self, scale=3, cols=3, rows=2):
+                return self.ocr()
+
+            def front(self, force=False):
+                pass
+
+            def esc(self):
+                clics.append("esc")
+
+            def click(self, x, y, n=1, restore=True):
+                b = next((b for b in self.ocr() if b["x"] <= x <= b["x"] + b["w"] and b["y"] <= y <= b["y"] + b["h"]), None)
+                assert b is not None, (est, x, y)
+                assert not (b["t"] == "Usar para" and b["x"] != 308), "el botón de otro perfil"
+                clics.append(b["t"])
+                est["v"] = "vacio" if b["t"] == "Proyectos" else pasos.get((est["v"], b["t"]), est["v"])
+
+            def click_box(self, b, after=0.8, restore=True):
+                self.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2)
+        s = S(logs.append)
+        with mock.patch.object(iw, "_launch", lambda s_: None), mock.patch.object(iw.time, "sleep", lambda _s: None), \
+                mock.patch.object(ws, "scroll", lambda *a: clics.append("rueda")), \
+                mock.patch.object(iw, "diag", lambda s_, label, b=None: capt.append(label)):
+            iw._open_projects(s)
+        return est["v"], clics, logs, capt
+    cuenta = {"id": "cuenta-nueva"}
+    iw._PROFILE_ADDED.clear()
+    core.user_settings().remove("imagen_perfil_visto")
+    try:
+        with mock.patch.object(iw, "account", lambda: cuenta["id"]):
+            assert iw.profile_seen() == ""
+            v, clics, logs, capt = corre()
+            assert v == "vacio" and not capt, (v, clics, capt)
+            assert clics == ["Perfiles de", "Biblioteca de perfiles", "Usar para", "Continuar", "X", "Proyectos"], clics
+            assert any("cuenta es nueva" in m for m in logs) and any("añadido a la cuenta" in m for m in logs), logs
+            assert iw.profile_seen() == time.strftime("%Y-%m-%d") and ("cuenta-nueva", iw.PROFILE) in iw._PROFILE_ADDED
+            assert "Usar para" not in corre()[1], "se añadió dos veces a la misma cuenta"
+            cuenta["id"] = "otra"                             # otra cuenta: no consta, y se le añade también (sin el aviso)
+            assert iw.profile_seen() == ""
+            v, clics, _l, _c = corre(aviso=False)
+            assert v == "vacio" and clics == ["Perfiles de", "Biblioteca de perfiles", "Usar para", "X", "Proyectos"], clics
+            cuenta["id"] = "tercera"                          # no está en la Biblioteca: se dice y se sigue a Proyectos
+            v, clics, logs, capt = corre(tiene=False)
+            assert v == "vacio" and capt == ["imagen-perfil-no-en-biblioteca"] and clics[-1] == "Proyectos", (clics, capt)
+            assert iw.profile_seen() == "" and ("tercera", iw.PROFILE) not in iw._PROFILE_ADDED
+    finally:
+        iw._PROFILE_ADDED.clear()
+        core.user_settings().remove("imagen_perfil_visto")
+
+
+@prueba("(22-dic-2026, el mismo evento, con «Apagar monitores» puesto) Imagen, como Luminar, no dibuja con las pantallas "
+        "apagadas: su registro abrió «Proyectos» a las 19:30:00 y a las 19:30:44 la captura era la de las 19:22. Se encienden "
+        "mientras RawFlow la maneja (al prepararla, en su paso y en el «Chequeo») y al acabar se apagan otra vez",
+        solo_win="Imagen de Windows")
+def imagen_pantallas_encendidas():
+    import tempfile
+    from unittest import mock
+    from rawflow import imagen_win as iw, winscreen as ws
+    luz, logs, orden = [], [], []
+
+    def abre(s):
+        luz.append(ws._LIT[0])
+        raise iw.UIError("hasta aquí")
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        (tmp / "DNG").mkdir()
+        (tmp / "DNG" / "a.dng").write_bytes(b"x")
+        with mock.patch.object(iw, "no_apps", lambda: False), mock.patch.object(iw, "available", lambda: True), \
+                mock.patch.object(iw, "_open_projects", abre), mock.patch.object(iw, "_launch", abre), \
+                mock.patch.object(iw, "_running", lambda exe: False), \
+                mock.patch.object(iw, "close_app", lambda exe, wait=10: orden.append(exe)), \
+                mock.patch.object(ws, "_monitors_power_off", lambda: orden.append("apagar")):
+            ws.MON_MODE[0] = True
+            for fn in (lambda: iw.warm_up(logs.append), lambda: iw.edit(tmp, "DNG", logs.append)):
+                try:
+                    fn()
+                    raise AssertionError("debía llegar a abrir Imagen")
+                except iw.UIError as e:
+                    assert str(e) == "hasta aquí", e
+            assert luz == [1, 1] and orden == ["apagar", "apagar"] and ws._LIT[0] == 0, (luz, orden)
+            assert sum("enciendo las pantallas mientras trabaja Imagen" in m for m in logs) == 2, logs
+            orden.clear()
+            assert iw.ensure_profile(logs.append) == (False, "hasta aquí")
+            assert luz[-1] == 1 and orden == ["apagar", iw.EXE], orden            # la abrió el «Chequeo»: la cierra
+            ws.MON_MODE[0] = False
+            orden.clear()
+            with mock.patch.object(iw, "_running", lambda exe: True):             # la tenías abierta tú: se queda
+                iw.ensure_profile(logs.append)
+            assert orden == [], orden
+    finally:
+        ws.MON_MODE[0], ws._LIT[0] = False, 0
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(22-dic-2026, «crea un botón a la par de buscar actualización que diga Chequeo y revise que todos los programas tengan "
+        "su perfil hecho») Pone lo que falte en DxO, Arams y Luminar; el de Imagen, si no consta en esta cuenta, pregunta y "
+        "abre la app; «Parar», con un evento en marcha no empieza, y el resumen dice cuál falta")
+def boton_chequeo():
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    from rawflow import imagen_win as iw, preajustes as pj, programas_admin as pa, ux_dialogos
+    from rawflow.programas_ui import ProgramsPage
+    app = QApplication.instance() or QApplication([])
+    # --- cada programa por separado
+    st = {"dxo": ("ok", "x"), "arams": ("falta", "x"), "luminar": ("falta", "x")}
+    pon = {"arams": (True, "creado"), "luminar": (False, "no pude crear el preajuste")}
+    bien = lambda: pj._verdict("«CINEMA» por dentro", [("ok", "«CINEMA» por dentro")])      # noqa: E731
+    with mock.patch.object(pj, "status", lambda k: st.get(k, ("", ""))), mock.patch.object(pj, "ensure", lambda k: pon[k]), \
+            mock.patch.dict(pj._LOOK, dxo=bien, arams=bien, luminar=bien):
+        assert pj.review("dxo") == ("listo", "«CINEMA» por dentro")
+        assert pj.review("arams") == ("puesto", "Faltaba el preajuste «CINEMA»: ya está puesto")
+        assert pj.review("luminar") == ("mal", "No pude crear el preajuste")
+        pon["luminar"] = (False, "no encuentro la carpeta de Luminar Neo (ábrelo una vez)")
+        assert pj.review("luminar")[0] == "abrir"
+        pon["luminar"] = (True, "creado (si Luminar está abierto, ciérralo: lo ve al abrirse)")
+        assert "ciérralo" in pj.review("luminar")[1]
+        assert [k for k, _ in pj.examine("arams").lines] == ["puesto", "ok"]      # se pone, y además se mira por dentro
+        with mock.patch.object(iw, "profile_seen", lambda want="": ""):
+            assert pj.review("imagen")[0] == "imagen"
+        with mock.patch.object(iw, "profile_seen", lambda want="": "2026-12-22"):
+            assert pj.review("imagen") == ("listo", "«CLEAN & CRISP» listo · 5 herramientas por evento")
+    # --- el botón
+    old = list(pa._FAKE_ENTRIES)
+    pa._FAKE_ENTRIES[:] = [{"DisplayName": n, "DisplayVersion": "1.0"} for n in
+                           ("DxO PureRAW 5", "ImagenAI 27.10.9", "Adobe Bridge 2026", "Luminar Neo")]
+    logs, dichos, preg = [], [], []
+    ev = {"on": False, "si": True}
+    todos = pa.status_all                                     # (solo cuatro: Arams se busca también por su carpeta)
+    pa.status_all = lambda: [s for s in todos() if s.prog.key in ("dxo", "imagen", "bridge", "luminar")]
+    page = ProgramsPage(log=logs.append, busy=lambda: ev["on"])
+    try:
+        inst = {k for k, t in page.tiles.items() if t.st.installed}
+        assert inst == {"dxo", "imagen", "bridge", "luminar"}, inst
+        assert page.btn_profiles.text() == "Chequeo"
+        lay = next(l for l in page.layout().children() if l.indexOf(page.btn_check) >= 0)
+        assert lay.indexOf(page.btn_profiles) == lay.indexOf(page.btn_check) + 1              # «a la par»
+        chq = lambda kind, text, *lines: pj.Chequeo(kind, text, list(lines) or [("ok", text)])      # noqa: E731
+        rev = {"dxo": chq("listo", "«CINEMA» listo", ("ok", "«CINEMA» · DeepPRIME XD3"), ("info", "Igual que la copia")),
+               "luminar": chq("puesto", "Faltaba: ya está puesto", ("puesto", "Faltaba: ya está puesto")),
+               "bridge": chq("listo", "Camera Raw 19.0.1"),
+               "imagen": chq("imagen", "hay que abrir Imagen", ("aviso", "hay que abrir Imagen"))}
+        soltar = threading.Event()
+
+        def revisa(log, stop):
+            log("Imagen: compruebo el perfil «CLEAN & CRISP» en la Biblioteca de perfiles…")
+            for _ in range(500):
+                if stop():
+                    return False, "Cancelado"
+                if soltar.is_set():
+                    return True, "perfil «CLEAN & CRISP» añadido a tu cuenta"
+                time.sleep(0.01)
+            return False, "nadie lo soltó"
+
+        def espera(cond):
+            t0 = time.time()
+            while not cond() and time.time() - t0 < 10:
+                app.processEvents()
+                time.sleep(0.01)
+            assert cond(), logs[-6:]
+        with mock.patch.object(pj, "examine", lambda k: rev[k]), mock.patch.object(iw, "ensure_profile", revisa), \
+                mock.patch.object(ux_dialogos, "ask", lambda *a, **k: preg.append(a[1]) or ev["si"]), \
+                mock.patch.object(ux_dialogos, "tell", lambda *a, **k: dichos.append(a[1])):
+            ev["on"] = True
+            assert page.check_profiles() is False and dichos == ["Hay un evento en marcha"] and not page.check_res
+            ev["on"] = False
+            page.working = "dxo"
+            assert page.check_profiles() is False and dichos[-1] == "Espera un momento"
+            page.working = None
+            assert page.check_profiles() is True and preg == ["¿Revisar el perfil de Imagen AI?"]
+            assert page.btn_profiles.text() == "Parar" and page.checking == page.working == "imagen"
+            assert page.tiles["dxo"].state.text() == "✓ Perfil listo"
+            assert page.tiles["luminar"].state.text() == "✓ Perfil puesto"
+            assert page.tiles["bridge"].state.text() == "✓ Listo" and page.card is None       # (la tarjeta, al terminar)
+            espera(lambda: page.tiles["imagen"].meta.full().startswith("compruebo el perfil"))
+            soltar.set()
+            espera(lambda: page.checking is None)
+            assert page.btn_profiles.text() == "Chequeo" and page.working is None
+            assert page.tiles["imagen"].state.text() == "✓ Perfil puesto" and page.tiles["imagen"].bar.isHidden()
+            assert "añadido ahora" in page.tiles["imagen"].toolTip()
+            assert logs[-1] == "Chequeo: 4 de 4 bien · arreglado ahora: Imagen AI, Luminar Neo", logs[-1]
+            # …y la tarjeta de encima de la lista: todo lo que se miró, programa a programa
+            assert page.card.title.text() == "Chequeo · 4 de 4 bien · arreglado ahora: Imagen AI, Luminar Neo"
+            assert page.card.property("kind") == "ok" and page.card_box.indexOf(page.card) == 0
+            assert page.card.lines[:2] == [("DxO PureRAW", "ok", "«CINEMA» · DeepPRIME XD3"),
+                                           ("DxO PureRAW", "info", "Igual que la copia")], page.card.lines
+            assert [n for n, _, _ in page.card.lines if n == "Imagen AI"], page.card.lines
+            assert any("✓ Chequeo · DxO PureRAW: «CINEMA» · DeepPRIME XD3 | Igual que la copia" in x for x in logs)
+            # «Parar»: con el mismo botón
+            soltar.clear()
+            page.check_profiles()
+            assert page.checking == "imagen" and page.check_profiles() is False
+            assert page.btn_profiles.text() == "Parando…" and not page.btn_profiles.isEnabled()
+            espera(lambda: page.checking is None)
+            assert page.btn_profiles.isEnabled() and page.tiles["imagen"].state.text() == "Sin revisar"
+            assert logs[-1] == "Chequeo: 3 de 4 bien · mira Imagen AI" and page.card.property("kind") == "warn", logs[-1]
+            # «Ahora no», y uno que falta de verdad
+            ev["si"], rev["dxo"] = False, chq("mal", "No pude crear el preajuste", ("mal", "No pude crear el preajuste"))
+            assert page.check_profiles() is True and page.checking is None
+            assert page.tiles["dxo"].state.text() == "⚠ Falta algo" and page.card.property("kind") == "error"
+            assert page.card_box.count() == 1                 # (una sola tarjeta, la última)
+            page._size_ready(page._batch, "dxo", 5 * 1048576)     # la medida del disco no borra lo que dijo
+            assert page.tiles["dxo"].meta.full() == "No pude crear el preajuste"
+            assert logs[-1] == "Chequeo: 2 de 4 bien · mira DxO PureRAW, Imagen AI", logs[-1]
+            page.card.btn_close.click()                       # «×»: se quita sin tocar lo demás
+            assert page.card.isHidden() and page.tiles["dxo"].state.text() == "⚠ Falta algo"
+            page.refresh()                                    # lista nueva: empieza limpia
+            assert page.check_res == {} and page.card is None and page.tiles["dxo"].state.text() == "● Instalado"
+            page.stop_check(event=True)                       # sin nada en marcha: no hace nada
+            assert page.btn_profiles.isEnabled()
+    finally:
+        pa._FAKE_ENTRIES[:], pa.status_all = old, todos
+        page.deleteLater()
+        app.processEvents()
+    import inspect
+    from rawflow import app as ra
+    src = inspect.getsource(ra.MainWindow._run)
+    assert src.index("self.programs_page.stop_check(event=True)") < src.index("self._work_screen()")
+
+
+@prueba("(22-dic-2026, «no pusiste las herramientas que usa Clean & Crisp») Paso 4: un aviso de primera vez encima de la lista "
+        "se quita, si no quedan a la primera se repite, la ventana de pago se cierra sin pulsar nada y sin insistir, y el "
+        "registro de Imagen confirma con cuáles se creó el proyecto; «Chequeo» lo dice")
+def imagen_herramientas_firmes():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import core, imagen_win as iw
+    quiero = ["Recortar", "Enderezar", "Máscara de sujeto", "Blanquear los dientes", "Máscara de fondo"]
+    caja = lambda t, x, y, w=0: {"t": t, "x": x, "y": y, "w": w or 7 * len(t), "h": 12}      # noqa: E731
+
+    class H(_HerramientasImagen):
+        """La pantalla de siempre, con lo que Imagen le pone encima."""
+        def __init__(self, marcadas=(), globo=False, pago=(), maximo=None, ciega=0):
+            super().__init__(marcadas, contador=False)
+            self.globo, self.pago, self.maximo, self.ciega = globo, set(pago), maximo, ciega
+            self.venta, self.sec, self.escs, self.toques = False, "recomendadas", 0, []
+
+        def ocr(self, scale=1, region=None):
+            if self.ciega:                            # (una lectura en la que no se ve el paso)
+                self.ciega -= 1
+                return [caja("Cargando", 500, 300)]
+            if self.venta:
+                return super().ocr() + [caja("Añadir más herramientas IA a tu plan", 400, 200),
+                                        caja("AÑADIR MÁS HERRAMIENTAS IA", 600, 420), caja("Costo por herramienta IA", 400, 260)]
+            b = super().ocr() + [caja("Retoque", 94, 262)]
+            if self.globo:                            # tapa los nombres de tres filas
+                b = [x for x in b if not (300 <= x["x"] < 310 and 200 <= x["y"] <= 330)]
+                b += [caja("Novedad: eliminar reflejos de gafas (Beta)", 190, 215), caja("Retoque. Solo funciona con", 190, 262),
+                      caja("Muéstramelo", 400, 320)]
+            if self.maximo and len(self.on) >= self.maximo:
+                b.append(caja(f"Tu plan incluye {self.maximo} herramientas IA en cada proyecto.", 316, 140))
+            return b
+        ocr_tiles = ocr
+
+        def esc(self):
+            self.escs += 1
+            self.venta = False
+
+        def click(self, x, y, n=1, restore=True):
+            assert not self.venta, "se pulsó con la ventana de pago abierta"
+            if x < 200:                               # la lista de secciones
+                self.toques.append("Retoque" if y > 250 else "Recomendadas")
+                self.globo = self.globo and self.toques[-1] != "Retoque"
+                return
+            antes = list(self.on)
+            super().click(x, y)
+            nueva = [t for t in self.on if t not in antes]
+            if nueva and (nueva[0] in self.pago or (self.maximo and len(self.on) > self.maximo)):
+                self.on, self.venta = antes, True
+
+    avisos = []
+    iw._TOOLS_PAID.clear()
+    try:
+        with mock.patch.object(iw, "time", SimpleNamespace(sleep=lambda _s: None, time=time.time, strftime=time.strftime)), \
+                mock.patch.object(iw, "diag", lambda _s, label, _b=None: avisos.append(label)):
+            s = H(globo=True)                         # el globo de primera vez: se abre «Retoque» y se vuelve
+            assert iw._put_tools(s) and set(s.on) == set(quiero) and s.toques[:2] == ["Retoque", "Recomendadas"], (s.on, s.toques)
+            s = H(ciega=8)                            # la primera vuelta no ve nada: se repite, sin avisar todavía
+            assert iw._put_tools(s) and set(s.on) == set(quiero) and not avisos, (s.on, avisos)
+            assert any("lo intento otra vez" in m for m in s.log_lines) and not any("⚠" in m for m in s.log_lines), s.log_lines
+            s = H(pago=["Máscara de fondo"])          # el plan no incluye una: Esc, las demás se ponen, y se dice
+            assert iw._put_tools(s) is False and set(s.on) == set(quiero[:4]) and s.escs == 1, (s.on, s.escs)
+            assert any("tu plan no incluye «Máscara de fondo»" in m for m in s.log_lines), s.log_lines
+            s = H(pago=["Máscara de fondo"])          # …y en el proyecto siguiente ni se pulsa
+            assert iw._put_tools(s) is False and s.escs == 0 and set(s.on) == set(quiero[:4])
+            iw._TOOLS_PAID.clear()
+            s = H(maximo=3)                           # el plan deja tres por proyecto: no se abre la de pago
+            assert iw._put_tools(s) is False and len(s.on) == 3 and s.escs == 0 and not s.venta, (s.on, s.escs)
+            assert any("no deja poner más herramientas" in m for m in s.log_lines), s.log_lines
+            s = H(marcadas=["Suavizar la piel"], maximo=5)      # quitar la que sobra deja sitio
+            assert iw._put_tools(s) and set(s.on) == set(quiero), s.on
+            # dentro de una sección y con ninguna marcada también se reconoce el paso
+            sec = [caja("Composición", 316, 171), caja("Composición", 94, 180), caja("Vista previa", 653, 170),
+                   caja("Recortar", 305, 211), caja("Enderezar", 305, 262)]
+            lay = iw._tool_layout(sec)
+            assert lay and lay[0] == {} and set(lay[1]) == {"recortar", "enderezar"}, lay
+        # --- lo que dice el registro de Imagen, en sus dos formas
+        ops = lambda si, q='"': ",".join(f"{q}{n}{q}:{'true' if k in si else 'false'}"       # noqa: E731
+                                         for k, n in list(iw.TOOL_API.items()) + [("x", "portrait_crop"), ("x", "denoise")])
+        cinco = list(iw.TOOLS_ON)
+        a = ('info: useUserConfig -> writeAdvancedOptionsToStore {"0":{"photographyType":"WEDDING","advancedOptions":{'
+             + ops(cinco) + '}},"user_id":"77"}\n')
+        b = 'info: @@ createProjectInServerFn {"0":"{\\"project\\":{\\"ai_tools\\":{' + ops(cinco[:2], '\\"') + '}}}","user_id":"77"}\n'
+        assert sorted(iw.tools_logged(a)) == sorted(cinco) and sorted(iw.tools_logged(b)) == sorted(cinco[:2])
+        assert sorted(iw.tools_logged(b + a)) == sorted(cinco) and iw.tools_logged("nada") is None
+        assert iw.tools_logged(a.replace('"crop":true', '"crop":false')) and "recortar" not in iw.tools_logged(
+            a.replace('"crop":true', '"crop":false'))          # («portrait_crop» no cuenta como «crop»)
+        core.user_settings().remove("imagen_herramientas")
+        logs, reg = [], {"t": a}
+        s = SimpleNamespace(log=logs.append, should_stop=lambda: False)
+        assert iw._confirm_tools(s, (None, 0)) is None and not logs                   # en pruebas no se mira el registro real
+        with mock.patch.object(iw, "no_apps", lambda: False), mock.patch.object(iw, "_log_since", lambda m: reg["t"]), \
+                mock.patch.object(iw, "account", lambda: "77"):
+            assert iw.tools_text() == "5 herramientas por evento"
+            assert iw._confirm_tools(s, (None, 0)) is True and "confirma" in logs[-1] and "Máscara de fondo" in logs[-1]
+            assert iw.tools_text() == "con sus 5 herramientas"
+            reg["t"] = b
+            assert iw._confirm_tools(s, (None, 0)) is False and logs[-1].startswith("⚠"), logs
+            assert "sin Máscara de sujeto, Blanquear los dientes, Máscara de fondo" in logs[-1]
+            assert iw.tools_text() == "último evento sin Máscara de sujeto, Blanquear los dientes, Máscara de fondo"
+            reg["t"] = "sin nada"
+            assert iw._confirm_tools(s, (None, 0), wait=0.1) is None
+        with mock.patch.object(iw, "account", lambda: "otra"):
+            assert iw.tools_text() == "5 herramientas por evento"      # otra cuenta: no consta
+    finally:
+        iw._TOOLS_PAID.clear()
+        core.user_settings().remove("imagen_herramientas")
+    import inspect
+    src = inspect.getsource(iw._create_project)
+    assert src.index("_put_tools(s)") < src.index("mark = _log_mark()") < src.index('"crear proyecto", "crear"') \
+        < src.index("_confirm_tools(s, mark)")
+
+
+def _hist_eventos(p: Path) -> None:
+    """Un tiempos.csv con tres eventos de verdad (1,000 → 790, 900 → 621 y 1,044 → 682 fotos buenas) y una prueba de 5."""
+    filas = ["fecha,fase,fotos,bytes,segundos,version"]
+    for n, buenas in ((1000, 790), (900, 621), (5, 5), (1044, 682)):
+        f = "2026-12-20 10:00"
+        filas += [f"{f},dxo,{n},{n * 25_000_000},{n * 4},5.42", f"{f},sel,{n},0,{n},5.42"]
+        if buenas < n:
+            filas.append(f"{f},revision,{n - buenas},0,60,5.42")
+        filas += [f"{f},imagen,{buenas},{buenas * 25_000_000},{60 + buenas * 2},5.42",
+                  f"{f},bridge,{buenas},0,{buenas},5.42", f"{f},ret,{buenas},0,{buenas * 13},5.42",
+                  f"{f},lum,{buenas},0,{buenas},5.42", f"{f},mini,{buenas},0,{buenas * 0.2:.0f},5.42"]
+    p.write_text("\n".join(filas) + "\n", encoding="utf-8")
+
+
+@prueba("(22-dic-2026, «Boda - 12 dic 2026»: 362 de 1,044 apartadas y Retouch4me seguía en «≈ 3 h 55 min», lo de las 1,044) "
+        "Los pasos de después de la Selección se calculan con las fotos que quedarán: la mediana de tus tres últimos "
+        "eventos (las pruebas pequeñas no cuentan); sin eventos medidos, o ya separadas, con todas")
+def fotos_que_quedan():
+    import tempfile
+    from rawflow import timing as T
+    orig = T.HIST
+    T.HIST = Path(tempfile.mkdtemp()) / "tiempos.csv"
+    try:
+        assert T.kept_history() == [] and T.keep_ratio() == 1.0                       # sin nada medido: todas, como antes
+        _hist_eventos(T.HIST)
+        assert T.kept_history() == [(1000, 790), (900, 621), (1044, 682)], T.kept_history()
+        assert abs(T.keep_ratio() - 0.69) < 0.001, T.keep_ratio()
+        assert T.kept_n(1000) == 690 and T.kept_n(5) == 5 and T.kept_n(1000, 1.0) == 1000
+        e, nb = T.Estimator(), 1000 * 25_000_000
+        todas, menos = e.estimate(1000, nb), e.estimate(1000, nb, review=True)
+        assert abs(menos[1] - todas[1]) < 0.01                                         # DxO sigue con todas
+        assert all(0.6 < menos[i] / todas[i] < 0.8 for i in (4, 5)), (todas, menos)     # Retouch4me y Luminar, no
+        # y al pasar el ratón por un paso se ve con cuántas se calculó
+        assert "Con ~690 de las 1,000 fotos" in e.basis(1000, True)[4] and "Con ~" not in e.basis(1000, True)[1]
+        assert not any("Con ~" in t for t in e.basis(1000) + e.basis() + e.basis(5, True))
+        ev = Path(tempfile.mkdtemp())
+        assert e.estimate_event(ev, 1000, nb, 0, review=True)[4] < 0.8 * e.estimate_event(ev, 1000, nb, 0)[4]
+        # reanudado después de la Selección: `n` ya son las buenas, no se descuentan otra vez
+        assert abs(e.estimate_event(ev, 690, nb, 4, review=True)[4] - e.estimate_event(ev, 690, nb, 4)[4]) < 0.01
+    finally:
+        T.HIST = orig
+
+
+@prueba("(22-dic-2026, la misma boda: 3 reintentos en Imagen y «faltan 46 min», los 53 estimados menos los 7 perdidos) Un "
+        "reintento empieza de cero: lo que gastó el intento fallido ni es avance ni alarga los demás pasos; y al cambiar "
+        "la estimación, los pasos hechos y el que está en marcha conservan la suya")
+def reintento_no_es_avance():
+    import time as _t
+    _qt_app()
+    from rawflow import live
+    from rawflow.app import TimePanel
+    live.reset()
+    tp = TimePanel()
+    tp.begin_run([30, 4000, 600, 3180, 13000, 900, 120, 120], 0)
+    tp.dur[0], tp.dur[1], tp.dur[2] = 30.0, 4000.0, 600.0
+    tp.step(3, "run")
+    tp.start[3] -= 420                                          # siete minutos intentando entrar en Imagen
+    assert 2700 < tp.remaining_current() < 2765, tp.remaining_current()
+    tp.retry()
+    assert 3170 < tp.remaining_current() <= 3180, tp.remaining_current()       # (antes: seguían siendo 46 min)
+    assert 419 < tp.lost[3] < 425, tp.lost
+    tp.start[3] = _t.monotonic() - 3180 - 420                   # acaba: 53 min de trabajo + 7 perdidos
+    tp.step(3, "done")
+    assert abs(tp.drift() - 1.0) < 0.01, tp.drift()             # el equipo no va más lento: no se alarga lo demás
+    # tras la Selección, solo cambia lo que aún no empezó
+    tp2 = TimePanel()
+    tp2.begin_run([30, 4000, 600, 3180, 13000, 900, 120, 120], 0)
+    tp2.off = {6}
+    tp2.dur[0], tp2.dur[1] = 30.0, 4100.0
+    tp2.step(2, "run")
+    tp2.set_future([1, 1, 1, 2100, 8500, 600, 80, 80])
+    assert tp2.est == [30, 4000, 600, 2100, 8500, 600, 120, 80], tp2.est
+    # Retouch4me a medias: 341 de 682 hechas cuando se cae; al seguir, falta la mitad, no todo ni nada
+    tp3 = TimePanel()
+    tp3.begin_run([0, 0, 0, 0, 9000, 0, 0, 0], 4)
+    tp3.step(4, "run")
+    tp3.start[4] -= 4500
+    tp3.frac = 0.5
+    tp3.retry()
+    tp3.frac = 0.5
+    assert 4400 < tp3.remaining_current() < 4510, tp3.remaining_current()
+    # y quien lo avisa es la propia línea «↻ REINTENTO» del registro
+    from types import SimpleNamespace
+    from rawflow import app as A, pipeline as pl
+    tp4 = TimePanel()
+    tp4.begin_run([0, 0, 0, 3180, 9000, 0, 0, 0], 3)
+    tp4.step(3, "run")
+    tp4.start[3] -= 420
+    w = SimpleNamespace(timepanel=tp4, last_event="Boda", runscreen=SimpleNamespace(isVisible=lambda: False))
+    A.MainWindow._banner_from_detail(w, pl.Pipeline.retry_line(3, 1, 4, 420.0, "No pude entrar en Imagen."))
+    assert tp4.lost[3] >= 419 and tp4.remaining_current() > 3170, (tp4.lost, tp4.remaining_current())
+
+
+@prueba("(22-dic-2026) Al acabar la Selección IA los tiempos se rehacen con las fotos buenas y se dice en el registro; si "
+        "algo falla al contarlas, el evento sigue")
+def tiempos_tras_la_seleccion():
+    import tempfile
+    from types import SimpleNamespace
+    from unittest import mock
+    _qt_app()
+    from rawflow import app as A, live, timing as T
+    live.reset()
+    orig = T.HIST
+    T.HIST = Path(tempfile.mkdtemp()) / "tiempos.csv"
+    _hist_eventos(T.HIST)
+    ev = Path(tempfile.mkdtemp())
+    try:
+        tp, reg = A.TimePanel(), []
+        w = SimpleNamespace(last_event=ev, run_n=1044, run_bytes=1044 * 25_000_000, timepanel=tp, estimator=T.Estimator(),
+                            steps_off=set(), sel_engine="opencv", _log=reg.append)
+        w._apply_off = lambda est, n, start=0: A.MainWindow._apply_off(w, est, n, start)
+        tp.begin_run(T.Estimator().estimate(1044, w.run_bytes), 0)            # como antes: con todas
+        for i in (0, 1, 2):
+            tp.dur[i] = tp.est[i]
+        antes = list(tp.est)
+        with mock.patch.object(A.core, "good_raws", lambda e: [None] * 682):
+            A.MainWindow._reestimate(w)
+        assert tp.est[:3] == antes[:3] and 0.6 < tp.est[4] / antes[4] < 0.72, (antes, tp.est)
+        assert len(reg) == 1 and "682 fotos buenas (de 1,044)" in reg[0] and "antes," in reg[0], reg
+        with mock.patch.object(A.core, "good_raws", mock.Mock(side_effect=OSError("disco fuera"))):
+            A.MainWindow._reestimate(w)                                       # no se propaga
+        assert len(reg) == 2 and "OSError" in reg[1], reg
+    finally:
+        T.HIST = orig
+
+
+@prueba("(22-dic-2026, la misma boda) El resumen del registro cuenta los reintentos (decía «sin reintentos» siempre: los "
+        "buscaba en un sitio ya vacío) y, si el evento se paró, dice en qué paso en vez de unos «fotos/min» que no valen")
+def resumen_evento_parado():
+    import inspect
+    import tempfile
+    from types import SimpleNamespace
+    from unittest import mock
+    app = _qt_app()
+    from rawflow import app as A
+    malos = [{"paso": 3, "intento": k, "segundos": 130.0} for k in (1, 2, 3)]
+    line = A.event_summary_line(1044, [31.0, 3000.0, 700.0, 400.0], malos, stopped=3)
+    assert line.startswith("Resumen: 1,044 fotos · parado en el paso 4 (Imagen AI) tras "), line
+    assert "fotos/min" not in line and "3 reintentos (6:30 perdidos)" in line, line
+    assert "36.3 fotos/min" in A.event_summary_line(479, [792.0]), A.event_summary_line(479, [792.0])
+    # y de verdad, al terminar un evento
+    w = A.MainWindow()
+    reg = []
+    try:
+        w._log = reg.append
+        w.run_n = 1044
+        w.timepanel.begin_run([30, 3000, 700, 3180, 9000, 900, 120, 120], 0)
+        for i, s in enumerate((31.0, 3000.0, 700.0, 400.0)):
+            w.timepanel.dur[i] = s
+        w.pipe = SimpleNamespace(summary={"reintentos": malos, "failed_step": 3})
+        with mock.patch.object(w.runscreen, "finish", lambda *a, **k: None), \
+                mock.patch.object(w, "_record_history", lambda *a: None):
+            w._on_finished(str(Path(tempfile.mkdtemp())), "No pude entrar en Imagen.")
+        res = [r for r in reg if "Resumen:" in r]
+        assert len(res) == 1 and "paso 4 (Imagen AI)" in res[0] and "3 reintentos" in res[0], reg
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    assert "self.pipe = None" in inspect.getsource(A.MainWindow._on_finished)
+
+
+@prueba("(22-dic-2026, la misma boda: «Imagen AI editando 682 fotos…» sin haber podido ni entrar) El estado del paso 4 dice "
+        "lo que pasa: abrir, entrar, crear el proyecto, subir, editar en la nube y descargar; una vez por fase")
+def estado_paso_imagen():
+    from rawflow import pipeline as pl
+    est, det = [], []
+    p = type("P", (), {"_BRIDGE_N": pl.Pipeline._BRIDGE_N,
+                       "status": type("S", (), {"emit": staticmethod(est.append)})(),
+                       "detail": type("S", (), {"emit": staticmethod(det.append)})()})()
+    pl.Pipeline._imagen_begin(p, 1682)
+    for linea in ("Imagen: abriendo la app…", "Imagen: pide iniciar sesión; entro con la cuenta guardada en RawFlow (a…)",
+                  "Imagen: el perfil «CLEAN» no está en esta cuenta; lo busco en la Biblioteca de perfiles…",
+                  "Imagen: el perfil no trae herramientas; RawFlow marca en cada proyecto Recortar.",
+                  "Imagen: creando el proyecto «Boda»…", "Imagen: subiendo y editando «Boda»…",
+                  "Subiendo a Imagen: 12 %", "Subiendo a Imagen: 13 %", "Imagen editando en la nube: 5 %",
+                  "Imagen editando en la nube: 6 %", "Imagen: descargando ediciones a los DNG…"):
+        pl.Pipeline._imagen_detail(p, linea)
+    assert est == ["Preparando Imagen AI…", "Abriendo Imagen AI…", "Entrando en Imagen AI con tu cuenta…",
+                   "Imagen AI: poniendo tu perfil…",
+                   "Imagen AI: creando el proyecto con 1,682 fotos…", "Subiendo 1,682 fotos a Imagen AI…",
+                   "Imagen AI editando 1,682 fotos en la nube…", "Imagen AI descargando las ediciones…"], est
+    assert len(det) == 11                                                     # el detalle, todas las líneas
+    # un reintento vuelve a contarlo desde el principio; y un proyecto ya creado se dice como lo que es
+    pl.Pipeline._imagen_begin(p, 1)
+    pl.Pipeline._imagen_detail(p, "Imagen: abriendo la app…")
+    pl.Pipeline._imagen_detail(p, "Imagen: retomo el proyecto «Boda» (no se crea otro).")
+    assert est[-3:] == ["Preparando Imagen AI…", "Abriendo Imagen AI…",
+                        "Imagen AI: sigo con el proyecto que ya tenía 1 foto…"], est
+
+
+@prueba("(22-dic-2026, la misma boda: «DaVinci Resolve está abierto y usa la tarjeta gráfica: Retou…» con media pantalla "
+        "libre debajo) En PROBLEMAS, un aviso largo va en dos renglones; con poco sitio, mejor dos avisos enteros que tres "
+        "a medias, y siempre el más nuevo")
+def problemas_dos_renglones():
+    from PySide6.QtGui import QFontMetrics
+    from rawflow import problemas
+    rs, reloj, fin = _rs_con_reloj(1920, 1080)
+    try:
+        largo = ("DaVinci Resolve está abierto y usa la tarjeta gráfica: Retouch4me irá más lento mientras trabaje. "
+                 "Ciérralo si no lo necesitas.")
+        rs.problems = [problemas.parse("2026-12-22 18:24:05  [12 dic 2026 · paso 5 Retouch4me]  ⚠ " + largo),
+                       problemas.parse("2026-12-22 18:40:11  [12 dic 2026 · paso 4 Imagen AI]  ⚠ Imagen no abrió")] * 3
+        fm = QFontMetrics(rs._f(13))
+        filas = rs._prob_fit(420, 5000)
+        assert [len(ls) for _, ls in filas] == [1, 2, 1, 2, 1, 2], filas      # lo más nuevo, primero
+        assert all(fm.horizontalAdvance(x) <= 360 for _, ls in filas for x in ls)
+        assert " ".join(filas[1][1]).rstrip("…") in largo and filas[1][1][0] == filas[3][1][0]
+        alto = rs._prob_h(filas)
+        justo = rs._prob_fit(420, alto - 1)                                   # un poco menos: el más viejo, en uno
+        assert len(justo) == 6 and [len(ls) for _, ls in justo] == [1, 2, 1, 2, 1, 1] and rs._prob_h(justo) < alto
+        assert justo[-1][1][0].endswith("…")
+        poco = rs._prob_fit(420, rs._problems_h(3))                           # con la miniatura: dos, enteros
+        assert [len(ls) for _, ls in poco] == [1, 2] and rs._prob_h(poco) <= rs._problems_h(3), poco
+        nada = rs._prob_fit(420, 50)
+        assert len(nada) == 1 and len(nada[0][1]) == 1                        # (y quien pinta ve que no cabe)
+        rs.problems = []
+        assert rs._prob_fit(420, 500) == [] and rs._prob_h([]) == rs._problems_h(0)
+        rs.problems = [f[0] for f in reversed(filas)]
+        assert rs._two_lines("corto", 300, fm) == ["corto"]
+        ruta = "C:\\" + "x" * 200
+        assert len(rs._two_lines(ruta, 300, fm)) == 1 and rs._two_lines(ruta, 300, fm)[0].endswith("…")
+        rs.problems_path = Path("no-existe.log")
+        _pinta(rs, 1920, 1080)                                                # se pinta sin fallar
+    finally:
+        fin()
+
+
+@prueba("(22-dic-2026, 18:24: al empezar la boda se cerraron cuatro órdenes de Git de otra sesión de Claude) El barrido no "
+        "cierra las herramientas de Git (bash, grep, tail, git…): no se les ve la marca CLAUDECODE y no gastan nada")
+def barrido_respeta_git():
+    from unittest import mock
+    import psutil
+    from rawflow import pipeline as pl
+    g = "C:\\Program Files\\Git\\"
+    for exe in (g + "usr\\bin\\grep.exe", g + "bin\\bash.exe", g + "cmd\\git.exe", g + "mingw64\\bin\\git.exe",
+                g + "mingw64\\libexec\\git-core\\git.exe", "D:/PortableGit/usr/bin/timeout.exe", "C:\\msys64\\usr\\bin\\tail.exe"):
+        assert pl._git_tool(exe), exe
+    for exe in ("", "C:\\Program Files\\Blip\\Blip.exe", "C:\\Digit\\bin\\x.exe", "C:\\Program Files\\Git\\unins000.exe",
+                "C:\\Users\\yo\\git\\mi-proyecto\\servidor.exe"):
+        assert not pl._git_tool(exe), exe
+    cerrados = []
+
+    class P:
+        def __init__(self, pid, exe):
+            self.pid, self.vivo = pid, True
+            self.info = {"pid": pid, "ppid": 77777, "name": exe.rsplit("\\", 1)[1], "exe": exe, "username": "yo"}
+
+        def environ(self):
+            return {"PATH": "x"}                                              # sin la marca
+
+        def memory_info(self):
+            return type("M", (), {"rss": 1})()
+
+        def terminate(self):
+            cerrados.append(self.info["name"])
+            self.vivo = False
+
+        kill = terminate
+
+        def is_running(self):
+            return self.vivo
+
+        def status(self):
+            return "running"
+    procs = [P(1, g + "usr\\bin\\grep.exe"), P(2, g + "usr\\bin\\timeout.exe"), P(3, "C:\\Program Files\\Blip\\Blip.exe")]
+    with mock.patch.object(psutil, "process_iter", lambda attrs=None: procs), \
+            mock.patch.object(psutil, "Process", lambda pid=None: type("Me", (), {"username": lambda self: "yo"})()), \
+            mock.patch.object(pl, "_own_tree", lambda: set()):
+        pl.background_sweep(lambda m: None)
+    assert cerrados == ["Blip.exe"], cerrados
+
+
+@prueba("(22-dic-2026) El aviso «la prueba no alcanza» de Imagen cuenta las fotos que de verdad subirán: con 1,000 de prueba "
+        "y 1,044 RAW no molesta (tras la Selección quedan 825 como mucho); si ni así alcanza, lo dice con esa cuenta")
+def prueba_imagen_con_las_buenas():
+    import datetime
+    import tempfile
+    from types import SimpleNamespace
+    from unittest import mock
+    _qt_app()
+    from rawflow import app as A, imagen_win as I, timing as T
+    orig = T.HIST
+    T.HIST = Path(tempfile.mkdtemp()) / "tiempos.csv"
+    _hist_eventos(T.HIST)
+    plan = {"prueba": True, "quedan": 1000, "total": 1000,
+            "cuando": datetime.datetime(2026, 12, 22, 18, 0).astimezone()}
+    vistos = []
+    w = SimpleNamespace(steps_off=set(), sel_engine="opencv", _imagen_key=lambda: "", _stop_countdown=lambda: None,
+                        status=SimpleNamespace(setText=lambda t: None), _menu_editor=lambda on: None,
+                        _log=lambda t: None, log=lambda t: None)
+    w._review_expected = lambda: A.MainWindow._review_expected(w)
+    trial = lambda n: A.MainWindow._imagen_trial_ok(w, n)                      # noqa: E731
+    try:
+        with mock.patch.object(I, "plan", lambda: plan), mock.patch.object(A, "editor", lambda: "imagen"), \
+                mock.patch("rawflow.ux_dialogos.choose", lambda *a, **k: (vistos.append(a[2]), "no")[1]), \
+                mock.patch.object(A.core, "SYSTEM", "Windows"):
+            assert trial(1044) is True and not vistos
+            plan.update(quedan=700)
+            assert trial(1044) is False and "quedan 700 de 1,000 fotos" in vistos[-1], vistos
+            assert "este evento trae 1,044 (hasta 825 tras la Selección IA)" in vistos[-1], vistos[-1]
+            w.steps_off = {A.STEP_SEL}                                         # sin Selección, suben todas
+            plan.update(quedan=1000)
+            assert trial(1044) is False and "tras la Selección" not in vistos[-1], vistos[-1]
+    finally:
+        T.HIST = orig
+
+
+@prueba("(22-dic-2026, en la pantalla de la boda: «3.1 s por foto» y al lado «3,3 s/foto») Todos los números van igual, como "
+        "los escribe Windows en Guatemala: 1,044 y 3.3; y el .csv del historial usa el decimal de cada equipo, que es el "
+        "que entiende su Excel")
+def numeros_iguales():
+    import re
+    import tempfile
+    _qt_app()
+    from rawflow import runscreen, ux
+    assert runscreen._dec(3.33) == "3.3" and runscreen._dec(2.5, 0) in ("2", "3")
+    it = [{"fecha": "2026-12-22T19:33", "nombre": "Boda", "fotos": 1044, "segundos": 4086, "ok": False}]
+    d = Path(tempfile.mkdtemp())
+    ux.history_csv(it, d / "coma.csv", dec=",")
+    ux.history_csv(it, d / "punto.csv", dec=".")
+    assert ";68,1;" in (d / "coma.csv").read_text("utf-8-sig") and ";68.1;" in (d / "punto.csv").read_text("utf-8-sig")
+    # ningún texto de la aplicación vuelve a poner la coma de decimal a mano (salvo el .csv y los que leen números)
+    raiz = Path(__file__).resolve().parent.parent / "rawflow"
+    malos = []
+    for f in raiz.rglob("*.py"):
+        if "seleccion" in f.name or f.name.endswith("_run.py"):
+            continue
+        for k, ln in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            if '.replace(".", ",")' in ln or re.search(r':,\}.*\.replace\(",", "\."\)(?! if dot)', ln):
+                malos.append(f"{f.name}:{k}")
+    assert not malos, malos
+
+
+@prueba("(22-dic-2026) CineSlide aprende su ritmo con las fotos finales que usa, no con todos los RAW del evento (con 1,044 RAW "
+        "y 682 finales, el siguiente evento salía un tercio más corto de lo que era)")
+def cineslide_ritmo_con_finales():
+    import tempfile
+    from rawflow import pipeline as pl
+    tmp = Path(tempfile.mkdtemp(prefix="rf_cs_"))
+    try:
+        ev = tmp / "Boda"
+        final = pl.deliver_dir(ev, set())
+        final.mkdir(parents=True)
+        for k in range(4):
+            (final / f"F{k}.jpg").write_bytes(b"jpg" * (k + 1))
+        r, _det, _av, p = _present_con(_cs_falso(tmp), ev)
+        assert r != "skip" and p.work[pl.STEP_PRES] == (4, 30), (r, p.work)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prueba("(22-dic-2026) Las ventanas de cada prueba se borran de verdad al terminarla: Qt no cumple un «deleteLater» pedido "
+        "fuera del bucle de eventos, y las de pruebas ya pasadas seguían vivas (y animándose) durante las siguientes")
+def ventanas_de_prueba_se_borran():
+    import gc
+    from PySide6.QtWidgets import QWidget
+    import shiboken6
+    app, puesto = _qt_app(), gc.isenabled()
+    a = QWidget()
+    a.deleteLater()
+    app.processEvents()
+    assert shiboken6.isValid(a)                             # Qt la deja viva: por eso hace falta la limpieza
+    estado = []
+
+    class Chivato:
+        def __del__(self):
+            estado.append(gc.isenabled())
+    p = QWidget()
+    p.yo = p                                                # olvidada y en ciclo: solo la encuentra el recolector
+    x = QWidget(p)
+    x.host, x.chivato = p, Chivato()
+    x.deleteLater()                                         # un hijo con el borrado pendiente (un aviso que se va)
+    app.processEvents()
+    assert not estado
+    del p, x
+    _limpiar_ventanas()
+    assert not shiboken6.isValid(a) and estado == [False], estado
+    assert gc.isenabled() == puesto
+
+
+@prueba("(22-dic-2026) La memoria se recoge solo en el hilo de la interfaz: en automático corría en otro (10 de 10 veces "
+        "con la ventana abierta), y Qt se cae si le borran desde otro hilo un temporizador en marcha")
+def recolector_en_la_interfaz():
+    import gc
+    import inspect
+    from PySide6.QtWidgets import QWidget
+    from rawflow import app as ra, ux
+    app = _qt_app()
+    puesto, principal = gc.isenabled(), threading.main_thread()
+    hilos, borrada = [], []
+
+    def apunta(fase, _info):
+        if fase == "start":
+            hilos.append(threading.current_thread())
+
+    class Chivato:
+        def __del__(self):
+            borrada.append(threading.current_thread())
+
+    def crea(n):                                         # un hilo que no para de crear objetos (la copia, DxO…)
+        for _ in range(n):
+            a = []
+            a.append(a)
+    r = ux.Recolector(app)
+    try:
+        assert not gc.isenabled() and r._t.isActive() and r._t.interval() == 1000
+        gc.collect()
+        gc.callbacks.append(apunta)
+        r._t.setInterval(10)
+        p = QWidget()
+        p.yo, p.chivato = p, Chivato()                   # una ventana olvidada, en ciclo: solo la encuentra el recolector
+        del p
+        h = threading.Thread(target=crea, args=(60000,))
+        h.start()
+        fin = time.monotonic() + 20
+        while (h.is_alive() or not borrada) and time.monotonic() < fin:
+            app.processEvents()
+            time.sleep(0.002)
+        h.join()
+        assert borrada == [principal] and hilos and set(hilos) == {principal}, (borrada, set(hilos))
+        r._t.stop()
+        gc.collect()
+        k = len(hilos)
+        assert r.mira() == 0 and len(hilos) == k         # sin nada nuevo, no recoge
+        crea(3000)
+        assert r.mira() >= 3000 and len(hilos) == k + 1  # y con lo suficiente, sí
+    finally:
+        if apunta in gc.callbacks:
+            gc.callbacks.remove(apunta)
+        r._t.stop()
+        r.deleteLater()
+        (gc.enable if puesto else gc.disable)()
+    src = inspect.getsource(ra.main)                     # puesto antes de crear la ventana
+    assert 0 < src.index("ux.Recolector(app)") < src.index("MainWindow()")
+
+
+@prueba("(22-dic-2026) Lo que ocupa cada programa se deja de medir si la lista se rehace o la página se cierra (antes, cada "
+        "«Actualizar» dejaba otro hilo recorriendo los miles de archivos de DxO hasta el final)")
+def medir_se_para():
+    import threading
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow.gestor import programas_ui as U
+    seguir, medidos, emitidos = threading.Event(), [], []
+
+    def dir_size(d):
+        medidos.append(d)
+        if len(medidos) == 1:
+            seguir.wait(5)
+        return 7
+    pag = SimpleNamespace(_batch=0, stat_disk=SimpleNamespace(num=SimpleNamespace(setText=lambda t: None)),
+                          _bridge=SimpleNamespace(size=SimpleNamespace(emit=lambda *a: emitidos.append(a))))
+    sts = [SimpleNamespace(prog=SimpleNamespace(key=k)) for k in ("dxo", "bridge", "luminar")]
+    antes = set(threading.enumerate())
+    with mock.patch.object(U, "dir_size", dir_size), mock.patch.object(U, "install_dir", lambda s: s.prog.key):
+        U.ProgramsPage._measure(pag, sts)
+        t1 = [t for t in threading.enumerate() if t not in antes and t.name == "programas-tamano"]
+        pag._batch += 1                                     # «Actualizar» a mitad de la primera
+        seguir.set()
+        [t.join(5) for t in t1]
+        assert medidos == ["dxo"] and len(emitidos) == 1, (medidos, emitidos)
+        pag._bridge.size.emit = mock.Mock(side_effect=RuntimeError("Signal source has been deleted"))
+        U.ProgramsPage._measure(pag, sts)                   # página cerrada: el hilo termina sin error
+        [t.join(5) for t in threading.enumerate() if t.name == "programas-tamano" and t not in antes]
+        assert medidos == ["dxo", "dxo"], medidos
+
+
+@prueba("(22-dic-2026, la caída 0xC0000005 de la 273 en adelante) Un aviso no guarda a su ventana: si nadie más la usaba, al "
+        "irse él se borraban el uno al otro. Tampoco la guarda ninguna otra pieza de las que se borran solas")
+def aviso_no_guarda_su_ventana():
+    import ast
+    import weakref
+    from PySide6.QtWidgets import QWidget
+    import shiboken6
+    from rawflow import ux
+    app = _qt_app()
+    una, otra = QWidget(), QWidget()
+    for v in (una, otra):
+        v.resize(900, 600)
+        v.show()
+    a, b = ux.toast(una, "Ruta copiada", "ok", 60000), ux.toast(otra, "En otra ventana", "info", 60000)
+    assert a.host is una and ux.Toast._de(una) == [a] and ux.Toast._de(otra) == [b]
+    queda = weakref.ref(una)
+    del una
+    app._ventana_del_aviso = queda()                        # (si la guarda: un ✗ aquí, y no otra caída dentro de 60 s)
+    assert app._ventana_del_aviso is None, "el aviso sujeta a su ventana"
+    assert not shiboken6.isValid(a) and ux.Toast._de(otra) == [b] and a not in ux.Toast._live
+
+    def guarda_a_su_padre(c) -> bool:                       # super().__init__(X) y además self.algo = X
+        ini = next((m for m in c.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"), None)
+        if ini is None or "self.deleteLater" not in ast.unparse(c):
+            return False
+        padre = {x.id for n in ast.walk(ini) if isinstance(n, ast.Call) and ast.unparse(n.func) == "super().__init__"
+                 for x in n.args if isinstance(x, ast.Name)}
+        return any(isinstance(x, ast.Name) and x.id in padre
+                   for n in ast.walk(ini) if isinstance(n, ast.Assign) and "self." in ast.unparse(n.targets[0])
+                   for x in (n.value.elts if isinstance(n.value, ast.Tuple) else [n.value]))
+    vieja = "class T(QWidget):\n def __init__(self, h, k):\n  super().__init__(h)\n  self.h, self.k = h, k\n  self.deleteLater()"
+    assert guarda_a_su_padre(ast.parse(vieja).body[0])      # (así era)
+    raiz = Path(ux.__file__).resolve().parent.parent
+    malas = [f"{f.name}: {c.name}" for d in ("ui", "gestor") for f in (raiz / d).glob("*.py")
+             for c in ast.walk(ast.parse(f.read_text(encoding="utf-8")))
+             if isinstance(c, ast.ClassDef) and guarda_a_su_padre(c)]
+    assert not malas, malas
+
+
+@prueba("(22-dic-2026) RawFlow reserva 281 MB con la ventana abierta, y no 924: numpy guarda memoria por cada hilo del "
+        "procesador al cargarse, y se le dice que use 4 antes de cualquier otro import")
+def numpy_reserva_poco():
+    src = (Path(__file__).resolve().parent.parent / "RawFlow.py").read_text(encoding="utf-8")
+    cabeza = src.partition('if __name__ == "__main__":')[0]
+    assert not [x for x in cabeza.splitlines() if x.startswith(("from", "import")) and x not in ("import os", "import sys")]
+    env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
+    r = subprocess.run([sys.executable, "-c", cabeza + "import numpy, psutil\nm = psutil.Process().memory_info()\n"
+                        "print(os.environ['OPENBLAS_NUM_THREADS'], getattr(m, 'private', 0) // 2 ** 20)"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    hilos, mb = r.stdout.split()
+    assert hilos == "4" and int(mb) < 300, (r.stdout, r.stderr[-300:])      # (sin el límite, 758 en 28 hilos)
+
+
+@prueba("(23-dic-2026, «mejora el chequeo de los programas para revisar que los perfiles estén instalados correctamente») No "
+        "basta con que haya un «CINEMA»: se mira por dentro. DxO, su salida (y la pone, con PureRAW cerrado); Arams, sus "
+        "módulos; Luminar, que cambie algo; Bridge, Camera Raw; JPEGmini, que reemplace; CineSlide, su versión")
+def chequeo_a_fondo():
+    import json
+    import tempfile
+    from unittest import mock
+    from rawflow import cineslide_mcp as cm, core, jpegmini_win as jm, luminar_win as lw, preajustes as pj, programas
+    from rawflow import retouch_engine as r
+    d = Path(tempfile.mkdtemp())
+    dice = lambda got: [x for _, x in got.lines]      # noqa: E731
+    fab = json.loads((pj.base_dir() / "dxo_CINEMA.json").read_text(encoding="utf-8"))
+    shutil.rmtree(pj.backup_dir(), ignore_errors=True)
+    try:
+        # --- DxO
+        f, abierto = d / "ProcessingPresets.json", [False]
+        pon = lambda *ps: f.write_text(json.dumps([{"id": 9, "name": "Otro"}, *ps]), encoding="utf-8")      # noqa: E731
+        lee = lambda: [x for x in json.loads(f.read_text(encoding="utf-8")) if x["name"] == "CINEMA"]       # noqa: E731
+        with mock.patch.object(pj, "_dxo_file", lambda: f), mock.patch.object(pj, "_is_open", lambda k: abierto[0]):
+            pon(dict(fab, id=1))
+            antes = f.read_bytes()
+            got = pj.examine("dxo")
+            assert got.kind == "listo" and dice(got) == ["«CINEMA» · DeepPRIME XD3 · solo DNG, comprimido",
+                                                         "Igual que la copia que guarda RawFlow"], got
+            assert f.read_bytes() == antes and sorted(x.name for x in d.iterdir()) == [f.name]      # bien: no se toca nada
+            # otra salida: con PureRAW abierto se dice (al cerrarse la volvería a escribir); cerrado, se pone
+            pon(dict(fab, id=1, JpegOutputFormat=True, ProcessingTypedValue=3, LuminanceValue=12))
+            antes, abierto[0] = f.read_bytes(), True
+            got = pj.examine("dxo")
+            assert got.kind == "aviso" and "cierra PureRAW" in got.text and f.read_bytes() == antes, got
+            abierto[0] = False
+            got = pj.examine("dxo")
+            cur = lee()[0]
+            assert got.kind == "puesto" and cur["JpegOutputFormat"] is False and cur["ProcessingTypedValue"] == core.DXO_XD3
+            assert cur["LuminanceValue"] == 12 and "luminancia" in dice(got)[1] and "→ 12" in dice(got)[1], got     # lo tuyo se queda
+            assert (d / "ProcessingPresets.backup-antes-de-RawFlow.json").read_bytes() == antes                    # y con copia
+            assert pj.examine("dxo").kind == "listo"
+            assert all(cur.get(k) == v for k, v in core.DXO_MUST.items() if v or k in fab)
+            pon(dict(fab, id=1), dict(fab, id=2))
+            got = pj.examine("dxo")
+            assert got.kind == "aviso" and "Hay 2 preajustes «CINEMA»" in got.text, got
+            f.write_text("esto no es un JSON", encoding="utf-8")
+            with mock.patch.object(core, "pureraw_presets_file", lambda app="": f):      # (en GitHub no hay PureRAW)
+                assert pj.examine("dxo").kind in ("aviso", "mal")           # roto: se dice, sin tumbar el resto
+        # --- Arams: cada retoque con su módulo
+        suyo = json.loads((pj.base_dir() / "arams_CINEMA.json").read_text(encoding="utf-8"))
+        cadena = [{"id": x["id"], "User Params": {"Alpha1": (x.get("params") or {}).get("Alpha1", 100) / 100}}
+                  for x in suyo["preset"] if x.get("selected")]
+        fallo = [None]
+
+        def plan(name):
+            if fallo[0]:
+                raise r.EngineUnavailable(fallo[0])
+            return cadena
+        with mock.patch.object(pj, "status", lambda k: ("ok", "")), mock.patch.object(r, "read_preset", lambda n: suyo), \
+                mock.patch.object(r, "plan", plan):
+            got = pj.examine("arams")
+            assert got.kind == "listo" and got.text == f"«CINEMA» · {len(cadena)} retoques con su módulo", got
+            assert all(x["id"] in dice(got)[0] for x in cadena) and dice(got)[1].startswith("Igual que la copia"), got
+            for motivo, clase, trozo in (("no está instalado el plugin «Heal»", "mal", "Falta el módulo «Heal»"),
+                                         ("el preajuste «CINEMA» no tiene ningún retoque activo", "mal", "ningún retoque"),
+                                         ("el preajuste lleva una LUT", "aviso", "manejar la ventana de Arams")):
+                fallo[0] = motivo
+                got = pj.examine("arams")
+                assert got.kind == clase and trozo in got.text, (motivo, got)
+            fallo[0], otro = None, json.loads(json.dumps(suyo))
+            uno = next(x for x in otro["preset"] if x.get("selected"))
+            uno["selected"] = False
+            with mock.patch.object(r, "read_preset", lambda n: otro):
+                got = pj.examine("arams")
+                assert got.kind == "listo" and f"{uno['id']} " in dice(got)[1] and "→ apagado" in dice(got)[1], got   # tus cambios
+        # --- Luminar: que esté, que cambie algo y que no haya dos
+        tpl = json.loads((pj.base_dir() / "luminar/CINEMA.lnp/template.lmps").read_text(encoding="utf-8"))
+        us = d / "Luminar Neo" / "Data" / "Presets" / "Users"
+
+        def lnp(uid, x):
+            (us / f"{uid}.lnp").mkdir(parents=True, exist_ok=True)
+            (us / f"{uid}.lnp" / "template.lmps").write_text(json.dumps(x), encoding="utf-8")
+        with mock.patch.object(lw, "DATA", d / "Luminar Neo"):
+            lnp("a", tpl)
+            got = pj.examine("luminar")
+            assert got.kind == "listo" and got.text == "«CINEMA» · Mejora IA · Supercontraste", got
+            lnp("b", tpl)
+            assert "Hay 2 preajustes «CINEMA» en Luminar" in pj.examine("luminar").text
+            shutil.rmtree(us / "b.lnp")
+            lnp("a", dict(tpl, layers_array=[]))
+            got = pj.examine("luminar")
+            assert got.kind == "mal" and "está vacío" in got.text, got
+        # --- Bridge, CineSlide y JPEGmini no llevan preajuste, pero necesitan lo suyo
+        with mock.patch.object(pj, "camera_raw", lambda: None):
+            assert pj.examine("bridge").kind == "mal" and "Camera Raw" in pj.examine("bridge").text
+        with mock.patch.object(pj, "camera_raw", lambda: Path(sys.executable)):
+            assert pj.examine("bridge").kind == "listo"
+        cs = d / "cs"
+        cs.mkdir()
+        with mock.patch.object(programas, "cineslide_dir", lambda: cs):
+            for v, clase in (("9.10", "aviso"), ("10.6", "listo")):
+                (cs / "CineSlide.py").write_text(f'VERSION_MOTOR = "{v}"\n', encoding="utf-8")
+                assert pj.examine("cineslide").kind == clase and v in pj.examine("cineslide").text, v
+            assert cm.version(cs) == (10, 6)
+        mini = d / "mini"
+        mini.mkdir()
+        entero = [{"rule": {"m": "full"}}]
+        reemplaza = {"id": "r", "name": "Reemplazar originales", "builtIn": "replace", "to": {"kind": "replace"}, "sizes": entero}
+        copias = {"id": "c", "name": "Copias", "to": {"kind": "folder"}, "sizes": entero}
+        mini_pon = lambda sel, *ps: (mini / "presets.json").write_text(      # noqa: E731
+            json.dumps({"selectedId": sel, "presets": list(ps)}), encoding="utf-8")
+        with mock.patch.object(jm, "_appdata", lambda: mini), mock.patch.object(jm, "_running", lambda: False):
+            assert pj.examine("jpegmini").kind == "abrir"                    # recién instalado
+            mini_pon("r", reemplaza, copias)
+            assert pj.examine("jpegmini").kind == "listo"
+            mini_pon("c", reemplaza, copias)
+            got = pj.examine("jpegmini")
+            assert got.kind == "puesto" and json.loads((mini / "presets.json").read_text(encoding="utf-8"))["selectedId"] == "r", got
+            mini_pon("c", copias)                                            # sin «Reemplazar» que elegir: se dice qué hacer
+            got = pj.examine("jpegmini")
+            assert got.kind == "mal" and "Reemplazar originales" in got.text and "Reintentar" not in got.text, got
+        # --- al abrir RawFlow solo se mira: ni DxO ni JPEGmini se cambian (igual los estás usando a mano)
+        vistos = []
+        malo = pj.Chequeo("mal", "Falta algo", [("mal", "Falta el módulo «Heal»")])
+        with mock.patch.dict(os.environ, RAWFLOW_SIN_APPS="0"), mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(core, "is_pureraw", lambda a: True), mock.patch.object(r, "BIN", Path(sys.executable)), \
+                mock.patch.object(lw, "app_path", lambda: "x"), mock.patch.object(programas, "bridge", lambda: "x"), \
+                mock.patch.object(pj, "ensure_dxo", lambda *a: (True, "")), mock.patch.object(pj, "ensure_arams", lambda: (True, "")), \
+                mock.patch.object(pj, "ensure_luminar", lambda: (False, "no hay carpeta")), \
+                mock.patch.object(pj, "examine", lambda k: vistos.append(k) or malo):
+            assert pj.check("x") == ([], ["Luminar Neo: no hay carpeta", "Retouch4me Arams: Falta el módulo «Heal»",
+                                          "Adobe Bridge: Falta el módulo «Heal»"]), pj.check("x")
+            assert set(vistos) == {"arams", "bridge"}, vistos
+    finally:
+        shutil.rmtree(pj.backup_dir(), ignore_errors=True)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _ldb_varint(n: int) -> bytes:
+    out = bytearray()
+    while n >= 0x80:
+        out.append(n & 0x7F | 0x80)
+        n >>= 7
+    return bytes(out + bytes([n]))
+
+
+def _ldb_bloque(pares) -> bytes:
+    """Un bloque de LevelDB: cada clave solo lleva lo que cambia con la de antes."""
+    out, ant = b"", b""
+    for k, v in pares:
+        n = next((i for i, (a, b) in enumerate(zip(ant, k)) if a != b), min(len(ant), len(k)))
+        out += _ldb_varint(n) + _ldb_varint(len(k) - n) + _ldb_varint(len(v)) + k[n:] + v
+        ant = k
+    return out + struct.pack("<II", 0, 1)
+
+
+def _ldb_snappy(b: bytes) -> bytes:
+    """Snappy con lo justo: letras tal cual, de 60 en 60 (y un primer trozo largo, que se escribe de otra manera)."""
+    out, i = _ldb_varint(len(b)), 0
+    while i < len(b):
+        largo = min(len(b) - i, 300 if i == 0 else 60)
+        out += (bytes([61 << 2]) + struct.pack("<H", largo - 1) if largo > 60 else bytes([(largo - 1) << 2])) + b[i:i + largo]
+        i += largo
+    return out
+
+
+def _ldb_tabla(filas) -> bytes:
+    """Una tabla .ldb: dos bloques (uno con Snappy, otro sin), su índice y su pie. `filas`: [(clave, orden, valor)]."""
+    pares = [(k + struct.pack("<Q", orden << 8 | (v is not None)), v or b"") for k, orden, v in sorted(filas)]
+    medio = (len(pares) + 1) // 2
+    out, indice = b"", []
+    for trozo, snappy in ((pares[:medio], True), (pares[medio:], False)):
+        if trozo:
+            blk = _ldb_snappy(_ldb_bloque(trozo)) if snappy else _ldb_bloque(trozo)
+            indice.append((trozo[-1][0], _ldb_varint(len(out)) + _ldb_varint(len(blk))))
+            out += blk + bytes([snappy]) + b"crc."
+    ix = _ldb_bloque(indice)
+    asas = _ldb_varint(0) + _ldb_varint(0) + _ldb_varint(len(out)) + _ldb_varint(len(ix))
+    return out + ix + b"\0crc." + asas.ljust(40, b"\0") + bytes.fromhex("57fb808b247547db")
+
+
+def _ldb_diario(lotes) -> bytes:
+    """El diario .log: lotes [(orden, [(clave, valor o None = borrar)])], partidos en bloques de 32 KB."""
+    out = b""
+    for orden, ops in lotes:
+        d = struct.pack("<QI", orden, len(ops))
+        for k, v in ops:
+            d += bytes([v is not None]) + _ldb_varint(len(k)) + k + (b"" if v is None else _ldb_varint(len(v)) + v)
+        primero = True
+        while primero or d:
+            hueco = 32768 - len(out) % 32768
+            if hueco < 7:
+                out += b"\0" * hueco
+                continue
+            trozo, d = d[:hueco - 7], d[hueco - 7:]
+            tipo = (1 if primero else 4) if not d else (2 if primero else 3)
+            out += b"crc." + struct.pack("<HB", len(trozo), tipo) + trozo
+            primero = False
+    return out
+
+
+@prueba("(23-dic-2026, «verifica que Imagen tenga su perfil con sus 5 herramientas activadas») Lo que Imagen tiene marcado se "
+        "lee de su propio almacén, sin abrirla y sin tocarlo: manda lo último que escribió (tabla o diario), otra cuenta o un "
+        "tipo de foto sin estrenar no cuentan, y un archivo roto no estorba. El «Chequeo» lo dice, y si falta una, cuál")
+def imagen_datos_almacen():
+    import json
+    import tempfile
+    from unittest import mock
+    from rawflow import core, imagen_datos as idt, imagen_win as iw, preajustes as pj
+    assert idt.unsnappy(b"\x0a\x04ab\x11\x02") == b"ababababab"               # (una copia que se pisa a sí misma)
+    assert idt.unsnappy(b"\x08\x0cabcd\x0e\x04\x00") == b"abcdabcd"           # …y una con el sitio en dos bytes
+    for roto in (b"\x05\x04ab", b"\x04\x11\x02"):
+        try:
+            idt.unsnappy(roto)
+            raise AssertionError("tenía que fallar")
+        except ValueError:
+            pass
+    clave = lambda uid: b"_file://\x00\x01userConfig_user-" + uid.encode()      # noqa: E731
+
+    def conf(si, tipo="WEDDING", nuevo=False, relleno=0, utf16=False) -> bytes:
+        x = json.dumps({"advancedOptions": {tipo: {n: c in si for c, n in iw.TOOL_API.items()}}, "nota": "ñ" * relleno,
+                        "photographyTypesMetadata": {tipo: {"isFirstUse": nuevo}}}, ensure_ascii=False)
+        return b"\x00" + x.encode("utf-16-le") if utf16 else b"\x01" + x.encode("latin-1")
+    cinco, todas = list(iw.TOOLS_ON), list(iw.TOOLS_ON) + list(iw.TOOLS_OFF)
+    d = Path(tempfile.mkdtemp())
+
+    def ve(uid="77", tipo="WEDDING"):
+        g = idt.tools(uid, tipo, d)
+        return None if g is None else sorted(c for c, n in iw.TOOL_API.items() if g[n])
+    try:
+        assert ve() is None and idt.tools("", "WEDDING", d) is None
+        otras = [(b"_file://\x00\x01" + n, i, b"\x01{}") for i, n in enumerate((b"aaa", b"projectsLayout", b"zzz"), 1)]
+        (d / "000005.ldb").write_bytes(_ldb_tabla(otras + [(clave("77"), 10, conf(cinco[:2])),
+                                                           (clave("88"), 11, conf(cinco, nuevo=True))]))
+        assert ve() == sorted(cinco[:2]) and ve("88") is None and ve("99") is None          # 88: sin estrenar · 99: otra cuenta
+        assert ve(tipo="EVENTS") is None
+        # el diario manda sobre la tabla (es lo último), también partido en varios bloques de 32 KB y en UTF-16
+        (d / "000007.log").write_bytes(_ldb_diario([(20, [(clave("77"), conf(cinco[:1]))]),
+                                                    (21, [(b"otra", b"\x01x"), (clave("77"), conf(cinco, relleno=50000))])]))
+        assert ve() == sorted(cinco)
+        (d / "000009.log").write_bytes(_ldb_diario([(30, [(clave("77"), conf(cinco[1:], relleno=20000, utf16=True))])]))
+        assert ve() == sorted(cinco[1:])
+        (d / "000011.ldb").write_bytes(_ldb_tabla([(clave("77"), 40, conf(todas))]))        # …y no al revés: una tabla más nueva
+        assert ve() == sorted(todas)
+        antes = {p.name: p.read_bytes() for p in d.iterdir()}
+        (d / "000013.ldb").write_bytes(b"\xff" * 90)                                       # a medio escribir
+        (d / "000014.log").write_bytes(b"\x01\x02\x03" * 40)
+        assert ve() == sorted(todas)
+        assert all((d / n).read_bytes() == b for n, b in antes.items())                    # nunca se escribe
+        (d / "000015.log").write_bytes(_ldb_diario([(50, [(clave("77"), None)])]))         # la app lo borró
+        assert ve() is None
+        # --- lo que dice el «Chequeo»
+        def pon(si):
+            (d / "000017.log").write_bytes(_ldb_diario([(60, [(clave("77"), conf(si))])]))
+        core.user_settings().remove("imagen_herramientas")
+        plan = [None]
+        with mock.patch.object(iw, "no_apps", lambda: False), mock.patch.object(iw, "account", lambda: "77"), \
+                mock.patch.object(idt, "folder", lambda: d), mock.patch.object(iw, "profile_seen", lambda want="": "2026-12-23"), \
+                mock.patch.object(iw, "plan", lambda: plan[0]):
+            pon(cinco)
+            assert sorted(iw.tools_now()) == sorted(cinco) and iw.tools_text() == "con sus 5 herramientas"
+            got = pj.examine("imagen")
+            assert got.kind == "listo" and got.text == "«CLEAN & CRISP» listo · con sus 5 herramientas", got
+            todo = "\n".join(x for _, x in got.lines)
+            assert "5 herramientas activadas: " in todo and all(iw.TOOL_NAMES[c] in todo for c in iw.TOOLS_ON), todo
+            assert "Suavizar la piel, apagada" in todo, todo
+            pon([c for c in todas if c != "fondo"])
+            got = pj.examine("imagen")
+            assert iw.tools_text() == "ahora sin Máscara de fondo" and got.kind == "aviso", got
+            assert "apagada Máscara de fondo y encendida Suavizar la piel" in got.text and "próximo evento" in got.text, got
+            # la prueba de Imagen: si no alcanza para un evento como el último, se avisa antes de empezar otro
+            pon(cinco)
+            core.user_settings().setValue("imagen_herramientas", json.dumps({"77": {
+                "dia": "2026-12-23", "estan": cinco, "fotos": 682, "vistas": dict.fromkeys(cinco, 682)}}))
+            for p, clase, trozo in (({"prueba": True, "quedan": 318}, "aviso", "te quedan 318 fotos y tu último evento tuvo 682"),
+                                    ({"prueba": True, "quedan": 1500}, "listo", "te quedan 1,500 fotos"),
+                                    ({"prueba": True, "quedan": 0}, "mal", "La prueba de Imagen se acabó"),
+                                    ({"prueba": False, "quedan": None}, "listo", "Plan de Imagen: de pago")):
+                plan[0] = p
+                got = pj.examine("imagen")
+                assert got.kind == clase and any(trozo in x for _, x in got.lines), (p, got)
+            assert any("visto en sus 682 fotos" in x and "Recortar 682" in x for _, x in got.lines), got
+        assert iw.tools_now() is None                                                      # en pruebas, nunca el de verdad
+    finally:
+        core.user_settings().remove("imagen_herramientas")
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@prueba("(23-dic-2026) Lo que cuenta es la foto: tras bajar las ediciones se mira en los DNG cuántas llevan cada herramienta de "
+        "Imagen, se dice en el registro y se guarda para el «Chequeo»; si una no sale en ninguna, o si suavizó la piel, se avisa")
+def imagen_herramientas_en_las_fotos():
+    import inspect
+    import json
+    import tempfile
+    from unittest import mock
+    from rawflow import core, imagen_win as iw
+    d = Path(tempfile.mkdtemp())
+    todas = (b'crs:HasCrop="True" crs:CropAngle="-1.35"', b'"Imagen Subject Mask"', b'"Imagen Masks - Whiten Teeth"',
+             b'"Imagen Background Mask"')
+
+    def dng(i, *que):
+        xmp = b'<x:xmpmeta crs:Temperature="5200" ' + b" ".join(que) + b"></x:xmpmeta>"
+        ifd = struct.pack("<H", 1) + struct.pack("<HHII", 700, 1, len(xmp), 8 + 2 + 12 + 4) + struct.pack("<I", 0)
+        (d / f"{i:03d}.dng").write_bytes(b"II*\x00" + struct.pack("<I", 8) + ifd + xmp + b"\0" * 60)
+        return d / f"{i:03d}.dng"
+    core.user_settings().remove("imagen_herramientas")
+    try:
+        fotos = [dng(i, *todas) for i in range(30)] + [dng(30, b'crs:HasCrop="False" crs:CropAngle="0.00"'),
+                                                       dng(31, b"<crs:HasCrop>True</crs:HasCrop>")]
+        got = core.imagen_tools_in(fotos)
+        assert got == {"recortar": 31, "enderezar": 30, "sujeto": 30, "dientes": 30, "fondo": 30, "piel": 0}, got
+        logs = []
+        with mock.patch.object(iw, "account", lambda: "77"):
+            core.user_settings().setValue("imagen_herramientas", json.dumps({"77": {"dia": "x", "estan": list(iw.TOOLS_ON)}}))
+            assert iw._tools_in_photos(logs.append, fotos) == got
+            assert len(logs) == 1 and "Recortar 31" in logs[0] and "(de 32)" in logs[0], logs
+            nota = iw.tools_noted()
+            assert nota["fotos"] == 32 and nota["vistas"]["fondo"] == 30 and nota["estan"] == list(iw.TOOLS_ON), nota
+            # sin máscara de fondo en ninguna y con la piel suavizada: dos avisos; los dientes, con 24 fotos, no dicen nada
+            logs.clear()
+            iw._tools_in_photos(logs.append, [dng(i, *todas[:2], b'"Imagen Masks - Smooth Skin"') for i in range(24)])
+            assert [x for x in logs if x.startswith("⚠")] == logs[1:] and len(logs) == 3, logs
+            assert "no aplicó Máscara de fondo en ninguna" in logs[1] and "Suavizar la piel" in logs[2], logs
+            logs.clear()                                      # una prueba de 5 fotos: que falte una es normal
+            iw._tools_in_photos(logs.append, [dng(i, todas[0]) for i in range(5)])
+            assert len(logs) == 1, logs
+    finally:
+        core.user_settings().remove("imagen_herramientas")
+        shutil.rmtree(d, ignore_errors=True)
+    src = inspect.getsource(iw._download_edits)
+    assert src.index('record("descarga"') < src.index("_tools_in_photos(")
+
+
+@prueba("(23-dic-2026, «Boda - 12 dic 2026»: Imagen acabó de editar a las 00:33 y RawFlow siguió esperando hasta la 01:46) El "
+        "primer proyecto de una cuenta nueva sale en TARJETAS y ahí su estado no se leía: ahora se pasa a la lista en la "
+        "espera. Y si el proyecto se ve pero no dice nada, se vuelve a abrir la lista en vez de esperar callado")
+def imagen_en_tarjetas():
+    import tempfile
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw
+    nombre, listo, cero = "Boda - 12 dic 2026 n3", 17 * 60.0, 1_000_000.0      # como esa noche: 9 min subiendo, 8 en la nube
+    dng = Path(tempfile.mkdtemp())
+    for i in range(2):
+        (dng / f"{i}.dng").write_bytes(b"x")
+    caja = lambda t, x, y: {"t": t, "x": x, "y": y, "w": 8 * len(t), "h": 12}      # noqa: E731
+
+    def espera(vista: str, cambia: bool = True):
+        """(minutos perdidos, cuántas veces se volvió a abrir la lista, registro), con el reloj simulado."""
+        reloj, logs, abre, v = [cero], [], [], [vista]
+
+        def pantalla(scale=1, region=None):
+            va = reloj[0] - cero
+            reloj[0] += 0.3
+            estado = "Lista para revisión" if va > listo else "Edición en curso" if va > 540 else f"Subiendo {int(va / 5.4)}%"
+            b = [caja("Activos", 921, 83), caja("Archivados", 1028, 84), caja("Seleccionar", 1525, 84),
+                 caja("Nuevo proyecto", 1760, 84)]
+            if v[0] == "tarjetas":
+                return b + [caja(nombre, 147, 317), caja(estado, 159, 340)]
+            b += [caja("Nombre del proyecto", 193, 137), caja("Perfil", 640, 137), caja("Estado", 1000, 137),
+                  caja("Fotos", 1300, 137), caja(nombre, 193, 200)]
+            return b if v[0] == "muda" else b + [caja(estado, 1000, 200), caja("2", 1300, 200)]
+
+        def clic(x, y, *a, **k):
+            if cambia and 1600 < x < 1700 and y < 110:            # el icono de lista, junto a «+ Nuevo proyecto»
+                v[0] = "lista"
+        s = SimpleNamespace(rect=(0, 0, 1942, 1102), log=logs.append, should_stop=lambda: False, ocr=pantalla, click=clic)
+        s.inside = lambda b, r: r[0] * 1942 <= b["x"] <= r[2] * 1942 and r[1] * 1102 <= b["y"] <= r[3] * 1102
+        s.find = lambda x, exact=False, boxes=None, region=None: [
+            b for b in (pantalla() if boxes is None else boxes)
+            if iw.norm(x) in iw.norm(b["t"]) and (not region or s.inside(b, region))]
+        falso = SimpleNamespace(time=lambda: reloj[0], sleep=lambda x: reloj.__setitem__(0, reloj[0] + x), strftime=time.strftime)
+        with mock.patch.object(iw, "time", falso), mock.patch.object(iw, "diag", lambda *a, **k: None), \
+                mock.patch("rawflow.timing.record", lambda *a, **k: None), \
+                mock.patch.object(iw, "_open_projects", lambda s: abre.append(reloj[0]) or v.__setitem__(0, "lista")):
+            iw._wait_ready(s, dng, nombre, 90)
+        return (reloj[0] - cero - listo) / 60, len(abre), logs
+    try:
+        for vista in ("lista", "tarjetas"):                       # las dos igual: ni un minuto perdido
+            perdidos, veces, _l = espera(vista)
+            assert perdidos < 0.2 and veces == 0, (vista, perdidos, veces)
+        perdidos, veces, logs = espera("muda")                    # el estado no se lee: se reabre la lista al minuto
+        assert perdidos < 0.2 and veces == 1 and any("su estado no se lee" in x for x in logs), (perdidos, veces, logs)
+    finally:
+        shutil.rmtree(dng, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- (23-dic-2026) los 8 pasos y «Reintentar»
+class _Corte(BaseException):
+    """Se va la luz a mitad: nadie lo atrapa."""
+
+
+class _OchoPasos:
+    """Los 8 programas, falsos, encima de td._Falsos: cada uno hace su trabajo foto a foto y, si le toca, se cae a mitad.
+    Lo demás (la secuencia, las carpetas, los números, las comprobaciones y la limpieza) es lo de verdad. `modo`:
+    «una» falla solo en el primer intento; «siempre», en todos; «corte», el proceso muere ahí."""
+    N, MALAS = 10, {"DSC1003.ARW", "DSC1008.ARW"}
+
+    def __init__(self, paso: int, modo: str = "siempre"):
+        self.paso, self.modo, self.veces = paso, modo, 99 if modo == "siempre" else 1
+        self.error = None                                    # otro error en vez del de siempre
+        self.fotos = dict.fromkeys(range(8), 0)              # cuántas hizo cada programa (para ver qué se repite)
+
+    def mitad(self, i: int):
+        if i == self.paso and self.veces > 0:
+            self.veces -= 1
+            raise _Corte() if self.modo == "corte" else self.error or RuntimeError(
+                f"El programa {i + 1} se cayó a mitad (prueba)")
+
+    def __enter__(self):
+        import json as js
+        from rawflow import cineslide_mcp as cm, imagen_win as iw, jpegmini_win as jm, luminar_win as lw
+        from rawflow import pipeline as pl, programas, retouch_engine as re_, seleccion_win as sw
+        presenta, decide, mueve = pl.Pipeline._present, pl.Pipeline._select_decide, core.move_files_parallel
+        self.f = td._Falsos()
+        self.f.__enter__()
+        s, F = self.f._set, self
+
+        def pasa(i, todo, una):                              # el trabajo de un programa, con su caída a mitad
+            for n, x in enumerate(todo):
+                if n == len(todo) // 2:
+                    F.mitad(i)
+                una(x)
+                F.fotos[i] += 1
+
+        def mover(files, dest, *a, **k):
+            if F.paso == 0 and F.veces > 0:
+                st = mueve(files[:len(files) // 2], dest, *a, **dict(k, move=F.modo != "corte"))   # (al cortarse, sus
+                F.fotos[0] += st.copied                      # originales siguen en la memoria: se borran al final)
+                F.mitad(0)
+            st = mueve(files, dest, *a, **k)
+            F.fotos[0] += st.copied
+            return st
+
+        def dxo(app, raws):
+            if F.modo == "siempre":                          # (con alguna hecha, DxO aparta las que faltan y sigue)
+                F.mitad(1)
+            ev = next(q for q in Path(raws[0]).parents if q.name == core.RAW_SUBFOLDER).parent
+            pasa(1, raws, lambda r: td.write(ev / core.OUTPUT_SUBFOLDER / (Path(r).stem + "-DxO_DeepPRIME XD3.dng"),
+                                             b"DNG" * 100))
+            return Path("/nonexistent/batch.txt")
+
+        def analiza(paths, log=None, should_stop=None, progress=None):
+            F.mitad(2)
+            F.fotos[2] += len(paths)
+            return [_foto(Path(q).name, i * 20.0, lum=3, negro=98, escena=[], personas=0) if Path(q).name in F.MALAS
+                    else _foto(Path(q).name, i * 20.0, caras=[_cara()]) for i, q in enumerate(paths)]
+
+        def con_regla(self, *a, **k):                        # como con programas de verdad: si falla, no «pasan todas»
+            antes, pl._real_apps = pl._real_apps, lambda: True
+            try:
+                return decide(self, *a, **k)
+            finally:
+                pl._real_apps = antes
+
+        def imagen(ev, sub, log, should_stop=None, photo_type="", out_dir=None, progress=None, charge_ok=True):
+            d = Path(ev) / sub
+            for q in core.without_imagen(d.glob("*.dng")):
+                q.write_bytes(q.read_bytes() + b"+imagen " + core.IMAGEN_MARK)
+            (d / ".rawflow_imagen_ok").write_text("ok", encoding="utf-8")
+            pasa(3, sorted(d.glob("*.dng")),
+                 lambda q: td.write(Path(out_dir) / (core.dng_base(q).upper() + ".jpg"), JPG_IMAGEN))
+            return Path(out_dir)
+
+        def hace(i, marca):                                  # Retouch4me y Luminar: solo las que faltan
+            def go(src, dest):
+                Path(dest).mkdir(parents=True, exist_ok=True)
+                pasa(i, [p for p in sorted(Path(src).glob("*.jpg")) if not (Path(dest) / p.name).exists()],
+                     lambda p: (Path(dest) / p.name).write_bytes(p.read_bytes() + marca))
+                return len(list(Path(dest).glob("*.jpg")))
+            return go
+        ret, lum = hace(4, b" ret"), hace(5, b" luminar")
+
+        def video(self, py, cs_dir, cs_data, final, tmp, video=True, album=None):
+            tmp.mkdir(parents=True, exist_ok=True)
+            pasa(6, ["horizontal.mp4", "vertical.mp4"], lambda n: (tmp / n).write_bytes(_mp4()))
+            return [tmp / "horizontal.mp4", tmp / "vertical.mp4"]
+
+        def mini(folder, log, progress=None, should_stop=None, live_set=None):
+            todo, mark = jm.pending(folder), jm._read_mark(folder)
+
+            def una(p):
+                t = p.stat().st_mtime
+                if p.read_bytes().count(b"J") > 500:         # (la que ya optimizó, JPEGmini la reconoce y no la toca)
+                    p.write_bytes(p.read_bytes().replace(b"J" * 100, b"J" * 50))
+                os.utime(p, (t, t))
+                mark[p.name] = [p.stat().st_size, t]
+                jm._mark_path(folder).write_text(js.dumps(mark), encoding="utf-8")
+            pasa(7, todo, una)
+            return {"n": len(todo), "optimized": len(todo), "already": 0, "bytes_in": 2, "bytes_out": 1, "seconds": 1}
+        casa = td.fresh("ocho_pasos_cs")
+        for o, n, v in ((core, "move_files_parallel", mover), (core, "start_pureraw_batch", dxo), (sw, "analyze", analiza),
+                        (pl.Pipeline, "_select_decide", con_regla), (iw, "run", imagen),
+                        (re_, "retouch", lambda src, dest, log, **k: ret(src, dest)),
+                        (lw, "available", lambda: (True, "")),
+                        (lw, "run", lambda ev, src, out, log, **k: lum(src, out)), (pl.Pipeline, "_present", presenta),
+                        (programas, "cineslide_python", lambda: Path(sys.executable)),
+                        (programas, "cineslide_dir", lambda: casa), (programas, "cineslide_data", lambda: casa),
+                        (cm, "soporta_mcp", lambda d: True), (pl.Pipeline, "_present_mcp", video),
+                        (jm, "available", lambda: (True, "")), (jm, "setup_problem", lambda: ""), (jm, "run", mini),
+                        (jm, "close", lambda wait=20.0: None)):
+            s(o, n, v)
+        return self
+
+    def __exit__(self, *a):
+        return self.f.__exit__(*a)
+
+    def memoria(self, nombre: str):
+        """(evento, fotos) nuevos: una memoria con N RAW, leída como la lee la ventana."""
+        card = td.fresh(nombre + "_memoria")
+        for i in range(self.N):
+            td.raw(card, f"DSC{1000 + i}.ARW", i)
+        return td.fresh(nombre + "_ev") / "Boda - 12 dic 2026", core.scan_drive(str(card))
+
+    def corre(self, ev, files, desde: int, log=None):
+        from rawflow import pipeline as pl
+        p = pl.Pipeline(ev, files, DXO, "CINEMA", [], desde)
+        p.review_ui = False
+        if log is not None:
+            p.detail.connect(log.append)
+        p._run_steps()
+        return p
+
+    def entero(self, ev) -> None:
+        """El evento acabó de verdad: todas las buenas, numeradas seguidas, con todos los pasos, y nada de sobra."""
+        from rawflow import pipeline as pl
+        fotos = sorted(pl.deliver_dir(ev).glob("*.jpg"), key=lambda q: int(q.stem.split()[-1]))
+        assert [q.stem.split()[-1] for q in fotos] == [str(i + 1) for i in range(self.N - len(self.MALAS))], fotos
+        for q in fotos:
+            b = q.read_bytes()
+            assert b" ret" in b and b" luminar" in b and core.IMAGEN_MARK in b and b.count(b"J") <= 500, q
+        assert pl.presentation_current(ev / pl.PRES_DIR, pl.deliver_dir(ev))
+        assert not core.originals(ev), "quedan RAW"
+        assert len(core.named_dngs(ev)) + len(core.bad_dngs(ev)) == self.N, "falta el DNG de alguna foto"
+        assert not [q for q in ev.iterdir() if q.name.startswith(".")], list(ev.iterdir())
+
+
+@prueba("(23-dic-2026, «reintenta los pasos para ver que nada esté fallando») Cada uno de los 8 pasos que falla en todos "
+        "sus intentos se para AHÍ y «Reintentar» lo acaba sin repetir los de antes; y si se va la luz a mitad, al volver "
+        "se sabe por dónde seguir. Siempre salen todas las fotos", solo_win="maneja los 8 programas")
+def reintentar_cada_paso():
+    from rawflow import pipeline as pl
+    for paso in range(8):
+        for modo in ("siempre", "corte"):
+            with _OchoPasos(paso, modo) as T:
+                ev, files = T.memoria(f"rp{paso}{modo}")
+                if modo == "siempre":
+                    p = T.corre(ev, files, 0)
+                    assert p.summary.get("failed_step") == paso, (paso, p.summary.get("failed_step"))
+                else:
+                    try:
+                        T.corre(ev, files, 0)
+                        raise AssertionError("no se cortó")
+                    except _Corte:
+                        pass
+                    assert pl.resume_step(ev)[0] == paso, (paso, pl.resume_step(ev))
+                antes, T.veces = dict(T.fotos), 0
+                left = core.move_job_left(ev)
+                assert (left is not None) == (paso == 0), (paso, left)
+                p = T.corre(ev, left[0] if left else [], paso)
+                assert "failed_step" not in p.summary, (paso, modo, p.summary)
+                assert all(T.fotos[i] == antes[i] for i in range(paso)), (paso, modo, antes, T.fotos)
+                T.entero(ev)
+
+
+@prueba("(23-dic-2026) La Selección IA también se reintenta (decía que sí y paraba el evento en el paso 3): una foto abierta "
+        "en otro programa espera; si sigue abierta, el segundo intento la aparta sin decidir otra vez las ya apartadas, "
+        "y todas quedan con su motivo y en el resumen", solo_win="un archivo abierto no se deja mover")
+def seleccion_ia_se_reintenta():
+    from unittest import mock
+    from rawflow import pipeline as pl, seleccion as S
+    assert pl.Pipeline.RETRIES.get(core.STEP_SEL, 1) >= 2
+    d = td.fresh("abierta")
+    td.write(d / "A.ARW", b"a")
+    f = open(d / "A.ARW", "rb")                                  # un momento: el antivirus, las miniaturas…
+    threading.Timer(0.6, f.close).start()
+    core.replace_retry(d / "A.ARW", d / "B.ARW")
+    assert (d / "B.ARW").exists()
+    corto = lambda a, b, tries=2, _r=core.replace_retry: _r(a, b, 2)      # noqa: E731  (sin esperar los 3 s)
+    with _OchoPasos(-1) as T, mock.patch.object(S, "replace_retry", corto):
+        ev, files = T.memoria("abierta")
+        abiertas, log = [], []
+        mueve = S.apply
+
+        def aparta(raw, dec, *a, **k):                           # la segunda mala, abierta hasta el segundo intento
+            if not abiertas:
+                abiertas.append(open(Path(raw) / "DSC1008.ARW", "rb"))
+            else:
+                abiertas[0].close()
+            return mueve(raw, dec, *a, **k)
+        with mock.patch.object(S, "apply", aparta):
+            p = T.corre(ev, files, 0, log)
+        assert "failed_step" not in p.summary, (p.summary, log[-8:])
+        assert set(p.summary["malas"]) == T.MALAS and p.summary["descartadas"] == 2, p.summary
+        assert [r["paso"] for r in p.summary["reintentos"]] == [core.STEP_SEL], p.summary["reintentos"]
+        assert any("DSC1008.ARW» está abierta en otro programa" in x for x in log), log
+        T.entero(ev)
+
+
+@prueba("(23-dic-2026) Un error que no trae texto (sin memoria, tiempo agotado) se reintenta y se explica igual que los demás: "
+        "rompía el propio reintento con «list index out of range»; y al final nunca queda vacío, que la ventana entiende "
+        "como «✓ Listo»", solo_win="maneja los 8 programas")
+def error_sin_texto():
+    assert core.error_text(ValueError("uno\ndos"), 80) == "uno" and core.error_text(ValueError("uno\ndos")) == "uno\ndos"
+    assert core.error_text(MemoryError()) == "el equipo se quedó sin memoria (MemoryError)"
+    assert core.error_text(TimeoutError(), 25) == "tardó demasiado en contes" and "KeyError" in core.error_text(KeyError())
+    from rawflow import pipeline as pl
+    for paso, error, intentos in ((0, MemoryError(), 1), (4, TimeoutError(), pl.Pipeline.RETRIES[4])):
+        with _OchoPasos(paso) as T:
+            T.error = error
+            ev, files = T.memoria(f"sintexto{paso}")
+            p = pl.Pipeline(ev, files, DXO, "CINEMA", [], 0)
+            p.review_ui = False
+            fin, log = [], []
+            p.finished_all.connect(lambda e, err: fin.append(err))
+            p.detail.connect(log.append)
+            p._run_steps()
+            assert p.summary["failed_step"] == paso and fin == [core.error_text(error)], (paso, fin, p.summary)
+            assert len(p.summary.get("reintentos", [])) == intentos - 1 == sum("REINTENTO" in x for x in log), log[-6:]
+            T.veces = 0
+            left = core.move_job_left(ev)
+            T.corre(ev, left[0] if left else [], paso)
+            T.entero(ev)
+
+
+@prueba("(23-dic-2026) Si RawFlow se cierra mientras copia, «Reintentar» sigue con las que faltan (seguía con la mitad del "
+        "evento); sin su memoria puesta lo pregunta, y si vuelve con otra letra la encuentra. Al acabar, «✓ Listo» o «Se "
+        "detuvo» se quedan a la vista", solo_win="maneja los 8 programas")
+def mover_cortado_se_retoma():
+    from types import SimpleNamespace
+    from unittest import mock
+    from PySide6.QtCore import QSettings
+    from rawflow import app as ra, pipeline as pl, ux_dialogos
+    app = _qt_app()
+    ini, preguntas = td.TMP / "mover_cortado.ini", []
+    ini.unlink(missing_ok=True)
+
+    def ventana():
+        w = ra.MainWindow()
+        w.btn_auto.blockSignals(True)
+        w.btn_auto.setChecked(False)
+        w.btn_auto.blockSignals(False)
+        w._log, w._start_backup, w._record_history = (lambda m: None), (lambda ev: None), (lambda ev, err: None)
+        w.settings = QSettings(str(ini), QSettings.Format.IniFormat)
+        w.dxo_path, w.preset, w.steps_off = DXO, "CINEMA", set()
+        w.runscreen.finish = lambda ok, title, text, then, **k: then()        # (sin la pantalla final)
+        w.show()
+        app.processEvents()
+        return w
+
+    def espera(w):
+        t0 = time.monotonic()
+        while w.pipe is not None and time.monotonic() - t0 < 60:
+            app.processEvents()
+            time.sleep(0.005)
+        app.processEvents()
+        assert w.pipe is None, "no acabó"
+
+    def fuera(w):
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    with _OchoPasos(0) as T, mock.patch.object(ux_dialogos, "ask", lambda *a, **k: bool(preguntas.append(a[1]))), \
+            mock.patch.object(core, "reveal_in_file_manager", lambda p: None), \
+            mock.patch.object(pl.Pipeline, "_review_bad", lambda self, raw, dec: dec), \
+            mock.patch.dict(os.environ, {"RAWFLOW_SIN_BLOQUEO": "1"}):
+        ev, files = T.memoria("cortado")
+        w = ventana()
+        w._run(ev, files, [], 0)
+        espera(w)
+        assert w.status.full().startswith("Se detuvo en «Mover»"), w.status.full()
+        assert w.detail.full().startswith("Lo ya hecho se queda: «Reintentar» sigue"), w.detail.full()   # no «Reparando…»
+        assert len(list((ev / core.RAW_SUBFOLDER).glob("*.ARW"))) == T.N // 2
+        w.settings.sync()
+        fuera(w)
+        T.veces = 0                                              # se cerró; al abrirlo, sin la memoria
+        card = Path(files[0].drive)
+        otra = card.with_name("cortado_otra_letra")
+        shutil.rmtree(otra, ignore_errors=True)
+        card.rename(otra)
+        w = ventana()
+        w._offer_pending()
+        assert w.retry.isVisibleTo(w) and "Pon su memoria" in w.status.full(), w.status.full()
+        preguntas.clear()
+        w.retry.click()
+        app.processEvents()
+        assert w.pipe is None and preguntas == ["Faltan 5 fotos por copiar"], preguntas
+        assert "Pon la memoria" in w.status.full() and core.move_job_left(ev), w.status.full()
+        with mock.patch.object(core, "list_drives", lambda: [core.Drive(str(otra), "SD", "exfat", 0, 0, True)]):
+            left, lost, eject, roots = core.move_job_left(ev)
+            assert len(left) == 5 and not lost and left[0].path.startswith(str(otra)), (left, lost)
+            w.retry.click()
+            espera(w)
+        assert w.status.full().startswith("✓  Listo: «Boda - 12 dic 2026» · 8 fotos"), w.status.full()
+        assert not w.settings.value("pendiente_evento", "") and not (ev / core.MOVE_JOB).exists()
+        assert not list(otra.rglob("*.ARW"))                     # y la memoria, vacía como siempre
+        T.entero(ev)
+        w._remember_pending(ev, core.STEP_SEL)                   # parado en la Selección IA: al abrir, desde el 3
+        w._offer_pending()
+        assert "desde el paso 3" in w.retry.text() and w.failed_step == core.STEP_SEL, w.retry.text()
+        w.settings.clear()
+        fuera(w)
+    # «Seguir sin ellas» sigue sin ellas; una sola que falta se dice en singular; y la que ya está copiada no falta
+    ev = td.fresh("cortado2") / "XV"
+    lejos = str(td.TMP / "memoria que no está")
+    core.move_job_save(ev, [core.RawFile(os.path.join(lejos, "DCIM", f"DSC{i}.ARW"), 4096, 1.0, lejos) for i in range(3)], [lejos])
+    td.write(ev / core.RAW_SUBFOLDER / "DSC0.ARW", b"x" * 4096)
+    td.write(ev / core.RAW_SUBFOLDER / "DSC1.ARW", b"otra")      # otra foto con su nombre: la suya es DSC1_1
+    td.write(ev / core.RAW_SUBFOLDER / "DSC1_1.ARW", b"x" * 4096)
+    for q in (ev / core.RAW_SUBFOLDER).iterdir():                # (la copia conserva la fecha de la foto)
+        os.utime(q, (1.0, 1.0))
+    left, lost, _e, _r = core.move_job_left(ev)
+    assert not left and [Path(q.path).name for q in lost] == ["DSC2.ARW"], lost
+    assert pl.resume_step(ev) == (core.STEP_MOVE, "copiar fotos de la memoria")
+    corridas = []
+    n = SimpleNamespace(last_event=ev, failed_step=0, status=SimpleNamespace(setText=lambda t: None),
+                        _run=lambda *a, **k: corridas.append(a), _event_gone=lambda: False)
+    n._go_without = lambda lost, some: ra.MainWindow._go_without(n, lost, some)
+    n._move_job_here = lambda: ra.MainWindow._move_job_here(n)
+    for sigue in (False, True):
+        with mock.patch.object(ux_dialogos, "ask", lambda *a, **k: (preguntas.append(a[1]), sigue)[1]):
+            ra.MainWindow._retry(n)
+    assert preguntas[-1] == "Falta 1 foto por copiar" and corridas == [(ev, [], [], 0)], (preguntas, corridas)
+    td.write(ev / core.RAW_SUBFOLDER / "DSC2.ARW", b"x" * 4096)
+    assert core.move_job_left(ev) is None and not (ev / core.MOVE_JOB).exists()
+
+
+@prueba("(23-dic-2026, revisión de los cambios de anoche) Tras un reintento, ni «faltan 3 h 02» por 3 h 48 ni «menos de 1 "
+        "min» cuando quedan 22; al seguir con las fotos ya separadas no se descuentan otra vez las malas; y con dos "
+        "programas en marcha, la miniatura no desaparece")
+def revision_de_los_tiempos():
+    import tempfile
+    from unittest import mock
+    app = _qt_app()
+    from rawflow import app as A, live, runscreen, timing
+    live.reset()
+    reloj = [100000.0]
+    with mock.patch.object(A.time, "monotonic", lambda: reloj[0]):
+        tp = A.TimePanel()                                       # DxO cae a los 2.900 s con 900 de 1.044 hechas
+        tp.begin_run([30, 3390, 200, 2100, 8500, 900, 120, 120], 1)
+        tp.step(1, "run")
+        reloj[0] += 2900
+        tp.retry()
+        reloj[0] += 560                                          # y el segundo intento hace las otras 144
+        tp.step(1, "done")
+        assert abs(tp.drift() - 1.0) < 0.01, tp.drift()
+        tp = A.TimePanel()                                       # Imagen: su primera cifra, 21 s después del reintento
+        tp.begin_run([0, 0, 0, 2128, 0, 0, 0, 0], 3)
+        tp.step(3, "run")
+        reloj[0] += 5476
+        tp.retry()
+        for s, frac in ((21, 0.624), (33, 0.68), (46, 0.73), (60, 0.784)):
+            reloj[0] = 105476.0 + s
+            tp.frac = frac
+            assert tp.remaining_current() > 180, (s, tp.remaining_current())          # (decía 13 s)
+    live.reset()
+    orig = timing.HIST
+    timing.HIST = Path(tempfile.mkdtemp()) / "tiempos.csv"
+    _hist_eventos(timing.HIST)
+    try:
+        ev = td.fresh("separadas") / "Boda"
+        with mock.patch.object(A.Pipeline, "start", lambda self, *a: None), \
+                mock.patch.dict(os.environ, {"RAWFLOW_SIN_BLOQUEO": "1"}):
+            w = A.MainWindow()
+            w._log, w.steps_off, w.sel_engine = (lambda m: None), set(), "win"
+            est = {}
+            for donde in (core.GOOD_SUBFOLDER, ""):
+                d = ev / core.RAW_SUBFOLDER / donde
+                shutil.rmtree(ev, ignore_errors=True)
+                d.mkdir(parents=True)
+                for i in range(200):
+                    (d / f"DSC{i}.ARW").write_bytes(b"x")
+                for paso in (2, 3):
+                    w.pipe = None
+                    w._run(ev, [], [], paso)
+                    est[donde, paso] = list(w.timepanel.est)
+            w.pipe = None
+            w.shutdown()
+            w.close()
+            w.deleteLater()
+            app.processEvents()
+        assert timing.keep_ratio() < 0.95, timing.keep_ratio()
+        assert est[core.GOOD_SUBFOLDER, 2] == est[core.GOOD_SUBFOLDER, 3], est     # ya separadas: las 200, y nada que mirar
+        assert est["", 2][4] < est[core.GOOD_SUBFOLDER, 2][4] and est["", 2][2] > 0, est
+    finally:
+        timing.HIST = orig
+    rs = runscreen.RunScreen(A.STEPS)
+    try:
+        from PySide6.QtGui import QImage
+        rs._thumb = (("x", 1), "x.jpg", QImage(300, 200, QImage.Format.Format_RGB32))
+        rs.problems_path = "x"
+        largo = "DaVinci Resolve está abierto y usa la tarjeta gráfica: Retouch4me va un 40 % más lento mientras siga así"
+        rs.problems = [{"msg": largo}, {"msg": largo}]
+        uno, dos = rs._thumb_layout(210, 540, 557), rs._thumb_layout(251, 540, 557)
+        assert uno and dos and dos[5] >= 90, (uno, dos)
+    finally:
+        rs.close()
+        rs.deleteLater()
+        app.processEvents()
+
+
+@prueba("Bridge (Windows), más rápido (23-dic-2026, registro de Bridge de 24 exportaciones): con la exportación en marcha "
+        "se le lleva a una carpeta sin fotos, una sola vez; si no se deja, la exportación sigue igual",
+        solo_win="Bridge de Windows")
+def bridge_sin_vistas_previas():
+    import contextlib
+    import threading
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw
+    base = td.fresh("bridge_mira")
+    ev = base / "Boda"
+    out, raw = ev / core.IMAGEN_SUBFOLDER, ev / core.RAW_SUBFOLDER
+    out.mkdir(parents=True)
+    warm = base / "temp" / "RawFlow calentar Bridge"
+    td.write(warm / "calentar.dng", b"x")
+    with mock.patch.object(iw, "WARM_DIR", warm):
+        assert iw._plain_folder(out) == raw                      # «Original»: solo carpetas
+        for i in range(25):                                      # (Selección apagada: los RAW, sueltos en «Original»)
+            td.write(raw / f"DSC{i}.ARW", b"x")
+        assert iw._plain_folder(out) == ev
+        for i in range(25):
+            td.write(ev / f"foto{i}.jpg", b"x")
+        assert iw._plain_folder(out) == warm and not list(warm.iterdir())       # ninguna sirve: una vacía
+        for q in list(ev.glob("*.jpg")) + list(raw.glob("*.ARW")):
+            q.unlink()
+
+        bueno = b"\xff\xd8" + b"J" * 2000 + b"\xff\xd9"
+        dng = ev / core.OUTPUT_SUBFOLDER
+        abiertas, dicho = [], []
+
+        def corre(n, popen, corta=False):
+            shutil.rmtree(dng, ignore_errors=True)
+            shutil.rmtree(out, ignore_errors=True)
+            for i in range(n):
+                td.write(dng / f"D{i}.dng", DNG_IMAGEN)
+            caja = {"t": "personalizada", "x": 50, "y": 10, "w": 5, "h": 5}
+
+            def exporta():
+                for i in range(n):
+                    if corta and abiertas:
+                        return
+                    (out / f"D{i}.jpg").write_bytes(bueno)
+                    time.sleep(0.02)
+            scr = SimpleNamespace(
+                log=dicho.append, should_stop=lambda: False, exe=iw.BRIDGE_EXE, ocr=lambda **k: [caja],
+                ocr_tiles=lambda k: [caja], keys=lambda *a: None, click=lambda *a: None, esc=lambda: None,
+                holding=contextlib.nullcontext, tap=lambda *a, **k: {"x": 0, "y": 10, "w": 5, "h": 5},
+                wait=lambda *a, **k: {"x": 0, "y": 10, "w": 5, "h": 5}, find=lambda *a, **k: [caja],
+                click_box=lambda b, after=0: threading.Thread(target=exporta, daemon=True).start() if b.get("go") else None)
+            nada = lambda *a, **k: None      # noqa: E731
+            with mock.patch.multiple(iw, _open_bridge=nada, _bridge_alive=nada, _close_extra=nada, _pick_folder=nada,
+                                     _bridge_wait_listed=nada, _bridge_unfold_format=nada, _remember_q12=nada,
+                                     _bridge_here=lambda *a: [caja], _thumbs=lambda *a: [caja],
+                                     _bridge_selected=lambda b: n, bridge_path=lambda: Path("Bridge.exe"),
+                                     _bridge_quality_fast=lambda s: ({"t": "12"}, True),
+                                     _bridge_export_button=lambda s: {"go": 1}), \
+                    mock.patch.object(iw.ws, "windows", lambda *a, **k: []), \
+                    mock.patch.object(iw.subprocess, "Popen", popen), \
+                    mock.patch.object(iw.time, "sleep", lambda s, _r=time.sleep: _r(min(s, 0.03))):
+                return iw._bridge_export_dir(scr, dng, out, n)
+
+        def abre(cmd, **k):
+            if "Bridge" in str(cmd[0]):            # (Popen es de todo el proceso: el hilo que mira la gráfica también lo usa)
+                abiertas.append((Path(cmd[-1]), len(list(out.glob("*.jpg")))))
+        assert corre(40, abre) == 40
+        assert len(abiertas) == 1 and abiertas[0][0] == raw and 1 <= abiertas[0][1] < 40, abiertas
+        assert any("vistas previas" in m for m in dicho), dicho
+        abiertas.clear()
+        assert corre(12, abre) == 12 and not abiertas             # pocas fotos: no compensa
+
+        def falla(cmd, **k):
+            raise OSError(5, "Acceso denegado")
+        dicho.clear()
+        assert corre(40, falla) == 40                             # no se pudo: salen todas igual, y queda dicho
+        assert sum("exporta igual" in m for m in dicho) == 1, dicho
+        # si un Bridge (otra versión) se parara al sacarlo de la carpeta, el intento siguiente no lo saca: antes los 4
+        # intentos se paraban igual
+        abiertas.clear()
+        t0, reloj = time.time(), time.time
+        with mock.patch.object(iw, "_AWAY_BAD", [False]), mock.patch.object(time, "time", lambda: t0 + (reloj() - t0) * 40):
+            try:
+                corre(40, abre, corta=True)
+                raise AssertionError("no se paró")
+            except iw.UIError as e:
+                assert "dejó de exportar" in str(e), e
+            assert len(abiertas) == 1 and iw._AWAY_BAD[0], (abiertas, iw._AWAY_BAD, dicho[-4:])
+            abiertas.clear()
+            assert corre(40, abre, corta=True) == 40 and not abiertas
+
+
+@prueba("(23-dic-2026) Mientras Bridge exporta, un motor de Retouch4me va retocando las fotos que ya salieron: al empezar "
+        "su paso están hechas, cada una de su JPEG. Si Bridge rehízo una o cambió el ajuste, no valen; si la tarjeta se "
+        "llena o el motor se cae, lo deja y sigue el paso de siempre; y al parar no queda nada trabajando",
+        solo_win="Bridge y Retouch4me de Windows")
+def retouch_adelanta():
+    import json
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import imagen_win as iw, live, pipeline as pl, retouch_engine as re_
+    base = td.fresh("adelanta")
+    libre, cadena, motores, dicho = [12000.0], [[{"id": "Heal", "User Params": {"Alpha1": 1}}]], [], []
+    modo = {"cae": False, "falla": False, "cuenta": False}
+    calienta = [False]
+
+    class Motor:
+        """Un motor simulado: 0,06 s por foto; hace caso a «ultima» y a kill()."""
+        def __init__(self, w, job_file, env, lines, flags=0):
+            self.job, self.flags, self.muerto = json.loads(Path(job_file).read_text(encoding="utf-8")), flags, False
+            assert env["ELECTRON_RUN_AS_NODE"] == "1" and w == re_.AHEAD_W
+            self.hilo = threading.Thread(target=self.trabaja, args=(w, lines), daemon=True)
+            motores.append(self)
+            self.hilo.start()
+
+        def trabaja(self, w, lines):
+            lines.put((w, "READY 0.01"))
+            for i, it in enumerate(self.job["items"]):
+                if Path(self.job["lastFile"]).exists():
+                    break
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 0.06 and not self.muerto:
+                    time.sleep(0.005)
+                if self.muerto or (modo["cae"] and i == 2):
+                    lines.put((w, None))                         # se va sin despedirse
+                    return
+                if modo["cuenta"]:                               # (la sesión caducó: el motor sale con código 4)
+                    lines.put((w, f"ERR {i} 21 Registration is required"))
+                    lines.put((w, None))
+                    return
+                if modo["falla"]:
+                    lines.put((w, f"ERR {i} 9 no pude"))
+                    continue
+                Path(it["out"]).write_bytes(Path(it["in"]).read_bytes()[:-2] + b" retocada\xff\xd9")
+                lines.put((w, f"OK {i} 0.05"))
+            lines.put((w, "END 1"))
+            lines.put((w, None))
+
+        def poll(self):
+            return None if self.hilo.is_alive() else 0
+
+        def kill(self):
+            self.muerto = True
+
+        def wait(self, timeout=None):
+            self.hilo.join(timeout)
+
+    def foto(i, extra=""):
+        return b"\xff\xd8" + f"foto {i}{extra}".encode() + b"J" * 120_000 + b"\xff\xd9"
+
+    def espera(cosa, s=15):
+        t0 = time.monotonic()
+        while not cosa():
+            assert time.monotonic() - t0 < s, "no llegó"
+            time.sleep(0.01)
+
+    def evento(nombre, arranca=True):
+        """Las carpetas de un evento de 40 fotos y quien hace de Bridge: exporta una cada 0,02 s, con el nombre del DNG
+        (tras las primeras, espera a que el motor arranque: así da igual lo cargado que esté el equipo)."""
+        img, ret, antes = base / nombre / "Imagen AI", base / nombre / "Retouch4me", len(motores)
+        img.mkdir(parents=True)
+
+        def bridge():
+            for i in range(40):
+                (img / f"D{i:02d}-DxO_DeepPRIME XD3.jpg").write_bytes(foto(i))
+                time.sleep(0.02)
+                if i == 7 and arranca:
+                    espera(lambda: len(motores) > antes)
+        return img, ret, threading.Thread(target=bridge, daemon=True)
+
+    cambios = {"_start_worker": Motor, "plan": lambda p=None: cadena[0], "_gpu_free_mb": lambda: libre[0],
+               "_engine_logdir": lambda w: base / f"motor-{w + 1}", "AHEAD_MIN_JPG": 4, "AHEAD_MIN_LEFT": 10,
+               "AHEAD_AGE_S": 0.05, "AHEAD_BATCH": 5, "AHEAD_POLL_S": 0.02, "AHEAD_LOW_S": 0.02, "AHEAD_GPU_S": 0.02,
+               "warm_busy": lambda: calienta[0]}
+    with mock.patch.multiple(re_, **cambios):
+        # lo normal: mientras Bridge saca 40, el motor hace unas cuantas y el paso se las encuentra
+        img, ret, bridge = evento("normal")
+        a = re_.Ahead(img, ret, 40, dicho.append).start()
+        bridge.start()
+        espera(lambda: a.done >= 7)
+        assert "adelanta mientras Bridge exporta" in dict(live.lanes())["ret"]
+        bridge.join()
+        assert iw.clean_exports(img) == 40                       # Bridge acaba: «D00-DxO….jpg» → «D00.jpg»
+        a.finish()
+        assert not a.alive() and not a.why and "ret" not in dict(live.lanes()), a.why
+        assert len(motores) >= 2 and not any(m.hilo.is_alive() for m in motores)       # (por tandas)
+        assert motores[0].flags == subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        assert not ret.exists()                                  # nada cuenta hasta que empieza el paso
+        (img / "D01.jpg").write_bytes(foto(1, " otra vez"))      # Bridge la rehízo: su retocada no vale
+        (img / re_.AHEAD_DIR / "hechas" / "D02.jpg").write_bytes(b"\0" * 130_000)         # …ni una a ceros (corte de luz)
+        n = re_.hand_over(img, ret, dicho.append)
+        hechas = sorted(p.name for p in ret.iterdir())
+        assert n == a.done - 2 == len(hechas) and not {"D01.jpg", "D02.jpg"} & set(hechas) and "D00.jpg" in hechas, \
+            (n, a.done, hechas)
+        for p in ret.iterdir():
+            assert p.read_bytes() == foto(int(p.stem[1:]))[:-2] + b" retocada\xff\xd9", p.name
+        assert not (img / re_.AHEAD_DIR).exists() and len(list(img.iterdir())) == 40
+        assert any(f"{n} fotos ya retocadas mientras Bridge exportaba" in m for m in dicho), dicho
+        assert re_.hand_over(img, ret) == 0                      # (sin nada adelantado: nada)
+
+        # el evento se para a mitad: no queda motor trabajando; al retomarlo, lo ya hecho sirve y no se repite
+        img, ret, bridge = evento("parado")
+        parar = [False]
+        a = re_.Ahead(img, ret, 40, dicho.append, lambda: parar[0]).start()
+        bridge.start()
+        espera(lambda: a.done >= 6)
+        parar[0] = True
+        espera(lambda: not a.alive())
+        assert not motores[-1].hilo.is_alive() and not a.why
+        bridge.join()
+        antes, k = len(motores), a.done
+        b = re_.Ahead(img, ret, 100, dicho.append).start()
+        for i in range(40, 50):
+            (img / f"D{i:02d}-DxO_DeepPRIME XD3.jpg").write_bytes(foto(i))
+            time.sleep(0.01)
+        espera(lambda: b.done >= 3)
+        b.stop()
+        assert not b.alive() and not motores[-1].hilo.is_alive()
+        otra_vez = {Path(it["in"]).name for m in motores[antes:] for it in m.job["items"]}
+        assert not otra_vez & {f"D{i:02d}.jpg" for i in range(k)}, (k, sorted(otra_vez))
+        iw.clean_exports(img)
+        assert re_.hand_over(img, ret) >= k + 3
+
+        # otro ajuste en Arams antes de su paso: lo adelantado se tira
+        img, ret, bridge = evento("ajuste")
+        a = re_.Ahead(img, ret, 40, dicho.append).start()
+        bridge.start()
+        espera(lambda: a.done >= 3)
+        a.finish()
+        bridge.join()
+        iw.clean_exports(img)
+        cadena[0] = [{"id": "Heal", "User Params": {"Alpha1": 0.5}}]
+        assert re_.hand_over(img, ret) == 0 and not ret.exists() and not (img / re_.AHEAD_DIR).exists()
+
+        # la tarjeta sin sitio: ni arranca. Si se llena a mitad, el motor se cae o las fotos fallan: lo deja y lo dice
+        libre[0], antes = 5000.0, len(motores)
+        img, ret, bridge = evento("llena", arranca=False)
+        a = re_.Ahead(img, ret, 40, dicho.append).start()
+        bridge.start()
+        bridge.join()
+        a.finish()
+        assert len(motores) == antes and not a.why and "otro programa ocupa la tarjeta gráfica, 4.9 GB libres" in dicho[-1]
+        for caso, texto in (("memoria", "está llena"), ("cae", "se cerró a mitad"), ("falla", "3 fotos seguidas"),
+                            ("cuenta", "no pudo con una foto (Registration is required)")):
+            libre[0] = 12000.0
+            modo.update(cae=caso == "cae", falla=caso == "falla", cuenta=caso == "cuenta")
+            re_._WARM["dicho"] = False
+            img, ret, bridge = evento(caso)
+            a = re_.Ahead(img, ret, 40, dicho.append).start()
+            bridge.start()
+            if caso == "memoria":
+                espera(lambda: a.done >= 1)
+                libre[0] = 300.0
+            espera(lambda: not a.alive())
+            if caso == "cuenta":                                 # (lo sabe media hora antes que su paso: lo avisa)
+                assert a.account and dicho.pop().startswith("⚠ Retouch4me no puede retocar en este momento: ábrelo")
+            assert texto in a.why and texto in dicho[-1] and "sigue en su paso" in dicho[-1], (caso, a.why, dicho[-1])
+            assert not motores[-1].hilo.is_alive()
+            bridge.join()
+        modo.update(cae=False, falla=False, cuenta=False)
+        libre[0] = 12000.0
+
+        # un JPEG a medias (Bridge se cayó escribiéndolo) se mira una vez, no cada 2 s; el antivirus abre una copia un
+        # instante al borrarla y no pasa nada; y con el motor de calentar en marcha, espera
+        img, ret, bridge = evento("tropiezos", arranca=False)
+        copias, copia, borra, abierta = [], shutil.copyfile, Path.unlink, []
+
+        def copiar(a_, b_, *x, **k):
+            copias.append(Path(b_).name)
+            return copia(a_, b_, *x, **k)
+
+        def borrar(self, *x, **k):
+            if self.parent.name == "entrada" and not abierta:
+                abierta.append(self.name)
+                raise PermissionError(13, "El proceso no tiene acceso al archivo", str(self))
+            return borra(self, *x, **k)
+        calienta[0], antes = True, len(motores)
+        with mock.patch.object(shutil, "copyfile", copiar), mock.patch.object(Path, "unlink", borrar):
+            a = re_.Ahead(img, ret, 100, dicho.append).start()
+            espera(lambda: a.old is not None)
+            (img / "D39-DxO_DeepPRIME XD3.jpg").write_bytes(foto(39)[:-2])
+            bridge.start()
+            espera(lambda: len(list(img.glob("*.jpg"))) >= 12)
+            assert len(motores) == antes, "dos motores a la vez junto a Bridge"
+            calienta[0] = False
+            espera(lambda: a.done >= 12)
+            assert abierta and a.alive() and not a.why, a.why
+            assert copias.count("D39.jpg") == 1, copias
+            bridge.join()                                        # (Bridge la vuelve a sacar, entera: ahora sí)
+            espera(lambda: a.done == 40)
+            a.stop()
+        assert copias.count("D39.jpg") == 2 and re_.hand_over(img, ret) == 0       # (aún sin clean_exports: nada casa)
+
+        # disco sin enlaces, evento retomado: conviven «D05.jpg» de antes y «D05-DxO….jpg»; las de antes, ni se miran
+        img, ret, bridge = evento("dos", arranca=False)
+        for i in range(12):
+            (img / f"D{i:02d}.jpg").write_bytes(foto(i, " de antes"))
+        time.sleep(0.06)
+        antes = len(motores)
+        a = re_.Ahead(img, ret, 100, dicho.append).start()
+        espera(lambda: a.old is not None)
+        bridge.start()
+        bridge.join()
+        espera(lambda: a.done == 40)
+        a.stop()
+        veces = [Path(it["in"]).name for m in motores[antes:] for it in m.job["items"]]
+        assert len(veces) == 40 == len(set(veces)), veces
+        assert iw.clean_exports(img) == 40 and re_.hand_over(img, ret) == 40
+        assert (ret / "D05.jpg").read_bytes() == foto(5)[:-2] + b" retocada\xff\xd9"
+
+        # en el evento: se lanza con Bridge (una vez) y el paso de Retouch4me hace las demás
+        img, ret, bridge = evento("evento")
+        dng = base / "evento" / "DNGs"
+        for i in range(40):
+            td.write(dng / f"D{i:02d}.dng", b"x")
+        vistas, estados = [], []
+
+        def retoca(src, dest, log, should_stop, progress, expected_total):
+            vistas.extend(p.name for p in dest.glob("*.jpg"))
+            return expected_total
+        nada = lambda *x, **k: None      # noqa: E731
+        s = SimpleNamespace(off=set(), ev_dir=base / "evento", work={}, summary={}, stopped=lambda: False,
+                            _f=lambda: (base / "evento", dng, img, ret), detail=SimpleNamespace(emit=dicho.append),
+                            status=SimpleNamespace(emit=estados.append), progress=SimpleNamespace(emit=nada),
+                            _imagen_app=lambda: False, _pending_dngs=lambda *x: [], _number_finals=nada,
+                            _maybe_prep_luminar=nada)
+        with mock.patch.dict(os.environ, {"RAWFLOW_ADELANTO": "1"}), \
+                mock.patch.object(pl, "_real_apps", lambda: True), mock.patch.object(re_, "usable", lambda: (True, "")), \
+                mock.patch.object(re_, "retouch", retoca):
+            pl.Pipeline._ahead_start(s)
+            primero = s._ahead
+            pl.Pipeline._ahead_start(s)
+            assert primero.alive() and s._ahead is primero
+            bridge.start()
+            espera(lambda: primero.done >= 4)
+            bridge.join()
+            iw.clean_exports(img)
+            pl.Pipeline._retouch(s)
+            assert not primero.alive() and s._ahead is None and len(vistas) == primero.done >= 4, (vistas, primero.done)
+            assert s.work[pl.STEP_RET][0] == 40 - len(vistas) and any("adelantaba" in e for e in estados)
+            pl.Pipeline._ahead_start(s)                          # ya hay retocadas: no se adelanta nada
+            assert s._ahead is None
+            shutil.rmtree(ret)
+            # Bridge falla con el motor trabajando: el intento siguiente (y «Reintentar») va solo, y lo hecho vale. Con él,
+            # si era quien estorbaba, los 4 intentos caían igual
+            shutil.rmtree(img)
+            img.mkdir()
+            pl.Pipeline._ahead_start(s)
+            otro = s._ahead
+            espera(lambda: otro.old is not None)
+            for i in range(20):
+                (img / f"D{i:02d}.jpg").write_bytes(foto(i))
+            espera(lambda: otro.done >= 3)
+            with mock.patch.object(iw, "no_apps", lambda: True):
+                pl.Pipeline._reset_app(s, pl.STEP_IMG)
+            assert s._ahead is None and not otro.alive() and not motores[-1].hilo.is_alive()
+            assert "Bridge va solo en el intento siguiente" in dicho[-1], dicho[-1]
+            antes = len(motores)
+            pl.Pipeline._ahead_start(s)
+            assert s._ahead is None and len(motores) == antes
+            assert re_.hand_over(img, ret) == otro.done
+            shutil.rmtree(ret)
+            for off, env in (({pl.STEP_RET}, "1"), (set(), "0"), (set(), "")):      # (de fábrica, apagado hasta medirlo)
+                s.off = off
+                with mock.patch.dict(os.environ, {"RAWFLOW_ADELANTO": env}):
+                    pl.Pipeline._ahead_start(s)
+                assert s._ahead is None, (off, env)
+
+
+def _tarjetas_falsas(nombre: str):
+    """Piezas de las pruebas del paso 1 (23-dic-2026): «tarjetas» en carpetas, cada una con su número de serie dentro."""
+    import contextlib
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import pipeline as pl
+    base, ahora, real_sleep, series = td.fresh(nombre), time.time() - 3 * 86400, time.sleep, iter(range(1, 1000))
+    expulsadas = []
+
+    def volumen(p) -> str:
+        return next((q.read_text() for q in (d / ".serie" for d in (Path(p), *Path(p).parents)) if q.is_file()), "DISCO")
+
+    def tarjeta(nombre: str, desde: int, n: int, marca: bytes, t: float = ahora, tam: int = 6000, sub: str = "100MSDCF"):
+        if not (base / nombre / ".serie").exists():
+            td.write(base / nombre / ".serie", b"%d" % next(series))
+        for i in range(n):
+            q = td.write(base / nombre / "DCIM" / sub / f"DSC{desde + i:05d}.ARW", (marca + b"%d:" % i).ljust(tam, b"."))
+            os.utime(q, (t + i * 2, t + i * 2))
+        with mock.patch.object(core, "volume_id", volumen):
+            return core.scan_drive(str(base / nombre))
+
+    def puestas(*nombres):
+        return mock.patch.object(core, "list_drives", lambda: [core.Drive(str(base / x), Path(x).name, "exfat", 0, 0, True)
+                                                               for x in nombres if (base / x).exists()])
+
+    def cuenta(ev, marca: bytes) -> int:
+        return sum(q.read_bytes().startswith(marca) for q in (ev / core.RAW_SUBFOLDER).glob("*.ARW"))
+
+    def quedan(nombre: str) -> int:
+        return len(list((base / nombre).rglob("*.ARW")))
+
+    def mueve(ev, files, roots=(), premoved=False, eject=()):
+        p = pl.Pipeline(ev, list(files), "", "CINEMA", list(eject), 0, copy_roots=roots)
+        p.premoved, p.dicho = premoved, []
+        p.detail.connect(p.dicho.append)
+        try:
+            p.fin = p._move()
+        except RuntimeError as e:
+            p.fin = str(e)
+        return p
+
+    @contextlib.contextmanager
+    def pone():
+        with mock.patch.object(pl.time, "sleep", lambda s: real_sleep(min(s, 0.02))), \
+                mock.patch.object(core, "volume_id", volumen), mock.patch.object(core, "win_device_id", lambda mp: ""), \
+                mock.patch.object(core, "eject_drive", lambda mp: expulsadas.append(Path(mp).name) or True), \
+                mock.patch.dict(os.environ, {"RAWFLOW_IA_AL_COPIAR": "0"}):
+            yield
+    return SimpleNamespace(base=base, ahora=ahora, real_sleep=real_sleep, volumen=volumen, tarjeta=tarjeta, puestas=puestas,
+                           cuenta=cuenta, quedan=quedan, mueve=mueve, pone=pone, expulsadas=expulsadas,
+                           paso=lambda ev: (pl.resume_step(ev, set()) or (None,))[0])
+
+
+@prueba("(23-dic-2026, revisión independiente) El paso 1 nunca sigue con medio evento ni toca fotos de otro: cada foto se "
+        "reconoce por tamaño y fecha, no solo por el nombre; la cola nocturna no empieza un evento sin su memoria; si la "
+        "memoria se suelta a mitad, la espera y sigue; y al ponerla otra vez lo dice")
+def paso_1_sin_medio_evento():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, cola, pipeline as pl, ux_dialogos
+    M = _tarjetas_falsas("medio-evento")
+    base, ahora, real_sleep, paso = M.base, M.ahora, M.real_sleep, M.paso
+    tarjeta, puestas, cuenta, quedan, mueve = M.tarjeta, M.puestas, M.cuenta, M.quedan, M.mueve
+    with M.pone():
+        # dos cámaras iguales (mismos nombres y, sin comprimir, mismo tamaño): la que no está puesta no pasa por copiada
+        ev, fa, fb = base / "Boda", tarjeta("A", 1, 20, b"A:", ahora), tarjeta("B", 1, 20, b"B:", ahora + 777)
+        core.move_job_save(ev, fa + fb, [str(base / "A"), str(base / "B")])
+        assert core.move_files_parallel(fa, ev / core.RAW_SUBFOLDER).copied == 20
+        (base / "B").rename(base / "guardada")
+        with puestas("A"):
+            left, lost, _e, _r = core.move_job_left(ev)
+            assert not left and len(lost) == 20 and pl.resume_step(ev)[0] == core.STEP_MOVE, (left, lost)
+            assert "Faltan 20 fotos por copiar" in mueve(ev, []).fin                 # ni aunque alguien lo pida sin mirar
+        # la tarjeta de OTRO evento en ese lector, con los mismos nombres: ni se cuenta ni se toca
+        fx = tarjeta("B", 1, 20, b"X:", ahora + 86400)
+        with puestas("A", "B"):
+            left, lost, _e, _r = core.move_job_left(ev)
+            assert not left and len(lost) == 20 and quedan("B") == 20, (left, fx[0])
+        # vuelve la suya con otra letra: se copian las 20, se quitan de ella y esa es la que se expulsa
+        with puestas("B", "guardada"):
+            left, lost, eject, _r = core.move_job_left(ev)
+            assert len(left) == 20 and not lost and eject == [str(base / "A"), str(base / "guardada")], (lost, eject)
+            p = mueve(ev, left, eject=eject)
+            assert p.summary["moved"] == 20 and not p.summary.get("avisos") and cuenta(ev, b"A:") == cuenta(ev, b"B:") == 20
+            assert quedan("guardada") == 0 and quedan("B") == 20 and not (ev / core.MOVE_JOB).exists()
+
+        # la cola: RawFlow se cerró copiando (50 de 100) y al abrirlo la memoria no está. No sigue con la mitad
+        ev, fa = base / "XV", tarjeta("C", 1, 30, b"C:", ahora)
+        core.move_job_save(ev, fa, [str(base / "C")])
+        core.move_files_parallel(fa[:12], ev / core.RAW_SUBFOLDER)
+        (base / "C").rename(base / "bolsillo")
+        t = cola.Trabajo(ev, files=list(fa), eject=[str(base / "C")])
+        cur = cola.retomar(t, paso)
+        listo, faltan, sueltas = cola.preparar(cur, paso)
+        assert cur.start == 0 and len(cur.files) == len(faltan) == 18 and not sueltas and len(listo.files) == 18
+        assert cola.faltan_text(18, 30) == "faltan 18 de sus 30 fotos: pon su memoria y reinténtalo"
+        otra = cola.para_reintentar([cola.Resultado("XV", str(ev), False, paso_i=0, trabajo=listo)])[0]
+        assert len(cola.preparar(otra, paso)[1]) == 18                              # «Reintentar los que no acabaron»
+        (base / "bolsillo").rename(base / "C")
+        listo, faltan, _s = cola.preparar(otra, paso)
+        assert not faltan and len(listo.files) == 18 and listo.start == 0 and listo.eject == [str(base / "C")]
+        mueve(ev, listo.files)
+        assert cuenta(ev, b"C:") == 30 and quedan("C") == 0
+        listo, faltan, _s = cola.preparar(t, paso)                                   # ya copiado: desde DxO, sin avisos
+        assert listo.start == core.STEP_DXO and listo.files == [] and not faltan
+        # dos memorias y una sola puesta: tampoco; y si de una puesta borraste dos, sigue sin ellas
+        fa, fb = tarjeta("D", 1, 5, b"D:", ahora), tarjeta("E", 500, 5, b"E:", ahora)
+        t = cola.Trabajo(base / "Doble", files=fa + fb)
+        (base / "E").rename(base / "bolsillo")
+        listo, faltan, _s = cola.preparar(t, paso)
+        assert [Path(f.path).name for f in faltan] == [f"DSC{500 + i:05d}.ARW" for i in range(5)] and len(listo.files) == 10
+        (base / "bolsillo").rename(base / "E")
+        for f in fb[:2]:
+            os.remove(f.path)
+        listo, faltan, sueltas = cola.preparar(t, paso)
+        assert not faltan and len(sueltas) == 2 and len(listo.files) == 10
+        p = mueve(t.dest, listo.files)                                               # …y lo dice con sus nombres
+        assert p.summary["moved"] == 8 and len(p.summary["avisos"]) == 1, p.summary
+        assert "2 fotos ya no estaban en su memoria" in p.summary["avisos"][0] and "DSC00500.ARW, DSC00501.ARW" in p.summary["avisos"][0]
+        # un evento terminado y limpio (sin RAW) no se vuelve a copiar de la carpeta de donde salió
+        fin = base / "Terminado"
+        td.write(fin / core.FINAL_SUBFOLDER / "1.jpg", b"x")
+        assert cola.retomar(cola.Trabajo(fin, files=fa, roots={str(base / "D")}), lambda ev: None) is None
+
+        # un disco externo arrastrado (se COPIA) que vuelve con otra letra: sus originales se quedan donde estaban
+        ev, fa = base / "Disco", tarjeta("F", 1, 6, b"F:", ahora)
+        core.move_job_save(ev, fa, [], {str(base / "F")})
+        (base / "F").rename(base / "G")
+        with puestas("G"):
+            listo, faltan, _s = cola.preparar(cola.Trabajo(ev, files=fa, roots={str(base / "F")}), paso)
+            assert not faltan and str(base / "G") in listo.roots, listo.roots
+            mueve(ev, listo.files, listo.roots)
+        assert cuenta(ev, b"F:") == 6 and quedan("G") == 6
+        # doble ranura (las mismas fotos en dos memorias): con una puesta basta
+        fa, fb = tarjeta("H", 1, 4, b"H:", ahora), tarjeta("I", 1, 4, b"H:", ahora)
+        shutil.rmtree(base / "I")
+        left, lost, _e, _r = core.photos_left(base / "Espejo", fa + fb)
+        assert len(left) == 4 and not lost
+
+        # la memoria se suelta a mitad: vuelve con otra letra y sigue sola; si no vuelve, se para ahí
+        for vuelve in (True, False):
+            nombre = f"K{vuelve:d}"
+            ev, fa, copia, hechas = base / f"Evento {nombre}", tarjeta(nombre, 1, 15, b"K:", ahora), shutil.copyfile, []
+
+            def suelta(a, b, *args, **kw):
+                if len(hechas) == 6 and (base / nombre).exists():
+                    limite = time.monotonic() + 5                # (con las 6 de antes ya cerradas en el evento)
+                    while len(list((ev / core.RAW_SUBFOLDER).glob("*.ARW"))) < 6 and time.monotonic() < limite:
+                        real_sleep(0.005)
+                    (base / nombre).rename(base / f"{nombre} fuera")
+                    if vuelve:
+                        threading.Timer(0.3, lambda: (base / f"{nombre} fuera").rename(base / f"{nombre} otra")).start()
+                r = copia(a, b, *args, **kw)
+                hechas.append(a)
+                return r
+            with puestas(f"{nombre} otra") if vuelve else puestas(), mock.patch.object(core.shutil, "copyfile", suelta), \
+                    mock.patch.object(pl, "CARD_WAIT", 20.0 if vuelve else 0.2):
+                p = mueve(ev, fa, eject=[str(base / nombre)])
+            assert any("La memoria se desconectó: faltan 9 fotos. Vuelve a ponerla" in x for x in p.dicho), p.dicho
+            if vuelve:
+                assert p.fin != "ERROR" and p.summary["moved"] == 15 and not p.summary.get("avisos"), (p.fin, p.summary)
+                assert cuenta(ev, b"K:") == 15 and quedan(f"{nombre} otra") == 0 and p.eject == [str(base / f"{nombre} otra")]
+            else:
+                assert p.fin.startswith("La memoria se desconectó mientras se copiaba: faltan 9 de 15 fotos.\nPonla y"), p.fin
+                assert (ev / core.MOVE_JOB).exists() and cuenta(ev, b"K:") == 6 and quedan(f"{nombre} fuera") == 15
+
+        # varios eventos en una memoria: si la sacas antes de que acabe la copia adelantada, el siguiente no sale a medias
+        ev, fa = base / "Evento 2", tarjeta("L", 1, 8, b"L:", ahora)
+        core.move_files_parallel(fa[:3], ev / core.RAW_SUBFOLDER)
+        shutil.rmtree(base / "L")
+        corridas = []
+        w = SimpleNamespace(_event_queue=[(ev, fa, [], set())], _event_total=2, _log=lambda m: None, _premoved_any=True,
+                            status=SimpleNamespace(setText=lambda t: None), _premove_wait=lambda go: go(),
+                            _run=lambda *a, **k: corridas.append((a, k)))
+        with mock.patch.object(ra.QTimer, "singleShot", lambda ms, fn: fn()):
+            assert ra.MainWindow._next_event(w)
+        (_ev, files, *_x), k = corridas[0]
+        assert len(files) == 5 and k["premoved"], (len(files), k)
+        with mock.patch.object(pl, "CARD_WAIT", 0.1):
+            assert "faltan 5 de 5 fotos" in mueve(ev, files, premoved=True).fin
+
+    # al ponerla otra vez, la ventana lo dice y el botón grande sigue ESE evento (antes empezaba otro con esas fotos)
+    app = _qt_app()
+    serie = mock.patch.object(core, "volume_id", M.volumen)
+    serie.start()
+    ev, fa = base / "Pendiente", tarjeta("M", 1, 4, b"M:", ahora)
+    core.move_job_save(ev, fa)
+    w = ra.MainWindow()
+    w.btn_auto.blockSignals(True)
+    w.btn_auto.setChecked(False)
+    w.btn_auto.blockSignals(False)
+    corridas = []
+    w._log, w._run = (lambda m: None), (lambda *a, **k: corridas.append((a[0], len(a[1]), a[3])))
+    w._imagen_trial_ok, w._missing_apps, w._precheck = (lambda n: True), (lambda: []), (lambda: None)
+    w.base_dir = str(base / "Escritorio")
+    try:
+        w.settings.setValue("pendiente_evento", str(ev))
+        w.settings.setValue("pendiente_paso", 0)
+        w.settings.setValue("pasos_version", 3)
+        w.show()
+        w._offer_pending()
+        w._add_dropped([base / "M"])
+        limite = time.monotonic() + 20
+        while (str(base / "M") not in w.results or w.scanners) and time.monotonic() < limite:
+            app.processEvents()
+            real_sleep(0.01)
+        app.processEvents()
+        assert w.status.full().startswith("Aquí están las 4 fotos que le faltan a «Pendiente». Para hacer"), w.status.full()
+        assert w.go.text() == "Seguir el evento  ·  4 fotos", w.go.text()
+        w._start()
+        assert corridas == [(ev, 4, 0)], corridas
+        w._new_project()                                         # «Proyecto nuevo»: ahora sí, otro evento con ellas
+        w._update_summary()
+        assert w.go.text() == "Empezar  ·  4 fotos" and not w._pending_here(), w.go.text()
+        w._start()
+        assert len(corridas) == 2 and corridas[1][0] != ev and corridas[1][1:] == (4, 0), corridas
+        # el paso 1 se para con la memoria PUESTA (disco lleno, «Cancelar»): su tarjeta seguía con las 6 de antes y el
+        # botón grande empezaba otro evento con las 4 que quedaban en ella
+        w._remove_drive(str(base / "M"))
+        ev, fa = base / "MismaSesion", tarjeta("N", 1, 6, b"N:", ahora)
+        unidad = core.Drive(str(base / "N"), "SONY", "exfat", 64 << 30, 1 << 30, True)
+        with mock.patch.object(core, "list_drives", lambda: [unidad]), mock.patch.object(ux_dialogos, "ask", lambda *a, **k: False):
+            def mirada(n):
+                limite = time.monotonic() + 20
+                while (len(w.results.get(unidad.key, ())) != n or w.scanners) and time.monotonic() < limite:
+                    app.processEvents()
+                    real_sleep(0.01)
+                app.processEvents()
+            w._drives_changed([unidad])
+            mirada(6)
+            assert w.go.text() == "Empezar  ·  6 fotos", w.go.text()
+            core.move_job_save(ev, fa, [str(base / "N")])
+            core.move_files_parallel(fa[:2], ev / core.RAW_SUBFOLDER)
+            w.last_event, w._move_job = ev, (ev, list(fa), [str(base / "N")], set())
+            w._after_finish(str(ev), "Se llenó el disco C:", {"failed_step": 0})
+            assert not w.go.isEnabled(), "mientras se mira otra vez, «Empezar» no se puede pulsar"
+            mirada(4)
+            assert w.go.text() == "Seguir el evento  ·  4 fotos" and w.status.full().endswith("Se llenó el disco C:"), \
+                (w.go.text(), w.status.full())
+            w._start()
+            assert corridas[2:] == [(ev, 4, 0)], corridas
+            # …y si acabó y la memoria no se pudo expulsar, su tarjeta (vacía) se va y el resultado sigue a la vista
+            core.move_files_parallel(fa[2:], ev / core.RAW_SUBFOLDER)
+            core.move_job_done(ev)
+            w._result_msg = "✓  Listo: «MismaSesion»"
+            w._rescan_used(ev)
+            limite = time.monotonic() + 20
+            while w.cards and time.monotonic() < limite:
+                app.processEvents()
+                real_sleep(0.01)
+            assert not w.cards and unidad.key in w.no_raw and w.status.full() == "✓  Listo: «MismaSesion»", w.status.full()
+            w._drives_changed([unidad])
+            assert not w.cards and not w.hidden, "vacía: no se vuelve a mirar mientras siga puesta"
+        # cola: un evento que se cortó copiando y no tiene su memoria; al acabar, queda a mano en «Reintentar» (antes,
+        # con «Cerrar» en el resumen, hasta cerrar y abrir RawFlow no había cómo seguirlo)
+        ev, fa = base / "DeLaCola", tarjeta("O", 1, 5, b"O:", ahora)
+        core.move_job_save(ev, fa)
+        core.move_files_parallel(fa[:2], ev / core.RAW_SUBFOLDER)
+        (base / "O").rename(base / "cajon")
+        w.last_event, w._queue_on, w._queue_total, w._queue_results = None, True, 1, []
+        w.night_queue = [cola.Trabajo(ev, files=fa, keys=(str(base / "O"),))]
+        w._queue_next()
+        limite = time.monotonic() + 20
+        while w._queue_on and time.monotonic() < limite:
+            app.processEvents()
+            real_sleep(0.01)
+        assert not w._queue_on and len(corridas) == 3, corridas
+        app.processEvents()
+        assert w.last_event == ev and w.failed_step == 0 and w.retry.isVisibleTo(w), (w.last_event, w.failed_step)
+        assert w.lobby_title.text() == "«DeLaCola»" and "Pon su memoria y pulsa Reintentar" in w.status.full(), w.status.full()
+    finally:
+        serie.stop()
+        w.settings.remove("pendiente_evento")
+        w.settings.remove("pendiente_paso")
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@prueba("(23-dic-2026, revisión independiente) Todos los iconos que nombra el código existen en su letra: uno que no existe "
+        "sale en blanco sin decir nada (los renglones «info» del Chequeo, «Antes y después» y la memoria del recorrido)")
+def iconos_que_existen():
+    import json
+    import re
+    import qtawesome
+    letra = next(Path(qtawesome.__file__).parent.joinpath("fonts").glob("phosphor*charmap*.json"))
+    hay = set(json.loads(letra.read_text(encoding="utf-8")))
+    usados = {(m, q.name) for q in (Path(core.__file__).parent).rglob("*.py")
+              for m in re.findall(r"[\"']ph\.([a-z0-9-]+)[\"']", q.read_text(encoding="utf-8"))}
+    assert len(usados) > 50, len(usados)
+    assert not [u for u in usados if u[0] not in hay], [u for u in usados if u[0] not in hay]
+
+
+@prueba("(23-dic-2026, revisión independiente del paso 1) Solo se vacía y se expulsa la memoria elegida: ni su copia de la "
+        "segunda ranura ni la tarjeta que pongas en su lugar. Si la memoria se suelta varias veces o el lector falla, el "
+        "evento no sigue con la mitad; y una foto borrada o ilegible no lo para")
+def paso_1_solo_su_memoria():
+    import errno
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, pipeline as pl, ux_dialogos
+    M = _tarjetas_falsas("su-memoria")
+    base, ahora, real_sleep, expulsadas = M.base, M.ahora, M.real_sleep, M.expulsadas
+    tarjeta, puestas, cuenta, quedan, mueve = M.tarjeta, M.puestas, M.cuenta, M.quedan, M.mueve
+    copia, borra = shutil.copyfile, os.remove
+    RAWS = core.RAW_SUBFOLDER
+
+    def al_copiar(hace):
+        """copyfile, con algo que pasa justo antes de copiar la foto n (0, 1, 2…)."""
+        hechas = []
+
+        def copyfile(a, b, *args, **kw):
+            hace(len(hechas), Path(a))
+            r = copia(a, b, *args, **kw)
+            hechas.append(a)
+            return r
+        return mock.patch.object(core.shutil, "copyfile", copyfile)
+
+    def cerradas(ev, n):                                         # (las copias que iban, ya con su nombre en el evento)
+        limite = time.monotonic() + 5
+        while len(list((ev / RAWS).glob("*.ARW"))) < n and time.monotonic() < limite:
+            real_sleep(0.005)
+
+    with M.pone(), mock.patch.object(pl, "CARD_WAIT", 0.3):
+        # doble ranura: la elegida se suelta a mitad. Las que faltan se copian de la otra, que se queda como estaba
+        ev, fa = base / "Boda 1", tarjeta("A", 1, 12, b"A:")
+        tarjeta("A2", 1, 12, b"A:")
+
+        def suelta(n, _a):
+            if n == 5 and (base / "A").exists():
+                cerradas(ev, 5)
+                (base / "A").rename(base / "A fuera")
+        with puestas("A", "A2"), al_copiar(suelta):
+            p = mueve(ev, fa, eject=[str(base / "A")])
+        assert cuenta(ev, b"A:") == 12 and quedan("A2") == 12 and quedan("A fuera") == 12 and expulsadas == [], (p.fin, expulsadas)
+        assert len(p.summary["avisos"]) == 1 and "se copiaron de otra que tiene las mismas" in p.summary["avisos"][0], p.summary
+        # …o no se suelta nada, solo borraste una foto de la elegida: el respaldo ni se mira
+        ev, fa = base / "Boda 2", tarjeta("B", 1, 12, b"B:")
+        tarjeta("B2", 1, 12, b"B:")
+        os.remove(fa[0].path)
+        with puestas("B", "B2"):
+            p = mueve(ev, fa, eject=[str(base / "B")])
+        assert cuenta(ev, b"B:") == 11 and quedan("B") == 0 and quedan("B2") == 12 and expulsadas == ["B"], (p.fin, expulsadas)
+        assert p.summary["avisos"] == ["1 foto ya no estaba en su memoria (¿la borraste después de ponerla?): el evento sigue "
+                                       "sin ella (DSC00001.ARW)."], p.summary
+        assert not any("se desconectó" in x for x in p.dicho), p.dicho          # (antes: 90 s esperando a la memoria)
+
+        # el contacto falla DOS veces: la espera las dos; y si a la segunda no vuelve, se para ahí y no expulsa nada
+        for vuelve in (True, False):
+            ev, nombre, cortes = base / f"Boda 3{vuelve:d}", f"C{vuelve:d}", []
+            fa = tarjeta(nombre, 1, 20, b"C:")
+            expulsadas.clear()
+
+            def dos_veces(n, _a):
+                if (base / nombre).exists() and n == (5, 11, -1)[len(cortes)]:
+                    cerradas(ev, n)
+                    (base / nombre).rename(base / f"{nombre} fuera")
+                    cortes.append(n)
+                    if vuelve or len(cortes) == 1:
+                        threading.Timer(0.2, lambda: (base / f"{nombre} fuera").rename(base / nombre)).start()
+            with puestas(nombre), al_copiar(dos_veces), mock.patch.object(pl, "CARD_WAIT", 20.0 if vuelve else 1.0):
+                p = mueve(ev, fa, eject=[str(base / nombre)])
+            assert cortes == [5, 11], cortes
+            if vuelve:
+                assert cuenta(ev, b"C:") == 20 and quedan(nombre) == 0 and expulsadas == [nombre], (p.fin, p.summary)
+                assert not p.summary.get("avisos") and not (ev / core.MOVE_JOB).exists()
+            else:
+                assert "La memoria se desconectó mientras se copiaba: faltan 9 de 20 fotos" in p.fin and expulsadas == []
+                assert (ev / core.MOVE_JOB).exists() and M.paso(ev) == core.STEP_MOVE and quedan(f"{nombre} fuera") == 20
+
+        # el lector se atasca con la tarjeta a la vista: para, no la expulsa, y «Reintentar» en otro lector la termina
+        ev, fa = base / "Boda 4", tarjeta("D", 1, 20, b"D:")
+        expulsadas.clear()
+
+        def atasco(n, _a):
+            if n >= 4:
+                raise OSError(errno.EIO, "error de E/S del dispositivo")
+        with puestas("D"), al_copiar(atasco):
+            p = mueve(ev, fa, eject=[str(base / "D")])
+        assert p.fin.startswith("El lector no deja leer 16 de 20 fotos.\nPon la memoria en otro lector") and expulsadas == [], p.fin
+        assert (ev / core.MOVE_JOB).exists() and M.paso(ev) == core.STEP_MOVE
+        with puestas("D"):
+            left, lost, eject, roots = core.move_job_left(ev)
+            p = mueve(ev, left, roots, eject=eject)
+        assert cuenta(ev, b"D:") == 20 and quedan("D") == 0 and expulsadas == ["D"] and not lost, p.fin
+        # UNA ilegible (sector malo) no para el evento: lo dice, y vuelve a decirlo si se retoma con ella en la tarjeta
+        ev, fa = base / "Boda 5", tarjeta("E", 1, 10, b"E:")
+
+        def mala(_n, a):
+            if a.name == "DSC00010.ARW":
+                raise OSError(errno.EIO, "error de redundancia cíclica")
+        with puestas("E"), al_copiar(mala):
+            p = mueve(ev, fa)
+            assert p.summary["moved"] == 9 and p.summary["sin_copiar"] == (1, 0) and p.summary["avisos"] == [
+                "1 foto no se pudo leer de la memoria y sigue en ella (DSC00010.ARW): el resto del evento sigue sin ella."], p.summary
+            core.move_job_save(ev, fa)                           # (se fue la luz justo ahí)
+            left, lost, _e, _r = core.move_job_left(ev)
+            assert len(left) == 1 and not lost
+            p = mueve(ev, left)
+        assert p.fin is None and cuenta(ev, b"E:") == 9 and "1 foto no se pudo leer" in p.summary["avisos"][0], p.fin
+        # …pero si no hay NINGUNA foto en el evento, no sigue
+        ev, fa = base / "Boda 6", tarjeta("F", 1, 3, b"F:")
+        for f in fa:
+            os.remove(f.path)
+        with puestas("F"):
+            assert mueve(ev, fa).fin == ("Ya no está en su memoria ninguna de las 3 fotos: ¿las borraste o las moviste?")
+
+        # …y si faltan muchas (no unas pruebas), pregunta antes de seguir: «Reintentar» → «Seguir sin ellas»
+        ev, fa = base / "Boda 6b", tarjeta("Fb", 1, 40, b"F:")
+        for f in fa[:7]:
+            os.remove(f.path)
+        with puestas("Fb"):
+            p = mueve(ev, fa, eject=[str(base / "Fb")])
+            assert p.fin == ("7 de las 40 fotos ya no están en su memoria: ¿las borraste o las moviste?\nPulsa «Reintentar»: "
+                             "pregunta si seguir sin ellas.") and cuenta(ev, b"F:") == 33 and "Fb" not in expulsadas, p.fin
+            left, lost, _e, _r = core.photos_left(ev, core._move_job_read(ev)[0])
+            assert not left and len(lost) == 7 and M.paso(ev) == core.STEP_MOVE
+            dice, corre = [], []                                 # (su memoria está puesta: «ponla» no serviría de nada)
+            v = SimpleNamespace(last_event=ev, failed_step=0, _event_gone=lambda: False, _run=lambda *a, **k: corre.append(a),
+                                status=SimpleNamespace(setText=lambda t: dice.append(t)), _move_job_here=lambda: None)
+            v._go_without = lambda *a: ra.MainWindow._go_without(v, *a)
+            for sigue in (False, True):
+                with mock.patch.object(ux_dialogos, "ask", lambda *a, **k: (dice.append(a[1] + " · " + a[2]), sigue)[1]):
+                    ra.MainWindow._retry(v)
+            assert dice[0].startswith("Ya no están 7 fotos · Su memoria está puesta y esas fotos ya no están en ella: ¿las borraste"), dice
+            assert dice[1] == ("⚠ 7 fotos de «Boda 6b» ya no están en su memoria: si las moviste, devuélvelas y pulsa "
+                               "Reintentar."), dice
+            assert len(dice) == 3 and corre == [(ev, [], [], 0)] and not (ev / core.MOVE_JOB).exists(), corre
+        assert [core.too_many_gone(n, t) for n, t in ((5, 12), (6, 12), (30, 300), (31, 300))] == [False, True, False, True]
+
+        # otra tarjeta en el MISMO lector antes de tiempo (dos cámaras iguales: mismos nombres y mismo peso)
+        for cuando in ("copiando", "borrando"):
+            ev, nombre, hechos = base / f"Boda 7 {cuando}", f"G {cuando}", []
+            fa = tarjeta(nombre, 1, 20, b"G:")
+            tarjeta(f"{nombre} otra", 1, 20, b"X:", ahora + 7200)
+            expulsadas.clear()
+
+            def cambia():
+                (base / nombre).rename(base / f"{nombre} fuera")
+                (base / f"{nombre} otra").rename(base / nombre)
+
+            def al_copiar_la_4(n, _a):
+                if cuando == "copiando" and n == 4 and not (base / f"{nombre} fuera").exists():
+                    cerradas(ev, 4)
+                    cambia()
+
+            def remove(q, *a, **k):
+                r = borra(q, *a, **k)
+                if str(q).startswith(str(base / nombre)):
+                    hechos.append(q)
+                    if cuando == "borrando" and len(hechos) == 5:
+                        cambia()
+                return r
+            with puestas(nombre), al_copiar(al_copiar_la_4), mock.patch.object(core.os, "remove", remove):
+                p = mueve(ev, fa, eject=[str(base / nombre)])
+            assert quedan(nombre) == 20 and cuenta(ev, b"X:") == 0 and expulsadas == [], (cuando, quedan(nombre), expulsadas)
+            if cuando == "copiando":
+                assert "La memoria se desconectó mientras se copiaba: faltan 16 de 20" in p.fin and cuenta(ev, b"G:") == 4
+            else:
+                assert cuenta(ev, b"G:") == 20 and quedan(f"{nombre} fuera") == 15 and p.summary["avisos"] == [
+                    "15 fotos se copiaron bien pero siguen también en su memoria (la sacaste antes de que terminara de "
+                    "borrarlas). Bórralas tú antes de reutilizarla."], p.summary
+        # el seguro puesto: el mismo aviso de siempre
+        ev, fa = base / "Boda 8", tarjeta("H", 1, 1, b"H:")
+
+        def seguro(q, *a, **k):
+            if str(q).startswith(str(base / "H")):
+                raise PermissionError(errno.EACCES, "solo lectura")
+            return borra(q, *a, **k)
+        with puestas("H"), mock.patch.object(core.os, "remove", seguro):
+            p = mueve(ev, fa)
+        assert p.summary["avisos"] == ["1 foto se copió bien pero sigue también en la memoria (no deja borrarla: ¿tiene el "
+                                       "seguro puesto o está protegida?). Bórrala tú antes de reutilizarla."], p.summary
+
+        # cambiadas después de leerlas: estrellas puestas en la cámara (otra fecha y otro peso), una carpeta con otro nombre
+        ev, fa = base / "Boda 9", tarjeta("I", 1, 6, b"I:") and tarjeta("I", 500, 6, b"I:", sub="101MSDCF")
+        assert len(fa) == 12
+        with open(fa[0].path, "ab") as fh:
+            fh.write(b"estrellas")
+        (base / "I" / "DCIM" / "101MSDCF").rename(base / "I" / "DCIM" / "101 LUIS")
+        with puestas("I"):
+            p = mueve(ev, fa)
+        assert cuenta(ev, b"I:") == 12 and quedan("I") == 0 and not p.summary.get("avisos"), (p.fin, p.summary)
+        # la memoria vuelve justo mientras se mira: las de las carpetas que aún no se veían no pasan por borradas
+        ev, fa, mira, busca, miradas = base / "Boda 10", tarjeta("J", 1, 6, b"J:"), core._raws_in, core.scan_drive, []
+
+        def aun_no(folder, *a):
+            if str(base / "J") in folder:
+                miradas.append(folder)
+            return None if str(base / "J") in folder and len(miradas) <= 2 else mira(folder, *a)
+        with puestas("J"), mock.patch.object(core, "_raws_in", aun_no), \
+                mock.patch.object(core, "scan_drive", lambda d, **k: [] if len(miradas) <= 2 else busca(d, **k)):
+            p = mueve(ev, fa, eject=[str(base / "J")])
+        assert cuenta(ev, b"J:") == 6 and quedan("J") == 0 and not p.summary.get("avisos"), (p.fin, p.summary, len(miradas))
+    # el número de serie de verdad: el mismo en todo el disco, y «» si no hay nada ahí
+    v = core.volume_id(str(base))
+    assert v == core.volume_id(str(base / "A2")) and (len(v) == 8 if sys.platform == "win32" else v == "interno" or v), v
+    assert core.volume_id(str(base / "no-existe" / "x")) in ("", v)
+
+
+@prueba("(23-dic-2026, revisión independiente de la cola) La cola entrega el evento entero: encuentra las fotos cuya carpeta "
+        "renombraste o a las que corregiste la hora, y la del evento aunque le cambies el nombre; si faltó alguna, lo dice y "
+        "no apaga la PC; y al acabar no empieza sola otro evento con las fotos del que se saltó")
+def cola_evento_entero():
+    import contextlib
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, cola
+    app = _qt_app()
+    M = _tarjetas_falsas("cola-entera")
+    base, tarjeta, cuenta, quedan, mueve, paso = M.base, M.tarjeta, M.cuenta, M.quedan, M.mueve, M.paso
+
+    def camaras(nombre, marca):                                  # una carpeta con las dos cámaras, como la arrastras
+        tarjeta(nombre, 1, 6, marca + b"1:", sub="CAM1")
+        return tarjeta(nombre, 500, 6, marca + b"2:", sub="CAM2")
+    with M.pone():
+        # mientras espera su turno: le corriges la hora a una cámara (o a las dos), o le cambias el nombre a su carpeta
+        for i, toca in enumerate((lambda d, fs: [os.utime(f.path) for f in fs if "CAM2" in f.path],
+                                  lambda d, fs: [os.utime(f.path) for f in fs],
+                                  lambda d, fs: (d / "DCIM" / "CAM2").rename(d / "DCIM" / "CAM2 Luis"))):
+            fs = camaras(f"P{i}", b"P%d" % i)
+            t = cola.Trabajo(base / f"Evento P{i}", files=list(fs))
+            assert len(fs) == 12
+            toca(base / f"P{i}", fs)
+            listo, faltan, sueltas = cola.preparar(t, paso)
+            assert not faltan and not sueltas and len(listo.files) == 12, (i, len(listo.files), sueltas)
+            p = mueve(t.dest, listo.files)
+            assert cuenta(t.dest, b"P%d" % i) == 12 and quedan(f"P{i}") == 0 and not p.summary.get("avisos"), (i, p.fin)
+        # las calificas TODAS con un programa que escribe dentro del RAW: otro tamaño y otra fecha, la misma hora de toma
+        toma = time.mktime(time.strptime("2026:12:05 21:25:36", "%Y:%m:%d %H:%M:%S"))
+        for nombre, zona, son in (("Pc", 0, True), ("Pd", 6 * 3600, True), ("Pe", 86400 * 3 + 40, False)):
+            for i in range(3):
+                q = base / nombre / "DCIM" / f"IMG_{i}.CR3"
+                q.parent.mkdir(parents=True, exist_ok=True)
+                _cr3_falso(q, 1)
+                os.utime(q, (toma + zona + i, toma + zona + i))  # (la del archivo, al disparar; o en otra zona horaria)
+            td.write(base / nombre / ".serie", nombre.encode())
+            fs = core.scan_drive(str(base / nombre))
+            t = cola.Trabajo(base / f"Evento {nombre}", files=list(fs))
+            for f in fs:
+                with open(f.path, "ab") as fh:
+                    fh.write(b"<xmp:Rating>5</xmp:Rating>")
+            with M.puestas(nombre):
+                listo, faltan, sueltas = cola.preparar(t, paso)
+                assert len(fs) == 3 and not faltan and len(sueltas) == (0 if son else 3), (nombre, sueltas)
+                if son:                                          # (la de otro día con el mismo nombre no pasa por ella)
+                    assert mueve(t.dest, listo.files).fin is None
+                    assert len(list((t.dest / core.RAW_SUBFOLDER).glob("*.CR3"))) == 3
+        # la carpeta del evento ya existía, con tus cosas dentro
+        fs = tarjeta("Q", 1, 5, b"Q:")
+        t = cola.Trabajo(base / "Con contrato", files=list(fs))
+        td.write(t.dest / "contrato.pdf", b"x")
+        listo, faltan, sueltas = cola.preparar(t, paso)
+        assert len(listo.files) == 5 and listo.start == 0 and not faltan and not sueltas, listo
+        assert mueve(t.dest, listo.files).fin is None and cuenta(t.dest, b"Q:") == 5
+        # RawFlow se cerró copiando y le cambias el nombre a la carpeta del evento: sigue en ella, no en otra
+        fs = tarjeta("R", 1, 20, b"R:")
+        t = cola.Trabajo(base / "Boda R", files=list(fs), eject=[str(base / "R")])
+        core.move_job_save(t.dest, fs, t.eject)
+        core.move_files_parallel(fs[:12], t.dest / core.RAW_SUBFOLDER)
+        t.dest.rename(base / "Boda R - Ana y Luis")
+        cur = cola.retomar(t, paso)
+        listo, faltan, sueltas = cola.preparar(cur, paso)
+        assert cur.nombre == listo.nombre == "Boda R - Ana y Luis" and len(listo.files) == 8 and not faltan and not sueltas
+        mueve(listo.dest, listo.files)
+        assert cuenta(listo.dest, b"R:") == 20 and not (base / "Boda R").exists()
+        assert cola.preparar(cola.Trabajo(base / "No está", files=list(fs)), paso)[0].dest == base / "No está"
+        # sin su memoria, la cola dice cuántas faltan de verdad (12 de 20 ya copiadas)
+        fs = tarjeta("S", 1, 20, b"S:")
+        t = cola.Trabajo(base / "Boda S", files=list(fs))
+        core.move_job_save(t.dest, fs)
+        core.move_files_parallel(fs[:12], t.dest / core.RAW_SUBFOLDER, move=False)
+        (base / "S").rename(base / "S fuera")
+        listo, faltan, _s = cola.preparar(cola.retomar(t, paso), paso)
+        assert cola.faltan_text(len(faltan), cola.total(listo)) == "faltan 8 de sus 20 fotos: pon su memoria y reinténtalo"
+        # …y si lo que ya no existe es su carpeta (en este disco), lo dice así
+        fs = camaras("T", b"T")
+        t = cola.Trabajo(base / "Boda T", files=list(fs))
+        shutil.rmtree(base / "T" / "DCIM" / "CAM2")
+        _l, faltan, _s = cola.preparar(t, paso)
+        assert len(faltan) == 6 and all(core.card_there(f) for f in faltan)
+        assert cola.faltan_text(6, 12, "CAM2") == "faltan 6 de sus 12 fotos (ya no existe la carpeta «CAM2»)"
+
+        # una memoria con dos eventos: si sigues el 2 a mano (arrastrando su carpeta), al acabar no lo empieza otra vez
+        ev2, ev3 = base / "Boda - Evento 2", base / "Boda - Evento 3"
+        w = SimpleNamespace(pipe=None, _event_queue=[(ev2, fs, [], set()), (ev3, fs, [], set())])
+        with contextlib.suppress(AttributeError):                # (no es la ventana entera: basta con el principio)
+            ra.MainWindow._run(w, ev2, [], [], core.STEP_DXO)
+        assert [q[0] for q in w._event_queue] == [ev3], w._event_queue
+
+    # el resumen: con fotos que no estaban, ni «todo bien» ni apagar la PC
+    r = cola.Resultado("Boda", str(base / "Boda S"), True, fotos=20, segundos=60, sueltas=2, avisos=1)
+    titulo, lineas, _p = cola.resumen([r], 0, 60)
+    assert titulo == "Cola terminada: a un evento le faltaron fotos" and "2 fotos ya no estaban en su sitio" in lineas[0], (titulo, lineas)
+    assert cola.resumen([cola.Resultado("Boda", "x", True, fotos=20)], 0, 60)[0] == "Cola terminada"
+
+    # la ventana de verdad, con «Autoejecutar» puesto (como viene): dos cámaras y de noche falta la memoria de una
+    w = ra.MainWindow()
+    corridas, logs, apaga = [], [], []
+    w._log, w._run = logs.append, (lambda *a, **k: corridas.append((a[0].name, len(a[1]))))
+    w._imagen_trial_ok, w._missing_apps, w._precheck = (lambda n: True), (lambda: []), (lambda: None)
+    w._shutdown_when_idle = lambda: apaga.append(1)
+    w.base_dir = str(base / "Escritorio")
+    unidades = lambda: [core.Drive(str(base / x), x, "exfat", 64 << 30, 1 << 30, True) for x in ("V", "W") if (base / x).exists()]  # noqa: E731
+
+    def pump(cond, secs=20.0):
+        limite = time.monotonic() + secs
+        while not cond() and time.monotonic() < limite:
+            app.processEvents()
+            M.real_sleep(0.01)
+        app.processEvents()
+        return cond()
+    v = mock.patch.object(core, "volume_id", M.volumen)
+    v.start()
+    try:
+        w.btn_auto.blockSignals(True)
+        w.btn_auto.setChecked(True)
+        w.btn_auto.blockSignals(False)
+        w.show()
+        fs = tarjeta("V", 1, 5, b"V:") + tarjeta("W", 500, 5, b"W:")
+        (base / "W").rename(base / "bolsillo")
+        claves = tuple(str(base / x) for x in "VW")
+        with mock.patch.object(core, "list_drives", unidades):
+            w.night_queue = [cola.Trabajo(base / "Escritorio" / "Boda", files=fs, eject=list(claves), keys=claves)]
+            w._queued_keys |= set(claves)
+            w._queue_on, w._queue_total, w._queue_results, w._queue_shutdown = True, 1, [], True
+            w._queue_next()
+            assert pump(lambda: not w._queue_on)
+            assert corridas == [] and not apaga and any("faltan 5 de sus 10 fotos: pon su memoria" in x for x in logs), logs
+            assert any("NO se apaga" in x for x in logs), logs
+            w._drives_changed(unidades())
+            assert pump(lambda: str(base / "V") in w.results and not w.scanners)
+            pump(lambda: False, 0.4)
+            assert corridas == [] and not w.countdown_left, "empezó otro evento con la mitad de la boda"
+            assert w.go.text() == "Empezar  ·  5 fotos" and w.status.full().startswith("Estas fotos eran de «Boda», en la cola"), \
+                (w.go.text(), w.status.full())
+            # otra memoria, de otro evento: «Autoejecutar» sigue igual que siempre
+            w._remove_drive(str(base / "V"))
+            (base / "V").rename(base / "V fuera")
+            tarjeta("W", 900, 4, b"Z:")
+            w._drives_changed(unidades())
+            assert pump(lambda: str(base / "W") in w.results and not w.scanners)
+            assert pump(lambda: bool(w.countdown_left) or bool(corridas), 5), (w.go.text(), w.status.full())
+            w._stop_countdown()
+            # …si a un evento le faltan MUCHAS, no lo hace a medias: lo dice, y «Reintentar» lo hace sin ellas
+            fs = tarjeta("X", 1, 20, b"X:")
+            for f in fs[:8]:
+                os.remove(f.path)
+            w._queue_on, w._queue_results, w._queue_shutdown, w._queue_total = True, [], False, 1
+            w.night_queue = [cola.Trabajo(base / "Escritorio" / "Muchas", files=fs)]
+            w._queue_next()
+            assert pump(lambda: not w._queue_on)
+            assert corridas == [] and any("8 de sus 20 fotos ya no están en su sitio" in x for x in logs), logs[-6:]
+            otra = cola.para_reintentar(w._queue_last)
+            assert len(otra) == 1 and len(otra[0].files) == 12
+            w.night_queue, w._queue_on, w._queue_results = otra, True, []
+            w._queue_next()
+            assert corridas == [("Muchas", 12)], corridas
+            # …y si a un evento de la cola le faltaron fotos sueltas, tampoco se apaga
+            w._queue_on, w._queue_results, w._queue_shutdown = True, [r], True
+            w.night_queue = []
+            w._queue_end()
+            pump(lambda: False, 0.1)
+            assert "a un evento le faltaron fotos" in (w.LOG.parent / "ultima_cola.txt").read_text(encoding="utf-8")
+            assert not apaga and sum("NO se apaga" in x for x in logs) == 2, logs[-6:]
+            # …ni si el paso 1 no pudo leer alguna: lo dice el resumen (su memoria las sigue teniendo)
+            w._queue_on, w._queue_results, w._queue_shutdown, w._queue_sueltas, w._queue_current = True, [], True, 2, None
+            w._queue_after(str(base / "Escritorio" / "Ilegibles"), "", {"sin_copiar": (3, 2)})   # (las mismas 2: salían 4)
+            pump(lambda: False, 0.1)
+            dice = (w.LOG.parent / "ultima_cola.txt").read_text(encoding="utf-8")
+            assert "2 fotos ya no estaban en su sitio · 3 fotos no se pudieron leer de su memoria" in dice, dice
+            assert not apaga and sum("NO se apaga" in x for x in logs) == 3, logs[-6:]
+    finally:
+        v.stop()
+        cola.guardar(w._queue_file(), [])
+        w.night_queue, w._queue_paused = [], False
+        w._stop_countdown()
+        w.settings.remove("pendiente_evento")
+        w.settings.remove("pendiente_paso")
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+@prueba("(23-dic-2026) Retouch4me sin cuenta o con un plugin que no carga: se avisa al empezar el paso de Imagen, con el motor "
+        "que se calienta (faltan 30 min o más para el suyo), una sola vez, y el aviso se queda puesto en la pantalla")
+def retouch_avisa_antes():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, retouch_engine as re_
+    base = td.fresh("retouch-avisa")
+    for notas, dice in (("READY 1.2\nSTART 0\nERR 0 21 Registration is required\nEXIT 4 2.0\n", "(Registration is required)"),
+                        ('LOADERR "stray_hairs" 16 Plugin not found\nREADY 1.0\n', "(no carga stray_hairs: Plugin not found)"),
+                        ("FATAL 1 No encuentro el motor de Retouch4me dentro de Arams\n", "(No encuentro el motor de Retouch4me"),
+                        ("READY 1.2\nSTART 0\nOK 0 4.1\nEND 5.4\n", ""), ("READY 1.2\nERR 0 27 No pude guardar x\n", ""), ("", "")):
+        motor = base / "motor.py"
+        motor.write_text("import os\nopen(os.environ['RF_FILE'], 'a', encoding='utf-8').write(" + repr(notas) + ")\n",
+                         encoding="utf-8")
+        dicho = []
+        with mock.patch.multiple(re_, WORK=base, BIN=Path(sys.executable), worker_js=lambda: motor, plan=lambda: [],
+                                 usable=lambda: (True, "")), mock.patch.dict(os.environ, {"RAWFLOW_R4M_CALENTAR": "1"}):
+            assert re_.warm_up(dicho.append)
+            re_._WARM["proc"].wait(20)
+            limite = time.monotonic() + 10
+            while any(h.name == "retouch4me-calienta" for h in threading.enumerate()) and time.monotonic() < limite:
+                time.sleep(0.01)
+            re_.warm_wait(lambda m: None)
+        avisos = [x for x in dicho if x.startswith("⚠")]
+        assert len(avisos) == bool(dice) and (not dice or dice in avisos[0]), (notas, dicho)
+        if dice:
+            assert avisos[0].startswith(re_.CANNOT + " en este momento (") and "antes de que llegue su paso" in avisos[0]
+            re_._say_cannot(dicho.append)                        # (el motor que adelanta fotos se topa con lo mismo: ya está dicho)
+            assert len([x for x in dicho if x.startswith("⚠")]) == 1
+    # en la pantalla de proceso, los avisos se van a los 25 s; este se queda
+    puesto = []
+    w = SimpleNamespace(runscreen=SimpleNamespace(isVisible=lambda: True, set_banner=lambda t, k: puesto.append(t)),
+                        _banner_t=SimpleNamespace(start=lambda: puesto.append("25 s"), stop=lambda: puesto.append("fijo")))
+    ra.MainWindow._banner_from_detail(w, "⚠ 1 foto no se pudo leer")
+    ra.MainWindow._banner_from_detail(w, re_.CANNOT + " en este momento: ábrelo")
+    assert puesto == ["1 foto no se pudo leer", "25 s", "Retouch4me no puede retocar en este momento: ábrelo", "25 s", "fijo"], puesto
+
+
+@prueba("(23-dic-2026) Los avisos hablan en singular o en plural («1 foto salió cortada», «3 fotos salieron cortadas»), nunca "
+        "«1 foto(s)»: no queda ninguno así en todo el programa")
+def textos_singular_plural():
+    import ast
+    import re
+    assert core.segun(1, "{n} foto[s] [va|van] sin retocar") == "1 foto va sin retocar"
+    assert core.segun(1044, "{n} foto[s] [va|van] sin retocar") == "1,044 fotos van sin retocar"
+    assert core.segun(2, "{n} [foto final|fotos finales]: se [rehace|rehacen]") == "2 fotos finales: se rehacen"
+    malos = []
+    for p in sorted(Path(core.__file__).parent.rglob("*.py")):
+        arbol = ast.parse(p.read_text(encoding="utf-8"))
+        docs = {id(n.body[0].value) for n in ast.walk(arbol) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.body and isinstance(n.body[0], ast.Expr)}
+        for n in ast.walk(arbol):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs \
+                    and re.search(r"[a-záéíóúñ]\((s|es|as|os|n)\)", n.value):
+                malos.append(f"{p.name}:{n.lineno}: {n.value[:60]}")
+    assert not malos, malos
+
+
+@prueba("(23-dic-2026, segunda revisión del paso 1) El disco del evento se desconecta a mitad de copia: no se borra de la "
+        "memoria nada que no se vea copiado, se dice que es el disco (no «el lector») y, al volver, «Reintentar» sigue. Y si "
+        "le cambiaste el nombre a la carpeta, sigue en esa: no hace otra")
+def paso_1_disco_del_evento():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, pipeline as pl, ux_dialogos
+    M = _tarjetas_falsas("disco-del-evento")
+    base, copia = M.base, shutil.copyfile
+    RAWS = core.RAW_SUBFOLDER
+
+    def se_suelta(disco, tras, intentos):
+        """copyfile; justo antes de la foto nº `tras`, el disco del evento desaparece."""
+        def copyfile(a, b, *args, **kw):
+            intentos.append(b)
+            if len(intentos) == tras + 1:
+                limite = time.monotonic() + 5
+                while list(Path(b).parent.glob("*.part")) and time.monotonic() < limite:
+                    M.real_sleep(0.005)                          # (que se cierre la anterior: Windows no renombra si no)
+                disco.rename(disco.with_name(disco.name + " fuera"))
+            return copia(a, b, *args, **kw)
+        return mock.patch.object(core.shutil, "copyfile", copyfile)
+
+    def vuelve(disco):
+        disco.with_name(disco.name + " fuera").rename(disco)
+
+    with M.pone(), mock.patch.object(pl, "CARD_WAIT", 0.3):
+        for hay_disco in (False, True):                          # (con su disco puesto, es que moviste la carpeta)
+            n = "N" + str(int(hay_disco))
+            disco, fs, intentos = base / f"disco {n}", M.tarjeta(n, 1, 20, b"N:"), []
+            ev = disco / "Boda N"
+            with M.puestas(n), se_suelta(disco, 8, intentos), mock.patch.object(core, "disk_there", lambda p: hay_disco):
+                p = M.mueve(ev, fs, eject=[str(base / n)])
+            assert p.fin and p.fin.startswith("La carpeta «Boda N» ya no está en su sitio" if hay_disco else
+                                              "El disco del evento ya no está"), p.fin
+            assert len(intentos) <= 10 and M.quedan(n) == 20 and n not in M.expulsadas, (len(intentos), M.quedan(n))
+            assert not ev.exists()                               # (ni se hizo otra en su sitio)
+            vuelve(disco)
+            assert M.cuenta(ev, b"N:") == 8
+            with M.puestas(n):
+                left, lost, eject, roots = core.photos_left(ev, *core._move_job_read(ev))
+                assert len(left) == 20 and not lost
+                p = M.mueve(ev, left, eject=eject)
+            assert p.fin is None and M.cuenta(ev, b"N:") == 20 and M.quedan(n) == 0, p.fin
+        # una copia que ya no está entera cuando toca borrar: su original se queda
+        fs = M.tarjeta("NA", 1, 6, b"N:")
+        ev, borra = base / "Boda NA", core.os.path.getsize
+        with M.puestas("NA"):
+            def corta(p_):
+                return borra(p_) - 1 if str(p_).endswith("DSC00003.ARW") and RAWS in str(p_) else borra(p_)
+            with mock.patch.object(core.os.path, "getsize", corta):
+                st = core.move_files_parallel(fs, ev / RAWS)
+        assert st.removed == 5 and [Path(f.path).name for f in st.kept] == ["DSC00003.ARW"], (st.removed, st.kept, st.errors)
+
+        # «Reintentar» con la carpeta fuera de su sitio
+        dice, corre = [], []
+
+        def boton(ev, files, paso=0):
+            w = SimpleNamespace(last_event=ev, failed_step=paso, status=SimpleNamespace(setText=dice.append),
+                                _run=lambda *a, **k: corre.append((a[0], len(a[1]), a[3])),
+                                _move_job=(ev, list(files), [], set()) if files else None)
+            w._move_job_mine = lambda: ra.MainWindow._move_job_mine(w)
+            w._move_job_here = lambda: ra.MainWindow._move_job_here(w)
+            w._event_gone = lambda: ra.MainWindow._event_gone(w)
+            w._go_without = lambda *a: ra.MainWindow._go_without(w, *a)
+            ra.MainWindow._retry(w)
+            return w
+        fs = M.tarjeta("NB", 1, 20, b"N:")
+        ev = base / "Boda NB"
+        with M.puestas("NB"), mock.patch.object(ux_dialogos, "ask", lambda *a, **k: dice.append(a[1]) or False):
+            boton(ev, fs)                                        # se paró antes de crearla: la crea
+            assert corre == [(ev, 20, 0)] and not dice, (corre, dice)
+            core.move_job_save(ev, fs, [])
+            core.move_files_parallel(fs[:12], ev / RAWS)
+            with mock.patch.object(core, "disk_there", lambda p: False), mock.patch.object(Path, "is_dir", lambda s: False):
+                boton(ev, fs)
+            assert len(corre) == 1 and dice.pop().startswith("⚠ El disco del evento ya no está ("), (corre, dice)
+            ev.rename(base / "Boda NB - Ana y Luis")
+            w = boton(ev, fs)
+            assert corre.pop() == (base / "Boda NB - Ana y Luis", 8, 0) and w.last_event.name == "Boda NB - Ana y Luis", corre
+            (base / "Boda NB - Ana y Luis").rename(base / "otra parte")
+            (base / "otra parte" / core.MOVE_JOB).unlink()       # …y movida donde no se la encuentra: no hace otra
+            boton(ev, fs)
+            assert len(corre) == 1 and dice.pop().startswith("⚠ La carpeta «Boda NB» ya no está en su sitio. Si la moviste"), dice
+            boton(base / "Boda que moviste", [], paso=5)
+            assert len(corre) == 1 and "«Boda que moviste» ya no está en su sitio" in dice.pop() and not dice, (corre, dice)
+
+
+@prueba("(23-dic-2026, segunda revisión independiente) Cada memoria, por cuál es y no por su letra: con un solo lector entran "
+        "varias en la cola, la que ya está en ella no se ofrece otra vez, y una cambiada durante un evento se vuelve a leer. "
+        "Una carpeta que no se deja leer se dice, y la memoria no se expulsa. Los eventos que esperan no se olvidan al cerrar")
+def memorias_por_cual_son():
+    import errno
+    from unittest import mock
+    from rawflow import app as ra, cola, ux_dialogos
+    M = _tarjetas_falsas("cual-es")
+    base, tarjeta, puestas, cuenta, quedan, mueve = M.base, M.tarjeta, M.puestas, M.cuenta, M.quedan, M.mueve
+    RAWS, listar = core.RAW_SUBFOLDER, os.scandir
+
+    def falla(*malas, tras=0):
+        """os.scandir, con esas carpetas dañadas (error 1392): del todo, o después de dar `tras` archivos."""
+        class A_medias:
+            def __init__(self, it):
+                self.it, self.n = it, 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.it.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if self.n >= tras:
+                    raise OSError(errno.EINVAL, "El archivo o directorio está dañado o es ilegible")
+                self.n += 1
+                return next(self.it)
+
+        def scandir(p="."):
+            mala = str(p) in {str(m) for m in malas}
+            if mala and not tras:
+                raise OSError(errno.EINVAL, "El archivo o directorio está dañado o es ilegible")
+            return A_medias(listar(p)) if mala else listar(p)
+        return mock.patch.object(core.os, "scandir", scandir)
+
+    with M.pone(), mock.patch.object(core, "_TWINS", set()):
+        # --- dos tarjetas con el mismo número (de fábrica, o de una cámara que pone siempre el mismo): la de la segunda ranura
+        # no se vacía aunque la elegida se suelte; ni al retomarlo otro día, con solo la otra puesta
+        fa = tarjeta("A", 1, 12, b"A:")
+        tarjeta("A2", 1, 12, b"A:")
+        shutil.copy2(base / "A" / ".serie", base / "A2" / ".serie")
+        core._note_twins([core.Drive(str(base / x), x, "exfat", 0, 0, True, M.volumen(base / x)) for x in ("A", "A2")])
+        assert core._TWINS == {fa[0].vol}
+        ev = base / "Boda 1"
+        core.move_job_save(ev, fa, [str(base / "A")])
+        assert {f.vol for f in core._move_job_read(ev)[0]} == {""}
+        (base / "A").rename(base / "A fuera")
+        for lista in (fa, core._move_job_read(ev)[0]):
+            with puestas("A2"):
+                p = mueve(base / f"Boda 1 {len(lista[0].vol)}", lista, eject=[str(base / "A")])
+            assert p.fin is None or not p.fin, p.fin
+            assert quedan("A2") == 12 and M.expulsadas == [] and cuenta(p.ev_dir, b"A:") == 12, (quedan("A2"), M.expulsadas)
+
+        # --- una carpeta dañada: lo leído vale, se dice cuál es, y a mitad de la lista tampoco tumba nada
+        tarjeta("B", 1, 20, b"B:")
+        tarjeta("B", 500, 20, b"B:", sub="101MSDCF")
+        mala, malas = base / "B" / "DCIM" / "101MSDCF", []
+        with falla(mala):
+            assert len(core.scan_drive(str(base / "B"), unread=malas)) == 20 and malas == [str(mala)], malas
+        malas.clear()
+        with falla(mala, tras=7):
+            assert len(core.scan_drive(str(base / "B"), unread=malas)) == 27 and malas == [str(mala)], malas
+        for e, d, cuenta_ in ((PermissionError(), "X:/Privado", False), (PermissionError(), "X:/DCIM/100MSDCF", True),
+                              (PermissionError(), "X:/", True), (FileNotFoundError(), "X:/DCIM/100MSDCF", False)):
+            assert core._is_unread(d, "X:/", e) == cuenta_, (e, d)
+        # …y si deja de leerse después de ponerla, no «las borraste»: se para, sin expulsarla
+        ev, fb = base / "Boda 2", core.scan_drive(str(base / "B"))
+        with puestas("B"), falla(mala), mock.patch.object(core.shutil, "copyfile", _copia_menos(mala)):
+            p = mueve(ev, fb, eject=[str(base / "B")])
+        assert "no deja leer 20 de 40 fotos" in p.fin and M.expulsadas == [] and quedan("B") == 20, (p.fin, M.expulsadas)
+        # la hora justa de FAT (cambio de horario) tampoco hace pasar por «no copiadas» las que ya están
+        ya = core.EventPhotos(ev)
+        f0 = next(f for f in fb if ya(f))
+        assert ya(core.RawFile(f0.path, f0.size, f0.mtime + 3600, f0.drive)) and not ya(core.RawFile(f0.path, f0.size, f0.mtime + 1800, ""))
+
+        # --- «ya puedes sacarla», solo si no le queda nada sin copiar: seguiste disparando con ella después de ponerla en la
+        # cola; o es otra tarjeta en el lector de la que ya había acabado
+        ev, fc = base / "Boda 3", tarjeta("C", 1, 8, b"C:")
+        tarjeta("C", 100, 5, b"nueva:", M.ahora + 9000)
+        with puestas("C"):
+            p = mueve(ev, fc, eject=[str(base / "C")])
+        assert p.fin is None and cuenta(ev, b"C:") == 8 and quedan("C") == 5 and M.expulsadas == [], (p.fin, M.expulsadas)
+        assert p.summary["avisos"] == ["En C quedan 5 fotos que no están en este evento: no la expulso. Cópialas antes de borrar "
+                                       "la memoria."] and "C no se expulsa: quedan 5 fotos sin copiar" in p.dicho[-1], p.dicho[-1]
+        ev, fd, fe = base / "Boda 4", tarjeta("D", 1, 4, b"D:"), tarjeta("D2", 500, 4, b"D:")
+        core.move_job_save(ev, fd + fe, [str(base / "D"), str(base / "D2")])
+        core.move_files_parallel(fd, ev / RAWS)
+        (base / "D").rename(base / "D vacia")
+        tarjeta("D", 3000, 6, b"otra boda:", M.ahora + 86400)
+        with puestas("D", "D2"):
+            left, lost, eject, roots = core.move_job_left(ev)
+            p = mueve(ev, left + lost, roots, eject=eject)
+        assert cuenta(ev, b"D:") == 8 and quedan("D") == 6 and M.expulsadas == ["D2"], (p.fin, M.expulsadas)
+        # --- la copia entera que se quedó en «.part» (se soltó el disco del evento) es la única que hay: se recupera
+        ev, ff = base / "Boda 5", tarjeta("K", 1, 3, b"K:")
+        core.move_job_save(ev, ff)
+        core.move_files_parallel(ff, ev / RAWS)
+        (ev / RAWS / "DSC00002.ARW").rename(ev / RAWS / "DSC00002.ARW.part")
+        td.write(ev / RAWS / "DSC00003.ARW.part", b"a medias")
+        with puestas("K"):
+            assert core.move_job_left(ev) is None and cuenta(ev, b"K:") == 3
+        # --- la misma carpeta del disco, vaciada y con otra boda dentro (mismos nombres y peso): no es la de antes…
+        tomas, gente = {}, tarjeta("Volcado", 1, 6, b"Ana:")
+        with mock.patch.object(core, "shot_time", lambda f: tomas.get(Path(f.path).name, f.mtime)), puestas():
+            shutil.rmtree(base / "Volcado" / "DCIM")
+            for i, f in enumerate(tarjeta("Volcado", 1, 6, b"Eva:", M.ahora + 86400)):
+                tomas[Path(f.path).name] = f.mtime + i * i * 40
+            left, lost, _e, _r = core.photos_left(base / "Boda 6", gente)
+            assert not left and len(lost) == 6, left
+            for f in gente:                                       # …y con la hora de la cámara corregida (3 h 07 min), sí
+                tomas[Path(f.path).name] = f.mtime + 11220
+            left, lost, _e, _r = core.photos_left(base / "Boda 6", gente)
+            assert len(left) == 6 and not lost, lost
+        # …ni «Boda Eva» es «Boda Ana» con otro nombre, por tener las mismas rutas
+        core.move_job_save(base / "Boda Ana", gente)
+        eva = [core.RawFile(f.path, f.size, f.mtime + 86400, f.drive, f.vol) for f in gente]
+        assert core.event_renamed(base / "Boda Eva", eva) == base / "Boda Eva"
+        assert core.event_renamed(base / "Boda de Ana", gente) == base / "Boda Ana"
+        # la carpeta del propio evento como origen: no se borra la única copia
+        solo = td.write(base / "Boda 7" / RAWS / "Z.ARW", b"z" * 50)
+        core.move_files_parallel(core.scan_drive(str(solo.parent)), solo.parent)
+        assert solo.read_bytes() == b"z" * 50
+        M.expulsadas.clear()
+
+    # --- la ventana
+    app = _qt_app()
+    limpia = [mock.patch.object(core, "volume_id", M.volumen), mock.patch.object(core, "_is_folder", lambda r: False)]
+    for x in limpia:
+        x.start()
+    pregunta, logs, corridas = [], [], []
+
+    def ventana():
+        w = ra.MainWindow()
+        w.btn_auto.blockSignals(True)
+        w.btn_auto.setChecked(False)
+        w.btn_auto.blockSignals(False)
+        w._log = logs.append
+        w._imagen_trial_ok, w._missing_apps, w._precheck = (lambda n: True), (lambda: []), (lambda: None)
+        w.base_dir = str(base / "Escritorio")
+        return w
+
+    def pump(cond, secs=20.0):
+        limite = time.monotonic() + secs
+        while not cond() and time.monotonic() < limite:
+            app.processEvents()
+            M.real_sleep(0.005)
+        app.processEvents()
+        return cond()
+    w = v = ventana()
+    corre = w._run
+    w._run = lambda *a, **k: corridas.append((a[0].name, len(a[1]), list(a[2])))
+    E, F = str(base / "E"), str(base / "F")
+    dentro = []                                                    # las letras con tarjeta (el vigilante también las mira)
+
+    def unidades():
+        return [core.Drive(x, Path(x).name, "exfat", 64 << 30, 1 << 30, True, M.volumen(x)) for x in dentro]
+
+    def pon(*xs):
+        dentro[:] = xs
+        w._drives_changed(unidades())
+    vistas = lambda k: len(w.results.get(k, ())) if not w.scanners else -1      # noqa: E731
+    try:
+        w.show()
+        with mock.patch.object(ux_dialogos, "ask", lambda *a, **k: pregunta.append(a[2]) or False), \
+                mock.patch.object(core, "list_drives", unidades):
+            # un solo lector: la primera a la cola, se saca, y la segunda en la misma letra también sale y entra
+            tarjeta("E", 1, 5, b"1:")
+            pon(E)
+            assert pump(lambda: vistas(E) == 5) and w._queue_add() and E not in w.cards
+            pon()
+            Path(E).rename(base / "F")
+            tarjeta("E", 1, 7, b"2:")
+            pon(E)
+            assert pump(lambda: vistas(E) == 7), (w.cards.keys(), w._queued_keys)
+            # …y la primera, que vuelve con otra letra, ya está en la cola: no se ofrece otra vez
+            pon(E, F)
+            pump(lambda: False, 0.2)
+            assert F not in w.cards and F not in w.hidden, w.cards.keys()
+            # la tarjeta cambiada sin que se viera el lector vacío (durante un evento): se lee la que hay
+            Path(E).rename(base / "G")
+            tarjeta("E", 1, 3, b"3:")
+            pon(E)
+            assert pump(lambda: vistas(E) == 3), vistas(E)
+            # una que no tenía RAW, cambiada por una que sí
+            w._remove_drive(E)
+            Path(E).rename(base / "H")
+            td.write(base / "E" / ".serie", b"9001")
+            pon(E)
+            assert pump(lambda: E in w.no_raw) and E not in w.cards
+            shutil.rmtree(E)
+            tarjeta("E", 1, 6, b"4:")
+            tarjeta("E", 500, 6, b"4:", sub="101MSDCF")
+            with falla(Path(E) / "DCIM" / "101MSDCF"):
+                pon(E)
+                assert pump(lambda: vistas(E) == 6), vistas(E)
+            # con una carpeta que no se deja leer: lo dice, no empieza sola, y al empezar pregunta y no la expulsa
+            assert w.status.full().startswith("⚠ No pude leer 101MSDCF: puede tener más fotos."), w.status.full()
+            assert w.cards[E].unread == "101MSDCF" and any("no pude leer" in x for x in logs), logs
+            w.night_queue, w._queued_keys = [], set()
+            w.btn_auto.blockSignals(True)
+            w.btn_auto.setChecked(True)
+            w._update_summary()
+            assert not w.countdown_left
+            w.btn_auto.setChecked(False)
+            w.btn_auto.blockSignals(False)
+            w._start()
+            assert not w._queue_add() and corridas == [] and w.night_queue == [], (corridas, w.night_queue)
+            assert len(pregunta) == 2 and "No se deja leer: 101MSDCF" in pregunta[0], pregunta
+            with mock.patch.object(ux_dialogos, "ask", lambda *a, **k: True):
+                w._start()
+                assert corridas.pop()[1:] == (6, []) and w._queue_add() and w.night_queue[0].eject == []
+            # la carpeta de un disco clonado (mismo número, otra letra) se copia: el respaldo no se vacía
+            clon, real = td.write(base / "clon" / "x.ARW", b"x").parent, os.path.realpath
+            w.dropped = {str(clon): [str(clon)]}
+            assert w._copy_roots(base / "ev") == set()
+            with mock.patch.object(ra.os.path, "realpath", lambda p, **k: "Z:\\clon" if Path(p) == clon else real(p, **k)):
+                assert w._copy_roots(base / "ev") == {str(clon)}
+            w.dropped = {}
+
+            # --- una memoria con tres eventos: si RawFlow se cierra en el primero, al abrir están los tres
+            w.night_queue, w._queued_keys = [], set()
+            fs = [core.scan_drive(str(base / x)) for x in ("F", "G", "H")]
+            evs = [base / "Escritorio" / f"XV - Evento {i}" for i in (1, 2, 3)]
+            w._event_queue, w._event_total = [(evs[1], fs[1], [], set()), (evs[2], fs[2], [str(base / "H")], {"r"})], 3
+
+            class Basta(Exception):
+                pass
+            with mock.patch.object(ra, "Pipeline", side_effect=Basta):
+                try:
+                    corre(evs[0], fs[0], [], 0)
+                except Basta:
+                    pass
+            va, esperan = cola.cargar(w._queue_file())
+            assert (va.nombre, len(va.files)) == (evs[0].name, 5) and [(j.nombre, len(j.files)) for j in esperan] == [
+                (evs[1].name, 7), (evs[2].name, 3)] and esperan[1].roots == {"r"}, (va, esperan)
+            v = ventana()
+            assert [j.nombre for j in v.night_queue] == [e.name for e in evs] and v._queue_paused, v.night_queue
+            assert v._queued_keys == {M.volumen(base / x) for x in "FGH"}, v._queued_keys
+            # el que no acabó sigue en la cola guardada mientras van los demás (y hasta que contestes al resumen)
+            v._queue_on, v._queue_results, v._queue_current = True, [], v.night_queue.pop(0)
+            v.settings.setValue("pendiente_evento", "")
+            with mock.patch.object(ra.QTimer, "singleShot", lambda *a: None):
+                v._queue_after(str(evs[0]), "Se cayó", {"failed_step": 0})
+            va, esperan = cola.cargar(v._queue_file())
+            assert va is None and [j.nombre for j in esperan] == [evs[1].name, evs[2].name, evs[0].name], esperan
+    finally:
+        cola.guardar(w._queue_file(), [])
+        for x in {w, v}:
+            x.night_queue, x._queue_paused, x._queue_on, x._event_queue, x._queue_results = [], False, False, [], []
+            x._stop_countdown()
+            x.settings.remove("pendiente_evento")
+            x.settings.remove("pendiente_paso")
+            x.shutdown()
+            x.close()
+            x.deleteLater()
+        app.processEvents()
+        for x in limpia:
+            x.stop()
+
+
+def _copia_menos(carpeta: Path):
+    """copyfile, que falla con lo de esa carpeta (como un lector que no la deja leer)."""
+    copia = shutil.copyfile
+
+    def copyfile(a, b, *args, **kw):
+        if Path(a).parent == Path(carpeta):
+            raise OSError(5, "Error de datos (comprobación de redundancia cíclica)")
+        return copia(a, b, *args, **kw)
+    return copyfile
+
+
+def _ventana_real(M):
+    """La ventana de verdad con las tarjetas falsas de `M`: el paso 1 es el suyo y los otros 7 no hacen nada (cada uno puede
+    fallar `falla[paso]` veces). Ni teclado, ni Explorador, ni apagar de verdad (23-dic-2026, revisión de la ventana)."""
+    import contextlib
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, cola, imagen_win, metrics, pipeline as pl, theme, tipo_evento, ux_dialogos
+    app = _qt_app()
+    R = SimpleNamespace(w=None, puestas=[], corridas=[], dichos=[], avisos=[], falla={}, tarda={}, apagados=[], base=M.base,
+                        responde=False)
+
+    def paso(k):
+        def go(self):
+            fin = time.monotonic() + R.tarda.get(k, 0.0)
+            while time.monotonic() < fin and not self._stop:
+                M.real_sleep(0.01)
+            if self._stop:
+                raise RuntimeError("Cancelado.")
+            if R.falla.get(k, 0) > 0:
+                R.falla[k] -= 1
+                raise RuntimeError("No encuentro la app (de mentira)")
+            return "done"
+        return go
+
+    def corre(self, event, files, eject, start, _de=ra.MainWindow._run, **k):
+        if not (self.pipe is not None and self.pipe.isRunning()):
+            R.corridas.append((Path(event).name, len(files), start + 1))
+        return _de(self, event, files, eject, start, **k)
+    unidades = lambda: [core.Drive(str(M.base / x), x, "exfat", 64 << 30, 1 << 30, True, M.volumen(M.base / x))      # noqa: E731
+                        for x in R.puestas if (M.base / x).is_dir()]
+
+    def gira(cond=lambda: False, secs=20.0):
+        limite = time.monotonic() + secs
+        while not cond() and time.monotonic() < limite:
+            app.processEvents()
+            M.real_sleep(0.005)
+        app.processEvents()
+        return bool(cond())
+
+    def quieta():
+        """Hasta que no pase nada: ni evento, ni memoria revisándose, ni cuenta atrás, ni uno a punto de empezar."""
+        w, seguidas = R.w, [0]
+
+        def nada():
+            seguidas[0] = seguidas[0] + 1 if (w.pipe is None and not w.scanners and not w.countdown_left and not w._next_due
+                                              and not w._queue_on and not w._off_due) else 0
+            return seguidas[0] > 12
+        assert gira(nada, 40), (R.corridas, R.dichos[-6:])
+
+    def cierra():
+        if R.w is not None:
+            R.w._stop_countdown()
+            R.w.settings.sync()
+            R.w.shutdown()
+            R.w.close()
+            R.w.deleteLater()
+            R.w = None
+            app.processEvents()
+
+    def abre(auto=False, dest="Escritorio"):
+        cierra()
+        (M.base / dest).mkdir(exist_ok=True)
+        w = R.w = ra.MainWindow()
+        w.watcher.changed.disconnect()             # (su lista puede ser de antes de poner la memoria, y la quitaba: siempre la de ahora)
+        w.watcher.changed.connect(lambda _antes, w=w: w._drives_changed(unidades()) if w is R.w else None)
+        w.base_dir, w._log = str(M.base / dest), (lambda t, _l=w._log: R.dichos.append(t) or _l(t))
+        w._imagen_trial_ok, w._missing_apps, w._precheck, w._warm = (lambda n: True), (lambda: []), (lambda: None), (lambda: None)
+        w._maybe_news_or_tour, w._start_backup, w._show_bad_btn = (lambda: None), (lambda ev: None), (lambda ev: None)
+        w._shutdown_program = lambda: R.apagados.append((len(R.corridas), bool(w.pipe and w.pipe.isRunning())))
+        w.runscreen.finish = lambda ok, title, text, then, **k: then()
+        w.btn_auto.blockSignals(True)
+        w.btn_auto.setChecked(auto)
+        w.btn_auto.blockSignals(False)
+        w.steps_off = set()
+        w.show()
+        app.processEvents()
+        return w
+
+    def pon(*nombres):
+        """Esas memorias puestas (y ninguna otra), ya revisadas. La cuenta atrás, a medio segundo de acabar."""
+        R.puestas[:] = nombres
+        R.w._drives_changed(unidades())
+        gira(lambda: not R.w.scanners and not R.w.hidden and all(k in R.w.results for k in R.w.cards), 25)   # (y a la vista)
+
+    @contextlib.contextmanager
+    def todo():
+        nada = lambda self, *a, **k: None      # noqa: E731
+        pasos = {n: paso(i + 1) for i, n in enumerate(("_dxo", "_select", "_imagen", "_retouch", "_luminar", "_present", "_jpegmini"))}
+        parches = [
+            M.pone(), mock.patch.multiple(pl.Pipeline, **pasos, _quit_others=nada, _audit_imagen=nada, _final_check=nada,
+                                          _tag_finals=nada, _finish_original=nada, _close_apps=nada, _clean_traces=nada,
+                                          _rename_dngs=nada, _verify_step=nada, _mend_cut=lambda self, i, fn, state: state),
+            mock.patch.object(pl, "CARD_WAIT", 0.3), mock.patch.object(ra.MainWindow, "_run", corre),
+            mock.patch.object(core, "list_drives", unidades), mock.patch.object(core, "reveal_in_file_manager", lambda p: None),
+            mock.patch.object(core, "_is_folder", lambda raiz: not (Path(raiz) / ".serie").is_file()),
+            mock.patch.object(imagen_win, "plan", lambda *a, **k: None), mock.patch.object(tipo_evento, "detect", lambda *a, **k: {}),
+            mock.patch.object(tipo_evento, "warm", lambda *a, **k: None), mock.patch.object(metrics.Sampler, "start", lambda self: None),
+            mock.patch.object(theme, "_REDUCE_MOTION", [True]),
+            mock.patch.object(ux_dialogos, "ask", lambda *a, **k: R.dichos.append("¿" + a[1]) or R.responde),
+            mock.patch.object(ux_dialogos, "tell", lambda *a, **k: R.avisos.append((a[1], a[2]))),
+            mock.patch.dict(os.environ, {"RAWFLOW_SIN_BLOQUEO": "1"})]
+        limpia = lambda: [core.user_settings().remove(k)      # noqa: E731
+                          for k in ("pendientes", "pendiente_evento", "pendiente_paso", "al_abrir")]
+        limpia()                                                # (lo que dejara otra prueba)
+        try:
+            with contextlib.ExitStack() as pila:
+                for p in parches:
+                    pila.enter_context(p)
+                yield R
+        finally:
+            if R.w is not None:
+                R.w.night_queue, R.w._queue_results, R.w._event_queue = [], [], []
+                cola.guardar(R.w._queue_file(), [])
+            cierra()
+            limpia()
+    R.gira, R.quieta, R.abre, R.cierra, R.pon, R.todo, R.unidades = gira, quieta, abre, cierra, pon, todo, unidades
+    return R
+
+
+@prueba("(23-dic-2026, revisión de la ventana) Varios eventos seguidos, y ninguno se pierde: el que se cortó copiando se reconoce al "
+        "volver su memoria aunque entre medias pasara otro (o le cambiaras el nombre); una memoria con tres eventos y otra puesta "
+        "los hace los cuatro; «Apagar la PC» espera al último; y con la memoria del evento a medias delante, la cola arranca")
+def varios_eventos_ninguno_se_pierde():
+    import contextlib
+    from unittest import mock
+    from rawflow import cola
+    from rawflow.app import pending_list
+    M = _tarjetas_falsas("varios-eventos")
+    R = _ventana_real(M)
+    esc, tarjeta, quedan, ahora = M.base / "Escritorio", M.tarjeta, M.quedan, M.ahora
+    fotos = lambda ev: len(list((esc / ev / core.RAW_SUBFOLDER).glob("*.ARW")))      # noqa: E731
+    real = core.move_files_parallel
+
+    @contextlib.contextmanager
+    def corta(n=12, como="Cancelado."):
+        """La primera copia se para con n copiadas: lo cancelas, o la memoria se suelta."""
+        def mueve(files, dest, *a, **k):
+            core.move_files_parallel = real
+            real(files[:n], dest, *a, **k)
+            if como == "suelta":
+                (M.base / R.puestas[0]).rename(M.base / (R.puestas[0] + " fuera"))
+                return real(files[n:], dest, *a, **k)
+            raise RuntimeError(como)
+        core.move_files_parallel = mueve
+        try:
+            yield
+        finally:
+            core.move_files_parallel = real
+
+    def empieza(nombre):
+        R.w.name_edit.setText(nombre)
+        R.w._start()
+
+    with R.todo():
+        # --- la boda se corta (su memoria se suelta), pasa un XV que acaba bien y vuelve la memoria: es la boda, no otro evento
+        w = R.abre()
+        tarjeta("E", 1, 20, b"BODA:")
+        tarjeta("F", 700, 6, b"XV:", ahora + 90000)
+        R.pon("E")
+        with corta(como="suelta"):
+            empieza("Boda")
+            R.quieta()
+        assert fotos("Boda") == 12 and w.failed_step == 0, (fotos("Boda"), R.dichos[-4:])
+        R.pon("F")
+        empieza("XV")
+        R.quieta()
+        assert fotos("XV") == 6 and [Path(p).name for p, _ in pending_list(w.settings)] == ["Boda"]
+        assert any("«Boda» sigue a medias" in x for x in R.dichos), R.dichos[-5:]
+        (M.base / "E fuera").rename(M.base / "G")                       # …y con otra letra
+        R.pon("G")
+        assert w.go.text() == "Seguir el evento  ·  8 fotos" and w.new_btn.isVisibleTo(w), w.go.text()
+        w._start()
+        R.quieta()
+        assert R.corridas[-1] == ("Boda", 8, 1) and fotos("Boda") == 20 and quedan("G") == 0, R.corridas
+        assert not pending_list(w.settings) and sorted(p.name for p in esc.iterdir()) == ["Boda", "XV"]
+
+        # --- cancelada, con la carpeta renombrada y RawFlow cerrado: al abrir, «Autoejecutar» sigue esa
+        tarjeta("H", 1, 20, b"LUIS:", ahora + 200000)
+        R.pon("H")
+        with corta():
+            empieza("Boda Lius")
+            R.quieta()
+        (esc / "Boda Lius").rename(esc / "Boda Luis")
+        R.cierra()
+        R.puestas[:] = []
+        w = R.abre(auto=True)
+        R.pon("H")
+        assert R.gira(lambda: fotos("Boda Luis") == 20, 12), (w.go.text(), w.status.full())
+        R.quieta()
+        assert R.corridas[-1] == ("Boda Luis", 8, 1) and sorted(p.name for p in esc.iterdir()) == ["Boda", "Boda Luis", "XV"]
+
+        # --- «Proyecto nuevo» con la memoria del evento a medias: entonces sí, otro evento con ellas
+        w.btn_auto.setChecked(False)
+        tarjeta("I", 1, 10, b"I:", ahora + 300000)
+        R.pon("I")
+        with corta(4):
+            empieza("Se queda")
+            R.quieta()
+        R.cierra()
+        w = R.abre()
+        w.settings.remove("pendiente_evento")                           # (ni «Reintentar»: solo la reconoce por sus fotos)
+        w.retry.hide()
+        w.last_event = None
+        R.pon("I")
+        R.gira(lambda: w.new_btn.isVisibleTo(w), 2)
+        assert w.go.text() == "Seguir el evento  ·  6 fotos" and w.new_btn.isVisibleTo(w), w.go.text()
+        w._new_project()
+        R.gira(secs=0.1)
+        assert w.go.text() == "Empezar  ·  6 fotos", w.go.text()
+        empieza("Otro")
+        R.quieta()
+        assert fotos("Otro") == 6 and fotos("Se queda") == 4
+
+        # --- una memoria con tres eventos y otra puesta, con «Autoejecutar» y «Apagar la PC»: los cuatro, y se apaga al final
+        shutil.rmtree(esc)
+        R.cierra()
+        w = R.abre(auto=True)
+        R.corridas.clear()
+        for i in range(3):
+            tarjeta("J", 100 * i + 1, 5, b"J%d:" % i, ahora + i * 20 * 3600)
+        mala = str(M.base / "J" / "DCIM" / "100MSDCF" / "DSC00003.ARW")
+
+        def con_mala(files, dest, *a, **k):                             # (una del primero no se deja leer: deja un aviso)
+            st = real([f for f in files if f.path != mala], dest, *a, **k)
+            st.failed += sum(f.path == mala for f in files)
+            return st
+        tarjeta("K", 900, 7, b"K:", ahora + 90 * 3600)
+        core.move_files_parallel = con_mala
+        try:
+            with mock.patch.object(core, "split_events", lambda files, **k: [files[i:i + 5] for i in range(0, 15, 5)] if len(files) == 15
+                                   else [files]):
+                w.btn_auto.setChecked(False)
+                R.pon("J")
+                w.btn_events.setChecked(True)
+                w.btn_auto.blockSignals(True)
+                w.btn_auto.setChecked(True)
+                w.btn_auto.blockSignals(False)
+                R.tarda[1] = 0.3
+                empieza("Finca")
+                w.monbtn.pc.setChecked(True)                            # «✓ Apagar la PC al terminar», en el primero
+                assert R.gira(lambda: len(R.corridas) == 2, 15), R.corridas
+                R.puestas[:] = ["J", "K"]                               # (a mitad del segundo, la otra memoria)
+                assert w.monbtn.shutdown_after(), "en el segundo evento salía apagado"
+                assert R.gira(lambda: len(R.corridas) == 4, 30), (R.corridas, w.go.text())
+                R.quieta()
+        finally:
+            core.move_files_parallel = real
+            R.tarda.clear()
+        # (la que no se dejó leer sigue en su memoria: ni empieza otro evento con ella, ni se mezcla con la otra memoria)
+        assert [c[0] for c in R.corridas[:3]] == [f"Finca - Evento {i}" for i in (1, 2, 3)] and R.corridas[3][1] == 7, R.corridas
+        assert quedan("J") == 1 and not w.cards[str(M.base / "J")].selected
+        assert [fotos(f"Finca - Evento {i}") for i in (1, 2, 3)] == [4, 5, 5] and quedan("K") == 0
+        assert R.apagados == [(4, False)], R.apagados                   # una vez, tras el cuarto, sin nada en marcha
+        # el aviso del primero no paró a los demás (esperaba un clic), y con la PC apagada se ve al abrir RawFlow
+        assert not R.avisos, R.avisos
+        w._show_later()
+        assert len(R.avisos) == 1 and "«Finca - Evento 1»" in R.avisos[0][1] and "DSC00003.ARW" in R.avisos[0][1], R.avisos
+        w._show_later()
+        assert len(R.avisos) == 1 and not w.settings.value("al_abrir", "")
+
+        # --- con el apagado ya programado empieza otro evento: se anula, y se apagará al acabar ese
+        ordenes = []
+        w.btn_auto.setChecked(False)
+        tarjeta("L", 1, 3, b"L:", ahora + 400000)
+        R.pon("L")
+        with mock.patch.object(subprocess, "run", lambda *a, **k: ordenes.append(a[0]) or subprocess.CompletedProcess(a[0], 0, "", "")):
+            w._off_box = type("Tarjeta", (), {"close": lambda self: ordenes.append("cerrada")})()
+            w._mac_off = type("Reloj", (), {"stop": lambda self: ordenes.append(["shutdown", "/a"])})()
+            empieza("Tarde")
+        assert ["shutdown", "/a"] in ordenes and "cerrada" in ordenes and w._off_box is None and w.monbtn.shutdown_after(), ordenes
+        w.monbtn.pc.setChecked(False)                                   # (lo quitas en su pantalla)
+        R.quieta()
+        assert len(R.apagados) == 1
+
+        # --- el primero de dos se para y empiezas otra memoria: el segundo no se olvida, va detrás. Si lo CANCELASTE, no empieza
+        for vez, (como, siguen) in enumerate((("falla", ["Otra 0", "Dos 0 - Evento 2"]), ("cancela", ["Otra 1"]))):
+            tarjeta(f"M{vez}", 1, 4, b"M1:", ahora + 500000 + vez * 9000)
+            tarjeta(f"M{vez}", 50, 4, b"M2:", ahora + 600000 + vez * 9000)
+            tarjeta(f"N{vez}", 1, 3, b"N:", ahora + 700000 + vez * 9000)
+            R.corridas.clear()
+            with mock.patch.object(core, "split_events", lambda files, **k: [files[:4], files[4:]] if len(files) == 8 else [files]):
+                R.pon(f"M{vez}")
+                w.btn_events.setChecked(True)
+                R.falla[1] = 1 if como == "falla" else 0
+                R.tarda[1] = 4.0 if como == "cancela" else 0.4           # (que dé tiempo a cancelarlo, también con el PC cargado)
+                empieza(f"Dos {vez}")
+                assert not w.btn_events.isChecked()                      # («2 eventos» era para esa memoria, no para la siguiente)
+                if como == "cancela":
+                    assert R.gira(lambda: quedan(f"M{vez}") == 0, 10)
+                    w.pipe.stop()
+                assert R.gira(lambda: w.pipe is None and w.retry.isVisibleTo(w), 15), R.dichos[-4:]
+                R.tarda.clear()
+                R.pon(f"N{vez}")
+                w.btn_events.setChecked(False)
+                empieza(f"Otra {vez}")
+                R.quieta()
+            assert [c[0] for c in R.corridas[1:]] == siguen, (como, R.corridas)
+            a_medias = [Path(p).name for p, _ in pending_list(w.settings)]
+            assert a_medias == (["Dos 0 - Evento 1"] if como == "falla" else      # (el último que se paró, al final: es el que ofrece)
+                                ["Dos 1 - Evento 2", "Dos 0 - Evento 1", "Dos 1 - Evento 1"]), a_medias
+
+        # --- la cola preparada y, delante, la memoria de un evento a medias: «Empezar cola» hace los dos (no hacía nada)
+        for vez, se_sabe in enumerate((True, False)):                   # (también sin poder saber cuál es cada memoria)
+            R.cierra()
+            shutil.rmtree(esc)
+            w = R.abre()
+            pone = contextlib.nullcontext() if se_sabe else mock.patch.object(M, "volumen", lambda p: "")
+            with pone, (contextlib.nullcontext() if se_sabe else mock.patch.object(core, "volume_id", lambda p: "")):
+                tarjeta(f"P{vez}", 1, 10, b"P:", ahora + 800000 + vez * 9000)
+                tarjeta(f"Q{vez}", 1, 5, b"Q:", ahora + 900000 + vez * 9000)
+                R.pon(f"P{vez}")
+                with corta(4):
+                    empieza("A medias")
+                    R.quieta()
+                R.pon(f"Q{vez}")
+                w.name_edit.setText("De noche")
+                assert w._queue_add() and [j.nombre for j in w.night_queue] == ["De noche"]
+                R.pon(f"P{vez}", f"Q{vez}")
+                assert w.go.text() == "Empezar cola  ·  2 eventos", w.go.text()
+                R.corridas.clear()
+                w._start()
+                R.quieta()
+                assert R.corridas == [("A medias", 6, 1), ("De noche", 5, 1)], R.corridas
+                assert fotos("A medias") == 10 and fotos("De noche") == 5 and sorted(p.name for p in esc.iterdir()) == ["A medias", "De noche"]
+
+        # --- la cola se cancela en el primero, lo sigues con «Reintentar» y luego «Seguir con la cola»: los dos bien
+        for x, n in (("R", 1), ("T", 500)):
+            tarjeta(x, n, 6, x.encode() + b":", ahora + 1000000 + n)
+            R.pon(x)
+            w.name_edit.setText(f"Cola {x}")
+            assert w._queue_add()
+        R.pon("R", "T")
+        with corta(2):
+            w._start()
+            assert R.gira(lambda: not w._queue_on and w.pipe is None, 15)
+        assert w.go.text() == "Seguir con la cola  ·  1 evento", w.go.text()
+        n = len(R.corridas)
+        w._retry()                                             # (se cuenta que corrió, no se le pilla corriendo: con el PC cargado fallaba)
+        assert R.gira(lambda: len(R.corridas) > n and w.pipe is None, 25), R.corridas
+        w._start()
+        R.quieta()
+        assert [(r.nombre, r.ok) for r in w._queue_last] == [("Cola R", True), ("Cola T", True)], w._queue_last
+        assert fotos("Cola R") == 6 and fotos("Cola T") == 6
+
+        # --- a un evento le faltan fotos, se para en otro paso y lo reintentas: al final se sigue diciendo
+        fs = tarjeta("S", 1, 20, b"S:", ahora + 1100000)
+        R.pon("S")
+        for f in fs[:2]:
+            os.remove(f.path)
+        R.falla[3], R.avisos[:] = 1, []
+        empieza("Faltan dos")
+        assert R.gira(lambda: w.pipe is None and w.failed_step == 3, 15), w.failed_step
+        assert not R.avisos
+        w._retry()
+        R.quieta()
+        assert len(R.avisos) == 1 and "2 fotos ya no estaban en su memoria" in R.avisos[0][1], R.avisos
+        assert not (esc / "Faltan dos" / ".rawflow_paso1.json").exists()
+
+
+def _huella_de(*partes):
+    """Una huella inventada (base64 de float16): {eje: peso} de vectores unitarios independientes."""
+    import base64
+    import numpy as np
+    v = np.zeros(64, np.float32)
+    for eje, peso in partes:
+        v[eje] = peso
+    return base64.b64encode((v / np.linalg.norm(v)).astype(np.float16).tobytes()).decode()
+
+
+def _huella_a(d, eje):
+    """La huella que está a distancia d (1 − coseno) de la del eje 0, apartándose por `eje`."""
+    return _huella_de((0, 1.0 - d), (eje, (1.0 - (1.0 - d) ** 2) ** 0.5))
+
+
+def _cara_de(n, x, y=0.35, w=0.10, conf=0.95, malla=0.99, nitn=0.40, **mas):
+    """Una cara inventada de la persona n (cada una con su huella de cara, sin parecido con las demás)."""
+    return {"x": x, "y": y, "w": w, "h": w * 1.5, "px": int(w * 1600), "conf": conf, "malla": malla, "yaw": 0.05, "nitn": nitn,
+            "ojoI": 0.3, "ojoD": 0.3, "id": [1.0 if k == n else 0.0 for k in range(24)], **mas}
+
+
+def _toma_win(n, t, caras, d=0.02, c=0.01, **mas):
+    """Una foto inventada como las que mide el motor de Windows: d y c, lo lejos que está de la escena (DINOv2 y CLIP)."""
+    return {"foto": f"DSC{n:05d}.ARW", "t": float(t), "motor": "win", "ori": "h", "lum": 90.0, "negro": 1.0, "nit": 100.0,
+            "nitz": 0.5, "caras": caras, "dino_emb": _huella_a(d, 1 + n % 31), "clip_emb": _huella_a(c, 1 + n % 31), **mas}
+
+
+@prueba("(23-dic-2026) Selección IA, con lo que se vio en dos bodas de verdad: la misma pose con otra familia, o con uno más, no "
+        "es repetida; unos pies tomados por cara o un invitado en el borde no la hacen «movida»; negra porque no saltó el flash, "
+        "fuera solo si la de al lado sí tiene luz; y del beso solo sobra la que es casi idéntica")
+def seleccion_otra_gente_y_beso():
+    import json
+    import re
+    from unittest import mock
+    from rawflow import seleccion as S
+    fuera = lambda rows: {k: v for k, v in S.decide([dict(r) for r in rows]).items()}      # noqa: E731
+    # 1. El altar: misma pose, mismo fondo, 3 s después
+    fila = [0.15, 0.35, 0.55, 0.75]
+    fam = lambda *quien: [_cara_de(q, fila[k]) for k, q in enumerate(quien)]               # noqa: E731
+    a, igual, otra = _toma_win(1, 0, fam(0, 1, 2, 3)), _toma_win(2, 3, fam(0, 1, 2, 3)), _toma_win(3, 6, fam(0, 1, 4, 5))
+    assert S.same_shot(a, otra) >= S.SAME_SHOT_P                       # (por la escena, sería la misma)
+    d = fuera([a, igual, otra])
+    assert len(d) == 1 and "DSC00003.ARW" not in d and "repetida" in "".join(d.values()), d
+    un_tio_mas = _toma_win(3, 6, fam(0, 1, 2, 3) + [_cara_de(9, 0.88, conf=0.97)])
+    d = fuera([a, igual, un_tio_mas])
+    assert len(d) == 1 and "DSC00003.ARW" not in d, d
+    dudosa = _toma_win(3, 6, fam(0, 1, 2, 3) + [_cara_de(9, 0.88, conf=0.90)])      # (una cara dudosa no hace otra foto)
+    assert len(fuera([a, igual, dudosa])) == 2
+    # …las pequeñas de un grupo grande traen su huella aparte («idc») y también cuentan
+    chicas = lambda *q: [{**{k: v for k, v in _cara_de(n, 0.1 + 0.15 * k, w=0.04).items() if k != "id"},      # noqa: E731
+                          "idc": _cara_de(n, 0)["id"]} for k, n in enumerate(q)]
+    assert S._other_people(_toma_win(1, 0, chicas(0, 1, 2, 3, 4)), _toma_win(2, 3, chicas(0, 1, 5, 6, 7)))
+    assert not S._other_people(_toma_win(1, 0, chicas(0, 1, 2, 3, 4)), _toma_win(2, 3, chicas(0, 1, 2, 3, 4)))
+    # …también con pocos (23-dic-2026, revisión): los novios con un invitado cada vez, o una dama sola tras otra
+    con = lambda n, seg, *quien: _toma_win(n, seg, [_cara_de(q, 0.2 + 0.2 * k) for k, q in enumerate(quien)])          # noqa: E731
+    assert fuera([con(1, 0, 0, 1, 2), con(2, 6, 0, 1, 3), con(3, 12, 0, 1, 4)]) == {}
+    assert fuera([con(1, 0, 5), con(2, 6, 6), con(3, 12, 7)]) == {}
+    assert len(fuera([con(1, 0, 0, 1, 2), con(2, 6, 0, 1, 2)])) == 1 and len(fuera([con(1, 0, 5), con(2, 6, 5)])) == 1
+    # …y sin huellas (el Mac), como antes
+    sin = lambda r: {**r, "caras": [{k: v for k, v in f.items() if k != "id"} for f in r["caras"]]}           # noqa: E731
+    assert len(fuera([sin(a), sin(igual), sin(otra)])) == 2
+    # 2. Movida, pero mirando unos pies (más grandes que las caras de verdad) o un invitado cortado por el borde
+    pies = _cara_de(20, 0.40, 0.70, w=0.16, conf=0.72, malla=0.1, nitn=0.01)
+    pies.pop("id")
+    grupo = _toma_win(10, 100, [pies] + fam(0, 1, 2, 3))
+    assert S._main_faces(grupo) == [pies] and S._defect(grupo).startswith(S.BLUR_WHY)
+    borrosos = [{**f, "nitn": 0.02} for f in fam(0, 1, 2, 3)]
+    gemela = _toma_win(11, 101, fam(0, 1, 2, 3))
+    assert "DSC00010.ARW" not in {k for k, v in fuera([grupo, gemela]).items() if v.startswith(S.BLUR_WHY)}
+    movido = _toma_win(10, 100, [pies] + borrosos)
+    assert fuera([movido, gemela])["DSC00010.ARW"].startswith(S.BLUR_WHY)
+    invitado = _cara_de(21, 0.0, w=0.22, nitn=0.01)
+    entrada = _toma_win(12, 200, [invitado, _cara_de(0, 0.45), _cara_de(1, 0.58)])
+    assert S._defect(entrada) and S._not_blurred(entrada, S._defect(entrada))
+    medio = {**entrada, "caras": [{**invitado, "x": 0.35}] + entrada["caras"][1:]}      # (en medio, es la foto de esa persona)
+    assert not S._not_blurred(medio, S._defect(medio))
+    # …la cara nítida de alguien del fondo no perdona a la persona de la foto, borrosa; ni Gemma si SigLIP2 también la ve borrosa
+    novia, lejos = _cara_de(0, 0.40, w=0.09, nitn=0.02), _cara_de(8, 0.90, w=0.03, nitn=0.25)
+    pista = _toma_win(13, 260, [{**pies, "conf": 0.75}, novia, {**lejos, "px": 48}])
+    assert S._defect(pista).startswith(S.BLUR_WHY) and not S._not_blurred(pista, S._defect(pista))
+    baile = _toma_win(14, 280, [_cara_de(0, 0.45, nitn=0.33)], clip_cara=0.85, clip_ojos=3.4)
+    assert not S._not_blurred(baile, "desenfocada o movida: … (Gemma) la ve borrosa")
+    assert S._not_blurred({**baile, "clip_ojos": 1.0}, "desenfocada o movida: … (Gemma) la ve borrosa")
+    # 3. Negra: el flash no saltó. Fuera si la de al lado tiene luz; si es la única de su momento, se queda
+    negra = _toma_win(20, 300, fam(0, 1), lum=3.0, negro=96.0)
+    luz = _toma_win(21, 304, fam(0, 1), d=0.3, c=0.2)
+    assert "no saltó el flash" in fuera([negra, luz])["DSC00020.ARW"]
+    assert "DSC00020.ARW" not in fuera([negra, {**luz, "t": 330.0}])
+    assert "DSC00020.ARW" not in fuera([negra, {**luz, "t": 308.0}])     # (8 s: ya es la familia siguiente, y esta es su única foto)
+    borrosa = _toma_win(21, 303, [_cara_de(q, 0.2 + 0.3 * q, nitn=0.01) for q in (0, 1)], d=0.3, c=0.2)
+    d = fuera([negra, borrosa])                                          # (la de luz se va por movida: la negra es lo que queda)
+    assert d["DSC00021.ARW"].startswith(S.BLUR_WHY) and "DSC00020.ARW" not in d, d
+    assert "DSC00020.ARW" not in fuera([{**negra, "lum": 14.0, "negro": 80.0}, luz])     # (baile a oscuras: es la luz del sitio)
+    # 4. El beso en el altar: de una serie larga quedan el beso, la sonrisa y el abrazo; sin beso, la mejor de todas
+    serie = lambda beso, d, c: [_toma_win(30 + k, 400 + 3 * k, fam(0, 1), d=d, c=c, clip_beso=beso) for k in range(4)]        # noqa: E731
+    p = S.same_shot(*serie(0.9, 0.02, 0.012)[:2])
+    assert S.SAME_SHOT_P <= p < S.SAME_SHOT_CLOSE, p
+    assert not fuera(serie(0.9, 0.02, 0.012)) and len(fuera(serie(0.1, 0.02, 0.012))) == 3
+    assert len(fuera(serie(0.9, 0.001, 0.0005))) == 3                  # (idénticas: también sobran)
+    for k in (0, 1, 3):                                                # solo una es el beso: no se junta con las otras
+        una = serie(0.1, 0.02, 0.012)
+        una[k]["clip_beso"] = 0.9
+        d = fuera(una)
+        assert una[k]["foto"] not in d and len(d) == 2, (k, d)
+    # 5. Con los ojos cerrados solo se va si queda otra igual CON LA MISMA GENTE
+    mala = _toma_win(40, 500, [{**f, "ojoI": 0.02, "ojoD": 0.02} for f in fam(0, 1, 2, 3)])
+    for como in ({"d": 0.01}, {"d": 0.3, "dist_prev": 0.25}):         # (casi igual para DINOv2, o para el parecido de siempre)
+        assert "DSC00040.ARW" in fuera([mala, _toma_win(41, 503, fam(0, 1, 2, 3), **como)]), como
+        assert "DSC00040.ARW" not in fuera([mala, _toma_win(41, 503, fam(6, 7, 8, 9), **como)]), como
+    # 6. Lo que se apunta de cada decisión no lleva la huella pequeña (engordaba el archivo)
+    d = td.fresh("apunta")
+    with mock.patch.object(S, "_data_dir", lambda: d):
+        S.remember(d, [_toma_win(50, 0, chicas(0, 1))], {"DSC00050.ARW": "toma negra"})
+        r = json.loads((d / S.APARTADAS_FILE).read_text(encoding="utf-8").splitlines()[-1])["fila"]
+    assert len(r["caras"]) == 2 and not any("idc" in f for f in r["caras"]) and "clip_emb" not in r, r
+    # 7. Las tres primeras frases de CLIP son las del beso y el abrazo («clip_beso» es su suma), y ninguna otra
+    src = Path(S.__file__).with_name("clip_run.py").read_text(encoding="utf-8")
+    frases = re.findall(r'"([^"]+)"', re.search(r"^MOMENTOS = \[(.*?)^\]", src, re.S | re.M).group(1))
+    assert "JUNTOS = 3" in src and [bool(re.search("kiss|hug", f)) for f in frases] == [True] * 3 + [False] * 15, frases
+
+
+@prueba("(23-dic-2026, «NUNCA DEBE ELIMINAR… los RAW sí elimínalos, lo que no debes son los DNG») Al terminar, en «Original» quedan los "
+        "DNG de TODAS las fotos (los de las apartadas, en «Fotos malas» con su motivo) y ningún RAW; al volver a abrirlo no se rehace "
+        "nada; una mala que recuperas después sale como la siguiente final, sin tocar las entregadas", solo_win="maneja los 8 programas")
+def dng_nunca_se_borran():
+    import ast
+    import re
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, luminar_win as lw, malas_dialog, pipeline as pl, seleccion as S
+    fin = lambda ev, off=(): {q.name: q.read_bytes() for q in pl.deliver_dir(ev, off).glob("*.jpg")}                    # noqa: E731
+    nada = lambda *a, **k: None                                                                                         # noqa: E731
+    for off in (set(), {core.STEP_LUM}, {core.STEP_SEL}, {core.STEP_RET}, {core.STEP_LUM, core.STEP_RET}):
+        with _OchoPasos(-1) as T:
+            ev, files = T.memoria("dngs")
+            raw, bad = ev / core.RAW_SUBFOLDER, ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER
+            malas = 0 if core.STEP_SEL in off else len(T.MALAS)
+            n = T.N - malas
+
+            def corre(fotos, desde, log):
+                p = pl.Pipeline(ev, fotos, DXO, "CINEMA", [], desde)
+                p.off, p.review_ui = set(off), False
+                p.detail.connect(log.append)
+                p._run_steps()
+                assert "failed_step" not in p.summary, (off, p.summary, log[-6:])
+                return p
+
+            def esta_todo(buenas, apartadas):
+                """En «Original», un DNG por foto y nada más (la marca, oculta)."""
+                assert [int(q.stem.split("-")[-1]) for q in core.named_dngs(ev)] == list(range(1, buenas + 1)), off
+                assert len(core.bad_dngs(ev)) == apartadas and buenas + apartadas == T.N, (off, core.bad_dngs(ev))
+                assert not list(ev.rglob("*.ARW")), (off, "quedan RAW")
+                sobra = {q.name for q in raw.iterdir() if not core.is_named_dng(q)} - {core.DONE_MARK}
+                assert sobra == ({core.BAD_SUBFOLDER} if apartadas else set()), (off, sobra)
+                assert sorted(q.name for q in ev.iterdir()) == ["Fotos finales", "Original", "Presentación de fotos"], off
+                assert pl.event_cleaned(ev, off) and pl.resume_step(ev, off) is None and len(fin(ev, off)) == buenas
+            log = []
+            p = corre(files, 0, log)
+            esta_todo(n, malas)
+            assert p.summary["originales_borrados"] == T.N and any("quedan sus DNG" in x for x in log), (off, log[-8:])
+            if malas:
+                motivos = (bad / "motivos.txt").read_text(encoding="utf-8")
+                assert all(f"{q.name}\ttoma negra" in motivos for q in core.bad_dngs(ev)), motivos
+                assert len(S.bad_photos(raw)) == malas and all(why.startswith("toma negra") for _q, why in S.bad_photos(raw))
+            # se abre otra vez: nada; y si se fue la luz justo al terminar (apuntado, sin limpiar), se acaba de limpiar
+            hechas = dict(T.fotos)
+            corre([], core.STEP_IMG, log)
+            assert T.fotos == hechas and "ya terminó" in log[-1]
+            td.write(ev / core.IMAGEN_SUBFOLDER / "DSC1000.jpg", JPG_IMAGEN)
+            corre([], core.STEP_IMG, log)
+            assert T.fotos == hechas, (off, T.fotos)
+            esta_todo(n, malas)
+            if not malas:
+                continue
+            # recuperas una con el evento ya terminado: solo esa, detrás de las entregadas, que no cambian de nombre ni de contenido
+            entregadas = fin(ev, off)
+
+            class Ventana:
+                def __init__(self, d, _parent):
+                    self.d, self.restored = Path(d) / core.RAW_SUBFOLDER, 0
+
+                def exec(self):
+                    self.restored = S.restore(self.d, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+            boton = SimpleNamespace(setText=nada, hide=nada)
+            yo = SimpleNamespace(_cull_folders=None, last_event=str(ev), _log=nada, status=boton, retry=boton, failed_step=0,
+                                 _sync_actions=nada, bad_btn=boton, _busy=lambda: False, _remember_pending=nada)
+            yo._show_bad_btn = lambda e: ra.MainWindow._show_bad_btn(yo, e)
+            with mock.patch.object(malas_dialog, "MalasDialog", Ventana), mock.patch.object(ra.anim, "reveal", nada):
+                ra.MainWindow._review_bad(yo)
+            assert yo.failed_step == core.STEP_SEL and not pl.event_cleaned(ev, off) and pl.resume_step(ev, off) == (core.STEP_IMG, "JPEG")
+            corre([], core.STEP_SEL, log)
+            ahora = fin(ev, off)
+            assert set(ahora) == set(entregadas) | {f"{n + 1}.jpg"}, (off, sorted(ahora), log[-9:])
+            assert all(ahora[k] == v for k, v in entregadas.items()), off
+            assert T.fotos[3] - hechas[3] == 1 and core.delivered_finals(ev) == n + 1, (off, T.fotos, hechas)
+            esta_todo(n + 1, malas - 1)
+    # Luminar exporta aparte y cambia la carpeta: con un evento ya entregado, se añade (sustituía las 682 entregadas)
+    d = td.fresh("cambio")
+    for k in (1, 2, 3):
+        td.write(d / "Fotos finales" / f"{k}.jpg", b"entregada %d" % k)
+    td.write(d / "x.exportando" / "4.jpg", b"nueva")
+    core.swap_finals(d / "x.exportando", d / "Fotos finales", 3)
+    assert sorted(q.name for q in (d / "Fotos finales").iterdir()) == ["1.jpg", "2.jpg", "3.jpg", "4.jpg"]
+    td.write(d / "x.exportando" / "2.jpg", b"otra")
+    try:
+        core.swap_finals(d / "x.exportando", d / "Fotos finales", 3)
+        raise SystemExit("pisó una entregada")
+    except RuntimeError as e:
+        assert "ya es una foto entregada" in str(e) and (d / "Fotos finales" / "2.jpg").read_bytes() == b"entregada 2"
+    core.swap_finals(d / "x.exportando", d / "Fotos finales")              # (primera vez: la sustituye, como siempre)
+    assert [q.name for q in (d / "Fotos finales").iterdir()] == ["2.jpg"]
+    for m in (lw, __import__("rawflow.luminar_mac", fromlist=["x"])):
+        src = Path(m.__file__).read_text(encoding="utf-8")
+        assert "core.swap_finals(tmp, out, core.delivered_finals(event_dir))" in src and "rmtree(out)" not in src, m.__name__
+    # Un evento terminado con la versión de antes (sin marca): lo que añadas va detrás de lo entregado
+    ev = td.fresh("viejo") / "Boda - 5 dic 2026"
+    for k in (1, 2):
+        td.write(ev / core.RAW_SUBFOLDER / f"{ev.name} -{k}.dng", td._mini_dng())
+        td.write(ev / core.LUMINAR_SUBFOLDER / f"{k}.jpg", jpeg_xmp(f"DSC{k}.ARW", True))
+    assert pl.resume_step(ev) is None and pl.event_cleaned(ev) and core.delivered_finals(ev) == 2
+    td.write(ev / core.RAW_SUBFOLDER / "DSC3.ARW", b"R" * 50)
+    assert [q.name for q in core.good_raws(ev)] == ["DSC3.ARW"] and not pl.event_cleaned(ev) and pl.resume_step(ev)[0] == core.STEP_DXO
+    # Al limpiar: una carpeta de paso con un DNG o un RAW dentro no se borra; «Fotos malas», nunca
+    td.write(ev / core.IMAGEN_SUBFOLDER / "X.dng", b"R" * 50)
+    td.write(ev / core.FINAL_SUBFOLDER / "1.jpg", b"J")
+    td.write(ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER / "Y-DxO_1.dng", b"m")
+    core.clean_original(ev, ev / core.LUMINAR_SUBFOLDER)
+    assert (ev / core.IMAGEN_SUBFOLDER / "X.dng").exists() and not (ev / core.FINAL_SUBFOLDER).exists()
+    assert (ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER / "Y-DxO_1.dng").exists() and core.delivered_finals(ev) == 2
+    # «Proyecto nuevo» con las fotos de un evento del mismo disco: se copian (se movían, y ese evento se quedaba sin ellas)
+    td.write(ev / core.RAW_SUBFOLDER / core.GOOD_SUBFOLDER / "X.ARW", b"x")
+    td.write(td.TMP / "suelta" / "Fotos" / "A.ARW", b"x")
+    yo = SimpleNamespace(dropped={"evento": [str(ev / core.RAW_SUBFOLDER / "DSC3.ARW")], "carpeta": [str(td.TMP / "suelta" / "Fotos" / "A.ARW")],
+                                  "buenas": [str(ev / core.RAW_SUBFOLDER / core.GOOD_SUBFOLDER / "X.ARW")]})
+    assert ra.MainWindow._copy_roots(yo, ev.parent) == {"evento", "buenas"}
+    # Ninguna limpieza del programa nombra «Fotos malas», ni borra los DNG sueltos con el nombre del evento
+    for f in ("core.py", "nucleo/pipeline.py", "seleccion.py", "ui/app.py", "ui/malas_dialog.py", "nucleo/descartar.py"):
+        t = (Path(core.__file__).parent / f).read_text(encoding="utf-8")
+        for nodo in ast.walk(ast.parse(t)):
+            if isinstance(nodo, ast.Call) and getattr(nodo.func, "attr", "") in ("rmtree", "unlink", "remove", "unlink_retry"):
+                linea = ast.get_source_segment(t, nodo) or ""
+                assert not re.search(r"BAD_SUBFOLDER|named_dngs|bad_dngs", linea), (f, nodo.lineno, linea)
+
+
+@prueba("(23-dic-2026) El DNG «-7» es el de «7.jpg» también con dos cámaras, o cuando el contador de la cámara da la vuelta: las finales "
+        "de Luminar no llevan el nombre de su RAW, y los DNG se numeraban por orden de nombre y no de la toma",
+        solo_win="maneja los 8 programas")
+def dng_con_el_numero_de_su_foto():
+    from rawflow import pipeline as pl
+    orden = ["DSC9998", "DSC9999", "DSC0001", "DSC0002", "IMG_0400", "DSC0003", "IMG_0401", "DSC0004"]      # (como se tomaron)
+    with _OchoPasos(-1) as T:
+        T.MALAS = set()
+        card = td.fresh("numeros_memoria")
+        for i, s in enumerate(orden):
+            td.raw(card, f"{s}.ARW", i)
+            for q in card.rglob(f"{s}.ARW"):                          # (cada una, un minuto después de la anterior)
+                os.utime(q, (1_797_000_000 + 60 * i,) * 2)
+        ev, files = td.fresh("numeros_ev") / "Boda - 12 dic 2026", core.scan_drive(str(card))
+
+        def dxo(app, raws):
+            for r in raws:
+                td.write(ev / core.OUTPUT_SUBFOLDER / f"{Path(r).stem}-DxO_DeepPRIME XD3.dng", b"DNG" * 100 + Path(r).stem.encode())
+            return Path("/nonexistent/batch.txt")
+        T.f._set(core, "start_pureraw_batch", dxo)
+        p = T.corre(ev, files, 0)
+        assert "failed_step" not in p.summary, p.summary
+        raw = ev / core.RAW_SUBFOLDER
+        assert not any(core.source_stem(q) for q in pl.deliver_dir(ev).glob("*.jpg")), "las finales de esta prueba no deben decirlo"
+        van = [next((s for s in orden if q.read_bytes().endswith(s.encode()) or s.encode() + b"+" in q.read_bytes()), "?") for q in core.named_dngs(ev)]
+        assert van == orden, (van, core.bad_dngs(ev), p.summary.get("malas"))
+        assert not (raw / core.NUMBERS_MARK).exists(), "lo apuntado ya no hace falta"
+    # una que se quitó y tuvo ese número no gana a la de ahora
+    d = td.fresh("numeros_apunta") / "Ev"
+    (d / core.RAW_SUBFOLDER).mkdir(parents=True)
+    core.note_numbers(d, {"a": 1, "b": 2, "c": 3})
+    core.note_numbers(d, {"b": 1, "c": 2})
+    assert core.noted_numbers(d) == {"b": 1, "c": 2}, core.noted_numbers(d)
+
+
+def _tiff_de(hora: float, nombre: str = "") -> bytes:
+    """Un RAW (o, con `nombre`, un DNG de DxO hecho de ese RAW) mínimo y entero, con la hora de su toma."""
+    import struct
+    f = time.strftime("%Y:%m:%d %H:%M:%S", time.localtime(hora)).encode() + b"\0"
+    nb = nombre.encode() + b"\0" if nombre else b""
+    n = 4 if nb else 3
+    fin0 = 8 + 2 + 12 * n + 4
+    ex, dat = fin0, fin0 + 2 + 12 + 4 + len(f) + len(nb)
+    t = [(273, 4, 1, dat), (279, 4, 1, 300), (34665, 4, 1, ex)] + ([(50827, 2, len(nb), fin0 + 18 + len(f))] if nb else [])
+    return (b"II" + struct.pack("<HI", 42, 8) + struct.pack("<H", n) + b"".join(struct.pack("<HHII", *x) for x in t) + b"\0" * 4
+            + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(f), ex + 18) + b"\0" * 4 + f + nb + b"d" * 300)
+
+
+@prueba("(23-dic-2026, revisión independiente) Segundo pase de un evento terminado: no se rehace la boda entera si sus DNG siguen en "
+        "«DNGs», no se atasca con un JPEG viejo, no toca lo que pusiste tú en «Fotos finales», reconoce sus RAW si se los devuelves "
+        "y no confunde una foto de otra cámara con el mismo número", solo_win="maneja los 8 programas")
+def segundo_pase_solo_lo_nuevo():
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import app as ra, jpegmini_win as jm, malas_dialog, pipeline as pl, seleccion as S
+    fin = lambda ev, off=(): {q.name: q.read_bytes() for q in pl.deliver_dir(ev, off).glob("*.jpg")}                    # noqa: E731
+    nada = lambda *a, **k: None                                                                                         # noqa: E731
+
+    def terminado(T, nombre, off=()):
+        ev, files = T.memoria(nombre)
+        corre(ev, files, 0, off)
+        return ev
+
+    def corre(ev, fotos, desde, off=(), log=None):
+        p = pl.Pipeline(ev, fotos, DXO, "CINEMA", [], desde)
+        p.off, p.review_ui = set(off), False
+        if log is not None:
+            p.detail.connect(log.append)
+        p._run_steps()
+        return p
+
+    def recupera(ev, *cuales):
+        raw = ev / core.RAW_SUBFOLDER
+        return S.restore(raw, [q.name for q in core.bad_dngs(ev) if core.dng_base(q).upper() in cuales])
+    with _OchoPasos(-1) as T:
+        # 1. Se cortó entre apuntar lo entregado y dar su nombre a los DNG: siguen en «DNGs». Y un JPEG viejo en «Retouch4me»
+        ev = terminado(T, "siguen")
+        raw, dngs = ev / core.RAW_SUBFOLDER, ev / core.OUTPUT_SUBFOLDER
+        dngs.mkdir()
+        for q in core.named_dngs(ev):
+            k = int(q.stem.rsplit("-", 1)[1])
+            q.rename(dngs / f"{[f'DSC{1000 + i}' for i in range(10) if i not in (3, 8)][k - 1]}-DxO_DeepPRIME XD3.dng")
+        td.write(ev / core.FINAL_SUBFOLDER / "3.jpg", b"vieja")
+        td.write(ev / core.IMAGEN_SUBFOLDER / "DSC1001.jpg", JPG_IMAGEN)
+        antes, hechas = fin(ev), dict(T.fotos)
+        nota = []
+        assert recupera(ev, "DSC1003") == 1
+        with mock.patch.object(jm, "strip_mark", lambda q: nota.append(Path(q).name) or False):
+            log = []
+            p = corre(ev, [], core.STEP_SEL, log=log)
+        assert "failed_step" not in p.summary, (p.summary, log[-6:])
+        ahora = fin(ev)
+        assert set(ahora) == set(antes) | {"9.jpg"} and all(ahora[k] == v for k, v in antes.items()), sorted(ahora)
+        assert [T.fotos[k] - hechas[k] for k in (3, 4, 5)] == [1, 1, 1] and nota == ["9.jpg"], (T.fotos, hechas, nota)
+        c = p.summary["checks"]
+        assert c[core.STEP_MOVE][1] == "1 foto recuperada o nueva · va detrás de las 8 ya entregadas", c[core.STEP_MOVE]
+        assert "con las 9 finales" in c[core.STEP_PRES][1], c[core.STEP_PRES]
+        assert [int(q.stem.split("-")[-1]) for q in core.named_dngs(ev)] == list(range(1, 10)) and not dngs.exists()
+        # 2. Sin Luminar, lo que tú pusiste en «Fotos finales» ni se borra ni se renombra, y la recuperada sale
+        off = {core.STEP_LUM}
+        ev = terminado(T, "tuyas", off)
+        d = pl.deliver_dir(ev, off)
+        td.write(d / "Portada Ana y Luis.jpg", b"tuya")
+        td.write(d / "3 blanco y negro.jpg", b"tuya tambien")
+        assert recupera(ev, "DSC1003") == 1
+        p = corre(ev, [], core.STEP_SEL, off)
+        q = fin(ev, off)
+        assert "failed_step" not in p.summary and q["Portada Ana y Luis.jpg"] == b"tuya" and q["3 blanco y negro.jpg"] == b"tuya tambien"
+        assert len(q) == 11 and b" ret" in q["9.jpg"], sorted(q)
+    # 3. Un evento terminado con una versión de antes, con las finales de Luminar (que no dicen de qué RAW son)
+    H = 1_797_000_000.0
+    ev = td.fresh("antes") / "Boda - 5 dic 2026"
+    raw = ev / core.RAW_SUBFOLDER
+    for k, s in enumerate(("DSC1", "DSC2", "DSC3"), 1):
+        td.write(raw / f"{ev.name} -{k}.dng", _tiff_de(H + k, f"{s}.ARW"))
+        td.write(ev / core.LUMINAR_SUBFOLDER / f"Ana y Luis 00{k}.jpg", b"\xff\xd8J")          # (renombradas para el cliente)
+        td.write(raw / f"{s}.ARW", _tiff_de(H + k))                                             # (y le devuelves sus RAW)
+    assert core.raw_name_in(raw / f"{ev.name} -2.dng") == "DSC2.ARW" and core.raw_name_in(raw / "DSC2.ARW") == ""
+    assert pl.resume_step(ev) is None and core.delivered(ev) == {"dsc1", "dsc2", "dsc3"} and core.delivered_finals(ev) == 3
+    td.write(ev / "x.exportando" / "4.jpg", b"nueva")
+    core.swap_finals(ev / "x.exportando", ev / core.LUMINAR_SUBFOLDER, core.delivered_finals(ev))
+    assert sorted(q.name for q in (ev / core.LUMINAR_SUBFOLDER).iterdir()) == ["4.jpg"] + [f"Ana y Luis 00{k}.jpg" for k in (1, 2, 3)]
+    # …y aunque no se supiera que terminó, al cambiar la carpeta no se borra lo que no es de la exportación
+    d = td.fresh("ajenas")
+    for n in ("1.jpg", "Portada.jpg"):
+        td.write(d / "Fotos finales" / n, n.encode())
+    td.write(d / "x.exportando" / "1.jpg", b"nueva")
+    core.swap_finals(d / "x.exportando", d / "Fotos finales")
+    assert {q.name: q.read_bytes() for q in (d / "Fotos finales").iterdir()} == {"1.jpg": b"nueva", "Portada.jpg": b"Portada.jpg"}
+    # 4. La segunda cámara numera igual: es otra foto (otra hora), entra con otro nombre y su RAW no se borra con el DNG ajeno
+    td.write(raw / "DSC2.ARW", _tiff_de(H + 900))
+    assert pl.resume_step(ev)[0] == core.STEP_DXO and [q.name for q in core.good_raws(ev)] == ["DSC2_1.ARW"], core.good_raws(ev)
+    ev = td.fresh("gemelos") / "Boda"
+    raw = ev / core.RAW_SUBFOLDER
+    td.write(ev / core.OUTPUT_SUBFOLDER / "DSC1-DxO_DeepPRIME XD3.dng", _tiff_de(H, "DSC1.ARW"))
+    td.write(ev / core.OUTPUT_SUBFOLDER / "DSC2-DxO_DeepPRIME XD3.dng", _tiff_de(H + 5, "DSC2.ARW"))
+    td.write(raw / "DSC1.ARW", _tiff_de(H))
+    td.write(raw / "DSC2.ARW", _tiff_de(H + 700))
+    td.write(ev / core.LUMINAR_SUBFOLDER / "2.jpg", b"J")
+    assert core.finish_event(ev, ev / core.LUMINAR_SUBFOLDER)[0::2] == (1, ["DSC2.ARW"]) and (raw / "DSC2.ARW").exists()
+    # 5. La ventana: recuperar y cerrar sin procesar se recuerda; con otro evento ya en marcha no se mezclan; y «se quedó» es la suya
+    ev = td.fresh("ventana") / "Boda"
+    raw = ev / core.RAW_SUBFOLDER
+    for k, s in enumerate(("DSC7", "DSC8"), 1):
+        td.write(raw / f"Boda -{k}.dng", _tiff_de(H + k, f"{s}.ARW"))
+    mala = raw / core.BAD_SUBFOLDER / "DSC9-DxO_DeepPRIME XD3.dng"
+    td.write(mala, _tiff_de(H + 9, "DSC9.ARW"))
+    assert S.kept_partner(raw, mala, "repetida: se queda DSC8 (la mejor de las dos)").name == "Boda -2.dng"
+    assert S.kept_partner(raw, mala, "repetida: se queda DSC55 (la mejor de las dos)") is None
+
+    class Ventana:
+        def __init__(self, d, _parent):
+            self.restored = 0
+
+        def exec(self):
+            self.restored = 1
+            if self.otro is not None:
+                self.yo.last_event = self.otro
+        otro = yo = None
+    for otro in (None, td.TMP / "XV"):
+        txt, pend = [], []
+        lab = SimpleNamespace(setText=txt.append, hide=nada)
+        yo = SimpleNamespace(_cull_folders=None, last_event=str(ev), _log=nada, status=lab, retry=SimpleNamespace(setText=txt.append, hide=nada),
+                             failed_step=0, _sync_actions=nada, bad_btn=lab, _busy=lambda: False, _show_bad_btn=nada,
+                             _remember_pending=lambda e, paso: pend.append((Path(e), paso)))
+        Ventana.otro, Ventana.yo = otro, yo
+        with mock.patch.object(malas_dialog, "MalasDialog", Ventana), mock.patch.object(ra.anim, "reveal", nada):
+            ra.MainWindow._review_bad(yo)
+        assert pend == [(ev, core.STEP_SEL)] and ("Procesar 1 recuperada" in txt) == (otro is None), (otro, pend, txt)
+        assert not any("DxO" in x or "Fotos buenas" in x for x in txt), txt
+
+
+@prueba("(23-dic-2026, revisión independiente) Nada de lo entregado se pierde: una retocada que no llegó a la carpeta de entrega para el "
+        "evento, no se borra; las finales en carpetas o con otro nombre se quedan; los videos no se cambian por uno de una foto; las "
+        "apartadas conservan su motivo aunque se corte; y un DNG dañado sin su RAW no se borra", solo_win="maneja los 8 programas")
+def nada_entregado_se_pierde():
+    import struct
+    from unittest import mock
+    from rawflow import partes, pipeline as pl, seleccion as S
+    H = 1_797_000_000.0
+    nombres = lambda d: sorted(q.relative_to(d).as_posix() for q in d.rglob("*") if q.is_file() and not q.name.startswith("."))   # noqa: E731
+
+    def viejo(nombre, n=3, finales=None):
+        ev = td.fresh(nombre) / "Boda"
+        for k in range(1, n + 1):
+            td.write(ev / core.RAW_SUBFOLDER / f"Boda -{k}.dng", _tiff_de(H + k, f"DSC{k}.ARW"))
+        for x in finales if finales is not None else [f"{k}.jpg" for k in range(1, n + 1)]:
+            td.write(ev / core.LUMINAR_SUBFOLDER / x, x.encode())
+        return ev
+    # 1. Entregado en «Original/Retouch4me» (Luminar apagado) y tú copias unas pocas a «Fotos finales»: arrastrarlo no borra nada
+    ev = viejo("retouch", finales=[])
+    for k in (1, 2, 3):
+        td.write(ev / core.FINAL_SUBFOLDER / f"{k}.jpg", b"entregada")
+    core._mark_delivered(ev, {f"dsc{k}": H + k for k in (1, 2, 3)}, 3)
+    td.write(ev / core.LUMINAR_SUBFOLDER / "2.jpg", b"para redes")
+    pl.resume_step(ev)
+    pl.resume_step(ev)
+    guardadas = [q for q in (ev / core.RAW_SUBFOLDER).rglob("*.jpg")]
+    assert sorted(q.name for q in guardadas) == ["1.jpg", "3.jpg"] and (ev / core.LUMINAR_SUBFOLDER / "2.jpg").exists(), guardadas
+    # …y si la que copiaste es más pequeña (para redes), la entregada se guarda aparte: se borraba la buena (24-dic-2026)
+    mide = lambda w, h, x: b"\xff\xd8\xff\xc0" + struct.pack(">HBHHB", 11, 8, h, w, 1) + b"\x01\x11\x00" + b"\xff\xd9" + x      # noqa: E731
+    ev = viejo("redes", finales=[])
+    for k in (1, 2, 3):
+        td.write(ev / core.FINAL_SUBFOLDER / f"{k}.jpg", mide(6000, 4000, b"entregada"))
+    core._mark_delivered(ev, {f"dsc{k}": H + k for k in (1, 2, 3)}, 3)
+    td.write(ev / core.LUMINAR_SUBFOLDER / "2.jpg", mide(1080, 720, b"para redes"))
+    td.write(ev / core.LUMINAR_SUBFOLDER / "3.jpg", mide(6000, 4000, b"copia"))
+    pl.resume_step(ev)
+    guardadas = [q for q in (ev / core.RAW_SUBFOLDER).rglob("*.jpg")]
+    assert sorted(q.name for q in guardadas) == ["1.jpg", "2.jpg"] and all(q.read_bytes().endswith(b"entregada") for q in guardadas), guardadas
+    # …ni al limpiar, aunque estén TODAS en pequeño y con el nombre de su parte: se borraba la carpeta entera con las buenas
+    ev = viejo("redes_todas", finales=[])
+    for k in (1, 2, 3):
+        td.write(ev / core.FINAL_SUBFOLDER / f"Iglesia 00{k}.jpg", mide(6000, 4000, b"entregada"))
+        td.write(ev / core.LUMINAR_SUBFOLDER / f"Iglesia 00{k}.jpg", mide(1080, 720, b"para redes"))
+    core._mark_delivered(ev, {f"dsc{k}": H + k for k in (1, 2, 3)}, 3)
+    partes._marca(ev, {f"Iglesia 00{k}.jpg": k for k in (1, 2, 3)})
+    assert core.kept_retouched(ev, ev / core.LUMINAR_SUBFOLDER)
+    core.clean_original(ev, ev / core.LUMINAR_SUBFOLDER)
+    assert len(list((ev / core.FINAL_SUBFOLDER).glob("*.jpg"))) == 3
+    pl.resume_step(ev)
+    guardadas = [q for q in (ev / core.RAW_SUBFOLDER).rglob("*.jpg")]
+    assert len(guardadas) == 3 and all(q.read_bytes().endswith(b"entregada") for q in guardadas), guardadas
+    assert all(q.read_bytes().endswith(b"redes") for q in (ev / core.LUMINAR_SUBFOLDER).glob("*.jpg"))
+    # …y si se entregó ahí (una abierta en un visor no dejó pasarlas a «Fotos finales»), ni aunque pongas otras igual de grandes, con tu marca de agua
+    ev = viejo("marca_de_agua", finales=[])
+    for k in (1, 2, 3):
+        td.write(ev / core.FINAL_SUBFOLDER / f"{k}.jpg", mide(6000, 4000, b"entregada"))
+        td.write(ev / core.LUMINAR_SUBFOLDER / f"{k}.jpg", mide(6000, 4000, b"con marca de agua"))
+    core._mark_delivered(ev, {f"dsc{k}": H + k for k in (1, 2, 3)}, 3, "Retouch4me")
+    td.write(ev / core.FINAL_SUBFOLDER / "Portada.jpg", mide(6000, 4000, b"entregada"))      # (y una tuya, que ibas a mandar con ellas)
+    core._mark_delivered(ev, core._delivered_when(ev), 3)      # (y al volver a apuntarla, sigue diciendo dónde)
+    assert core.kept_retouched(ev, ev / core.LUMINAR_SUBFOLDER)
+    pl.resume_step(ev)
+    guardadas = [q for q in (ev / core.RAW_SUBFOLDER).rglob("*.jpg")]
+    assert len(guardadas) == 4 and all(q.read_bytes().endswith(b"entregada") for q in guardadas), guardadas
+    assert not list((ev / core.FINAL_SUBFOLDER).glob("*.jpg"))      # (en la de trabajo no queda ninguna: si no, Luminar las hacía otra vez)
+    # …y si en «Fotos finales» no hay ninguna, van ahí: en «Original» quedan solo los DNG
+    ev = viejo("a_su_sitio", finales=[])
+    for k in (1, 2, 3):
+        td.write(ev / core.FINAL_SUBFOLDER / f"{k}.jpg", b"entregada")
+    core._mark_delivered(ev, {f"dsc{k}": H + k for k in (1, 2, 3)}, 3)
+    assert pl.resume_step(ev) is None and len(list((ev / core.LUMINAR_SUBFOLDER).glob("*.jpg"))) == 3 and not (ev / core.FINAL_SUBFOLDER).exists()
+    # 2. Las finales, repartidas en carpetas; y la marca, en ceros por un corte de luz: lo nuevo va detrás y no se borra ninguna
+    ev = viejo("carpetas", finales=["Ceremonia/a.jpg", "Ceremonia/b.jpg", "Fiesta/c.jpg"])
+    td.write(ev / core.RAW_SUBFOLDER / core.DONE_MARK, b"\0" * 80)
+    assert pl.resume_step(ev) is None and core.delivered_finals(ev) == 3 and core.delivered(ev) == {"dsc1", "dsc2", "dsc3"}
+    td.write(ev / "x.exportando" / "4.jpg", b"nueva")
+    core.swap_finals(ev / "x.exportando", ev / core.LUMINAR_SUBFOLDER, 3)
+    assert nombres(ev / core.LUMINAR_SUBFOLDER) == ["4.jpg", "Ceremonia/a.jpg", "Ceremonia/b.jpg", "Fiesta/c.jpg"]
+    ev = viejo("sin_saber")                                       # …y si no se supiera cuántas entregó, aparte
+    td.write(ev / "x.exportando" / "1.jpg", b"nueva")
+    core.swap_finals(ev / "x.exportando", ev / core.LUMINAR_SUBFOLDER)
+    assert nombres(ev / core.LUMINAR_SUBFOLDER) == ["1.jpg"] and nombres(ev / f"{core.LUMINAR_SUBFOLDER} (antes)") == ["1.jpg", "2.jpg", "3.jpg"]
+    # 3. Un RAW que ya se llamaba solo con números no es una final numerada
+    assert [core.final_number(x) for x in ("7.jpg", "0007.jpg", "7.dng", "Portada.jpg", "682.JPG")] == [7, None, None, None, 682]
+    # 4. Se cortó a mitad de cambiar cada mala por su DNG: al repetir, todas con su motivo. Y dos RAW que se llaman igual, no se borran
+    ev = td.fresh("motivos") / "Boda"
+    raw, bad = ev / core.RAW_SUBFOLDER, ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER
+    for k in (1, 2):
+        td.write(raw / f"M{k}.ARW", _tiff_de(H + k))
+    S.apply(raw, {"M1.ARW": "toma negra", "M2.ARW": "repetida: se queda X"})
+    for k in (1, 2):
+        td.write(bad / "DxO" / f"M{k}-DxO_1.dng", _tiff_de(H + k, f"M{k}.ARW"))
+    os.replace(bad / "DxO" / "M1-DxO_1.dng", bad / "M1-DxO_1.dng")
+    (bad / "M1.ARW").unlink()                                     # (aquí se fue la luz)
+    for ext in ("ARW", "CR2"):
+        td.write(raw / f"D1.{ext}", b"R" * 50)                    # (sin hora: no se sabe cuál es el del DNG)
+    td.write(ev / core.OUTPUT_SUBFOLDER / "D1-DxO_1.dng", td._mini_dng())
+    td.write(ev / core.LUMINAR_SUBFOLDER / "1.jpg", b"J")
+    n, _b, quedan = core.finish_event(ev, ev / core.LUMINAR_SUBFOLDER)
+    assert n == 1 and sorted(quedan) == ["D1.ARW", "D1.CR2"], (n, quedan)
+    assert dict((q.name, w) for q, w in S.bad_photos(raw)) == {"M1-DxO_1.dng": "toma negra", "M2-DxO_1.dng": "repetida: se queda X"}
+    # 5. Un DNG cortado sin su RAW no se borra (no habría de dónde rehacerlo): a «Fotos malas», con su motivo; con su RAW, sí
+    for s in ("ROTO", "D1"):
+        td.write(ev / core.OUTPUT_SUBFOLDER / f"{s}-DxO_1.dng", td._mini_dng()[:-900])
+    assert core.remove_broken_dngs(ev / core.OUTPUT_SUBFOLDER) == ["D1-DxO_1.dng"] and (bad / "ROTO-DxO_1.dng").exists()
+    assert "su RAW ya no está" in dict((q.name, w) for q, w in S.bad_photos(raw))["ROTO-DxO_1.dng"]
+    # 6. Un DNG abierto en otro programa al acabar: ese se queda para la próxima, los demás siguen
+    ev = td.fresh("abierto") / "Boda"
+    raw = ev / core.RAW_SUBFOLDER
+    for k in (1, 2):
+        td.write(raw / core.BAD_SUBFOLDER / f"A{k}.ARW", _tiff_de(H + k))
+        td.write(raw / core.BAD_SUBFOLDER / "DxO" / f"A{k}-DxO_1.dng", _tiff_de(H + k, f"A{k}.ARW"))
+    td.write(ev / core.LUMINAR_SUBFOLDER / "1.jpg", b"J")
+    mueve = core.replace_retry
+
+    def abierto(a, b, *x, **k):
+        if Path(a).name.startswith("A1-"):
+            raise PermissionError(13, "abierto en otro programa")
+        return mueve(a, b, *x, **k)
+    with mock.patch.object(core, "replace_retry", abierto):
+        n, _b, quedan = core.finish_event(ev, ev / core.LUMINAR_SUBFOLDER)
+    assert n == 1 and quedan == ["A1.ARW"] and (raw / core.BAD_SUBFOLDER / "A2-DxO_1.dng").exists(), (n, quedan)
+    assert list((raw / core.BAD_SUBFOLDER).rglob("A1-DxO_1.dng")) and (raw / core.BAD_SUBFOLDER / "A1.ARW").exists()
+    # 7. Un evento de cuando los DNG se quedaban en «DNGs» (7 al 14-dic), ya terminado: se reconoce y no se rehace entero
+    ev = td.fresh("de_antes") / "Boda"
+    for k in (1, 2, 3):
+        td.write(ev / core.OUTPUT_SUBFOLDER / f"V{k}-DxO_1.dng", _tiff_de(H + k, f"V{k}.ARW"))
+        td.write(ev / core.LUMINAR_SUBFOLDER / f"{k}.jpg", b"entregada")
+    assert pl.resume_step(ev) is None and core.delivered_finals(ev) == 3 and core.delivered(ev) == {"v1", "v2", "v3"}
+    # 8. Una foto de otra cámara que se llama como una APARTADA: entra con otro número, y la apartada se puede recuperar después
+    td.write(ev / core.RAW_SUBFOLDER / core.BAD_SUBFOLDER / "V9-DxO_1.dng", _tiff_de(H + 9, "V9.ARW"))
+    td.write(ev / core.RAW_SUBFOLDER / "V9.ARW", _tiff_de(H + 7200))
+    assert core.separate_twins(ev) == 1 and [q.stem for q in core.originals(ev)] == ["V9_1"], core.originals(ev)
+    # 8b. Devuelves los RAW de un evento entregado: los que ya son un DNG «-N» entero se van al acabar; el de otra cámara, no; y uno
+    # puesto a mano en «Fotos malas» no se lleva el DNG entregado
+    ev = viejo("devueltos", n=4)
+    raw = ev / core.RAW_SUBFOLDER
+    core._mark_delivered(ev, {f"dsc{k}": H + k for k in (1, 2, 3, 4)}, 4)
+    for k, hora in ((1, H + 1), (2, H + 7200)):
+        td.write(raw / f"DSC{k}.ARW", _tiff_de(hora))
+    td.write(raw / core.BAD_SUBFOLDER / "DSC3.ARW", _tiff_de(H + 3))
+    n, _b, quedan = core.finish_event(ev, ev / core.LUMINAR_SUBFOLDER)
+    assert n == 1 and sorted(quedan) == ["DSC2.ARW", "DSC3.ARW"] and not (raw / "DSC1.ARW").exists(), (n, quedan)
+    assert sorted(q.name for q in core.named_dngs(ev)) == [f"Boda -{k}.dng" for k in (1, 2, 3, 4)] and not core.bad_dngs(ev)
+    # …y si copias otra vez los mismos RAW a un evento sin terminar, no salen dos veces (otra foto con ese número, sí entra)
+    ev = td.fresh("otra_vez") / "Boda"
+    raw = ev / core.RAW_SUBFOLDER
+    for k in (1, 2):
+        td.write(raw / core.GOOD_SUBFOLDER / f"DSC{k}.ARW", _tiff_de(H + k))
+        td.write(raw / f"DSC{k}.ARW", _tiff_de(H + (k if k == 1 else 7200)))
+    assert S.move_rest_to_good(raw) == 1 and len(core.originals(ev)) == 3, core.originals(ev)
+    # 9. Fujifilm: la hora de la toma va en el JPEG de dentro del RAF (sin ella no se distinguían dos cámaras)
+    from rawflow import seleccion_win
+    exif = b"Exif\0\0" + _tiff_de(H)
+    jpeg = b"\xff\xd8\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + b"\xff\xd9"
+    raf = td.write(ev / "x" / "DSCF1.RAF", b"FUJIFILMCCD-RAW 0201".ljust(84, b"\0") + struct.pack(">II", 160, len(jpeg)) + b"\0" * 68 + jpeg)
+    corto = td.write(ev / "x" / "DSCF2.RAF", b"FUJIFILMCCD-RAW 0201".ljust(100, b"\xff"))
+    assert seleccion_win.shot_time(raf) == H and seleccion_win.shot_time(corto) is None, (seleccion_win.shot_time(raf), H)
+    with _OchoPasos(-1) as T:
+        def corre(ev, fotos, desde, off=()):
+            p = pl.Pipeline(ev, fotos, DXO, "CINEMA", [], desde)
+            p.off, p.review_ui = set(off), False
+            try:
+                p._run_steps()
+            except Exception:  # noqa: BLE001
+                pass
+            return p
+        # 10. Luminar se apaga a mitad del segundo pase: la recuperada, ya retocada, no se da por entregada ni se borra
+        ev, files = T.memoria("apagado")
+        corre(ev, files, 0)
+        S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+        from rawflow import luminar_win as lw
+        with mock.patch.object(lw, "run", side_effect=RuntimeError("Luminar no abre")):
+            p = corre(ev, [], core.STEP_SEL)
+        assert p.summary.get("failed_step") == core.STEP_LUM and (ev / core.FINAL_SUBFOLDER / "9.jpg").exists(), p.summary
+        p = corre(ev, [], core.STEP_LUM, {core.STEP_LUM})
+        assert "failed_step" in p.summary and (ev / core.FINAL_SUBFOLDER / "9.jpg").exists() and "dsc1003" not in core.delivered(ev), p.summary
+        p = corre(ev, [], p.summary["failed_step"], {core.STEP_LUM})
+        assert "failed_step" not in p.summary and (ev / core.LUMINAR_SUBFOLDER / "9.jpg").exists(), p.summary
+        assert "dsc1003" in core.delivered(ev) and not (ev / core.FINAL_SUBFOLDER).exists()
+        # 11. Te llevaste las finales a otro disco y recuperas una: los videos de toda la boda no se cambian por uno de una foto
+        ev, files = T.memoria("llevadas")
+        corre(ev, files, 0)
+        videos = {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in (ev / pl.PRES_DIR).glob("*.mp4")}
+        (ev / core.LUMINAR_SUBFOLDER).rename(ev.parent / "en el USB")
+        S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+        td.write(ev / core.FINAL_SUBFOLDER / ".rf-1.jpg", b"resto")   # (y un resto de numerar que se cortó: no para el paso)
+        os.utime(next((ev / pl.PRES_DIR).glob("*.mp4")), (1, 1))
+        videos = {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in (ev / pl.PRES_DIR).glob("*.mp4")}
+        p = corre(ev, [], core.STEP_SEL)
+        assert "failed_step" not in p.summary and [q.name for q in (ev / core.LUMINAR_SUBFOLDER).glob("*.jpg")] == ["9.jpg"], p.summary
+        assert videos == {q.name: (q.read_bytes(), q.stat().st_mtime_ns) for q in (ev / pl.PRES_DIR).glob("*.mp4")}
+        assert any("dejo los videos como están" in x for x in p.summary["avisos"]), p.summary
+        # 12. …pero si solo quitaste una final que no te gustaba, sí se rehacen, con las que hay
+        ev, files = T.memoria("quitaste_una")
+        corre(ev, files, 0)
+        (ev / core.LUMINAR_SUBFOLDER / "2.jpg").unlink()
+        S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+        for q in (ev / pl.PRES_DIR).glob("*.mp4"):
+            os.utime(q, (1, 1))                                       # (de otro día)
+        p = corre(ev, [], core.STEP_SEL)
+        assert "failed_step" not in p.summary and not any("dejo los videos" in x for x in p.summary.get("avisos", [])), p.summary
+        assert all(q.stat().st_mtime > 1000 for q in (ev / pl.PRES_DIR).glob("*.mp4"))
+
+
+@prueba("(23-dic-2026, revisión independiente) La memoria siguiente llega sin restos de la anterior (ni sin elegir, ni con el nombre de "
+        "otra boda, ni con «2 eventos» puesto); «Parar» para aunque haya otra puesta; «Reintentar» no gasta la cuenta atrás de otra; "
+        "y la cola se lleva los eventos que esperaban y respeta la ✕")
+def memoria_siguiente_sin_restos():
+    import json
+    from types import SimpleNamespace
+    from unittest import mock
+    from PySide6.QtCore import QTimer
+    from rawflow import app as ra, ux
+    M = _tarjetas_falsas("sin-restos")
+    R = _ventana_real(M)
+    esc, tarjeta, ahora = M.base / "Escritorio", M.tarjeta, M.ahora
+    llave = lambda w, n: next(k for k in w.cards if Path(k).name == n)      # noqa: E731
+
+    with R.todo():
+        # 1. Al acabar un evento, su nombre no se queda para el siguiente; y al quitar una memoria no queda nada suyo apuntado
+        w = R.abre()
+        tarjeta("E", 1, 5, b"A:")
+        R.pon("E")
+        w.name_edit.setText("Boda Ana y Luis")
+        w._start()
+        R.quieta()
+        assert R.corridas == [("Boda Ana y Luis", 5, 1)] and "Ana" not in w.name_edit.text() and w._kind_keys is None, w.name_edit.text()
+        tarjeta("F", 100, 4, b"B:", ahora + 90000)
+        R.pon("F")
+        k = llave(w, "F")
+        w._used.add(k)
+        w.autorun_keys = (k,)
+        w._remove_drive(k)
+        assert k not in w._used and k not in w.results and w.autorun_keys == (), (w._used, w.autorun_keys)
+        # 1b. Sacas la memoria en plena cuenta atrás: no llegó a empezar, así que la que pongas después en ese lector sí empieza sola
+        R.pon()
+        R.pon("F")
+        k = llave(w, "F")
+        w.countdown_left, w.autorun_keys = 2, (k,)
+        w._remove_drive(k)
+        assert w.countdown_left == 0 and w.autorun_keys == ()
+        # 2. «Parar» con otra memoria puesta: la del evento parado queda sin elegir (volvía a empezar sola); si es la única, elegida
+        tarjeta("G", 300, 6, b"C:", ahora + 200000)
+        tarjeta("H", 500, 3, b"D:", ahora + 300000)
+        for otra in (True, False):
+            R.pon()
+            R.pon(*(["G", "H"] if otra else ["G"]))
+            g = llave(w, "G")
+            w._run_keys, w._pend_found[g] = {g}, (esc / "Boda G", 6)
+            with mock.patch.object(core, "pending_event", lambda bases, files, skip=(): (esc / "Boda G", 6) if len(files) == 6 else (None, 0)):
+                w._rescan_used(esc / "Boda G")
+                assert R.gira(lambda: not w.scanners and g in w.results, 10)
+            assert w.cards[g].selected is (not otra), otra
+            w._pend_no.clear()
+        # 3. La que quitas de la cola con ✕ vuelve sin elegir, y «Empezar cola» no la hace
+        R.pon("H")
+        w.name_edit.setText("Boda H")
+        assert w._queue_add() and len(w.night_queue) == 1
+        tarjeta("I", 700, 2, b"E:", ahora + 400000)
+        R.pon("I")
+        w.name_edit.setText("Boda I")
+        assert w._queue_add() and len(w.night_queue) == 2
+        R.pon("H", "I")
+        w._queue_remove(0)
+        assert R.gira(lambda: not w.scanners and any(Path(x).name == "H" and x in w.results for x in w.cards), 10), list(w.cards)
+        assert not w.cards[llave(w, "H")].selected and [j.nombre for j in w.night_queue] == ["Boda I"]
+        # 4. Los eventos que esperaban de una memoria que se paró en el primero van a la cola, no se olvidan
+        w._event_queue = [(esc / "Dos - Evento 2", list(w.results[llave(w, "H")]), [], set())]
+        w._last_err = "Se detuvo"
+        with mock.patch.object(w, "_queue_next", lambda *a, **k: None):
+            w._queue_start()
+            assert [j.nombre for j in w.night_queue] == ["Boda I", "Dos - Evento 2"] and w._event_queue == [], w.night_queue
+        w.night_queue, w._queue_on, w._last_err = [], False, ""
+        # 5. «Reintentar» con la cuenta atrás de otra memoria en marcha: a esa le toca después
+        (esc / "A medias" / core.RAW_SUBFOLDER).mkdir(parents=True)
+        corridas = []
+        w.last_event, w.failed_step, w.countdown_left, w.autorun_keys = esc / "A medias", 5, 2, ("K:",)
+        with mock.patch.object(w, "_run", lambda *a, **k: corridas.append(a[0].name)):
+            w._retry()
+        assert corridas == ["A medias"] and w.countdown_left == 0 and w.autorun_keys == ()
+        # 6. Lo guardado para cuando abras RawFlow se suma; y no se instala una versión mientras el PC se apaga
+        w.settings.remove("al_abrir")
+        w._save_later("El evento terminó, con avisos", "«A»\n• 1 foto sigue en la memoria", "warn")
+        w._save_later("El evento terminó", "«B»\n• otra cosa")
+        d = json.loads(w.settings.value("al_abrir"))
+        assert "1 foto sigue en la memoria" in d["texto"] and "otra cosa" in d["texto"] and d["tipo"] == "warn", d
+        for x in list(w.cards):
+            w._remove_drive(x)
+        libre = w._idle_for_update()
+        w._off_due = True
+        assert not w._idle_for_update(), libre
+        w._off_due = False
+        # 7. «Proyecto nuevo» sobre un evento arrastrado: el que se deja es ese, no el que esperaba
+        w.last_event, w._offered_drop = esc / "Boda Ana", esc / "XV Sofia"
+        with mock.patch.object(w, "_pending_ev", lambda: esc / "Boda Ana"):
+            w._new_project()
+        assert str(esc / "XV Sofia") in w._pend_no and str(esc / "Boda Ana") not in w._pend_no, w._pend_no
+        # 8. Un segundo pase o un «Reintentar» no cuentan como evento entero al comparar tiempos, y en el historial van sus fotos
+        entero = {"ok": True, "nombre": "Boda - 5 dic", "carpeta": "a", "fotos": 300, "segundos": 6000}
+        frase = ra.compare_previous([entero, dict(entero, nombre="Boda - 12 dic", fotos=832, parcial=True)], "Boda - 19 dic", "b", 200, 6000)
+        assert "«Boda - 5 dic»" in frase and "832" not in frase, frase
+        fin = esc / "Boda Pase" / core.FINAL_SUBFOLDER
+        fin.mkdir(parents=True)
+        for i in range(1, 8):
+            (fin / f"{i}.jpg").write_bytes(b"x")
+        w._run_had, w._run_start, w._run_files, apuntado = 5, 0, None, []
+        with mock.patch.object(ux, "history_add", lambda log, e, keep=300: apuntado.append(e)):
+            w._record_history(esc / "Boda Pase", "")
+            w._run_had = 0
+            w._record_history(esc / "Boda Pase", "")
+        assert [(e["fotos"], e.get("parcial", False)) for e in apuntado] == [(2, True), (7, False)], apuntado
+        # 9. La cuenta atrás espera a la otra cámara mientras se lee, y si no termina de leerse, no para siempre
+        R.pon()
+        R.pon("H", "I")
+        h, i = llave(w, "H"), llave(w, "I")
+        w.cards[h].set_selected(True)
+        w.cards[i].set_selected(True)
+        empezadas = []
+        with mock.patch.object(w, "_start", lambda: empezadas.append(len(w._selected_files()))), \
+                mock.patch.object(QTimer, "singleShot", lambda *a: None):
+            for caso in ("leyendo", "ya leída", "no acaba"):
+                w.scanners.clear()
+                if caso != "ya leída":
+                    w.scanners[i] = SimpleNamespace(stop=lambda: None)
+                w._scan_wait, w.countdown_left, w._kind_busy = (240 if caso == "no acaba" else 0), 1, None
+                w._countdown_next()
+                assert len(empezadas) == {"leyendo": 0, "ya leída": 1, "no acaba": 2}[caso], (caso, empezadas)
+            w.scanners.clear()
+    # 10. Tiempos de un segundo pase (10 recuperadas de una boda de 40 entregadas): se retocan 10, y el video se rehace con las 50
+    from rawflow import timing
+    ev = M.base / "Boda entregada"
+    for i in range(1, 41):
+        (ev / core.LUMINAR_SUBFOLDER).mkdir(parents=True, exist_ok=True)
+        (ev / core.LUMINAR_SUBFOLDER / f"{i}.jpg").write_bytes(b"x")
+    (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
+    for i in range(10):
+        (ev / core.OUTPUT_SUBFOLDER / f"P{i}-DxO_1.dng").write_bytes(b"x")
+    with mock.patch.object(timing, "rate", lambda ph, h, big: (0.0, 1.0)):
+        for off in ((), (core.STEP_LUM,)):
+            for entregadas in (40, 0):                      # (0: el mismo evento, sin haber entregado nada: como siempre)
+                with mock.patch.object(core, "delivered_finals", lambda e, n=entregadas: n), \
+                        mock.patch("rawflow.pipeline.luminar_on", lambda o: core.STEP_LUM not in o):
+                    est = timing.Estimator().estimate_event(ev, 10, 10 << 20, core.STEP_IMG, off=off)
+                if entregadas:
+                    assert est[4] == 10 and est[5] == 10 and est[6] == 50, (off, est)
+
+
+@prueba("(23-dic-2026, «RENOMBRA LAS FOTOS FINALES POR 3 CATEGORIAS» · «Sí, siempre» · «Sí, también en XV») Al acabar una boda o unos XV, las finales se llaman Maquillaje, "
+        "Iglesia y Recepción: corta donde cambia el sitio (también con dos cámaras a distinta hora), «Ceremonia» si no hay iglesia, y si no "
+        "está claro las deja numeradas; si se corta a mitad, acaba; y un segundo pase no cambia el nombre de las entregadas",
+        solo_win="maneja los 8 programas")
+def finales_por_partes():
+    import csv
+    import random
+    import re
+    import struct
+    from unittest import mock
+    from rawflow import cola, etiquetas, opciones, partes, pipeline as pl, seleccion as S
+    from rawflow.ux_dialogos import find_pair
+    r, H = random.Random(7), 1_797_000_000.0
+
+    def ve(k, claro=0.62):
+        """Lo que ve la IA en una foto de la parte `k` (y 1 de cada 12 veces se confunde)."""
+        k = r.choice("MICSR") if r.random() < 0.08 else k
+        p = [r.uniform(0.02, 0.12) for _ in range(5)]
+        p["MICSR".index(k)] = claro
+        return [x / sum(p) for x in p]
+
+    def evento(tramos, camara="A", desde=1, reloj=0.0):
+        """[(parte, cuántas, minutos sin fotos antes)] → fotos (número, hora, cámara, lo que ve la IA), una cada 20 s."""
+        out, h = [], H + reloj
+        for k, n, hueco in tramos:
+            h += hueco * 60
+            for _ in range(n):
+                h += 20
+                out.append((desde + len(out), h, camara, ve(k)))
+        return out
+    cortes = lambda d: [(n, d[n]) for n in sorted(d) if n - 1 not in d or d[n - 1] != d[n]]      # noqa: E731
+    # 1. Una boda de siempre; una de jardín; sin maquillaje; sin viaje entre la iglesia y el salón
+    boda = evento([("M", 60, 0), ("I", 70, 90), ("R", 90, 35)])
+    assert cortes(partes.repartir(boda)[0]) == [(1, "Maquillaje"), (61, "Iglesia"), (131, "Recepción")]
+    assert cortes(partes.repartir(evento([("M", 40, 0), ("C", 60, 40), ("R", 80, 20)]))[0]) == [(1, "Maquillaje"), (41, "Ceremonia"), (101, "Recepción")]
+    assert cortes(partes.repartir(evento([("I", 60, 0), ("R", 80, 30)]))[0]) == [(1, "Iglesia"), (61, "Recepción")]
+    seguido = cortes(partes.repartir(evento([("I", 90, 0), ("R", 90, 0)]))[0])
+    assert [k for _n, k in seguido] == ["Iglesia", "Recepción"] and abs(seguido[1][0] - 91) <= 3, seguido
+    # 2. Lo de antes de la iglesia o la fiesta (el maquillaje y los retratos con el vestido) es «Maquillaje»; si solo hubo una sesión en un
+    # parque, «Sesión»; y lo que no se ve claro, o es poco, se queda numerado
+    assert cortes(partes.repartir(evento([("M", 8, 0), ("S", 30, 5), ("R", 120, 90)]))[0]) == [(1, "Maquillaje"), (39, "Recepción")]
+    assert cortes(partes.repartir(evento([("S", 30, 0), ("R", 200, 40)]))[0]) == [(1, "Sesión"), (31, "Recepción")]
+    assert partes.repartir([(n, h, c, [0.2] * 5) for n, h, c, _p in boda]) == ({}, "la IA no distingue las partes de este evento")
+    assert partes.repartir(boda[:partes.MINIMO - 1])[0] == {}
+    # …y dudar entre dos que son lo mismo no es no verla: poco maquillaje y una sesión larga con el vestido, o una iglesia que la IA toma a
+    # medias por un jardín (salía todo «Recepción», desde el maquillaje)
+    assert cortes(partes.repartir(evento([("M", 10, 0), ("S", 80, 5), ("R", 250, 60)]))[0]) == [(1, "Maquillaje"), (91, "Recepción")]
+    medias = {n: [0.06, 0.52, 0.30, 0.06, 0.06] if n % 2 else [0.06, 0.30, 0.52, 0.06, 0.06] for n in range(61, 131)}
+    duda = cortes(partes.repartir([(n, h, c, medias.get(n, p)) for n, h, c, p in boda])[0])
+    assert [n for n, _k in duda] == [1, 61, 131] and duda[1][1] in ("Iglesia", "Ceremonia"), duda
+    # …una ceremonia en el jardín de la misma fiesta, sin recepción a la vista después: no se separa; y si la IA ve claro que era iglesia y no
+    # hay cómo partirlo, mejor numeradas que la misa como «Recepción»
+    assert set(partes.repartir(evento([("M", 40, 0), ("C", 60, 40)]))[0].values()) <= {"Maquillaje", "Recepción"}
+    # …y si lo que sobra no parece una recepción (una boda civil sin fotos de la fiesta), numeradas: la ceremonia entera iba a «Recepción»
+    assert partes.repartir(evento([("M", 60, 0), ("C", 80, 40), ("S", 40, 0)]))[0] == {}
+    # …una sesión en un jardín que la IA ve a medias como iglesia no es la iglesia
+    jardin = [(n, h, c, [0.06, 0.21, 0.14, 0.50, 0.09] if n <= 40 else p) for n, h, c, p in evento([("S", 40, 0), ("R", 250, 40)])]
+    assert cortes(partes.repartir(jardin)[0]) == [(1, "Sesión"), (41, "Recepción")], cortes(partes.repartir(jardin)[0])
+    mezcla = evento([("I", 25, 0), ("R", 25, 0)] * 4)
+    assert partes.repartir(mezcla)[0] == {} or sum(v == "Iglesia" for v in partes.repartir(mezcla)[0].values()) >= 50
+    # 3. Dos cámaras: con la misma hora, juntas; con 7 horas de diferencia, cada una por su lado (el baile de una caía en el maquillaje)
+    for reloj in (5.0, 7 * 3600.0):
+        dos = boda + evento([("M", 20, 0), ("I", 30, 100), ("R", 40, 45)], "B", 1001, reloj)
+        d, _w = partes.repartir(dos)
+        verdad = {**{n: ("Maquillaje" if n <= 60 else "Iglesia" if n <= 130 else "Recepción") for n in range(1, 221)},
+                  **{1000 + n: ("Maquillaje" if n <= 20 else "Iglesia" if n <= 50 else "Recepción") for n in range(1, 91)}}
+        assert sum(d[n] != verdad[n] for n in verdad) <= 2, (reloj, [(n, d[n]) for n in verdad if d[n] != verdad[n]][:9])
+    # …la segunda hizo solo un rato de los retratos en casa, que la IA ve a medias, con el reloj a un año: la primera ya vio el maquillaje
+    medias = [(1001 + i, H + 365 * 86400 + 20 * i, "B", [0.34, 0.12, 0.10, 0.14, 0.30]) for i in range(60)]
+    assert {partes.repartir(boda + medias)[0][n] for n, *_x in medias} == {"Maquillaje"}
+    pocas = boda + evento([("R", 12, 300)], "B", 1001, -7 * 3600.0)      # (12 fotos del baile, de una cámara con 7 horas menos)
+    d, _w = partes.repartir(pocas)
+    assert {d[1000 + n] for n in range(1, 13)} == {"Recepción"} and cortes({n: k for n, k in d.items() if n < 1000}) == cortes(partes.repartir(boda)[0])
+
+    # …la segunda cámara solo hizo la ceremonia, y la primera no la vio: no deja el evento entero sin nombrar
+    sola = evento([("M", 60, 0), ("R", 150, 120)]) + evento([("C", 45, 0)], "B", 1001, 365 * 86400.0)
+    assert cortes({n: k for n, k in partes.repartir(sola)[0].items() if n < 1000}) == [(1, "Maquillaje"), (61, "Recepción")]
+    # …unas fotos seguidas que la IA no pudo ver, o sin hora, justo en el cambio de parte: con la más cercana de verdad (iban todas a la de antes)
+    huecos = td.fresh("huecos") / "Boda - 12 dic 2026"
+    for n, *_x in boda:
+        td.write(huecos / core.LUMINAR_SUBFOLDER / f"{n}.jpg", b"x")
+    for sin_ver, sin_hora in ((range(50, 91), ()), ((), range(50, 91))):
+        puestas, horas = [], {n: (None if n in sin_hora else h, c) for n, h, c, _p in boda}
+        with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}), mock.patch.object(partes, "nombrar", lambda ev, fin, d: puestas.append(d) or ({}, 0)), \
+                mock.patch("rawflow.seleccion_win.shot_info", lambda q: horas[core.final_number(q)]):
+            partes.al_terminar(huecos, huecos / core.LUMINAR_SUBFOLDER, {f"{n}.jpg": p for n, _h, _c, p in boda if n not in sin_ver})
+        mal = [n for n, k in puestas[0].items() if k != ("Maquillaje" if n <= 60 else "Iglesia" if n <= 130 else "Recepción")]
+        assert len(puestas[0]) == 220 and len(mal) <= (0 if not sin_hora else 10), (len(sin_ver), mal)
+    # 4. Los nombres en el disco: en orden, con su lista; si se corta a mitad, acaba; una abierta en otro programa espera a la próxima
+    def foto(p, hora):
+        ex = b"Exif\0\0" + _tiff_de(hora)
+        return td.write(p, b"\xff\xd8\xff\xe1" + struct.pack(">H", len(ex) + 2) + ex + b"\xff\xd9" + p.name.encode())
+    ev = td.fresh("partes") / "Boda - 12 dic 2026"
+    fin, raw = ev / core.LUMINAR_SUBFOLDER, ev / core.RAW_SUBFOLDER
+    for n in range(1, 10):
+        foto(fin / f"{n}.jpg", H + 60 * n)
+        td.write(raw / f"{ev.name} -{n}.dng", _tiff_de(H + 60 * n, f"DSC{n}.ARW"))
+    antes = {n: (fin / f"{n}.jpg").read_bytes() for n in range(1, 10)}
+    de = {n: "Maquillaje" if n <= 3 else "Iglesia" if n <= 5 else "Recepción" for n in range(1, 10)}
+    cambia, cuantas = core._rename_retry, [0]
+
+    def se_corta(a, b, *x):
+        cuantas[0] += 1
+        if cuantas[0] == 5:
+            raise KeyboardInterrupt                           # (aquí se fue la luz)
+        if Path(a).name == "2.jpg":
+            raise PermissionError(13, "abierta en un visor")
+        return cambia(a, b, *x)
+    with mock.patch.object(core, "_rename_retry", se_corta):
+        try:
+            partes.nombrar(ev, fin, de)
+        except KeyboardInterrupt:
+            pass
+    assert sorted(q.name for q in fin.iterdir()) == ["2.jpg", "5.jpg", "6.jpg", "7.jpg", "8.jpg", "9.jpg", "Iglesia 001.jpg", "Maquillaje 001.jpg", "Maquillaje 003.jpg"]
+    assert partes.completar(ev, fin) == 6 and partes.completar(ev, fin) == 0 and (raw / partes.LISTA).is_file()
+    (raw / partes.LISTA).unlink()                             # (se cortó justo antes de escribir la lista)
+    partes.completar(ev, fin)
+    assert (raw / partes.LISTA).is_file()
+    with open(raw / partes.LISTA, "rb"), mock.patch.object(partes.os, "replace", side_effect=PermissionError(13, "abierta en Excel")):
+        partes.lista(ev, fin)
+    assert not list(raw.glob("*.tmp"))
+    quiero = {"Maquillaje 001.jpg": 1, "Maquillaje 002.jpg": 2, "Maquillaje 003.jpg": 3, "Iglesia 001.jpg": 4, "Iglesia 002.jpg": 5,
+              "Recepción 001.jpg": 6, "Recepción 002.jpg": 7, "Recepción 003.jpg": 8, "Recepción 004.jpg": 9}
+    assert {q.name: q.read_bytes() for q in fin.iterdir()} == {k: antes[n] for k, n in quiero.items()} and core.renamed_finals(ev) == quiero
+    partes.lista(ev, fin)
+    with open(raw / partes.LISTA, encoding="utf-8-sig", newline="") as fh:
+        filas = list(csv.DictReader(fh, delimiter=";"))
+    assert [(f["foto final"], f["su DNG"], f["RAW"]) for f in filas][4] == ("Iglesia 002.jpg", f"{ev.name} -5.dng", "DSC5.ARW") and len(filas) == 9
+    marca = (raw / partes.MARCA).read_bytes()
+    for roto in (None, b"\0" * 90):                             # (sin la marca, o en ceros: lo dice la lista)
+        (raw / partes.MARCA).unlink()
+        if roto:
+            (raw / partes.MARCA).write_bytes(roto)
+        assert core.renamed_finals(ev) == quiero, roto
+        if not roto:
+            (raw / partes.MARCA).write_bytes(marca)
+    # …y con ellos: el DNG de cada una, el orden del video (por la hora, no por la letra) y lo que quedó de paso, que se reconoce
+    assert partes.final_de(ev, fin, 5) == fin / "Iglesia 002.jpg" and find_pair(ev)[1].name in quiero
+    assert [q.name for q in partes.en_orden(fin)] == list(quiero)
+    p = pl.Pipeline(ev, [], DXO, "CINEMA", [], 0)
+    orden = p._in_order(fin)
+    assert [(orden / f"{n}.jpg").read_bytes() for n in range(1, 10)] == [antes[n] for n in range(1, 10)] and orden != fin
+    core._mark_delivered(ev, {f"dsc{n}": H + 60 * n for n in range(1, 10)}, 9)
+    td.write(ev / core.FINAL_SUBFOLDER / "5.jpg", b"de paso")
+    core.only_new(ev, fin)
+    assert not list((ev / core.RAW_SUBFOLDER).rglob("*.jpg")), list((ev / core.RAW_SUBFOLDER).rglob("*.jpg"))
+    # 5. Una que añades después sigue la cuenta de su parte (aunque quitaras la última), y las demás no se tocan
+    (fin / "Maquillaje 003.jpg").unlink()
+    foto(fin / "10.jpg", H + 60 * 2 + 5)
+    foto(fin / "11.jpg", H + 60 * 20)
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}):
+        assert partes.al_terminar(ev, fin, {}, 9) == {"Maquillaje": 1, "Recepción": 1}
+    assert sorted(q.name for q in fin.iterdir()) == sorted([k for k in quiero if k != "Maquillaje 003.jpg"] + ["Maquillaje 004.jpg", "Recepción 005.jpg"])
+    assert len(core.renamed_finals(ev)) == 11 and len((raw / partes.LISTA).read_text(encoding="utf-8-sig").splitlines()) == 12
+    # (con la lista abierta en Excel, la nueva no entraba en ella; y al cerrarlo, tampoco: ahora, al volver a abrir el evento)
+    foto(fin / "20.jpg", H + 60 * 21)
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}), mock.patch.object(partes, "lista", lambda *a: None):
+        assert partes.al_terminar(ev, fin, {}, 19) == {"Recepción": 1}
+    os.utime(raw / partes.LISTA, (time.time() - 60,) * 2)
+    partes.completar(ev, fin)
+    assert "Recepción 006.jpg;20;" in (raw / partes.LISTA).read_text(encoding="utf-8-sig")
+    (fin / "Recepción 006.jpg").unlink()
+    # …también si separaste las finales en carpetas (o te llevaste las de la iglesia): la hora de cada una la dice su DNG; y con otra cámara
+    # que lleva otra hora, se mira la de su cámara
+    (fin / "Iglesia").mkdir()
+    for q in list(fin.glob("Iglesia *.jpg")):
+        q.rename(fin / "Iglesia" / q.name)
+    foto(fin / "13.jpg", H + 60 * 4 + 20)
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}):
+        assert partes.al_terminar(ev, fin, {}, 12) == {"Iglesia": 1} and (fin / "Iglesia 003.jpg").is_file()
+    (fin / "Iglesia 003.jpg").unlink()
+    ya = {"Maquillaje 001.jpg": (H, "A"), "Recepción 001.jpg": (H + 9000, "A"), "Recepción 002.jpg": (H + 100, "B")}
+    assert partes.como_las_vecinas({7: (H + 120, "B"), 8: (H + 120, "A"), 9: (H + 8000, "C")}, ya) == {7: "Recepción", 8: "Maquillaje", 9: "Recepción"}
+    # …la memoria de la segunda cámara, metida después y con el reloj a un año: se parte por su cuenta (iban todas a «Recepción»); si son pocas,
+    # o no se sabe qué se ve en ellas, con su número; y en hora, como sus vecinas
+    ya = {f"{'Maquillaje' if n <= 60 else 'Ceremonia' if n <= 130 else 'Recepción'} {n:03d}.jpg": (h, "A") for n, h, _c, _p in boda}
+    for reloj in (0.0, 365 * 86400.0, -365 * 86400.0, 3600.0):
+        otra = evento([("M", 20, 0), ("I", 30, 100), ("R", 40, 45)], "B", 1001, reloj)
+        verdad = {1000 + n: "Maquillaje" if n <= 20 else "Ceremonia" if n <= 50 else "Recepción" for n in range(1, 91)}
+        d = partes.como_las_vecinas({n: (h, c) for n, h, c, _p in otra}, ya, {n: p for n, _h, _c, p in otra})
+        assert set(d) == set(verdad) and sum(d[n] != verdad[n] for n in d) <= 3, (reloj, cortes(d))
+        d = partes.como_las_vecinas({n: (h, c) for n, h, c, _p in otra[:12]}, ya, {n: p for n, _h, _c, p in otra})
+        assert d == ({} if reloj > 86400 else {n: "Maquillaje" for n in range(1001, 1013)}), (reloj, d)
+        assert bool(partes.como_las_vecinas({n: (h, c) for n, h, c, _p in otra}, ya)) == (abs(reloj) < 86400), reloj
+    for q in list((fin / "Iglesia").iterdir()):
+        q.rename(fin / q.name)
+    (fin / "Iglesia").rmdir()
+    # …y aunque la carpeta del evento ya no se llame «Boda…» (la moviste al disco de clientes)
+    otra = ev.with_name("12 CLIENTE")
+    ev.rename(otra)
+    foto(otra / core.LUMINAR_SUBFOLDER / "12.jpg", H + 60 * 4 + 1)
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}):
+        assert partes.al_terminar(otra, otra / core.LUMINAR_SUBFOLDER, {}, 11) == {"Iglesia": 1}
+    # …pero si se entregó numerado y tú nombraste a mano unas pocas, sigue numerado: lo entregado no cambia
+    ev = td.fresh("a_mano") / "Boda - 5 dic 2026"
+    fin = ev / core.LUMINAR_SUBFOLDER
+    for n in range(1, 8):
+        foto(fin / (f"{n}.jpg" if n > 2 else f"Iglesia 00{n}.jpg"), H + 60 * n)
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}):
+        assert partes.al_terminar(ev, fin, {}, 6) == {} and len(list(fin.glob("Iglesia*"))) == 2
+    # …y con Luminar apagado se entregan en «Original/Retouch4me»: con su nombre puesto, copiar unas pocas a «Fotos finales» y arrastrar el
+    # evento no las borra
+    ev = td.fresh("en_retouch") / "Boda - 5 dic 2026"
+    for n in (1, 2, 3):
+        foto(ev / core.FINAL_SUBFOLDER / f"{n}.jpg", H + 60 * n)
+        td.write(ev / core.RAW_SUBFOLDER / f"{ev.name} -{n}.dng", _tiff_de(H + 60 * n, f"DSC{n}.ARW"))
+    core._mark_delivered(ev, {f"dsc{n}": H + 60 * n for n in (1, 2, 3)}, 3)
+    partes.nombrar(ev, ev / core.FINAL_SUBFOLDER, {1: "Iglesia", 2: "Iglesia", 3: "Recepción"})
+    td.write(ev / core.LUMINAR_SUBFOLDER / "Iglesia 001.jpg", b"para redes")
+    pl.resume_step(ev)
+    pl.resume_step(ev)
+    antes_ = (ev / core.FINAL_SUBFOLDER).with_name("Retouch4me (antes)")      # (aparte: en la de trabajo pasarían otra vez por Luminar)
+    assert sorted(q.name for q in antes_.iterdir()) == ["Iglesia 001.jpg", "Iglesia 002.jpg", "Recepción 001.jpg"]
+    assert (ev / core.LUMINAR_SUBFOLDER / "Iglesia 001.jpg").read_bytes() == b"para redes"
+    # 6. El evento entero, con los 8 programas: nombres, DNG con su número, cerrado; y un segundo pase con una mala recuperada
+    dicho = []
+    lugar = lambda fotos, should_stop=None: (["Baile"], [[1.0]] * len(fotos), [None] * len(fotos),      # noqa: E731
+                                             [[0.9, 0, 0, 0, 0.1] if i < 3 else [0, 0.9, 0, 0, 0.1] if i < 5 else [0, 0, 0, 0, 1.0]
+                                              for i in range(len(fotos))])
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}), mock.patch.object(partes, "MINIMO", 5), mock.patch.object(partes, "COSTE", 0.5), \
+            mock.patch.object(etiquetas, "momentos", lugar), _OchoPasos(-1) as T:
+        def reloj(q):                                          # (la hora la da su número: «5.jpg», «Iglesia 002.jpg» o «<evento> -5.dng»)
+            m = re.search(r" -(\d+)$", Path(q).stem) if Path(q).suffix.lower() == ".dng" else None
+            return H + 60 * (int(m[1]) if m else core.final_number(q) or core.renamed_finals(ev).get(Path(q).name, 0)), "A"
+        ev, files = T.memoria("partes_entero")
+        with mock.patch("rawflow.seleccion_win.shot_info", reloj), mock.patch("rawflow.seleccion_win.shot_time", lambda q: reloj(q)[0]):
+            p = T.corre(ev, files, 0, dicho)
+            fin = pl.deliver_dir(ev)
+            hechas = {q.name: q.read_bytes() for q in fin.glob("*.jpg")}
+            assert sorted(hechas) == ["Iglesia 001.jpg", "Iglesia 002.jpg", "Maquillaje 001.jpg", "Maquillaje 002.jpg", "Maquillaje 003.jpg",
+                                      "Recepción 001.jpg", "Recepción 002.jpg", "Recepción 003.jpg"], (sorted(hechas), dicho[-6:])
+            assert p.summary["partes"] == {"Maquillaje": 3, "Iglesia": 2, "Recepción": 3} and "avisos" not in p.summary, p.summary
+            assert [q.stem.rsplit("-", 1)[1] for q in core.named_dngs(ev)] == [str(n) for n in range(1, 9)]
+            assert pl.event_cleaned(ev) and pl.resume_step(ev) is None and core.renamed_finals(ev)["Iglesia 001.jpg"] == 4
+            S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+            td.write(fin / "12.jpg", JPG_IMAGEN)               # (una que pusiste tú ahí, con número: sigue siendo la 12)
+            p = T.corre(ev, [], core.STEP_SEL, dicho)
+            ahora = {q.name: q.read_bytes() for q in fin.glob("*.jpg")}
+            assert set(ahora) - set(hechas) == {"Recepción 004.jpg", "12.jpg"} and all(ahora[k] == v for k, v in hechas.items()), sorted(ahora)
+            assert pl.resume_step(ev) is None and core.delivered_finals(ev) == 13
+        # …si se corta justo antes de nombrarlas (o se quedó una carpeta de paso del video), al seguir se nombran; y un DNG que estaba
+        # abierto en otro programa conserva el número de su foto, aunque ya lleve nombre
+        ev, files = T.memoria("partes_corte")
+        mueve = core._rename_retry
+        with mock.patch("rawflow.seleccion_win.shot_info", reloj), mock.patch("rawflow.seleccion_win.shot_time", lambda q: reloj(q)[0]):
+            with mock.patch.object(partes, "al_terminar", side_effect=KeyboardInterrupt), \
+                    mock.patch.object(core, "_rename_retry", lambda a, b, *x: (_ for _ in ()).throw(PermissionError(13, "abierto"))
+                                      if Path(a).name.startswith("DSC1005-") else mueve(a, b, *x)):
+                try:
+                    T.corre(ev, files, 0, dicho)
+                except KeyboardInterrupt:
+                    pass
+            assert partes.pendiente(ev) == 0 and all(q.stem.isdigit() for q in pl.deliver_dir(ev).glob("*.jpg"))
+            (ev / ".presentacion-fotos-1").mkdir()
+            # (al arrastrar la carpeta decía «ya está terminado», sin botón; y la cola, al volver, la nombra sin copiar nada otra vez)
+            paso, falta = pl.resume_step(ev)
+            assert paso == core.STEP_MINI and "nombre" in falta, (paso, falta)
+            t = cola.retomar(cola.Trabajo(dest=ev, files=files), lambda d: (pl.resume_step(d) or (None,))[0])
+            assert t is not None and t.start == core.STEP_MINI and not t.files, t
+            # («Parar» mientras la IA las mira: se avisa, y sigue pendiente)
+            p = pl.Pipeline(ev, [], DXO, "CINEMA", [], core.STEP_MINI)
+            p.review_ui = False
+            with mock.patch.object(etiquetas, "momentos", lambda *a, **k: setattr(p, "_stop", True)):
+                p._run_steps()
+            assert any("lo paraste" in x for x in p.summary["avisos"]) and pl.resume_step(ev)[0] == core.STEP_MINI, p.summary
+            # (la IA falla ese día: se avisa y se puede volver a intentar; se quedaban numeradas para siempre)
+            with mock.patch.object(etiquetas, "momentos", lambda *a, **k: etiquetas._why("fallo", "CUDA out of memory")):
+                p = T.corre(ev, [], core.STEP_MINI, dicho)
+            assert "partes" not in p.summary and any("Seguir" in x for x in p.summary["avisos"]) and pl.resume_step(ev)[0] == core.STEP_MINI, p.summary
+            p = T.corre(ev, [], core.STEP_MINI, dicho)
+            assert p.summary.get("partes") == {"Maquillaje": 3, "Iglesia": 2, "Recepción": 3} and partes.pendiente(ev) is None, p.summary
+            assert not (ev / ".presentacion-fotos-1").exists() and pl.resume_step(ev) is None
+            partes.apunta(ev, 0)                               # (se cortó a mitad de cambiar los nombres y `completar` los acabó: no falta nada)
+            assert pl.resume_step(ev) is None and partes.pendiente(ev) is None
+            filas = (ev / core.RAW_SUBFOLDER / partes.LISTA).read_text(encoding="utf-8-sig").splitlines()
+            assert len(filas) == 9 and all(f";{ev.name} -{f.split(';')[1]}.dng;" in f for f in filas[1:]), filas
+        # …también si al volver lo primero es recuperar una mala (se quedaban numeradas las 9 para siempre), o si se cortó borrando los RAW
+        borra, van = Path.unlink, [0]
+
+        def se_va(q, *x, **y):
+            van[0] += q.suffix.lower() == ".arw"
+            if van[0] == 5:
+                raise KeyboardInterrupt
+            return borra(q, *x, **y)
+        for nombre, corte in (("partes_y_mala", mock.patch.object(partes, "al_terminar", side_effect=KeyboardInterrupt)),
+                              ("partes_borrando", mock.patch.object(Path, "unlink", se_va))):
+            ev, files = T.memoria(nombre)
+            with mock.patch("rawflow.seleccion_win.shot_info", reloj), mock.patch("rawflow.seleccion_win.shot_time", lambda q: reloj(q)[0]):
+                try:
+                    with corte:
+                        T.corre(ev, files, 0, dicho)
+                    raise AssertionError("no se cortó")
+                except KeyboardInterrupt:
+                    pass
+                assert partes.pendiente(ev) == 0 and core.delivered_finals(ev) == 8, nombre
+                if nombre == "partes_y_mala":
+                    S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+                p = T.corre(ev, [], core.STEP_SEL if nombre == "partes_y_mala" else core.STEP_MINI, dicho)
+            assert p.summary.get("partes") == {"Maquillaje": 3, "Iglesia": 2, "Recepción": 4 if nombre == "partes_y_mala" else 3}, (nombre, p.summary, dicho[-5:])
+            assert partes.pendiente(ev) is None and not any(q.stem.isdigit() for q in pl.deliver_dir(ev).glob("*.jpg")), nombre
+        # …y si el evento no se pudo cerrar (la marca no se dejó escribir), las finales se quedan numeradas: al reabrirlo se sigue
+        ev, files = T.memoria("partes_sin_cerrar")
+        with mock.patch.object(core, "_mark_delivered", side_effect=PermissionError(13, "el antivirus la tiene abierta")):
+            p = T.corre(ev, files, 0, dicho)
+        assert "partes" not in p.summary and all(q.stem.isdigit() for q in pl.deliver_dir(ev).glob("*.jpg")), p.summary
+    # …Luminar se cae a mitad, lo apagas y sigues: las finales, en «Fotos finales» (se quedaban dentro de «Original», y ahí solo van los DNG)
+    with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": ""}), mock.patch.object(partes, "MINIMO", 5), mock.patch.object(partes, "COSTE", 0.5), \
+            mock.patch.object(etiquetas, "momentos", lugar), _OchoPasos(pl.STEP_LUM) as T:
+        ev, files = T.memoria("partes_sin_luminar")
+        with mock.patch("rawflow.seleccion_win.shot_info", reloj), mock.patch("rawflow.seleccion_win.shot_time", lambda q: reloj(q)[0]):
+            assert T.corre(ev, files, 0, dicho).summary.get("failed_step") == pl.STEP_LUM
+            shutil.rmtree(ev / core.LUMINAR_SUBFOLDER)        # (el de verdad exporta aparte: si se cae, ahí no queda nada)
+            p = pl.Pipeline(ev, [], DXO, "CINEMA", [], pl.STEP_LUM)
+            p.review_ui, p.off = False, {pl.STEP_LUM}
+            p._run_steps()
+            hay = sorted(q.name for q in (ev / core.LUMINAR_SUBFOLDER).glob("*.jpg"))
+            assert hay == ["Iglesia 001.jpg", "Iglesia 002.jpg", "Maquillaje 001.jpg", "Maquillaje 002.jpg", "Maquillaje 003.jpg",
+                           "Recepción 001.jpg", "Recepción 002.jpg", "Recepción 003.jpg"], (hay, p.summary)
+            assert not (ev / core.FINAL_SUBFOLDER).exists() and "avisos" not in p.summary and pl.resume_step(ev) is None, p.summary
+            # …y una mala recuperada después, con Luminar otra vez encendido: solo esa, y las demás igual
+            T.veces, antes = 0, {q.name: q.read_bytes() for q in (ev / core.LUMINAR_SUBFOLDER).glob("*.jpg")}
+            S.restore(ev / core.RAW_SUBFOLDER, [q.name for q in core.bad_dngs(ev) if "1003" in q.name])
+            p = T.corre(ev, [], core.STEP_SEL, dicho)
+            ahora = {q.name: q.read_bytes() for q in (ev / core.LUMINAR_SUBFOLDER).glob("*.jpg")}
+            assert set(ahora) - set(antes) == {"Recepción 004.jpg"} and all(ahora[k] == v for k, v in antes.items()), (sorted(ahora), p.summary)
+            assert not (ev / core.FINAL_SUBFOLDER).exists() and not list((ev / core.RAW_SUBFOLDER).rglob("*.jpg")), p.summary
+    # 7. A quién: bodas y XV de fábrica («Sí, también en XV»); solo bodas, si lo eliges; y «No» es no
+    assert [partes.toca(x) for x in ("Boda - 12 dic", "XV años - 13 dic", "Bautizo")] == [False] * 3          # (en las pruebas, apagado)
+    for v, quien in (("", [True, True, False]), ("xv", [True, True, False]), ("bodas", [True, False, False]), ("0", [False] * 3)):
+        with mock.patch.dict(os.environ, {"RAWFLOW_PARTES": v}):
+            assert [partes.toca(x) for x in ("Boda - 12 dic", "XV años - 13 dic", "Bautizo")] == quien, v
+    assert opciones.BY_KEY["op_partes"].choices[0][1] == ""
+    # 8. Los pesos van con el programa: 5 clases y la huella de CLIP
+    import json
+    d = json.loads((Path(etiquetas.__file__).parents[1] / "modelos/lugar_clip.json").read_text(encoding="utf-8"))
+    assert d["clases"] == partes.CLASES and len(d["w"]) == 5 == len(d["b"]) and {len(x) for x in d["w"]} == {768}
+
 
 if __name__ == "__main__":
     sys.exit(main())

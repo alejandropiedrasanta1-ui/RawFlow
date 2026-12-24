@@ -49,9 +49,26 @@ $qpa = $env:QT_QPA_PLATFORM
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:PYTHONIOENCODING = 'utf-8'      # la consola de GitHub (cp1252) no sabe escribir «✓» ni «✗»
 $fallo = $false
-foreach ($t in @('tests\test_duplicados.py', 'tests\pruebas_rawflow.py') | Where-Object { -not $Prueba }) {
+$tandas = @('tests\test_duplicados.py', 'tests\pruebas_rawflow.py') | Where-Object { -not $Prueba }
+# (22-dic-2026) En el PC, las dos a la vez (cada una usa su carpeta temporal): un minuto menos (240 → 182 s). En
+# GitHub, una tras otra: tiene pocos núcleos y hay pruebas que miden tiempos.
+$aparte = $null
+if ($tandas -and -not $env:GITHUB_ACTIONS) {
+    $salida = [IO.Path]::GetTempFileName()
+    $aparte = Start-Process -FilePath $vpy -ArgumentList $tandas[0] -NoNewWindow -PassThru `
+        -RedirectStandardOutput $salida -RedirectStandardError "$salida.err"
+    $null = $aparte.Handle           # sin esto, Windows PowerShell no sabe luego con qué código terminó
+    $tandas = @($tandas[1])
+}
+foreach ($t in $tandas) {
     & $vpy $t
     if ($LASTEXITCODE -ne 0) { $fallo = $true }
+}
+if ($aparte) {
+    $aparte.WaitForExit()
+    Get-Content $salida, "$salida.err" -Encoding utf8 | Write-Host
+    Remove-Item $salida, "$salida.err" -ErrorAction SilentlyContinue
+    if ($aparte.ExitCode -ne 0) { $fallo = $true }
 }
 $env:QT_QPA_PLATFORM = $qpa
 if ($fallo) { throw 'PRUEBAS FALLIDAS: no se compila' }

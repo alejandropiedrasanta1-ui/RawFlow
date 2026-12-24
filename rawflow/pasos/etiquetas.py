@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from collections.abc import Callable, Sequence
 
 MOMENTO_MIN = 0.5            # medido con «Boda - 12 dic 2026» (etiquetas_run.py): por debajo se mezclan los momentos
 SCRIPT = "etiquetas_run.py"
@@ -41,7 +41,7 @@ NS_RF = "http://rawflow.app/etiquetas/1.0/"
 
 
 # ---------------------------------------------------------------------------------------------------- qué etiquetas
-def evento_tag(carpeta: str) -> Optional[str]:
+def evento_tag(carpeta: str) -> str | None:
     n = (carpeta or "").strip().lower()
     if n.startswith("boda"):
         return "Boda"
@@ -50,10 +50,10 @@ def evento_tag(carpeta: str) -> Optional[str]:
     return None
 
 
-def tags_for(momento_p: Optional[Sequence[float]], momentos: Sequence[str], vertical: Optional[bool],
-             evento: Optional[str]) -> Dict[str, str]:
+def tags_for(momento_p: Sequence[float] | None, momentos: Sequence[str], vertical: bool | None,
+             evento: str | None) -> dict[str, str]:
     """{grupo: valor} de una foto: Evento, Momento, Orientación (los que se sepan)."""
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     if evento:
         out["Evento"] = evento
     if momento_p:
@@ -78,20 +78,20 @@ def _unesc(s: str) -> str:
 _OURS = re.compile(r"[ \t]*<rdf:Description\b[^>]*xmlns:rawflow=[^>]*>.*?</rdf:Description>[ \t]*\r?\n?", re.S)
 
 
-def _bag_items(xmp: str, prop: str) -> Optional[List[str]]:
+def _bag_items(xmp: str, prop: str) -> list[str] | None:
     m = re.search(rf"<{prop}>\s*<rdf:Bag>(.*?)</rdf:Bag>\s*</{prop}>", xmp, re.S)
     if not m:
         return None
     return [_unesc(x) for x in re.findall(r"<rdf:li>(.*?)</rdf:li>", m.group(1), re.S)]
 
 
-def _set_bag(xmp: str, prop: str, items: List[str]) -> str:
+def _set_bag(xmp: str, prop: str, items: list[str]) -> str:
     li = "".join(f"<rdf:li>{_esc(v)}</rdf:li>" for v in items)
     return re.sub(rf"<{prop}>\s*<rdf:Bag>.*?</rdf:Bag>\s*</{prop}>", lambda _m: f"<{prop}><rdf:Bag>{li}</rdf:Bag></{prop}>",
                   xmp, count=1, flags=re.S)
 
 
-def merge_xmp(xmp: str, tags: Dict[str, str]) -> str:
+def merge_xmp(xmp: str, tags: dict[str, str]) -> str:
     """El paquete XMP con las etiquetas de RawFlow (quita las que puso antes; las de otros se quedan)."""
     # las que puso RawFlow antes (en su bloque o sumadas a las de otro): por su «RawFlow|…» de lr:hierarchicalSubject
     nuestras_antes = {h.split("|")[-1] for blq in [xmp] + [m.group(0) for m in _OURS.finditer(xmp)]
@@ -121,13 +121,13 @@ def merge_xmp(xmp: str, tags: Dict[str, str]) -> str:
     return xmp[:i] + bloque + xmp[i:]
 
 
-def nuevo_xmp(tags: Dict[str, str]) -> str:
+def nuevo_xmp(tags: dict[str, str]) -> str:
     base = ("<?xpacket begin='﻿' id='W5M0MpCehiHzreSzNTczkc9d'?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n"
             "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n</rdf:RDF>\n</x:xmpmeta>\n")
     return merge_xmp(base, tags) + " " * 2000 + "\n<?xpacket end='w'?>"
 
 
-def _fit(xmp: str, size: int) -> Optional[str]:
+def _fit(xmp: str, size: int) -> str | None:
     """El paquete con el relleno ajustado para que mida `size` bytes (None si no cabe)."""
     m = re.search(r"(\s*)(<\?xpacket end=['\"][wr]['\"]\?>\s*)$", xmp)
     if not m:
@@ -166,7 +166,7 @@ def _segments(d: bytes):
 TAG_THREADS = 4             # (nº 244) fotos que se etiquetan a la vez
 
 
-def write_tags(path: Path, tags: Dict[str, str]) -> int:
+def write_tags(path: Path, tags: dict[str, str]) -> int:
     """Escribe las etiquetas en el JPEG. Devuelve el cambio de tamaño en bytes (0: en su sitio). La fecha del
     archivo no cambia. Lanza ValueError/OSError si no se puede (el JPEG se queda como estaba)."""
     path = Path(path)
@@ -219,7 +219,7 @@ def write_tags(path: Path, tags: Dict[str, str]) -> int:
     return len(out) - len(d)
 
 
-def read_tags(path: Path) -> Dict[str, str]:
+def read_tags(path: Path) -> dict[str, str]:
     """Las etiquetas de RawFlow que lleva un JPEG ({grupo: valor})."""
     d = Path(path).read_bytes()
     for i, m, ln in _segments(d):
@@ -234,7 +234,7 @@ def read_tags(path: Path) -> Dict[str, str]:
     return {}
 
 
-def _fix_mark(folder: Path, cambios: Dict[str, int]) -> None:
+def _fix_mark(folder: Path, cambios: dict[str, int]) -> None:
     """Si un JPEG creció, su tamaño nuevo en la marca de JPEGmini (si no, lo daría por «pendiente»)."""
     if not cambios:
         return
@@ -258,20 +258,34 @@ def _fix_mark(folder: Path, cambios: Dict[str, int]) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------- medir
-def vertical(path: Path) -> Optional[bool]:
+def vertical(path: Path) -> bool | None:
     """¿Foto vertical? Del tamaño que dice el JPEG (SOF), sin abrir la imagen; None si no se sabe. (20-dic-2026) Con
     la orientación del EXIF: una foto guardada «tumbada» con Orientation 5-8 se VE al revés de sus píxeles. Si el
     programa que la exportó ya la giró (Orientation 1 o sin ella), sale lo mismo que antes."""
     try:
         with open(path, "rb") as fh:
             d = fh.read(256 * 1024)
-        for i, m, ln in _segments(d):
-            if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
-                h, w = struct.unpack(">HH", d[i + 5:i + 9])
-                return (h > w) != (_orient(d) in (5, 6, 7, 8))
+        t = _sof(d)
+        return (t[1] > t[0]) != (_orient(d) in (5, 6, 7, 8)) if t else None
     except (OSError, ValueError, struct.error):
-        pass
+        return None
+
+
+def _sof(d: bytes) -> tuple[int, int] | None:
+    for i, m, _ln in _segments(d):
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            h, w = struct.unpack(">HH", d[i + 5:i + 9])
+            return w, h
     return None
+
+
+def medidas(path: Path) -> tuple[int, int] | None:
+    """(ancho, alto) en píxeles que dice el JPEG, sin abrir la imagen; None si no se sabe."""
+    try:
+        with open(path, "rb") as fh:
+            return _sof(fh.read(256 * 1024))
+    except (OSError, ValueError, struct.error):
+        return None
 
 
 def _orient(d: bytes) -> int:
@@ -286,7 +300,7 @@ def _orient(d: bytes) -> int:
 
 # (21-dic-2026) Por qué no hubo momentos en la última llamada, para el registro: «tipo» = "sin" (la IA no está o
 # está apagada: normal), "raro" (debería estar y no se pudo preparar) o "fallo" (arrancó y falló).
-WHY: Dict[str, str] = {"tipo": "", "motivo": ""}
+WHY: dict[str, str] = {"tipo": "", "motivo": ""}
 
 
 def _why(tipo: str, motivo: str) -> None:
@@ -330,9 +344,10 @@ def _clip_paths():
     return None
 
 
-def momentos(fotos: List[Path], should_stop: Callable[[], bool] = lambda: False):
-    """(nombres de los momentos, [probabilidades por foto o None], [«pareja» por foto o None]) con la IA local, o None
-    si no se pudo. «pareja»: cuánto más parece la foto de novia y novio que de quinceañera (ver etiquetas_run.py)."""
+def momentos(fotos: list[Path], should_stop: Callable[[], bool] = lambda: False):
+    """(nombres de los momentos, [probabilidades por foto o None], [«pareja» por foto o None], [«lugar» por foto o None]) con la IA
+    local, o None si no se pudo. «pareja»: cuánto más parece la foto de novia y novio que de quinceañera (ver etiquetas_run.py).
+    «lugar»: en qué sitio del evento está (casa, iglesia, salón…; ver partes.py)."""
     paths = _clip_paths()
     if not paths or not fotos:
         return None
@@ -345,7 +360,10 @@ def momentos(fotos: List[Path], should_stop: Callable[[], bool] = lambda: False)
         ent.write_text("\n".join(str(p) for p in fotos) + "\n", encoding="utf-8")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
         env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
+        pesos = _PKG / "modelos" / "lugar_clip.json"      # (un ayudante de una versión de antes, en el Mac, no conoce «--lugar» y fallaba todo)
+        con_lugar = pesos.is_file() and "--lugar" in Path(script).read_text(encoding="utf-8", errors="replace")
         p = subprocess.Popen([py, "-u", str(script), "--modelo", mod, "--entrada", str(ent), "--salida", str(sal)]
+                             + (["--lugar", str(pesos)] if con_lugar else [])
                              + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf, env=env,
                              creationflags=flags)
@@ -370,7 +388,7 @@ def momentos(fotos: List[Path], should_stop: Callable[[], bool] = lambda: False)
         if len(r.get("p", [])) != len(fotos):
             _why("fallo", f"devolvió {len(r.get('p', []))} de {len(fotos)} fotos")
             return None
-        return r["momentos"], r["p"], r.get("pareja") or [None] * len(fotos)
+        return r["momentos"], r["p"], r.get("pareja") or [None] * len(fotos), r.get("lugar") or [None] * len(fotos)
     except Exception as e:  # noqa: BLE001
         _why("fallo", f"{type(e).__name__}: {e}")
         return None
@@ -387,7 +405,7 @@ PAREJA_XV = 0.45     # un «XV años» con más que esto también avisa (entre e
 PAREJA_MIN = 40      # con menos fotos no se dice nada
 
 
-def tipo_aviso(ev: Optional[str], pareja: Optional[Sequence[Optional[float]]]) -> str:
+def tipo_aviso(ev: str | None, pareja: Sequence[float | None] | None) -> str:
     """(17-dic-2026, «tipo de evento») ¿Las fotos finales cuadran con el tipo del nombre de la carpeta? El aviso al
     meter la memoria (tipo_evento.py: vestido blanco) dio «Boda» 10 de 10 veces con el XV del 13-dic (vestido
     marfil). Solo AVISA: con un único XV medido no se cambia nada sola. '' si cuadra o no se sabe."""
@@ -420,14 +438,14 @@ SEQ_SUELO = 0.02
 SUELTOS = ("Detalles",)   # no dependen de la hora (anillos, zapatos…): si la IA está segura (≥ MOMENTO_MIN), se quedan
 
 
-def en_orden(fotos: Sequence[Path], probs: Sequence[Optional[Sequence[float]]],
-             nombres: Sequence[str] = ()) -> List[Optional[List[float]]]:
+def en_orden(fotos: Sequence[Path], probs: Sequence[Sequence[float] | None],
+             nombres: Sequence[str] = ()) -> list[list[float] | None]:
     """Las probabilidades de cada foto, corregidas con las de antes y después (misma cámara, por hora). Las fotos sin
     hora o sin IA se quedan como estaban; también las de un momento SUELTOS si la IA está segura."""
     import numpy as np
     from rawflow import seleccion_win as sw
-    out: List[Optional[List[float]]] = [list(p) if p else None for p in probs]
-    grupos: Dict[str, List[tuple]] = {}
+    out: list[list[float] | None] = [list(p) if p else None for p in probs]
+    grupos: dict[str, list[tuple]] = {}
     for i, (f, p) in enumerate(zip(fotos, probs)):
         if not p:
             continue
@@ -465,8 +483,11 @@ def en_orden(fotos: Sequence[Path], probs: Sequence[Optional[Sequence[float]]],
 
 # ---------------------------------------------------------------------------------------------------- todo
 def tag_folder(folder: Path, evento: str = "", log: Callable[[str], None] = lambda m: None,
-               should_stop: Callable[[], bool] = lambda: False) -> Dict[str, int]:
-    """Etiqueta los JPEG de `folder`. Devuelve {etiqueta: cuántas} (para el registro)."""
+               should_stop: Callable[[], bool] = lambda: False, solo: set | None = None,
+               lugar: dict | None = None) -> dict[str, int]:
+    """Etiqueta los JPEG de `folder`. Devuelve {etiqueta: cuántas} (para el registro). `solo`: escribe nada más que en esas fotos
+    (nombres), aunque mire todas para saber el momento (23-dic-2026: las de un evento ya entregado no se tocan). `lugar`: aquí deja
+    {nombre: en qué sitio del evento la ve la IA}, para partes.py (así cada foto se mira una sola vez)."""
     folder = Path(folder)
     fotos = sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg") and not p.name.startswith("."))
     if not fotos or os.environ.get("RAWFLOW_ETIQUETAS") == "0":
@@ -492,6 +513,8 @@ def tag_folder(folder: Path, evento: str = "", log: Callable[[str], None] = lamb
             log(f"   ⚠ Etiquetas: la IA local falló al mirar los momentos{why}: sin la IA, solo orientación y "
                 "evento (sin el momento).")
     nombres, probs, *resto = mo if mo else ([], [None] * len(fotos))
+    if lugar is not None and len(resto) > 1:
+        lugar.update({f.name: x for f, x in zip(fotos, resto[1]) if x})
     if mo:
         try:
             probs = en_orden(fotos, probs, nombres)
@@ -500,14 +523,14 @@ def tag_folder(folder: Path, evento: str = "", log: Callable[[str], None] = lamb
     aviso = tipo_aviso(ev, resto[0] if resto else None)
     if aviso:
         log(aviso)
-    cuenta: Dict[str, int] = {}
-    cambios: Dict[str, int] = {}
+    cuenta: dict[str, int] = {}
+    cambios: dict[str, int] = {}
     fallos = 0
     trabajo = []
     for f, p in zip(fotos, probs):
         if should_stop():
             break
-        t = tags_for(p, nombres, vertical(f), ev)
+        t = tags_for(p, nombres, vertical(f), ev) if solo is None or f.name in solo else None
         if t:
             trabajo.append((f, t))
 
@@ -535,6 +558,6 @@ def tag_folder(folder: Path, evento: str = "", log: Callable[[str], None] = lamb
     _fix_mark(folder, cambios)
     if cuenta:
         mom = ", ".join(f"{k} {cuenta[k]}" for k in (nombres or []) if cuenta.get(k))
-        log(f"   Etiquetas en {len(fotos) - fallos:,} fotos finales" + (f" · momentos: {mom}" if mom else "")
+        log(f"   Etiquetas en {(len(fotos) if solo is None else len(trabajo)) - fallos:,} fotos finales" + (f" · momentos: {mom}" if mom else "")
             + (f" · {fallos} no se pudieron etiquetar" if fallos else ""))
     return cuenta

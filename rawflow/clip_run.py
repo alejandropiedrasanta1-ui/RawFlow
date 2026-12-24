@@ -52,6 +52,15 @@ FRASES = [
     "a photo with heads cut off by the frame",
 ]
 BORROSA, SUELO, TECHO = 4, 5, 6
+# (23-dic-2026) ¿Un beso o un abrazo? Suma de las tres primeras frente a todas (seleccion.CLOSE_COUPLE; no cambiar sin medir)
+MOMENTOS = [
+    "a bride and groom kissing on the lips", "a couple kissing", "a couple hugging tightly",
+    "a couple smiling and looking at each other", "a couple standing side by side posing", "putting a wedding ring on a finger",
+    "cutting a wedding cake", "feeding cake to each other", "a toast with glasses, people drinking", "a couple dancing",
+    "a group photo of people posing", "a bride walking down the aisle", "a person putting on makeup", "a bride getting dressed",
+    "a priest at the altar", "throwing the bouquet", "sparklers at night", "a person crying",
+]
+JUNTOS = 3
 # (7-dic-2026) SigLIP2 en la cara: las 6 frases juntas, igual que en la calibración (no cambiar sin recalibrar)
 CARA_NITIDA = ["a sharp photo of a face", "a crisp, in-focus portrait photo", "a detailed close-up of a face, in focus"]
 CARA_BORROSA = ["a blurry photo of a face", "an out-of-focus portrait photo", "a motion-blurred photo of a person"]
@@ -97,6 +106,8 @@ def main():
     with torch.no_grad():
         t = tok(FRASES, padding=True, return_tensors="pt").to(disp)
         txt = norm(m.get_text_features(**t))
+        t = tok(MOMENTOS, padding=True, return_tensors="pt").to(disp)
+        txtm = norm(m.get_text_features(**t))
     sg = None
     if a.siglip:
         try:
@@ -140,6 +151,7 @@ def main():
             x = torch.from_numpy(np.stack(imgs)).to(disp).permute(0, 3, 1, 2).float() / 255
             e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
             p = (100 * e @ txt.T).softmax(dim=-1).cpu()
+            pm = (100 * e @ txtm.T).softmax(dim=-1)[:, :JUNTOS].sum(dim=-1).cpu()
             hue = [base64.b64encode(v.astype(np.float16).tobytes()).decode("ascii") for v in e.cpu().numpy()]
             pc = {}
             hay = [k for k, c in enumerate(caras) if c is not None]
@@ -174,7 +186,7 @@ def main():
             torch.cuda.empty_cache()                     # reservado el proceso llegaba a 7,2 GB y Gemma no cabía
         for k, (i, v) in enumerate(zip(ids, p)):
             d = {"i": i, "borrosa": round(float(v[BORROSA]), 4), "suelo": round(float(v[SUELO]), 4),
-                 "techo": round(float(v[TECHO]), 4), "emb": hue[k]}
+                 "techo": round(float(v[TECHO]), 4), "emb": hue[k], "beso": round(float(pm[k]), 4)}
             if k in pc:
                 d["cara"] = pc[k]
             if k in po:

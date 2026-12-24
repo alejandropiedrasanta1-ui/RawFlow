@@ -11,7 +11,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List
+from collections.abc import Callable
 
 HOME = Path.home()
 
@@ -168,7 +168,7 @@ def _full_disk_ok() -> bool:
     return False
 
 
-def all_perms() -> List[Perm]:
+def all_perms() -> list[Perm]:
     perms = []
     for folder, title in (("Documents", "Carpeta Documentos"), ("Downloads", "Carpeta Descargas"),
                           ("Desktop", "Escritorio"), ("Pictures", "Carpeta Imágenes")):

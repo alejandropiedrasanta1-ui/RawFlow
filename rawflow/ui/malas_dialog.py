@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import mmap
 from pathlib import Path
-from typing import List, Optional
 
 import re
 import time
@@ -120,7 +119,7 @@ class _Big(QDialog):
     VIEW = 1400
     HOW = "← →  otra apartada  ·  R  recuperar esta  ·  clic o Z  al 100 % (otra vez: entera)  ·  Esc  cerrar"
 
-    def __init__(self, owner: "MalasDialog", name: str):
+    def __init__(self, owner: MalasDialog, name: str):
         super().__init__(owner)
         self.o = owner
         self.setStyleSheet(QSS)
@@ -178,7 +177,7 @@ class _Big(QDialog):
             mate = None
         self.paths = [p, mate]
         self.imgs = [preview_image(p, self.VIEW), preview_image(mate, self.VIEW) if mate is not None else None]
-        self.full: List[Optional[QImage]] = [None, None]          # al 100 %: se lee al pedirlo
+        self.full: list[QImage | None] = [None, None]          # al 100 %: se lee al pedirlo
         self.titles = [f"Apartada · {p.stem}", f"Se quedó · {mate.stem}" if mate is not None else ""]
         self.zoom = None
         self.setWindowTitle(f"{p.name} · {why}" if why else p.name)
@@ -390,7 +389,7 @@ class _Columns(QObject):
         return False
 
 
-def preview_image(path: Path, side: int = THUMB) -> Optional[QImage]:
+def preview_image(path: Path, side: int = THUMB) -> QImage | None:
     """La vista previa JPEG incrustada en el RAW, reducida a `side` px de lado mayor y ya derecha. None si no trae.
     (7-dic-2026) Un JPG (Modo selección) se lee tal cual."""
     if Path(path).suffix.lower() in (".jpg", ".jpeg"):
@@ -444,7 +443,7 @@ class ThumbWorker(QThread):
     """Carga las miniaturas en segundo plano (la ventana se abre al momento)."""
     thumb = Signal(int, QImage)
 
-    def __init__(self, paths: List[Path], parent=None):
+    def __init__(self, paths: list[Path], parent=None):
         super().__init__(parent)
         self.paths = paths
         self.stop = False
@@ -463,7 +462,7 @@ class MalasDialog(QDialog):
     justo después de la Selección IA). Cada vez que la tocas, la cuenta vuelve a empezar. 0 = no se cierra sola."""
     AUTO = 120
 
-    def __init__(self, event_dir: Optional[Path], parent=None, auto: int = 0, folder: Optional[Path] = None):
+    def __init__(self, event_dir: Path | None, parent=None, auto: int = 0, folder: Path | None = None):
         """(7-dic-2026) folder: una carpeta del Modo selección (sus «Descartadas», también JPG) en vez de un evento."""
         super().__init__(parent)
         from rawflow import core
@@ -506,7 +505,7 @@ class MalasDialog(QDialog):
         # (15-dic-2026, el usuario: «que pueda escoger varias con clicks») cada clic elige o quita esa foto, sin
         # soltar las demás (antes un clic sin Ctrl dejaba elegida solo esa); Mayús+clic elige todo el tramo
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
-        self._anchor: Optional[str] = None              # la última que se tocó con un clic (inicio del tramo)
+        self._anchor: str | None = None              # la última que se tocó con un clic (inicio del tramo)
         self._eat_release = False
         self.grid.itemSelectionChanged.connect(self._sel_changed)
         self.grid.itemDoubleClicked.connect(self._big)
@@ -543,7 +542,7 @@ class MalasDialog(QDialog):
         self.back.clicked.connect(self._restore)
         row.addWidget(self.back)
         lay.addLayout(row)
-        self.worker: Optional[ThumbWorker] = None
+        self.worker: ThumbWorker | None = None
         try:                                            # lo que vio la IA de cada apartada (7-dic-2026)
             self.ai = seleccion.ai_rows(self.raw)
         except Exception:  # noqa: BLE001
@@ -731,7 +730,7 @@ class MalasDialog(QDialog):
         else:
             self.intro.setText(
                 (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «Original/Fotos malas» (ninguna se "
-                 "borró). Elige las que sí valen y pulsa «Recuperar»: pasan a «Fotos buenas», RawFlow las procesa y no "
+                 "borró). Elige las que sí valen y pulsa «Recuperar»: vuelven con las buenas, RawFlow las procesa y no "
                  "las vuelve a apartar." + self._doubt_text(dudosas)) if n else
                 "No queda ninguna foto en «Fotos malas».")
         self._sel_changed()
@@ -825,7 +824,8 @@ class MalasDialog(QDialog):
         self.all_btn.setEnabled(0 < n and k < n)
         self.none_btn.setEnabled(k > 0)
         if self.restored and not self.auto:
-            self.msg.setText(f"✓  {self.restored} recuperada{'s' if self.restored != 1 else ''} en «Fotos buenas».")
+            self.msg.setText(f"✓  {self.restored} recuperada{'s' if self.restored != 1 else ''}: vuelve{'n' if self.restored != 1 else ''} "
+                             "con las buenas.")
 
     def _restore(self):
         names = [it.data(R_NAME) for it in self.grid.selectedItems()]
@@ -842,7 +842,7 @@ class MalasDialog(QDialog):
         b = _Big(self, it.data(R_NAME))
         b.exec()
 
-    def _neighbour(self, name: str, step: int) -> Optional[str]:
+    def _neighbour(self, name: str, step: int) -> str | None:
         """La de al lado en la lista (step −1/+1), None al llegar al final."""
         it = self.items.get(name)
         if it is None:

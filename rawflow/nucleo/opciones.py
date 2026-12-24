@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
 
 
 @dataclass(frozen=True)
@@ -22,10 +21,11 @@ class Opcion:
     kind: str = "switch"     # «switch» | «choice» | «text»
     off_value: str = "0"     # lo que vale la variable con el interruptor apagado
     on_value: str = ""       # "" = se quita (lo de siempre)
-    choices: Tuple[Tuple[str, str], ...] = field(default_factory=tuple)   # (texto, valor)
+    choices: tuple[tuple[str, str], ...] = field(default_factory=tuple)   # (texto, valor)
+    default: bool = True     # cómo viene de fábrica (23-dic-2026: apagado, lo que aún no se ha medido en un evento real)
 
 
-OPCIONES: Tuple[Opcion, ...] = (
+OPCIONES: tuple[Opcion, ...] = (
     Opcion("op_copiar_antes", "RAWFLOW_COPIAR_ANTES", "memoria", "Copiar la memoria en cuanto se conecta",
            "Empieza a copiar los RAW mientras escribes el nombre del evento: al pulsar Empezar ya está hecho."),
     Opcion("op_ia_al_copiar", "RAWFLOW_IA_AL_COPIAR", "memoria", "Selección IA mientras se copia",
@@ -36,8 +36,12 @@ OPCIONES: Tuple[Opcion, ...] = (
            "Usa la IA local (DINOv2) para reconocer escenas parecidas al nivelar la exposición."),
     Opcion("op_r4m_calentar", "RAWFLOW_R4M_CALENTAR", "retoque", "Preparar Retouch4me mientras Imagen trabaja",
            "Carga su motor en la tarjeta gráfica antes de tiempo: el paso 5 arranca sin esperar."),
+    Opcion("op_r4m_adelanto", "RAWFLOW_ADELANTO", "retoque", "Adelantar Retouch4me mientras Bridge exporta",
+           "Un motor retoca las primeras fotos mientras Bridge saca las demás: el paso 5 empieza con parte hecha "
+           "(Windows, eventos de más de 70 fotos). Apagado hasta medirlo en un evento real.", on_value="1", default=False),
     Opcion("op_r4m_procesos", "RAWFLOW_R4M_PROCESOS", "retoque", "Fotos de Retouch4me a la vez",
-           "Automático: según la memoria de la tarjeta gráfica. Menos, si el equipo va justo.", kind="choice",
+           "Automático: los que caben en la tarjeta gráfica (hasta 3). Un número es el máximo: con DaVinci abierto "
+           "usa menos si no caben.", kind="choice",
            choices=(("Automático", ""), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"))),
     Opcion("op_mini_a_la_vez", "RAWFLOW_MINI_A_LA_VEZ", "retoque", "JPEGmini a la vez que CineSlide",
            "Aligera las fotos finales mientras se arma la presentación (ahorra unos minutos)."),
@@ -46,13 +50,17 @@ OPCIONES: Tuple[Opcion, ...] = (
            "Lightroom."),
     Opcion("op_etiquetas_ia", "RAWFLOW_ETIQUETAS_IA", "entrega", "Momentos con la IA local",
            "La IA reconoce el momento de cada foto (Ceremonia, Familia, Baile…) para sus etiquetas."),
+    Opcion("op_partes", "RAWFLOW_PARTES", "entrega", "Nombre de las fotos finales por partes",
+           "Al terminar: Maquillaje 001, Iglesia 001, Recepción 001… (Ceremonia, si no fue en una iglesia). Con la IA local; "
+           "si no lo ve claro, se quedan numeradas.", kind="choice",
+           choices=(("Bodas y XV", ""), ("Solo bodas", "bodas"), ("No", "0"))),
     Opcion("op_no_cerrar", "RAWFLOW_NO_CERRAR", "equipo", "No cerrar estos programas al empezar",
            "RawFlow cierra todo lo demás para tener el equipo libre; los que pongas aquí se quedan abiertos "
            "(separados por comas, p. ej. «Spotify, WhatsApp»).", kind="text"),
     Opcion("op_actualizar", "RAWFLOW_SIN_ACTUALIZAR", "equipo", "Buscar versiones nuevas de RawFlow",
            "Al abrir RawFlow mira si hay una versión nueva (nunca con un evento en marcha).", off_value="1"),
 )
-BY_KEY: Dict[str, Opcion] = {o.key: o for o in OPCIONES}
+BY_KEY: dict[str, Opcion] = {o.key: o for o in OPCIONES}
 GROUPS = (("memoria", "Al conectar una memoria"), ("seleccion", "Selección IA y exposición"),
           ("retoque", "Retoque"), ("entrega", "Entrega"), ("equipo", "Equipo"))
 
@@ -65,7 +73,7 @@ def _stored(settings, o: Opcion):
 def is_on(settings, o: Opcion) -> bool:
     v = _stored(settings, o)
     if v is None:                                   # sin tocar: lo que diga la variable (encendido por defecto)
-        return os.environ.get(o.env, o.on_value) != o.off_value
+        return os.environ.get(o.env, o.on_value if o.default else o.off_value) != o.off_value
     return str(v).lower() in ("true", "1", "yes")
 
 
@@ -76,13 +84,11 @@ def value(settings, o: Opcion) -> str:
 
 def _set_env(o: Opcion, on=None, text=None) -> None:
     if o.kind == "switch":
-        if on:
-            if o.on_value:
-                os.environ[o.env] = o.on_value
-            else:
-                os.environ.pop(o.env, None)
+        v = "" if on == o.default else o.on_value if on else o.off_value      # (como viene de fábrica: sin la variable)
+        if v:
+            os.environ[o.env] = v
         else:
-            os.environ[o.env] = o.off_value
+            os.environ.pop(o.env, None)
     else:
         if text:
             os.environ[o.env] = text
@@ -90,7 +96,7 @@ def _set_env(o: Opcion, on=None, text=None) -> None:
             os.environ.pop(o.env, None)
 
 
-def apply(settings) -> List[str]:
+def apply(settings) -> list[str]:
     """Al arrancar: pone las variables de las opciones que el usuario ha cambiado alguna vez. → sus claves."""
     done = []
     for o in OPCIONES:
@@ -117,7 +123,7 @@ def no_cerrar_names(text: str, windows: bool = None) -> str:
     siempre con «.exe», y el Mac, que los llama sin él, los cerraba igual). Sin repetidos."""
     import sys
     win = sys.platform == "win32" if windows is None else windows
-    out: List[str] = []
+    out: list[str] = []
     for n in str(text or "").replace(";", ",").split(","):
         n = n.strip()
         if n.lower().endswith(".exe"):
@@ -138,7 +144,7 @@ def set_value(settings, key: str, text: str) -> None:
 
 
 def reset(settings) -> None:
-    """Todas como vienen de fábrica (encendidas, Automático, sin excepciones)."""
+    """Todas como vienen de fábrica (encendidas menos lo que está por medir, Automático, sin excepciones)."""
     for o in OPCIONES:
         settings.remove(o.key)
-        _set_env(o, on=True) if o.kind == "switch" else _set_env(o, text="")
+        _set_env(o, on=o.default) if o.kind == "switch" else _set_env(o, text="")

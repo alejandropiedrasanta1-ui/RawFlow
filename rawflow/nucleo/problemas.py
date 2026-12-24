@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List
 
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen
@@ -37,7 +36,7 @@ def is_capture(line: str) -> bool:
     return "(captura del fallo:" in line
 
 
-def count(lines: List[str]) -> int:
+def count(lines: list[str]) -> int:
     """(16-dic-2026, el usuario veía «44» tras un evento que acabó bien) Cuántos problemas hay en esas líneas: las de
     «captura del fallo» van con el problema de al lado y no suman (eran 15 de los 44)."""
     return sum(1 for x in lines if not is_capture(x))
@@ -50,7 +49,9 @@ def _same_key(text: str) -> str:
 
 def is_problem(text: str) -> bool:
     t = text.strip().lstrip("·").strip()
-    if not t or t.startswith("=== FIN OK"):
+    # (23-dic-2026) ni la línea fija «↻ REINTENTO | …» (su aviso es «Se trabó…»: si la causa decía «reintento», contaba
+    # dos veces y el panel ponía «3 reintentos» con 2) ni el «Resumen: … · sin reintentos» de un evento que acabó bien
+    if not t or t.startswith(("=== FIN OK", "↻ REINTENTO", "Resumen:")):
         return False
     return t.startswith(_START) or any(k in t for k in _HAS)
 
@@ -117,7 +118,7 @@ def seed(path: Path, log_path: Path) -> bool:
         return False
 
 
-def read_lines(path: Path) -> List[str]:
+def read_lines(path: Path) -> list[str]:
     try:
         return [x for x in Path(path).read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
     except OSError:
@@ -137,7 +138,7 @@ def reveal(p: Path) -> None:
         pass
 
 
-def make_report(parent=None, dest=None) -> "Path | None":
+def make_report(parent=None, dest=None) -> Path | None:
     """Crea el informe para soporte (informe.py), lo enseña y devuelve su ruta (None si no se pudo)."""
     from rawflow import informe
     settings = getattr(parent, "settings", None)
@@ -578,7 +579,7 @@ class ProblemsDialog(QDialog):
     def __init__(self, path: Path, log_path: Path, diag_dir: Path, parent=None):
         super().__init__(parent)
         self.path, self.log_path, self.diag_dir = Path(path), Path(log_path), Path(diag_dir)
-        self.lines: List[str] = []
+        self.lines: list[str] = []
         self.kind = "all"
         self.setWindowTitle("RawFlow · Problemas")
         self.resize(1020, 660)
@@ -713,7 +714,7 @@ class ProblemsDialog(QDialog):
                 b.style().unpolish(b)
                 b.style().polish(b)
         self.list.clear()
-        groups: List[tuple] = []                   # (evento, [filas]): lo más nuevo arriba
+        groups: list[tuple] = []                   # (evento, [filas]): lo más nuevo arriba
         for d in reversed(rows):
             if not groups or groups[-1][0] != d["event"]:
                 groups.append((d["event"], []))
@@ -753,7 +754,7 @@ class ProblemsDialog(QDialog):
         self.kind = k
         self._apply_filter()
 
-    def _visible_lines(self) -> List[str]:
+    def _visible_lines(self) -> list[str]:
         out = []
         for i in range(self.list.count()):
             it = self.list.item(i)

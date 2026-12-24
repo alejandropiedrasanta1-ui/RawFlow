@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from collections.abc import Callable
 
 LADO = 224
 REPO = "models--openai--clip-vit-large-patch14"
@@ -46,7 +46,7 @@ ESPERA_FIN = 120.0       # s, al terminar, para las fotos que aún no contestó 
 ESPERA_LISTO = 180.0     # s para cargar CLIP (frío, desde el disco); si no, se sigue sin él
 
 
-def _python() -> Optional[str]:
+def _python() -> str | None:
     """El Python con PyTorch: RAWFLOW_CLIP_PYTHON o la IA local que instala RawFlow (rawflow/ia_mac.py, ⚙ › IA local).
     (11-dic-2026, el usuario: «NO PUEDES USAR CINEMA TRAILER, LAS IAS DE ELLOS») Ya no el de Tráiler ni CineCaptions."""
     env = os.environ.get("RAWFLOW_CLIP_PYTHON")
@@ -56,34 +56,34 @@ def _python() -> Optional[str]:
     return ia_mac.python()
 
 
-def _modelo() -> Optional[str]:
+def _modelo() -> str | None:
     """La carpeta de CLIP L/14, la que descargó RawFlow (nunca la de Tráiler automático)."""
     return _snapshot(REPO)
 
 
-def _siglip() -> Optional[str]:
+def _siglip() -> str | None:
     """La carpeta de SigLIP2 base 224 de la IA local (ver _snapshot: en Windows, solo la de RawFlow), o None."""
     if os.environ.get("RAWFLOW_SIGLIP") == "0":
         return None
     return _snapshot(REPO_SIGLIP)
 
 
-def _siglip_l() -> Optional[str]:
+def _siglip_l() -> str | None:
     """La carpeta de SigLIP2 large 384 de la IA local (ver _snapshot), o None (RAWFLOW_SIGLIP=0 también lo apaga)."""
     if os.environ.get("RAWFLOW_SIGLIP") == "0" or os.environ.get("RAWFLOW_SIGLIP_L") == "0":
         return None
     return _snapshot(REPO_SIGLIP_L)
 
 
-def _dino() -> Optional[str]:
+def _dino() -> str | None:
     """La carpeta de DINOv2 small (la que bajó la IA local de RawFlow), o None (RAWFLOW_DINO=0 también lo apaga)."""
     if os.environ.get("RAWFLOW_DINO") == "0":
         return None
     return _snapshot(REPO_DINO, ARCHIVOS_DINO)
 
 
-_OJOS: Optional[bool] = None
-_DINO: Optional[bool] = None
+_OJOS: bool | None = None
+_DINO: bool | None = None
 
 
 def ojos_disponible() -> bool:
@@ -109,7 +109,7 @@ def hub_propio() -> str:
     return os.path.join(os.environ.get("LOCALAPPDATA", "") or os.path.expanduser("~"), "RawFlow", "modelos")
 
 
-def _snapshot(repo: str, archivos: tuple = ARCHIVOS) -> Optional[str]:
+def _snapshot(repo: str, archivos: tuple = ARCHIVOS) -> str | None:
     hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
     # en Windows, SOLO la propia (la de Hugging Face era la de CineCaptions); en el Mac la IA local baja a la de HF
@@ -147,7 +147,7 @@ def faltan() -> list:
     return out
 
 
-def _script() -> Optional[Path]:
+def _script() -> Path | None:
     p = Path(__file__).with_name("clip_run.py")
     if not p.is_file() and sys.platform == "darwin":     # (5.01) la app del Mac: la copia de ia_mac
         from . import ia_mac
@@ -213,12 +213,12 @@ def _err_tail(f) -> str:
 
 
 class Clip:
-    errp: Optional[str] = None      # (21-dic-2026) archivo con lo que CLIP escribe al fallar (antes se tiraba)
+    errp: str | None = None      # (21-dic-2026) archivo con lo que CLIP escribe al fallar (antes se tiraba)
 
     def __init__(self, proc: subprocess.Popen, log: Callable[[str], None]):
         self.p, self.log = proc, log
-        self.q: "queue.Queue" = queue.Queue()
-        self.res: Dict[int, dict] = {}
+        self.q: queue.Queue = queue.Queue()
+        self.res: dict[int, dict] = {}
         self.listo = threading.Event()
         self.ok = True
         self.t0 = time.monotonic()
@@ -227,7 +227,7 @@ class Clip:
         self.lector.start()
 
     @classmethod
-    def start(cls, log: Callable[[str], None] = lambda m: None) -> Optional["Clip"]:
+    def start(cls, log: Callable[[str], None] = lambda m: None) -> Clip | None:
         if not available():
             return None
         try:
@@ -314,7 +314,7 @@ class Clip:
             self.ok = False
             self.listo.set()
 
-    def finish(self) -> Dict[int, dict]:
+    def finish(self) -> dict[int, dict]:
         """Espera a que CLIP conteste todas las fotos enviadas y lo cierra (suelta la GPU)."""
         self.q.put(None)
         if not self.listo.wait(ESPERA_LISTO):

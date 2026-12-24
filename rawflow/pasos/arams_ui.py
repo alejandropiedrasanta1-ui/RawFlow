@@ -15,9 +15,8 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional
 
-from rawflow.core import files_settled
+from rawflow.core import files_settled, resume_text
 from rawflow.imagen_ui import Screen, UIError, _key, check_permissions, norm
 
 APP = "Retouch4me Arams"
@@ -55,7 +54,7 @@ def _jpgs(folder: Path):
 
 
 def retouch(src: Path, project: str, log, should_stop=lambda: False, preset: str = PRESET,
-            dest: Optional[Path] = None, progress=lambda f: None) -> int:
+            dest: Path | None = None, progress=lambda f: None) -> int:
     """Retoca los JPEG de `src` con el preajuste y deja el resultado en `dest`
     (con el mismo nombre: DSC01592.jpg). Sin `dest`, reemplaza los de `src`."""
     dest = Path(dest) if dest else src
@@ -87,7 +86,7 @@ def retouch(src: Path, project: str, log, should_stop=lambda: False, preset: str
             return len(already)
         raise UIError(f"No hay JPEG en «{finals}».")
     if already:
-        log(f"Retouch4me: {len(already)} ya estaban hechas; sigo con las {len(photos)} que faltan.")
+        log("Retouch4me: " + resume_text(len(already), len(photos)))
     exp = finals / EXPORT_SUB
     if exp.exists():
         for p in exp.iterdir():

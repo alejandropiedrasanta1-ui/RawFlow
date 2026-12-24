@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from collections.abc import Callable
 from xml.sax.saxutils import escape
 
 from rawflow import vm
@@ -38,7 +38,7 @@ PRO_KEY = "W269N-WFGWX-YVC9B-4J6C9-T83GX"
 # --------------------------------------------------------------------------
 # Qué instalar
 # --------------------------------------------------------------------------
-def find_windows_iso() -> Optional[Path]:
+def find_windows_iso() -> Path | None:
     """La mejor ISO de Windows disponible: ARM64 primero (va nativa), luego oficiales x64."""
     cands = []
     for p in vm.find_isos():
@@ -289,7 +289,7 @@ def build_answers_iso(arch: str, user: str, lang: str, keyboard: str, out: Path,
 # --------------------------------------------------------------------------
 # Todo junto
 # --------------------------------------------------------------------------
-def query_ip(uuid: str) -> List[str]:
+def query_ip(uuid: str) -> list[str]:
     try:
         out = vm._osa(f'tell application "UTM" to query ip (virtual machine id "{uuid}")', 20)
     except Exception:  # noqa: BLE001

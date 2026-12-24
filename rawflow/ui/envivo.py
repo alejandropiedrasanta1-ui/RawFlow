@@ -17,7 +17,6 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Deque, Optional, Tuple
 
 EVERY = 2.0                 # s entre capturas
 KEEP_S = 300.0              # lo que se guarda para el video (los últimos 5 minutos)
@@ -30,7 +29,7 @@ LIVE_APPS = {"imagenai.exe": "Imagen AI", "adobe bridge.exe": "Bridge", "luminar
              "cineslide": "CineSlide", "jpegmini": "JPEGmini", "pureraw": "DxO", "dxo": "DxO"}
 
 _LOCK = threading.Lock()
-_FRAMES: Deque[Tuple[float, bytes]] = deque(maxlen=int(KEEP_S / EVERY) + 1)
+_FRAMES: deque[tuple[float, bytes]] = deque(maxlen=int(KEEP_S / EVERY) + 1)
 _STATE = {"thread": None, "run": False, "live": None, "app": "", "last_clip": 0.0}
 
 
@@ -51,7 +50,7 @@ def app_on_work(rect) -> str:
     return ""
 
 
-def _grab(rect) -> Optional[bytes]:
+def _grab(rect) -> bytes | None:
     """El monitor de trabajo en pequeño, en JPEG (None si no se pudo o salió vacío)."""
     import cv2
     import numpy as np
@@ -125,7 +124,7 @@ def stop() -> None:
         _STATE["live"], _STATE["app"] = None, ""
 
 
-def live(max_age: float = 3 * EVERY) -> Optional[Tuple[float, bytes, str]]:
+def live(max_age: float = 3 * EVERY) -> tuple[float, bytes, str] | None:
     """(cuándo, JPEG, app) de la última captura si es reciente y una app del evento está en el monitor de trabajo."""
     with _LOCK:
         lv, app = _STATE["live"], _STATE["app"]
@@ -134,7 +133,7 @@ def live(max_age: float = 3 * EVERY) -> Optional[Tuple[float, bytes, str]]:
     return lv[0], lv[1], app
 
 
-def save_clip(stem: Path, frames=None) -> Optional[Path]:
+def save_clip(stem: Path, frames=None) -> Path | None:
     """Guarda `stem`.mp4 con lo grabado (los últimos KEEP_S s), con la hora en cada imagen. None si no hay nada, si
     hace menos de CLIP_GAP s del último o si falla. Deja solo los CLIPS_KEEP videos más nuevos de esa carpeta."""
     if frames is None:

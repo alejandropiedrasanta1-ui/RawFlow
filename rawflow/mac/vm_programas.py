@@ -14,7 +14,7 @@ import subprocess
 import time
 import zipfile
 from pathlib import Path
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
 Log = Callable[[str], None]
 BUSY = False             # True mientras «Instalar máquina virtual» trabaja: al empezar un evento no se apaga la VM
@@ -65,7 +65,7 @@ def vm_dir(root: Path) -> Path:
     return old if old.is_dir() and not new.is_dir() else new
 
 
-def python_dir(root: Path) -> Optional[Path]:
+def python_dir(root: Path) -> Path | None:
     """Python para Windows (x64 y ARM) y sus librerías, sin internet."""
     cands = [vm_dir(root) / PYTHON_DIR, Path(root) / VM_DIR / PYTHON_DIR] + sorted(programs_dir(root).glob("*Python*"))
     return next((d for d in cands if d.is_dir()), None)
@@ -80,7 +80,7 @@ def program_folder(root: Path, name: str) -> Path:
     return hit[0] if hit else pw / name
 
 
-def installers_root() -> Optional[Path]:
+def installers_root() -> Path | None:
     """La carpeta «Instaladores» del proyecto (RAWFLOW_INSTALADORES la cambia)."""
     env = os.environ.get("RAWFLOW_INSTALADORES")
     if env and Path(env).is_dir():
@@ -93,7 +93,7 @@ def installers_root() -> Optional[Path]:
 
 
 # --------------------------------------------------------------------------- agente de UTM
-def _utm(args: List[str], data: Optional[bytes] = None, timeout: int = 600) -> subprocess.CompletedProcess:
+def _utm(args: list[str], data: bytes | None = None, timeout: int = 600) -> subprocess.CompletedProcess:
     return subprocess.run([UTMCTL, *args], input=data, capture_output=True, timeout=timeout)
 
 
@@ -173,7 +173,7 @@ class Servidor:
         self.httpd.server_close()
 
 
-def push(vm: str, local: Path, remote: str, log: Log = print, server: Optional["Servidor"] = None) -> None:
+def push(vm: str, local: Path, remote: str, log: Log = print, server: Servidor | None = None) -> None:
     """Copia un archivo del Mac a Windows: por la red interna si hay servidor (rápido), si no por el agente (lento)."""
     t0 = time.monotonic()
     mb = local.stat().st_size / 1e6
@@ -218,7 +218,7 @@ def ps(vm: str, script: str, timeout: int = 1800) -> tuple:
         "utf-8", errors="replace")
 
 
-def ps_run(vm: str, exe: str, args: List[str], timeout: int = 2400) -> int:
+def ps_run(vm: str, exe: str, args: list[str], timeout: int = 2400) -> int:
     """Ejecuta un instalador y espera a que termine; devuelve su código de salida (-1 si no se pudo)."""
     al = ",".join("'" + a.replace("'", "''") + "'" for a in args) if args else "@()"
     rc, out = ps(vm, f"$p = Start-Process -FilePath '{exe}' -ArgumentList {al} -Wait -PassThru -WindowStyle Hidden; "
@@ -260,7 +260,7 @@ def plan(root: Path, arch: str = "arm64") -> dict:
     }
 
 
-def provision(vm: str, log: Log = print, arch: str = "arm64", root: Optional[Path] = None,
+def provision(vm: str, log: Log = print, arch: str = "arm64", root: Path | None = None,
               skip: tuple = (), tidy: bool = True) -> dict:
     """Instala en Windows todo lo que haya en «Instaladores». Devuelve {programa: "ok" | "falta" | error}.
     `skip`: claves del plan que no se instalan esta vez (p. ej. un instalador que aún se descarga).
@@ -406,7 +406,7 @@ Get-ScheduledTask -TaskName 'RawFlowAbrir*' | Where-Object {{ $_.TaskName -ne $n
     return out.strip()
 
 
-def build_exe(vm: str, version: str, log: Log = print, root: Optional[Path] = None) -> Path:
+def build_exe(vm: str, version: str, log: Log = print, root: Path | None = None) -> Path:
     """Compila RawFlow.exe para Windows de 64 bits (x64) DENTRO de la máquina (PyInstaller no compila para Windows
     desde el Mac) con el Python x64 de «Instaladores», y lo deja en «Instaladores/MÁQUINA VIRTUAL (solo en el Mac)» como
     RawFlow-<versión>-Windows.zip: en un PC basta con descomprimir y abrir RawFlow.exe (no hace falta Python).
@@ -508,7 +508,7 @@ def guest_front(vm: str, title: str) -> None:
     time.sleep(3)
 
 
-def _install_cineslide(vm: str, exe: str, args: List[str], log: Log, minutes: int = 30) -> str:
+def _install_cineslide(vm: str, exe: str, args: list[str], log: Log, minutes: int = 30) -> str:
     """El instalador de CineSlide instala (y precalienta sus plantillas) en silencio, pero al final espera un clic en
     una ventana que como el sistema no se ve: se da por terminado cuando CineSlide está entero y su precalentado acabó,
     y entonces se cierra el instalador."""
@@ -533,7 +533,7 @@ if (-not $p) {{ 'FIN ' + $ok }} elseif ($ok -and $pre) {{ Start-Sleep 5; $p | St
     return "el instalador no terminó a tiempo"
 
 
-def update_rawflow(vm: str, log: Log = print, root: Optional[Path] = None) -> str:
+def update_rawflow(vm: str, log: Log = print, root: Path | None = None) -> str:
     """Pone en C:\\RawFlow la última versión del código de RawFlow para Windows (conserva su entorno .venv)."""
     root = root or installers_root()
     p = plan(root)
@@ -564,7 +564,7 @@ DEST_DIRS = (("dxo", "1 DxO PureRAW", ("pureraw", "dxo")),
              ("cineslide", "5 CineSlide", ("cineslide",)))
 
 
-def collect_downloads(vm: str, log: Log = print, root: Optional[Path] = None) -> dict:
+def collect_downloads(vm: str, log: Log = print, root: Path | None = None) -> dict:
     """Los instaladores que el usuario bajó en Windows (Descargas) se guardan en «Instaladores/WINDOWS/Programas para Windows»
     del Mac, cada uno en su carpeta: la próxima máquina los instala sola, sin volver a bajarlos de sus cuentas."""
     root = root or installers_root()
@@ -694,7 +694,7 @@ def make_base(vm: str, log: Log = print) -> str:
     return BASE
 
 
-def from_base(name: str, log: Log = print) -> Optional[str]:
+def from_base(name: str, log: Log = print) -> str | None:
     """Nueva máquina clonada de la base (segundos) y arrancada. None si no hay base."""
     vms = _utm_list()
     if BASE not in vms:
@@ -716,7 +716,7 @@ def from_base(name: str, log: Log = print) -> Optional[str]:
 SIGN_IN = {"DxO PureRAW": "dxo", "Retouch4me Arams": "retouch4me", "Imagen AI": "imagen"}   # piden iniciar sesión
 
 
-def install_missing(vm: str, log: Log = print, root: Optional[Path] = None) -> list:
+def install_missing(vm: str, log: Log = print, root: Path | None = None) -> list:
     """En una copia de la base: instala los programas cuyo instalador se añadió a «Instaladores» después de guardar la
     base (p. ej. DxO). Devuelve los nombres de los que se instalaron."""
     import json
@@ -968,7 +968,7 @@ def open_page(vm: str, url: str) -> str:
     return open_in_session(vm, edge, f"--new-window --start-maximized {url}", elevated=False)
 
 
-def wait_download(vm: str, words: tuple, minutes: int = 30, log: Log = print) -> Optional[str]:
+def wait_download(vm: str, words: tuple, minutes: int = 30, log: Log = print) -> str | None:
     """Espera a que en Descargas de Windows aparezca, ya ENTERO, un instalador cuyo nombre lleve una de `words`
     (Edge lo baja como .crdownload y lo renombra al acabar; además el tamaño tiene que quedarse quieto)."""
     import re
@@ -1098,8 +1098,8 @@ def guide_hide(vm: str, tag: str) -> None:
     ps(vm, f"Set-Content -Path '{STAGE}\\guia-{tag}.alto' -Value 'ALTO'", 60)
 
 
-def guided_setup(vm: str, log: Log = print, root: Optional[Path] = None, minutos: int = 45,
-                 only: Optional[tuple] = None) -> dict:
+def guided_setup(vm: str, log: Log = print, root: Path | None = None, minutos: int = 45,
+                 only: tuple | None = None) -> dict:
     """Inicio de sesión guiado, UNA cosa cada vez y sin pestañas de más:
     1) DxO, si su instalador aún no está en el Mac: una sola página (la tienda de DxO) → iniciar sesión → «Descargar».
        En cuanto baja, se guarda en «Instaladores» del Mac y se instala solo (la próxima máquina ya no lo pide).
@@ -1192,7 +1192,7 @@ def guided_setup(vm: str, log: Log = print, root: Optional[Path] = None, minutos
     return res
 
 
-def update_exe(vm: str, log: Log = print, root: Optional[Path] = None) -> str:
+def update_exe(vm: str, log: Log = print, root: Path | None = None) -> str:
     """En una copia de la base: instala la última RawFlow.exe de «Instaladores» (las sesiones de los programas ya vienen
     dentro de la base)."""
     root = root or installers_root()

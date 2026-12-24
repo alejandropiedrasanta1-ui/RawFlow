@@ -27,7 +27,7 @@ from pathlib import Path
 from rawflow import live
 from rawflow import core
 from rawflow.core import files_settled
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
 FINAL_SUBFOLDER = "Original/Retouch4me"       # (= core.FINAL_SUBFOLDER; 4.38; sin número: 14-dic-2026)
 IMAGEN_APP = "ImagenAI"
@@ -96,8 +96,8 @@ class RfuiServer:
 
     def __init__(self, path: str):
         self.path = path
-        self.p: Optional[subprocess.Popen] = None
-        self.q: "queue.Queue[Optional[str]]" = queue.Queue()
+        self.p: subprocess.Popen | None = None
+        self.q: queue.Queue[str | None] = queue.Queue()
         self.lock = threading.Lock()
         self.dead = os.environ.get("RAWFLOW_RFUI_SERVIDOR", "1") == "0"
 
@@ -126,7 +126,7 @@ class RfuiServer:
         threading.Thread(target=reader, daemon=True, name="rfui-servidor").start()
         return True
 
-    def call(self, args, timeout: float = 60) -> Optional[str]:
+    def call(self, args, timeout: float = 60) -> str | None:
         """La salida de la orden, o None si el servidor no sirve (entonces: un proceso para esa orden)."""
         if not args or str(args[0]) not in self.OK:        # las demás (ask, block, cull…) siempre con su proceso
             return None
@@ -239,7 +239,7 @@ class Screen:
             subprocess.run(["osascript", "-e", f"tell {target} to activate"], capture_output=True, timeout=15)
             time.sleep(0.8)
 
-    def ocr(self) -> List[dict]:
+    def ocr(self) -> list[dict]:
         try:
             self.keep_front()
         except Exception:  # noqa: BLE001
@@ -310,7 +310,7 @@ class Screen:
         time.sleep(0.6)
 
     # ---- por texto
-    def find(self, text: str, exact=False, region=None, boxes=None) -> List[dict]:
+    def find(self, text: str, exact=False, region=None, boxes=None) -> list[dict]:
         t = norm(text)
         res = []
         for b in boxes if boxes is not None else self.ocr():
@@ -383,7 +383,7 @@ def _key(t: str) -> str:
     return "".join(c for c in norm(t) if c.isalnum() or c == "#")
 
 
-def _row(s: Screen, project: str, boxes=None) -> Optional[dict]:
+def _row(s: Screen, project: str, boxes=None) -> dict | None:
     """Caja OCR del nombre EXACTO del proyecto en la lista (sin parecidos: «20 nov 2026» nunca vale por
     «20 nov 2026 3 #2»). Solo si Imagen recorta un nombre largo con «…», vale el principio."""
     want = _key(project)
@@ -397,7 +397,7 @@ def _row(s: Screen, project: str, boxes=None) -> Optional[dict]:
         if match(b["t"]):
             hits.append(b)
     # un nombre largo («Tanda 1 20 nov 2026 2») a veces sale partido en dos cajas de la MISMA fila: se unen
-    rows: List[List[dict]] = []
+    rows: list[list[dict]] = []
     for b in sorted(cand, key=lambda x: (x["y"], x["x"])):
         for r in rows:
             if abs(r[0]["y"] - b["y"]) < 8:
@@ -456,7 +456,7 @@ def _free_project_name(s: Screen, base: str) -> str:
     return free_name(base, [b["t"] for b in s.ocr()])
 
 
-def free_name(base: str, visible: List[str]) -> str:
+def free_name(base: str, visible: list[str]) -> str:
     """Primer nombre libre: base, «base #2», «base #3»… (comparando sin espacios ni signos, como lo lee el OCR)."""
     seen = {_key(t) for t in visible}
     try:
@@ -672,7 +672,7 @@ def prelaunch_bridge():
         pass
 
 
-def _row_count(boxes, y) -> Optional[int]:
+def _row_count(boxes, y) -> int | None:
     """Número de la columna «Fotos» en la fila del proyecto."""
     fix = str.maketrans({"З": "3", "з": "3", "О": "0", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1",
                          "S": "5", "B": "8", "Б": "6", "Ч": "4"})
@@ -724,9 +724,10 @@ def _wait_and_download(s: Screen, dng_dir: Path, project: str, charge_ok: bool, 
                     from rawflow.timing import Countdown
                     left = _UP_LEFT.setdefault(up0[0], Countdown()).update(left, now) or left
                 _prog(0.02 + 0.30 * pct)
-                log(f"Subiendo a Imagen: {int(pct * 100)}%  ·  {speed / 1e6:.1f} MB/s  ·  "
+                vel = f"{speed / 1e6:.1f} MB/s  ·  " if speed else ""     # (23-dic-2026: «0.0 MB/s» sin medir aún, no)
+                log(f"Subiendo a Imagen: {int(pct * 100)}%  ·  {vel}"
                     f"{(pct * total) / 1e6:.0f} de {total / 1e6:.0f} MB" + (f"  ·  quedan {_mmss(left)}" if left else ""))
-                live.set("subida", f"{speed / 1e6:.1f} MB/s  ·  {pct * total / 1e6:,.0f} de {total / 1e6:,.0f} MB  ·  "
+                live.set("subida", f"{vel}{pct * total / 1e6:,.0f} de {total / 1e6:,.0f} MB  ·  "
                                    f"{int(pct * 100)} %" + (f"  ·  quedan {_mmss(left)}" if left else ""))
                 if STEP3[0] and left:
                     live.set_eta(core.STEP_IMG, left + expect_edit + _bridge_est(n_dng))
@@ -767,7 +768,7 @@ def _download_edits(s: Screen, dng_dir: Path, project: str):
     0 de 120, mientras otra tanda subía— y RawFlow siguió: 120 fotos llegaron a Bridge y a Retouch4me sin Imagen)."""
     log = s.log
     dngs = sorted(dng_dir.glob("*.dng"))
-    falta: List[Path] = list(dngs)
+    falta: list[Path] = list(dngs)
     for intento in range(1, DL_TRIES + 1):
         _open_download_dialog(s, dng_dir, project)
         _prog(0.78)
@@ -846,7 +847,7 @@ def _wait_uploads_idle(s: Screen, max_s: int = 600):
         time.sleep(5)
 
 
-def _imagen_log() -> Optional[Path]:
+def _imagen_log() -> Path | None:
     """El registro de la ventana de Imagen (el del día): ahí anota cómo terminó cada descarga de ediciones."""
     try:
         logs = sorted(IMAGEN_LOGS.glob("renderer.*.log"), key=lambda p: p.stat().st_mtime)
@@ -900,7 +901,7 @@ def download_result(mark, dng_dir: Path):
     return res
 
 
-def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
+def _await_download(s: Screen, dng_dir: Path, mark, dngs: list[Path]):
     """Espera a que Imagen termine de bajar las ediciones. Su registro dice al momento si fue bien o mal (no hace
     falta esperar minutos para saber que falló). Si fue bien, Imagen pregunta dónde revisar → «Bridge (Adobe
     Camera Raw)». Sin registro: hasta que todos los DNG lleven las ediciones (o se acabe el tiempo)."""
@@ -929,7 +930,7 @@ def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
     return res
 
 
-def dxo_modules_dialog(log: Log, should_stop=lambda: False) -> Optional[str]:
+def dxo_modules_dialog(log: Log, should_stop=lambda: False) -> str | None:
     """PureRAW (en modo lote) se queda parado con el aviso «Módulos ópticos DxO» cuando llega un equipo nuevo (cámara
     + objetivo) cuyo módulo aún no tiene: sin respuesta NO procesa nada (medido: Nikon Z6 II + Nikkor Z 28-75,
     0 de 480 en 3 intentos). Si el aviso está en pantalla se acepta lo que propone PureRAW: descargar y guardar ese
@@ -960,7 +961,7 @@ def dxo_modules_dialog(log: Log, should_stop=lambda: False) -> Optional[str]:
     return gear[0] if gear else "un equipo nuevo"
 
 
-def _dest_names(dng_dir: Path) -> List[str]:
+def _dest_names(dng_dir: Path) -> list[str]:
     """Lo que tiene que verse en la ruta de descarga de Imagen: el nombre del evento y, si es una tanda
     («1 Original/DNGs/Tanda 2»), también vale el de la tanda (la ruta larga puede salir cortada por el medio)."""
     ev = norm(core.event_of_dngs(dng_dir).name)
@@ -1075,7 +1076,7 @@ def _diag(s: Screen, label: str, boxes=None):
         pass
 
 
-def quality_is_12(boxes: List[dict], label: dict) -> bool:
+def quality_is_12(boxes: list[dict], label: dict) -> bool:
     """¿La casilla numérica de «Calidad de imagen» ya dice 12? (está a la izquierda del rótulo Baja/…/Máxima,
     en la misma fila). «Máxima» sola no basta: también es 10 u 11."""
     if norm(label["t"]) != "maxima":
@@ -1243,8 +1244,8 @@ def archive_event(dng_dir: Path, log: Log, should_stop=lambda: False) -> None:
 
 
 def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False,
-        photo_type: str = "Bodas", out_dir: Optional[Path] = None, progress=lambda f: None,
-        archive: bool = True, project: Optional[str] = None) -> Path:
+        photo_type: str = "Bodas", out_dir: Path | None = None, progress=lambda f: None,
+        archive: bool = True, project: str | None = None) -> Path:
     """Imagen (si aún no editó) + Bridge para los DNG de event_dir/dng_subfolder. `dng_subfolder` puede ser
     «2 DNGs» (todo el evento) o «2 DNGs/Tanda N» (una tanda); `project` = nombre del proyecto en Imagen."""
     PROG[0] = progress
@@ -1257,7 +1258,7 @@ def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False
 
 
 def bridge_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False,
-                out_dir: Optional[Path] = None, progress=lambda f: None) -> Path:
+                out_dir: Path | None = None, progress=lambda f: None) -> Path:
     """Imagen AI DESACTIVADO (doble clic en su paso): solo Bridge, con los DNG tal cual, sin pedir nada a Imagen."""
     PROG[0] = progress
     STEP3[0] = True

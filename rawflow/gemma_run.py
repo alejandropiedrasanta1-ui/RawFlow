@@ -177,7 +177,7 @@ def main():
     out.write("LISTO %s\n" % disp)
     out.flush()
     ent = sys.stdin.buffer
-    q: "queue.Queue" = queue.Queue(maxsize=4 * LOTE)
+    q: queue.Queue = queue.Queue(maxsize=4 * LOTE)
 
     def leer():                                  # en otro hilo: la GPU no espera a la tubería
         try:

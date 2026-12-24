@@ -20,7 +20,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable, Optional, Tuple
+from collections.abc import Callable
 
 REPO = "alejandropiedrasanta1-ui/RawFlow"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -37,7 +37,7 @@ def enabled() -> bool:
     return os.environ.get("RAWFLOW_SIN_ACTUALIZAR") != "1" and os.environ.get("RAWFLOW_SIN_APPS") != "1"
 
 
-def version_tuple(v: str) -> Tuple[int, ...]:
+def version_tuple(v: str) -> tuple[int, ...]:
     """«v4.19», «4.19.1» → (4, 19) / (4, 19, 1). Lo que no sea número se ignora."""
     return tuple(int(x) for x in re.findall(r"\d+", v.split("-")[0])[:4])
 
@@ -48,7 +48,7 @@ def newer(remote: str, local: str) -> bool:
     return bool(a) and a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
 
 
-def _asset_for_this_system(assets: list) -> Optional[dict]:
+def _asset_for_this_system(assets: list) -> dict | None:
     for a in assets:
         name = str(a.get("name", "")).lower()
         if sys.platform == "win32" and name.endswith(".exe") and "windows" in name:
@@ -71,7 +71,7 @@ def _get_json(url: str, timeout: float):
         return None
 
 
-def _offer(rel, current: str) -> Optional[dict]:
+def _offer(rel, current: str) -> dict | None:
     """Lo que se ofrece de una versión publicada: si es más nueva que `current` y trae instalador para este sistema."""
     if not isinstance(rel, dict):
         return None
@@ -90,7 +90,7 @@ def _offer(rel, current: str) -> Optional[dict]:
             "notes": str(rel.get("body") or "").strip()}
 
 
-def check(current: str, timeout: float = 8.0, manual: bool = False) -> Optional[dict]:
+def check(current: str, timeout: float = 8.0, manual: bool = False) -> dict | None:
     """La versión publicada más nueva que `current` que trae instalador para este sistema:
     {"version", "name", "url", "size", "sha256", "notes"}. None si no hay nada nuevo (o no hay red).
     (5.00, 10-dic-2026, «en Mac no recibe actualizaciones») Antes solo se miraba la ÚLTIMA: la 4.97 y la 4.98 salieron

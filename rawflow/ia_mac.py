@@ -35,7 +35,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 UV_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz"
 WIN = sys.platform == "win32"
@@ -92,7 +92,7 @@ def _py_path(carpeta: str = "python") -> Path:
     return base() / carpeta / "bin" / "python3"
 
 
-def python() -> Optional[str]:
+def python() -> str | None:
     """El Python de la IA local, si ya se instaló entero (si la instalación se cortó, no cuenta)."""
     p = _py_path()
     return str(p) if p.exists() and (base() / "python" / ".listo").exists() else None
@@ -129,7 +129,7 @@ def _model_ok(repo: str) -> bool:
                               else clip_win.ARCHIVOS) is not None
 
 
-def raiz() -> Optional[Path]:
+def raiz() -> Path | None:
     """La carpeta que contiene el paquete «rawflow» en .py. La app del Mac lleva una copia aparte, en «ia_py» (ver
     build_mac.sh): NO la carpeta de la app, donde psutil y demás están compilados para OTRO Python."""
     here = Path(__file__).resolve().parent
@@ -141,7 +141,7 @@ def raiz() -> Optional[Path]:
     return None
 
 
-def script(name: str) -> Optional[Path]:
+def script(name: str) -> Path | None:
     """Un .py de esa copia (clip_run.py, gemma_run.py…), o None."""
     r = raiz()
     p = r / "rawflow" / name if r else None
@@ -177,8 +177,8 @@ def _nvidia() -> bool:
         return False
 
 
-def requisitos(gemma: bool = False, ram: Optional[float] = None, machine: Optional[str] = None,
-               mac: Optional[tuple] = None, system: Optional[str] = None, nvidia: Optional[bool] = None) -> str:
+def requisitos(gemma: bool = False, ram: float | None = None, machine: str | None = None,
+               mac: tuple | None = None, system: str | None = None, nvidia: bool | None = None) -> str:
     """'' si este equipo puede con la IA local (con Gemma si gemma=True); si no, por qué no."""
     if os.environ.get("RAWFLOW_IA_SIN_REQUISITOS") == "1" and system is None:   # solo la prueba en el Mac de GitHub
         return ""                                                               # (7 GB de memoria)
@@ -202,7 +202,7 @@ def requisitos(gemma: bool = False, ram: Optional[float] = None, machine: Option
     return ""
 
 
-def status() -> Dict[str, bool]:
+def status() -> dict[str, bool]:
     return {"python": python() is not None, "clip": _model_ok(MODELOS[0][0]), "siglip": _model_ok(MODELOS[1][0]),
             "siglip_l": _model_ok(MODELOS[2][0]), "dino": _model_ok(MODELOS[3][0]), "gemma": _model_ok(GEMMA[0])}
 
@@ -243,7 +243,7 @@ class Cancelado(RuntimeError):
     pass
 
 
-def _run(args: List[str], log, should_stop, env=None, timeout: float = 3600.0) -> str:
+def _run(args: list[str], log, should_stop, env=None, timeout: float = 3600.0) -> str:
     """Corre un comando; lo que escribe se guarda y, si falla, sus últimas líneas van al error."""
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:
         p = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -426,7 +426,7 @@ def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float],
                 "snapshot_download(sys.argv[1], allow_patterns=sys.argv[2:])")
         env_m = dict(os.environ, HF_HUB_CACHE=str(_hub()), HF_HUB_DISABLE_TELEMETRY="1")
         fin = threading.Event()
-        err: List[BaseException] = []
+        err: list[BaseException] = []
 
         def bajar():
             try:
@@ -469,9 +469,9 @@ class Extra:
         self.p, self.log = p, log
         self.ok = True
         self.n = 0
-        self.medidas: Dict[int, dict] = {}
-        self.clip: Dict[int, dict] = {}
-        self.gemma: Dict[int, dict] = {}
+        self.medidas: dict[int, dict] = {}
+        self.clip: dict[int, dict] = {}
+        self.gemma: dict[int, dict] = {}
         self.gemma_n = 0
         self.t_msg = time.monotonic()
         self.t0 = time.monotonic()
@@ -480,7 +480,7 @@ class Extra:
         threading.Thread(target=self._leer, daemon=True, name="ia-mac-lee").start()
 
     @classmethod
-    def start(cls, log: Callable[[str], None] = lambda m: None) -> Optional["Extra"]:
+    def start(cls, log: Callable[[str], None] = lambda m: None) -> Extra | None:
         if not available():
             return None
         try:
@@ -544,7 +544,7 @@ class Extra:
         except Exception:  # noqa: BLE001  (se cayó: el lector lo nota)
             self.ok = False
 
-    def finish(self, rows: List[dict], should_stop: Callable[[], bool] = lambda: False,
+    def finish(self, rows: list[dict], should_stop: Callable[[], bool] = lambda: False,
                progress: Callable[[float], None] = lambda f: None) -> int:
         """Espera a que termine (mientras siga contestando) y añade a cada fila lo que vio. Devuelve cuántas."""
         try:
@@ -569,7 +569,7 @@ class Extra:
                 self.cancel()
         return self.merge(rows)
 
-    def merge(self, rows: List[dict]) -> int:
+    def merge(self, rows: list[dict]) -> int:
         from .seleccion_win import _set_clip, _set_gemma
         n = 0
         for i, row in enumerate(rows):

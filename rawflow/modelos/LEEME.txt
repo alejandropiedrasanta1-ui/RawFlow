@@ -12,4 +12,7 @@ Modelos de la Selección IA en Windows (rawflow/seleccion_win.py). Van dentro de
       https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
       (solo para ver si dos tramos de una memoria son la MISMA gente = el mismo evento; no guarda ninguna cara)
 
+  lugar_clip.json                     En qué sitio del evento está cada foto (casa, iglesia, ceremonia fuera, sesión, recepción): pesos
+      aprendidos el 23-dic-2026 sobre la huella de CLIP L/14 con 84 eventos del usuario. Lo usa etiquetas_run.py (ver pasos/partes.py).
+
 Se ejecutan con OpenCV (cv2.dnn), sin internet. En el Mac no se usan: allí mide la IA de Apple (Vision).

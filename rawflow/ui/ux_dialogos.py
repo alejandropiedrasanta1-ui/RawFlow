@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, \
@@ -48,7 +47,7 @@ class CardDialog(QDialog):
     """Tarjeta modal: icono, título, texto y botones. Enter = el botón principal, Esc = el otro."""
 
     def __init__(self, parent, title: str, text: str, kind: str = "info", yes: str = "Aceptar",
-                 no: Optional[str] = None, detail: str = "", extra: Optional[str] = None):
+                 no: str | None = None, detail: str = "", extra: str | None = None):
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setModal(True)
@@ -130,15 +129,22 @@ def choose(parent, title: str, text: str, yes: str, extra: str, no: str = "Cerra
     return "yes" if r == 1 else "extra" if r == 2 else "no"
 
 
-def tell(parent, title: str, text: str, kind: str = "info", button: str = "Entendido", detail: str = "") -> None:
-    """(51) Aviso con la tarjeta de RawFlow: qué pasó y qué hacer."""
-    CardDialog(parent, title, text, kind, button, None, detail).exec()
+def tell(parent, title: str, text: str, kind: str = "info", button: str = "Entendido", detail: str = "", wait: bool = True):
+    """(51) Aviso con la tarjeta de RawFlow: qué pasó y qué hacer. (23-dic-2026) wait=False: se queda ahí sin parar nada (la
+    devuelve): de noche, lo que venía detrás esperaba a que alguien la cerrara."""
+    d = CardDialog(parent, title, text, kind, button, None, detail)
+    if wait:
+        d.exec()
+        return None
+    d.setModal(False)
+    d.show()
+    return d
 
 
 # ------------------------------------------------------------------ recorrido de la primera vez (mejora 90)
 class TourDialog(QDialog):
     PAGES = [
-        ("ph.sd-card", "1 · Conecta la memoria", "RawFlow la ve sola. También puedes arrastrar una carpeta de fotos "
+        ("ph.sim-card", "1 · Conecta la memoria", "RawFlow la ve sola. También puedes arrastrar una carpeta de fotos "
                                                  "encima de la ventana."),
         ("ph.gear-six", "2 · Elige los pasos", "En ⚙ enciendes o apagas DxO, la Selección IA, Imagen AI, Retouch4me, "
                                                "Luminar, CineSlide y JPEGmini. Se recuerda para el próximo evento."),
@@ -240,7 +246,7 @@ class LogDialog(QDialog):
         self.setWindowTitle("Registro de RawFlow")
         self.resize(980, 640)
         self.setStyleSheet(f"QDialog {{ background:{T.BG}; }}")
-        self.lines: List[str] = []
+        self.lines: list[str] = []
         try:
             data = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
             self.lines = data[-max_lines:]
@@ -288,7 +294,7 @@ class LogDialog(QDialog):
             b.setChecked(k == key)
         self._render()
 
-    def visible_lines(self) -> List[str]:
+    def visible_lines(self) -> list[str]:
         q = self.search.text().strip().lower()
         out = []
         for ln in self.lines:
@@ -311,7 +317,7 @@ class LogDialog(QDialog):
             fmt.setForeground(QColor(self.COLORS[line_tone(ln)]))
             cur.insertText(ln + "\n", fmt)
         self.view.moveCursor(QTextCursor.MoveOperation.End)
-        self.count.setText(f"{len(lines):,} de {len(self.lines):,} líneas".replace(",", "."))
+        self.count.setText(f"{len(lines):,} de {len(self.lines):,} líneas")
 
 
 # ------------------------------------------------------------------ historial (mejora 49)
@@ -348,7 +354,7 @@ class HistoryDialog(QDialog):
         for r, it in enumerate(self.items):
             ok = bool(it.get("ok"))
             vals = [str(it.get("fecha", ""))[:16].replace("T", " "), str(it.get("nombre", "")),
-                    f"{int(it.get('fotos', 0) or 0):,}".replace(",", "."), _dur(it.get("segundos")),
+                    f"{int(it.get('fotos', 0) or 0):,}", _dur(it.get("segundos")),
                     "✓ Terminado" if ok else "✗ " + str(it.get("error", "Con problemas"))[:40]]
             for c, v in enumerate(vals):
                 cell = QTableWidgetItem(v)
@@ -387,7 +393,7 @@ class HistoryDialog(QDialog):
 
 
 # ------------------------------------------------------------------ antes y después (mejora 44)
-def load_scaled(path: Path, side: int) -> Optional[QImage]:
+def load_scaled(path: Path, side: int) -> QImage | None:
     """Una foto (JPEG o la vista previa de un DNG) reducida a `side` px de lado largo, sin cargarla entera."""
     try:
         path = Path(path)
@@ -414,7 +420,7 @@ def load_scaled(path: Path, side: int) -> Optional[QImage]:
         return None
 
 
-def find_pair(ev: Path, final_dir=None) -> Optional[tuple]:
+def find_pair(ev: Path, final_dir=None) -> tuple | None:
     """(DNG de antes, JPEG de después) de un evento. Las finales van numeradas («37.jpg»), así que de qué foto viene
     cada una lo dicen sus metadatos (core.source_stem: el nombre del RAW o del DNG que dejó Camera Raw); si no lo
     dicen, el nombre del archivo. Se busca en las finales, luego en Retouch4me y luego en Imagen AI. None si no hay."""
@@ -426,10 +432,12 @@ def find_pair(ev: Path, final_dir=None) -> Optional[tuple]:
         # (14-dic-2026) evento terminado: los DNG sueltos en «Original» con el número de su final («… -7.dng» ↔ «7.jpg»)
         fin = Path(final_dir) if final_dir is not None else ev / core.LUMINAR_SUBFOLDER
         por_n = {int(q.stem.rsplit(" -", 1)[1]): q for q in named}
-        ns = sorted(n for n in por_n if (fin / f"{n}.jpg").is_file())
+        js = {n: q for n in por_n if (q := fin / f"{n}.jpg").is_file()}
+        js.update({n: q for k, n in core.renamed_finals(ev).items() if n in por_n and (q := fin / k).is_file()})      # («Iglesia 012.jpg»)
+        ns = sorted(js)
         if ns:
             n = ns[len(ns) // 3] if len(ns) > 2 else ns[0]     # una del medio (no la primera: suele ser un detalle)
-            return por_n[n], fin / f"{n}.jpg"
+            return por_n[n], js[n]
     if not dng_dir.is_dir():
         return None
     dngs = {}
@@ -548,7 +556,7 @@ class ResultStrip(QWidget):
         self.setContentsMargins(0, 18, 0, 0)          # (aire con el título; sin fotos se esconde entera)
         self.setMaximumWidth(1040)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.paths: List[Path] = []
+        self.paths: list[Path] = []
         self.imgs: dict = {}
         self.fade: dict = {}
         self.cur, self.k = 0, 1.0
@@ -562,7 +570,7 @@ class ResultStrip(QWidget):
     def sizeHint(self):  # noqa: N802
         return QSize(1040, 168)            # (centrada en su fila: sin esto la fila le daba 0 px de ancho)
 
-    def set_folder(self, folder: Optional[Path]):
+    def set_folder(self, folder: Path | None):
         """Las 12 primeras fotos finales de `folder` (None = se esconde). (14-dic-2026) Entra creciendo y se va
         encogiéndose (`anim.reveal` / `conceal`): antes sus 168 px aparecían y se iban de golpe y el lobby saltaba."""
         self._gen += 1

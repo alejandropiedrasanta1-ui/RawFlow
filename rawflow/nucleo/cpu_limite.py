@@ -17,7 +17,6 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
-from typing import List, Optional, Tuple
 
 BUSY = 90.0            # % de carga para contar como «todos los núcleos»
 LIGHT = (2.0, 35.0)    # % de carga «poca»: la CPU puede ir a su frecuencia máxima
@@ -29,12 +28,12 @@ MIN_LIGHT = 10
 EVERY = 2.0
 
 
-def _median(v: List[float]) -> float:
+def _median(v: list[float]) -> float:
     s = sorted(v)
     return s[len(s) // 2]
 
 
-def verdict(spans: List[Tuple[float, float]], base_mhz: float = 0, light: Optional[List[float]] = None) -> str:
+def verdict(spans: list[tuple[float, float]], base_mhz: float = 0, light: list[float] | None = None) -> str:
     """spans: [(punta %, sostenida %)] de cada tramo largo con todos los núcleos; light: rendimiento % con poca carga.
     Devuelve el aviso o ""."""
     good = [(p, s) for p, s in spans if p > 0 and s > 0]
@@ -47,7 +46,7 @@ def verdict(spans: List[Tuple[float, float]], base_mhz: float = 0, light: Option
     if sus >= RATIO * ref:
         return ""
     if base_mhz:
-        a, b = (f"{x * base_mhz / 100000:.1f} GHz".replace(".", ",") for x in (ref, sus))
+        a, b = (f"{x * base_mhz / 100000:.1f} GHz" for x in (ref, sus))
     else:
         a, b = f"{ref:.0f} %", f"{sus:.0f} %"
     return (f"La CPU va a {a} con poca carga, pero con todos los núcleos trabajando se queda en {b} ({len(good)} "
@@ -67,13 +66,13 @@ class Watch:
     """Mide en un hilo mientras dura el evento. `stop()` devuelve el aviso (o "")."""
 
     def __init__(self):
-        self.spans: List[Tuple[float, float]] = []
-        self.light: List[float] = []
+        self.spans: list[tuple[float, float]] = []
+        self.light: list[float] = []
         self._stop = threading.Event()
-        self._th: Optional[threading.Thread] = None
+        self._th: threading.Thread | None = None
         self.base_mhz = 0.0
 
-    def start(self) -> "Watch":
+    def start(self) -> Watch:
         if sys.platform != "win32" or not _desktop():
             return self
         self._th = threading.Thread(target=self._loop, name="cpu-limite", daemon=True)
@@ -160,7 +159,7 @@ class _Pdh:
                 raise OSError("PdhAddEnglishCounter")
             self.c.append(h)
 
-    def read(self) -> Tuple[Optional[float], Optional[float]]:
+    def read(self) -> tuple[float | None, float | None]:
         if self.pdh.PdhCollectQueryData(self.q):
             return None, None
         out = []

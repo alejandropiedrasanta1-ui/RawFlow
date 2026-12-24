@@ -16,7 +16,7 @@ import string
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from collections.abc import Callable, Iterable
 
 import psutil
 
@@ -35,6 +35,35 @@ def user_settings():
         TEST_DIR.mkdir(parents=True, exist_ok=True)
         return QSettings(str(TEST_DIR / "ajustes.ini"), QSettings.Format.IniFormat)
     return QSettings("RawFlow", "RawFlow")
+
+
+_SIN_TEXTO = ((MemoryError, "el equipo se quedó sin memoria"), (TimeoutError, "tardó demasiado en contestar"))
+
+
+def error_text(e: BaseException, n: int = 0) -> str:
+    """Lo que dice un error, nunca vacío (con `n`: solo su primera línea, hasta n letras). 23-dic-2026, «reintenta los pasos
+    para ver que nada esté fallando»: MemoryError y TimeoutError no traen texto, y con «str(e).splitlines()[0]» el propio
+    reintento se caía («list index out of range») y paraba el evento."""
+    t = str(e).strip()
+    if not t:
+        t = next((v for k, v in _SIN_TEXTO if isinstance(e, k)), "error sin explicación") + f" ({type(e).__name__})"
+    return t.splitlines()[0][:n].rstrip() if n else t
+
+
+def segun(n: int, texto: str) -> str:
+    """El texto en singular o en plural: «{n} foto[s] [va|van] sin retocar» → «1 foto va sin retocar», «1,044 fotos van sin
+    retocar». (23-dic-2026: los avisos decían «1 foto(s) salieron cortadas».)"""
+    def elige(m) -> str:
+        una, _, varias = m.group(1).rpartition("|")
+        return una if n == 1 else varias
+    return re.sub(r"\[([^\[\]]*)\]", elige, texto).replace("{n}", f"{n:,}")
+
+
+def resume_text(done: int, left: int) -> str:
+    """«661 ya estaban hechas; sigo con las 177 que faltan.» (la pantalla de proceso saca de ahí «661 / 838»). 23-dic-2026:
+    al reintentar con una hecha decía «1 ya estaban hechas»."""
+    return (f"{done} ya {'estaba hecha' if done == 1 else 'estaban hechas'}; sigo con "
+            + (f"la {left} que falta." if left == 1 else f"las {left} que faltan."))
 
 
 # Leer lo que escriben los programas de consola (tasklist, powercfg, schtasks, PowerShell, nvidia-smi…):
@@ -116,6 +145,7 @@ class Drive:
     total: int
     used: int
     removable: bool
+    vol: str = ""             # (23-dic-2026) cuál es (volume_id): en la misma letra puede haber ya otra
 
     @property
     def key(self) -> str:
@@ -132,7 +162,59 @@ def _win_volume(root: str):
         raise OSError(f"sin volumen en {root}")
     return buf.value, fs_buf.value
 
-_WIN_VOL_CACHE: dict = {}                # letra → (etiqueta, sistema de archivos, total, usado) mientras siga puesta
+
+
+_MAC_UUID: dict = {}                     # memoria puesta → su número (diskutil tarda: se le pregunta una vez)
+_TWINS: set = set()                      # identidades vistas en dos memorias puestas a la vez: ahí manda también la letra
+
+
+def _dcim_born(root: str) -> str:
+    """Cuándo se creó la carpeta DCIM de esa memoria, sin los cuartos de hora (FAT guarda la hora local); «» sin DCIM."""
+    try:
+        t = getattr(os.stat(os.path.join(root, "DCIM")), "st_birthtime", 0)
+    except OSError:
+        return ""
+    return f"-{int(t) % 900:03d}" if t else ""
+
+
+def volume_id(path: str) -> str:
+    """(23-dic-2026) De qué memoria (o disco) es esa ruta; «» si no hay nada puesto o no se sabe. La misma en otra letra da
+    lo mismo, y dos tarjetas con las MISMAS fotos (cámara de doble ranura), no. El número de serie solo no basta: las que
+    vienen formateadas de fábrica lo comparten y hay cámaras que ponen siempre el mismo; con él va cuándo se creó su DCIM.
+    Sin abrir ningún archivo: 0.05 ms."""
+    path = str(path)
+    if SYSTEM == "Windows":
+        import ctypes
+        sn = ctypes.c_ulong(0)
+        root = os.path.splitdrive(os.path.abspath(path))[0] + "\\"
+        if not ctypes.windll.kernel32.GetVolumeInformationW(ctypes.c_wchar_p(root), None, 0, ctypes.byref(sn), None, None,
+                                                            None, 0):
+            return ""
+        born = _dcim_born(root)
+        return f"{sn.value:08X}{born}" if sn.value or born else ""
+    if not path.startswith("/Volumes/"):
+        return "interno"                 # (el disco del equipo: siempre está)
+    root = "/".join(path.split("/")[:3])
+    try:
+        born = _dcim_born(root)
+        k = (root, os.stat(root).st_dev, born)
+        if k not in _MAC_UUID:
+            import plistlib
+            out = subprocess.run(["diskutil", "info", "-plist", root], capture_output=True, timeout=5).stdout
+            _MAC_UUID[k] = str(plistlib.loads(out).get("VolumeUUID") or "")
+        return _MAC_UUID[k] + born
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _note_twins(drives: list[Drive]) -> list[Drive]:
+    """Dos memorias puestas con la misma identidad: desde ahora no se busca ninguna de las dos en otra letra."""
+    vols = [d.vol for d in drives if d.vol]
+    _TWINS.update(v for v in vols if vols.count(v) > 1)
+    return drives
+
+
+_WIN_VOL_CACHE: dict = {}                # letra → (etiqueta, sistema de archivos, total, usado, cuál es) mientras siga puesta
 _WIN_BUS_EXTERNOS = {7, 12, 13}          # USB y tarjetas de memoria (SD, MMC); lo interno es SATA=11, NVMe=17, RAID=8…
 
 
@@ -197,14 +279,14 @@ def _mac_disk_info(mountpoint: str) -> dict:
     return info
 
 
-def list_drives() -> List[Drive]:
+def list_drives() -> list[Drive]:
     """Lista memorias, USB y discos externos (nunca los discos internos del equipo)."""
     if os.environ.get("RAWFLOW_SIN_APPS") == "1":
         # (17-dic-2026) En las pruebas, NUNCA las memorias de verdad: una ventana de prueba vio el disco «BODA» (G:,
         # 499 ARW en FOTOS) como memoria, empezó un evento en el Escritorio real y MOVIÓ 2 fotos del disco (se
         # devolvieron). Las pruebas de memorias usan carpetas suyas o simulan esta función.
         return []
-    drives: List[Drive] = []
+    drives: list[Drive] = []
     seen = set()
 
     if SYSTEM == "Windows":
@@ -230,15 +312,15 @@ def list_drives() -> List[Drive]:
             try:
                 if root not in _WIN_VOL_CACHE:      # etiqueta y tamaños se leen UNA vez por memoria: preguntarlos en
                     u = shutil.disk_usage(root)     # cada vuelta tarda (hasta 1 s en algunas USB) y la frena
-                    _WIN_VOL_CACHE[root] = _win_volume(root) + (u.total, u.used)
-                label, fstype, total, used = _WIN_VOL_CACHE[root]
+                    _WIN_VOL_CACHE[root] = _win_volume(root) + (u.total, u.used, volume_id(root))
+                label, fstype, total, used, vol = _WIN_VOL_CACHE[root]
             except Exception:
                 continue  # aún montándose, o ilegible
             presentes.add(root)
-            drives.append(Drive(root, label or f"Disco {root[:2]}", fstype, total, used, dtype == 2))
+            drives.append(Drive(root, label or f"Disco {root[:2]}", fstype, total, used, dtype == 2, vol))
         for root in [r for r in _WIN_VOL_CACHE if r not in presentes]:
             _WIN_VOL_CACHE.pop(root, None)             # la sacaron: la siguiente puede llamarse distinto
-        return drives
+        return _note_twins(drives)
 
     # macOS / Linux
     if SYSTEM == "Darwin":
@@ -271,8 +353,8 @@ def list_drives() -> List[Drive]:
                 continue  # Recovery, Preboot, particiones del disco interno…
             removable = removable or info.get("removable", False)
         drives.append(Drive(mp, os.path.basename(mp.rstrip("/")) or mp,
-                            p.fstype, u.total, u.used, removable))
-    return drives
+                            p.fstype, u.total, u.used, removable, volume_id(mp)))
+    return _note_twins(drives)
 
 
 # --------------------------------------------------------------------------
@@ -284,6 +366,7 @@ class RawFile:
     size: int
     mtime: float
     drive: str
+    vol: str = ""             # (23-dic-2026) cuál es su memoria (volume_id): la reconoce en otra letra, y a otra en la suya
 
     @property
     def ext(self) -> str:
@@ -292,7 +375,7 @@ class RawFile:
 
 @dataclass
 class ScanResult:
-    files: List[RawFile] = field(default_factory=list)
+    files: list[RawFile] = field(default_factory=list)
 
     @property
     def total_bytes(self) -> int:
@@ -301,7 +384,7 @@ class ScanResult:
     def by_format(self) -> collections.Counter:
         return collections.Counter(f.ext for f in self.files)
 
-    def event_date(self) -> Optional[dt.date]:
+    def event_date(self) -> dt.date | None:
         """Fecha más frecuente de las fotos (= día del evento)."""
         if not self.files:
             return None
@@ -348,77 +431,91 @@ def source_is_disk(root: str, fstype: str = "carpeta") -> bool:
     return bus not in _WIN_BUS_EXTERNOS and bus != -1
 
 
-def folder_drive(path) -> "Drive":
+def folder_drive(path) -> Drive:
     """Una carpeta arrastrada a RawFlow: se trata como una memoria más (pero nunca se expulsa)."""
     p = Path(path)
     return Drive(mountpoint=str(p), label=p.name or str(p), fstype="carpeta", total=0, used=0, removable=False)
 
 
-def scan_paths(paths, root: str, on_progress: Optional[Callable[[int, int], None]] = None,
-               should_stop: Callable[[], bool] = lambda: False) -> List[RawFile]:
+def scan_paths(paths, root: str, on_progress: Callable[[int, int], None] | None = None,
+               should_stop: Callable[[], bool] = lambda: False, unread: list | None = None) -> list[RawFile]:
     """Fotos arrastradas sueltas (o carpetas): sus RAW, con `root` como su «memoria»."""
-    found: List[RawFile] = []
+    found: list[RawFile] = []
+    vols: dict[str, str] = {}
     for x in paths:
         if should_stop():
             break
         if os.path.isdir(x):
-            for f in scan_drive(x, None, should_stop, skip_events=True):
-                found.append(RawFile(f.path, f.size, f.mtime, root))
+            for f in scan_drive(x, None, should_stop, skip_events=True, unread=unread):
+                found.append(RawFile(f.path, f.size, f.mtime, root, f.vol))
         elif os.path.splitext(x)[1].lower() in RAW_EXTENSIONS and not os.path.basename(x).startswith("._"):
             try:
                 st = os.stat(x)
             except OSError:
                 continue
             if st.st_size:
-                found.append(RawFile(str(x), st.st_size, st.st_mtime, root))
+                d = os.path.dirname(x)
+                if d not in vols:
+                    vols[d] = volume_id(x)
+                found.append(RawFile(str(x), st.st_size, st.st_mtime, root, vols[d]))
         if on_progress:
             on_progress(len(found), len(found))
     return found
 
 
+def _is_unread(folder: str, root: str, e: OSError) -> bool:
+    """¿Esa carpeta está ahí y no se deja leer (dañada, o el lector falla)? Las prohibidas de un disco de trabajo no
+    cuentan: ahí no hay fotos."""
+    return not isinstance(e, FileNotFoundError) and (not isinstance(e, PermissionError) or folder == root
+                                                     or "dcim" in re.split(r"[\\/]", folder.lower()))
+
+
 def scan_drive(root: str,
-               on_progress: Optional[Callable[[int, int], None]] = None,
-               should_stop: Callable[[], bool] = lambda: False, skip_events: bool = False) -> List[RawFile]:
+               on_progress: Callable[[int, int], None] | None = None,
+               should_stop: Callable[[], bool] = lambda: False, skip_events: bool = False,
+               unread: list | None = None) -> list[RawFile]:
     """Recorre una unidad (o una carpeta arrastrada) y devuelve sus archivos RAW. `skip_events`: no entra en las
-    carpetas de eventos ya hechos (así arrastrar el Escritorio nunca se lleva las fotos de otros eventos)."""
+    carpetas de eventos ya hechos (así arrastrar el Escritorio nunca se lleva las fotos de otros eventos). `unread`: ahí
+    quedan las carpetas que no se dejaron leer (23-dic-2026: se saltaban sin decirlo, y la memoria se expulsaba con sus
+    fotos dentro; si el fallo llegaba a mitad de la lista, la memoria se quedaba «analizando» para siempre)."""
     # (26-nov-2026) con os.scandir: en Windows el tamaño y la fecha vienen YA en el listado de la carpeta (sin abrir
     # cada foto). Antes, os.walk + os.stat por cada RAW: en una USB, una consulta por foto (≈1-3 ms cada una).
-    found: List[RawFile] = []
-    visited = 0
+    found: list[RawFile] = []
+    visited, vol = 0, volume_id(root)
     stack = [root]
     while stack:
         if should_stop():
             break
         d = stack.pop()
+        subdirs: list[str] = []
         try:
-            it = os.scandir(d)
-        except OSError:
-            continue
-        subdirs = []
-        with it:
-            for e in it:
-                name = e.name
-                try:
-                    if e.is_dir(follow_symlinks=False):
-                        if (name.lower() not in SKIP_DIRS and not name.startswith(".")
-                                and not (skip_events and is_event_dir(name))):
-                            subdirs.append(e.path)
-                        continue
-                except OSError:
-                    continue
-                visited += 1
-                if name.startswith("._"):  # basura de macOS en tarjetas FAT
-                    continue
-                if os.path.splitext(name)[1].lower() in RAW_EXTENSIONS:
+            with os.scandir(d) as it:
+                for e in it:
+                    name = e.name
                     try:
-                        st = e.stat()
+                        if e.is_dir(follow_symlinks=False):
+                            if (name.lower() not in SKIP_DIRS and not name.startswith(".")
+                                    and not (skip_events and is_event_dir(name))):
+                                subdirs.append(e.path)
+                            continue
                     except OSError:
                         continue
-                    if st.st_size == 0:
+                    visited += 1
+                    if name.startswith("._"):  # basura de macOS en tarjetas FAT
                         continue
-                    found.append(RawFile(e.path, st.st_size, st.st_mtime, root))
-                if on_progress and visited % 200 == 0:
-                    on_progress(visited, len(found))
+                    if os.path.splitext(name)[1].lower() in RAW_EXTENSIONS:
+                        try:
+                            st = e.stat()
+                        except FileNotFoundError:
+                            continue
+                        if st.st_size == 0:
+                            continue
+                        found.append(RawFile(e.path, st.st_size, st.st_mtime, root, vol))
+                    if on_progress and visited % 200 == 0:
+                        on_progress(visited, len(found))
+        except OSError as e:                         # (lo que ya se vio de ella vale)
+            if unread is not None and _is_unread(d, root, e):
+                unread.append(d)
         stack.extend(reversed(sorted(subdirs)))     # mismo orden que antes (carpetas en orden de nombre)
     if on_progress:
         on_progress(visited, len(found))
@@ -439,7 +536,7 @@ def clean_name(text: str) -> str:
 MESES = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 
 
-def date_name(d: Optional[dt.date] = None) -> str:
+def date_name(d: dt.date | None = None) -> str:
     """19 nov 2026"""
     d = d or dt.date.today()
     return f"{d.day} {MESES[d.month - 1]} {d.year}"
@@ -489,11 +586,11 @@ DIFF_PEOPLE = 0.05      # medido 28-71 %) · ≤5 % = OTRA gente (eventos distin
 #                         sin caras claras, deciden las horas
 
 
-def split_events(files: List[RawFile], gap: float = EVENT_GAP, min_size: int = EVENT_MIN,
+def split_events(files: list[RawFile], gap: float = EVENT_GAP, min_size: int = EVENT_MIN,
                  when: Callable[[RawFile], float] = shot_time, sure: float = EVENT_GAP_SURE,
-                 doubtful: Optional[Callable[[List[RawFile], List[RawFile], float], bool]] = None,
-                 people: Optional[Callable[[List[RawFile], List[RawFile]], Optional[float]]] = None
-                 ) -> List[List[RawFile]]:
+                 doubtful: Callable[[list[RawFile], list[RawFile], float], bool] | None = None,
+                 people: Callable[[list[RawFile], list[RawFile]], float | None] | None = None
+                 ) -> list[list[RawFile]]:
     """Separa las fotos en eventos por los HUECOS de tiempo entre tomas (no por la fecha: el reloj de la cámara puede
     estar mal; en «BODA 14 NOV YO» marcaba 2018) y por la GENTE: people(antes, después) dice qué parte de las caras
     principales se repite (seleccion_win.people_overlap). La misma gente = el mismo evento, aunque pase la noche; otra
@@ -501,7 +598,7 @@ def split_events(files: List[RawFile], gap: float = EVENT_GAP, min_size: int = E
     `gap` y `sure` separa solo si doubtful(antes, después, segundos) dice True. Dos memorias del mismo evento (dos
     cámaras) se juntan solas porque sus fotos se intercalan. Devuelve los eventos en orden, cada uno por hora."""
     groups = _gap_groups(files, gap, min_size, when)
-    out: List[List[RawFile]] = groups[:1]
+    out: list[list[RawFile]] = groups[:1]
     for prev, g in zip(groups, groups[1:]):
         hole = when(g[0]) - when(prev[-1])
         ov = people(prev, g) if people is not None else None
@@ -518,13 +615,13 @@ def split_events(files: List[RawFile], gap: float = EVENT_GAP, min_size: int = E
     return out
 
 
-def candidate_gaps(files: List[RawFile], when: Callable[[RawFile], float] = shot_time) -> List[tuple]:
+def candidate_gaps(files: list[RawFile], when: Callable[[RawFile], float] = shot_time) -> list[tuple]:
     """Los tramos vecinos separados por un hueco ≥ EVENT_GAP: [(antes, después)]. Es lo que mide people_overlap."""
     g = _gap_groups(files, EVENT_GAP, EVENT_MIN, when)
     return list(zip(g, g[1:]))
 
 
-def split_in_two(files: List[RawFile], when: Callable[[RawFile], float] = shot_time) -> List[List[RawFile]]:
+def split_in_two(files: list[RawFile], when: Callable[[RawFile], float] = shot_time) -> list[list[RawFile]]:
     """Dos eventos sí o sí (lo pediste con el botón y la detección no encontró dónde): por el hueco más largo, sin
     dejar un trozo de menos de EVENT_MIN fotos."""
     fs = sorted(files, key=when)
@@ -534,19 +631,19 @@ def split_in_two(files: List[RawFile], when: Callable[[RawFile], float] = shot_t
     return [fs[:i], fs[i:]]
 
 
-def doubtful_gaps(files: List[RawFile], when: Callable[[RawFile], float] = shot_time) -> List[tuple]:
+def doubtful_gaps(files: list[RawFile], when: Callable[[RawFile], float] = shot_time) -> list[tuple]:
     """Los huecos dudosos (entre EVENT_GAP y EVENT_GAP_SURE): [(fotos antes, fotos después, segundos)], para preguntar."""
-    found: List[tuple] = []
+    found: list[tuple] = []
     split_events(files, when=when, doubtful=lambda a, b, s: found.append((a, b, s)) or False)
     return found
 
 
-def _gap_groups(files: List[RawFile], gap: float, min_size: int, when) -> List[List[RawFile]]:
+def _gap_groups(files: list[RawFile], gap: float, min_size: int, when) -> list[list[RawFile]]:
     """Grupos separados por huecos ≥ `gap`, con los grupitos (< min_size) juntados a su vecino más cercano."""
     fs = sorted(files, key=when)
     if not fs:
         return []
-    groups: List[List[RawFile]] = [[fs[0]]]
+    groups: list[list[RawFile]] = [[fs[0]]]
     for a, b in zip(fs, fs[1:]):
         if when(b) - when(a) >= gap:
             groups.append([b])
@@ -610,8 +707,10 @@ class CopyStats:
     removed: int = 0          # RAW borrados de la memoria (modo mover)
     failed: int = 0
     bytes_done: int = 0
-    errors: List[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
     disk_full: bool = False   # (21-dic-2026) el disco del evento se llenó: las que faltan no se intentan
+    dest_gone: bool = False   # (23-dic-2026) la carpeta del evento ya no se ve (su disco se desconectó): tampoco
+    kept: list[RawFile] = field(default_factory=list)      # (23-dic-2026) copiadas que siguen también en su memoria
 
 
 def is_disk_full(e) -> bool:
@@ -622,6 +721,7 @@ def is_disk_full(e) -> bool:
 
 
 DISK_FULL_MSG = "no cabe: el disco del evento está lleno"
+DEST_GONE_MSG = "la carpeta del evento ya no se ve"
 
 
 def _same_content(a: str, b: Path) -> bool:
@@ -634,7 +734,7 @@ def _same_content(a: str, b: Path) -> bool:
         return False
 
 
-def _unique_target(dest_dir: Path, name: str, size: int, src: str = "", taken: Optional[set] = None):
+def _unique_target(dest_dir: Path, name: str, size: int, src: str = "", taken: set | None = None):
     """Devuelve (ruta, ya_existe_igual). Nunca pisa ni descarta una foto distinta:
       · mismo nombre y MISMO contenido (la misma memoria otra vez) → ya está, se salta;
       · mismo nombre (o mismo nombre base con otra extensión: DSC0001.ARW / DSC0001.CR3) y otra foto →
@@ -669,7 +769,7 @@ def _copy_times(src: str, dst) -> None:
 
 
 def copy_files(files: Iterable[RawFile], dest_dir: Path,
-               on_progress: Optional[Callable[[int, str], None]] = None,
+               on_progress: Callable[[int, str], None] | None = None,
                should_stop: Callable[[], bool] = lambda: False,
                move: bool = False) -> CopyStats:
     """Copia los RAW a dest_dir. Con move=True borra cada original de la memoria,
@@ -719,7 +819,7 @@ def copy_files(files: Iterable[RawFile], dest_dir: Path,
                 os.fsync(dst.fileno())          # que esté de verdad en el disco antes de borrar
             _copy_times(f.path, tmp)
             if os.path.getsize(tmp) != f.size:
-                raise IOError("el tamaño no coincide tras copiar")
+                raise OSError("el tamaño no coincide tras copiar")
             os.replace(tmp, target)
             stats.copied += 1
             if move:
@@ -735,10 +835,10 @@ def copy_files(files: Iterable[RawFile], dest_dir: Path,
     return stats
 
 
-def move_files_parallel(files: List[RawFile], dest_dir: Path,
-                        on_progress: Optional[Callable[[int, str], None]] = None,
+def move_files_parallel(files: list[RawFile], dest_dir: Path,
+                        on_progress: Callable[[int, str], None] | None = None,
                         should_stop: Callable[[], bool] = lambda: False,
-                        move: bool = True, on_file: Optional[Callable[[Path], None]] = None) -> CopyStats:
+                        move: bool = True, on_file: Callable[[Path], None] | None = None) -> CopyStats:
     """Como copy_files, pero más rápido: copia nativa de macOS (fcopyfile) y una tarea
     por memoria, así dos tarjetas se leen a la vez. Cada original se borra solo cuando su
     copia está completa, sincronizada en disco y con el mismo tamaño.
@@ -749,6 +849,20 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
     stats = CopyStats()
     lock = threading.Lock()
     reserved: set = set()
+    ids: dict[str, str] = {}
+
+    def suya(f: RawFile) -> bool:
+        """(23-dic-2026) ¿Lo que hay en esa ruta es ESA foto, en SU memoria? Si cambiabas la tarjeta en el mismo lector
+        antes de que acabara el paso 1, de la nueva se borraban las que se llamaban igual, sin copia en ningún sitio."""
+        if not same_photo(f.path, f):
+            return False
+        if not f.vol:
+            return True
+        if SYSTEM == "Windows":
+            return volume_id(f.path) == f.vol
+        if f.drive not in ids:                     # (Mac: preguntarlo tarda; una vez por memoria)
+            ids[f.drive] = volume_id(f.path)
+        return ids[f.drive] == f.vol
 
     def pick(name: str, size: int, src: str):
         with lock:                               # reserva por nombre base: dos memorias a la vez no chocan
@@ -775,13 +889,22 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
         if on_progress and kind in ("copied", "skipped", "failed"):
             on_progress(b, name)
 
-    def remove(f: RawFile, name: str):
+    def remove(f: RawFile, name: str, copia: Path):
         if not move:
             return
         try:
+            # (23-dic-2026) se borran al final de la memoria: si mientras tanto se soltó el disco del evento, ahí siguen
+            if stats.dest_gone or os.path.getsize(copia) != f.size:
+                raise OSError("su copia no se ve en la carpeta del evento")
+            if os.path.exists(f.path) and os.path.samefile(f.path, copia):
+                return                              # (ya estaba en el evento: es la única que hay)
+            if os.path.exists(f.path) and not suya(f):
+                raise OSError("en su sitio hay otra foto: ¿cambiaste la memoria?")
             os.remove(f.path)
             done(0, name, "removed")
         except Exception as e:  # noqa: BLE001
+            with lock:
+                stats.kept.append(f)
             done(0, name, "removed_err", str(e))
 
     def fail(f: RawFile, name: str, tmp: Path, e: Exception):
@@ -792,6 +915,9 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
         if is_disk_full(e):                         # (21-dic-2026) se llenó el disco: las que faltan ya no se intentan
             stats.disk_full = True
             done(f.size, name, "failed", DISK_FULL_MSG)
+        elif not dest_dir.is_dir():                 # (antes se intentaban todas, y se le echaba la culpa al lector)
+            stats.dest_gone = True
+            done(f.size, name, "failed", DEST_GONE_MSG)
         else:
             done(f.size, name, "failed", str(e))
 
@@ -806,12 +932,15 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            _copy_times(f.path, tmp)
+            st = os.stat(f.path)
+            if not _same_stat(st.st_size, st.st_mtime, f):      # (RAW sin comprimir: todos pesan igual)
+                raise OSError("ya no es la misma foto en la memoria")
+            os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
             if os.path.getsize(tmp) != f.size:
-                raise IOError("el tamaño no coincide tras copiar")
+                raise OSError("el tamaño no coincide tras copiar")
             os.replace(tmp, target)
             done(f.size, name, "copied")
-            ok_list.append((f, name))
+            ok_list.append((f, name, target))
             if on_file is not None:
                 try:
                     on_file(target)
@@ -820,7 +949,7 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
         except Exception as e:  # noqa: BLE001
             fail(f, name, tmp, e)
 
-    def one_drive(group: List[RawFile]):
+    def one_drive(group: list[RawFile]):
         # (4.26) La lectura de la tarjeta manda (≈75 MB/s medidos): mientras se lee una foto, otro hilo cierra la
         # anterior (fsync + comprobar) y las originales se borran AL FINAL de la memoria, no entre lectura y lectura.
         # Cada original solo se borra si su copia quedó completa, en disco y con el mismo tamaño (como antes).
@@ -831,13 +960,13 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
                     if should_stop():
                         return
                     name = os.path.basename(f.path)
-                    if stats.disk_full:                 # (21-dic-2026) lleno: siguen en la memoria, sin intentarlas
-                        done(f.size, name, "failed", DISK_FULL_MSG)
+                    if stats.disk_full or stats.dest_gone:      # (21-dic-2026) lleno: siguen en la memoria, sin intentarlas
+                        done(f.size, name, "failed", DISK_FULL_MSG if stats.disk_full else DEST_GONE_MSG)
                         continue
                     target, same = pick(name, f.size, f.path)
                     if same:
                         done(f.size, name, "skipped")
-                        ok_list.append((f, name))
+                        ok_list.append((f, name, target))
                         continue
                     tmp = target.with_name(target.name + ".part")
                     try:
@@ -848,8 +977,8 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
                     closer.submit(finish, f, name, tmp, target, ok_list)
             finally:
                 closer.shutdown(wait=True)              # todas cerradas antes de borrar nada
-                for f, name in list(ok_list):
-                    remove(f, name)
+                for f, name, copia in list(ok_list):
+                    remove(f, name, copia)
 
     # Dos memorias con LAS MISMAS fotos (cámara con doble ranura en espejo): leídas a la vez, la segunda no veía aún
     # la copia de la primera (a medio escribir) y guardaba la misma foto otra vez como «DSC0001_1» → el evento entero
@@ -860,7 +989,7 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
         k = (os.path.basename(f.path).lower(), f.size)
         (repetidas if k in seen else primero).append(f)
         seen.add(k)
-    groups: Dict[str, List[RawFile]] = {}
+    groups: dict[str, list[RawFile]] = {}
     for f in primero:
         groups.setdefault(f.drive, []).append(f)
     with ThreadPoolExecutor(max_workers=max(1, min(4, len(groups)))) as ex:
@@ -870,12 +999,406 @@ def move_files_parallel(files: List[RawFile], dest_dir: Path,
     return stats
 
 
+# ---- (23-dic-2026) el paso 1 a medias
+MOVE_JOB = ".rawflow_por_copiar.json"     # en la carpeta del evento, solo mientras dura el paso 1
+
+
+def photo_row(f: RawFile) -> list:
+    """Una foto, como se guarda (aquí y en la cola). Si hay dos memorias iguales puestas, la suya es la de su letra."""
+    return [f.path, int(f.size), float(f.mtime), f.drive, "" if f.vol in _TWINS else f.vol]
+
+
+def photo_from(row) -> RawFile:
+    p, s, m, d, *v = row                  # (las listas de antes no llevaban el número de serie)
+    return RawFile(str(p), int(s), float(m), str(d), str(v[0]) if v else "")
+
+
+def move_job_save(event_dir: Path, files: Iterable[RawFile], eject=(), copy_roots=()) -> None:
+    """Qué fotos hay que pasar al evento, apuntado en su carpeta antes de empezar. Si RawFlow se cierra a mitad (se va
+    la luz, se cuelga), al reabrirlo «Reintentar» copia las que faltan. Antes seguía SOLO con las ya copiadas (con 522
+    de 1.044, medio evento) y lo decía al terminar."""
+    import json
+    f = Path(event_dir) / MOVE_JOB
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"fotos": [photo_row(q) for q in files],
+                       "expulsar": [str(m) for m in eject], "copiar": [str(r) for r in copy_roots]}, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())         # en el disco YA: es justo para cuando se va la luz (el 21-dic, lo último
+        os.replace(tmp, f)                # escrito en registro.log quedó en ceros)
+    except OSError:
+        pass                              # (disco lleno o de solo lectura: ya lo dirá la copia)
+
+
+def move_job_done(event_dir: Path) -> None:
+    try:
+        (Path(event_dir) / MOVE_JOB).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _same_stat(size: int, mtime: float, f: RawFile) -> bool:
+    """Mismo tamaño y misma fecha: ±2 s (FAT y exFAT los cuentan de dos en dos) o una hora justa (FAT guarda la hora
+    local: cambio de horario)."""
+    d = abs(mtime - f.mtime)
+    return size == f.size and (d <= 2.0 or abs(d - 3600.0) <= 2.0)
+
+
+def same_photo(path: str, f: RawFile) -> bool:
+    """¿En esa ruta está ESA foto? El nombre no basta: con otra tarjeta en la misma letra (numeración que se reinicia, dos
+    cámaras iguales) entraban en el evento, y se borraban de su tarjeta, las fotos de otro."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return _same_stat(st.st_size, st.st_mtime, f)
+
+
+def _same_shot(now: RawFile, f: RawFile) -> bool:
+    """La foto que hay ahora en ese sitio, ¿se tomó a la hora que decía el archivo de aquella? La cámara apunta las dos al
+    disparar (el archivo, hasta que vacía el búfer; la zona horaria las separa en cuartos de hora justos). Así se reconoce
+    la que calificaste con un programa que escribe dentro del RAW: cambian su tamaño y su fecha, y es la misma."""
+    t = shot_time(now)
+    d = f.mtime - t
+    return t != now.mtime and abs(d) <= 14 * 3600 + 60 and (d + 5.0) % 900.0 <= 65.0
+
+
+def _raws_in(folder: str, unread: set | None = None) -> dict[str, tuple[int, float]] | None:
+    """Los RAW de una carpeta, {nombre en minúsculas: (tamaño, fecha)}, de una sola lectura (preguntando foto a foto, con
+    3,000 en una tarjeta la ventana se quedaba parada). None: la carpeta no se ve (en `unread`, si está y no se deja leer)."""
+    out: dict[str, tuple[int, float]] = {}
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if os.path.splitext(e.name)[1].lower() in RAW_EXTENSIONS and not e.name.startswith("."):
+                    try:
+                        st = e.stat()
+                    except FileNotFoundError:
+                        continue
+                    out[e.name.lower()] = (st.st_size, st.st_mtime)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        if unread is not None:
+            unread.add(folder)
+        return None
+    return out
+
+
+class EventPhotos:
+    """¿Esa foto de la memoria ya está en el evento? Con su nombre, o «_1», «_2»… si ya había otra con ese nombre; mismo
+    tamaño y misma fecha (la copia conserva la suya; _same_stat): con RAW sin comprimir, todas las fotos pesan igual."""
+
+    def __init__(self, event_dir: Path):
+        self.ya: dict[str, list[tuple[int, float]]] = {}
+        raw = raw_dir(Path(event_dir))
+        for c in (raw, raw / GOOD_SUBFOLDER, raw / BAD_SUBFOLDER):
+            for name, st in (_raws_in(str(c)) or {}).items():
+                if "-dxo" not in name:
+                    self.apunta(name, *st)
+
+    def apunta(self, name: str, size: int, mtime: float) -> None:
+        self.ya.setdefault(name.lower(), []).append((size, mtime))
+
+    def __len__(self) -> int:
+        return sum(map(len, self.ya.values()))
+
+    def __call__(self, f: RawFile) -> bool:
+        stem, ext = os.path.splitext(os.path.basename(f.path).lower())
+        return any(_same_stat(s, t, f)
+                   for k in range(10) for s, t in self.ya.get(f"{stem}_{k}{ext}" if k else stem + ext, ()))
+
+
+def _photo_root(f: RawFile) -> str:
+    """La raíz de su memoria (o la carpeta arrastrada); de una foto arrastrada suelta, su carpeta."""
+    return f.drive if f.drive and f.path.startswith(f.drive) else os.path.dirname(f.path)
+
+
+def _is_folder(root: str) -> bool:
+    """¿Es una carpeta arrastrada, y no una memoria entera?"""
+    if SYSTEM == "Windows":
+        return bool(os.path.splitdrive(root)[1].strip("\\/"))
+    return not re.fullmatch(r"/Volumes/[^/]+/?", root)
+
+
+def card_there(f: RawFile) -> bool:
+    """¿Está puesta la memoria de esa foto? La suya: en su letra puede haber ya otra (sin número de serie no se sabe)."""
+    root = _photo_root(f)
+    return bool(f.vol) and os.path.isdir(root) and volume_id(root) == f.vol
+
+
+def own_cards(mounts: Iterable[str], files: Iterable[RawFile]) -> list[str]:
+    """De las memorias que hay que expulsar, las que siguen puestas y son las de esas fotos: si en su letra ya hay otra
+    tarjeta, expulsarla parecería decir que está copiada."""
+    vols = {f.drive: f.vol for f in files if f.vol}
+    return [m for m in mounts if os.path.exists(m) and (m not in vols or volume_id(m) == vols[m])]
+
+
+def _rescue_parts(event_dir: Path, files: Iterable[RawFile]) -> None:
+    """(23-dic-2026) Una copia entera que se quedó en «.part»: el disco del evento se soltó justo al ponerle su nombre, con la
+    foto ya quitada de la memoria, y al acabar el evento se borraba como un resto. Entera = su tamaño y su fecha, que es lo
+    último que se le pone, ya escrita en el disco."""
+    raw, suyas = raw_dir(Path(event_dir)), None
+    for t in raw.glob("*.part"):
+        if suyas is None:
+            suyas = {}
+            for f in files:
+                suyas.setdefault(os.path.basename(f.path).lower(), []).append(f)
+        final = t.with_name(t.name[:-len(".part")])
+        try:
+            st = t.stat()
+            if not final.exists() and any(_same_stat(st.st_size, st.st_mtime, f)
+                                          for f in suyas.get(re.sub(r"_\d$", "", final.stem.lower()) + final.suffix.lower(),
+                                                             suyas.get(final.name.lower(), ()))):
+                os.replace(t, final)
+        except OSError:
+            pass
+
+
+def _same_batch(pares: list[tuple[RawFile, RawFile]]) -> bool:
+    """De una carpeta del disco, (la de ahora, la de la lista) con el mismo nombre y peso: ¿son esas, con la hora corregida?
+    Todas las tomas se movieron lo mismo. Si vaciaste la carpeta y volcaste otra tarjeta, cada una da lo suyo."""
+    d = [shot_time(n) - q.mtime for n, q in pares]
+    return len(d) > 2 and max(d) - min(d) <= 130.0
+
+
+def photos_left(event_dir: Path, files: Iterable[RawFile], eject=(), copy_roots=()):
+    """De estas fotos, lo que le falta al paso 1: (las que se ven en su memoria, las que no se ven ni están copiadas,
+    memorias a expulsar, carpetas que se copian). None = no falta nada. Las ya copiadas que siguen en su memoria también
+    salen: se comparan y se quitan de ella.
+      · Su memoria es la que da su mismo volume_id, en la letra que sea: solo de esa se quitan fotos.
+      · Si no está puesta y otra tiene esas mismas fotos (la segunda ranura de la cámara), se copian de ahí y ahí se quedan:
+        antes se tomaba por la suya con otra letra, y el respaldo acababa vacío y expulsado."""
+    files = list(files)
+    _rescue_parts(event_dir, files)
+    esta, roots = EventPhotos(event_dir), {str(r) for r in copy_roots}
+    carpetas: dict[str, dict[str, tuple[int, float]] | None] = {}      # cada carpeta se mira UNA vez
+    unread: set = set()                            # …y las que están y no se dejan leer
+    montadas: list[Drive] | None = None
+
+    def puestas() -> list[Drive]:                  # (se miran UNA vez: con un disco dormido, cada vez son segundos)
+        nonlocal montadas
+        if montadas is None:
+            montadas = list_drives()
+        return montadas
+
+    def vista(p: str) -> tuple[int, float] | None:
+        d, name = os.path.split(p)
+        if d not in carpetas:
+            carpetas[d] = _raws_in(d, unread)
+        return (carpetas[d] or {}).get(name.lower())
+
+    def es(p: str, f: RawFile) -> bool:
+        st = vista(p)
+        return st is not None and _same_stat(*st, f)
+
+    def en(root: str, f: RawFile) -> str:
+        return os.path.join(root, f.path[len(f.drive):].lstrip("\\/"))
+
+    def otras(drive: str) -> list[str]:
+        """Dónde más puede estar: en cada memoria puesta (o en esa misma carpeta de ella, si era una carpeta)."""
+        resto = (os.path.splitdrive(drive)[1].lstrip("\\/") if SYSTEM == "Windows"
+                 else re.sub(r"^/Volumes/[^/]+/?", "", drive))
+        return [s for m in (d.mountpoint for d in puestas()) for s in ((m, os.path.join(m, resto)) if resto else (m,))]
+
+    def en_disco(root: str) -> bool:
+        """¿Es una carpeta de un disco, y no de una tarjeta?"""
+        return _is_folder(root) and not any(d.removable and root.lower().startswith(d.mountpoint.lower()) for d in puestas())
+
+    # 1 · dónde está ahora cada memoria: «» = fotos arrastradas sueltas (cada una en su carpeta), None = no está puesta
+    grupos: dict[tuple[str, str], list[RawFile]] = {}
+    for f in files:
+        grupos.setdefault((f.drive, f.vol), []).append(f)
+    donde: dict[tuple[str, str], str | None] = {}
+    for (drive, vol), g in grupos.items():
+        if not drive or not g[0].path.startswith(drive):
+            donde[drive, vol] = ""
+        elif os.path.isdir(drive) and (not vol or volume_id(drive) == vol):
+            donde[drive, vol] = drive
+        else:
+            donde[drive, vol] = next((r for r in otras(drive) if vol and vol not in _TWINS and volume_id(r) == vol
+                                      and any(es(en(r, f), f) for f in g)), None)
+    propias = {r for r in donde.values() if r}
+
+    # 2 · foto a foto
+    left, lost, copias, tal_cual = [], [], {}, set()
+    raras = []                                     # en su sitio, pero con otro tamaño o fecha que al leerla
+    for f in files:
+        k = (f.drive, f.vol)
+        root = donde[k]
+        if root is None:
+            if esta(f):
+                continue
+            r = next((r for r in otras(f.drive) if r not in propias and es(en(r, f), f)), None)
+            if r is None:
+                lost.append((k, f))
+            else:
+                copias.setdefault(r, volume_id(r))
+                left.append(RawFile(en(r, f), f.size, f.mtime, r, copias[r]))
+            continue
+        q = RawFile(en(root, f), f.size, f.mtime, root, f.vol) if root not in ("", f.drive) else f
+        st = vista(q.path)
+        if st is not None and _same_stat(*st, f):
+            tal_cual.add(k)
+            if f.drive not in roots or not esta(f):       # (de una carpeta que se copia no se quita nada)
+                left.append(q)
+        elif not esta(f):
+            if os.path.dirname(q.path) in unread:         # (no la borraste: su carpeta no se deja leer. Que lo intente la
+                left.append(q)                            # copia, y si no puede, que lo diga)
+            else:
+                (raras if st is not None else lost).append((k, q))
+
+    # 3 · la misma foto, cambiada después de leerla (estrellas, la hora corregida): vale si otras de su memoria siguen tal
+    # cual, si se tomó a la hora que decía su archivo, o si es de una carpeta del disco, pesa lo mismo y todas se movieron lo
+    # mismo. Una tarjeta vaciada y usada otra vez (o su carpeta en el disco) puede repetir los nombres: esas no
+    lotes: dict[tuple[str, str], bool] = {}
+    actual = lambda q: RawFile(q.path, *vista(q.path), q.drive, q.vol)          # noqa: E731
+    for k, q in raras:
+        n = actual(q)
+        vale = k in tal_cual or _same_shot(n, q)
+        if not vale and k not in lotes:
+            lote = [(actual(x), x) for k2, x in raras if k2 == k]
+            lotes[k] = en_disco(_photo_root(q)) and all(a.size == b.size for a, b in lote) and _same_batch(lote)
+        if vale or lotes[k]:
+            if k[0] not in roots or not esta(n):
+                left.append(n)
+        else:
+            lost.append((k, q))
+
+    # 4 · su memoria está y la foto no: ¿la moviste, o cambiaste el nombre de su carpeta? Se busca en toda ella
+    usadas, siguen = {q.path for q in left}, []
+    sitios: dict[str, dict[tuple[str, int], list[RawFile]]] = {}
+    for k, q in lost:
+        x, root = None, donde[k]
+        if root:
+            if root not in sitios:
+                sitios[root] = {}
+                for y in scan_drive(root, skip_events=True):
+                    sitios[root].setdefault((os.path.basename(y.path).lower(), y.size), []).append(y)
+            x = next((y for y in sitios[root].get((os.path.basename(q.path).lower(), q.size), ())
+                      if y.path not in usadas and _same_stat(y.size, y.mtime, q)), None)
+        if x is None:
+            siguen.append(q)
+        else:
+            usadas.add(x.path)
+            left.append(RawFile(x.path, x.size, x.mtime, root, q.vol))
+
+    for q in left:                        # dos memorias con las MISMAS fotos (doble ranura): con una puesta basta
+        esta.apunta(os.path.basename(q.path), q.size, q.mtime)
+    lost = [q for q in siguen if not esta(q)]
+    if not left and not lost:
+        return None
+    ahora = {k[0]: r for k, r in donde.items() if r}
+    return left, lost, [ahora.get(m, m) for m in eject], roots | {ahora[r] for r in roots if r in ahora} | set(copias)
+
+
+def card_missing(left: Iterable[RawFile], lost: Iterable[RawFile]) -> list[RawFile]:
+    """De las que no se ven, las de una memoria (o una carpeta) que no está puesta. Las demás faltan sueltas en una que sí
+    está: las borró alguien."""
+    vistas, puesta = {f.drive for f in left}, {}
+
+    def esta_puesta(f: RawFile) -> bool:
+        k = (os.path.dirname(f.path), f.drive, f.vol)
+        if k not in puesta:               # (sin número de serie: si se ve alguna otra foto suya)
+            puesta[k] = os.path.isdir(k[0]) and (card_there(f) if f.vol else f.drive in vistas)
+        return puesta[k]
+    return [f for f in lost if not esta_puesta(f)]
+
+
+def too_many_gone(n: int, total: int) -> bool:
+    """¿Son tantas las que ya no están que hay que preguntar antes de seguir? Borrar unas pruebas de la tarjeta es normal;
+    que falte más de una de cada diez, no: el evento saldría a medias."""
+    return n > max(5, total // 10)
+
+
+def _move_job_read(event_dir: Path):
+    """La lista de su carpeta: (fotos, memorias a expulsar, carpetas que se copian). None = no hay, o no se puede leer."""
+    import json
+    try:
+        d = json.loads((Path(event_dir) / MOVE_JOB).read_text(encoding="utf-8"))
+        return ([photo_from(x) for x in d["fotos"]], [str(m) for m in d.get("expulsar", [])],
+                {str(r) for r in d.get("copiar", [])})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def disk_name(path) -> str:
+    """El disco de una ruta, para decirlo: «E:» (o su nombre en el Mac)."""
+    p = Path(path)
+    return p.parts[2] if len(p.parts) > 2 and p.parts[1] == "Volumes" else p.drive or p.anchor
+
+
+def disk_there(path) -> bool:
+    """¿Está conectado el disco de esa ruta? (no mira la carpeta)."""
+    p = Path(path)
+    raiz = Path(*p.parts[:3]) if len(p.parts) > 2 and p.parts[1] == "Volumes" else Path(p.anchor or "/")
+    return os.path.isdir(raiz)
+
+
+def event_renamed(event_dir: Path, files: Iterable[RawFile], skip=()) -> Path:
+    """La carpeta de ese evento, aunque le cambiaras el nombre con el paso 1 a medias: la de al lado con la lista de esas
+    mismas fotos. La cola empezaba otra con el nombre de antes, y el evento quedaba partido en dos."""
+    ev, suyas = Path(event_dir), {f.path: f for f in files}
+    if suyas and not ev.exists():
+        try:
+            for d in sorted(ev.parent.iterdir()):
+                # (`skip`: eventos que dejaste con «Proyecto nuevo»; el nuevo, con las mismas fotos, se metía en ellos)
+                job = _move_job_read(d) if (d / MOVE_JOB).is_file() and str(d) not in skip else None
+                # (la fecha también: con RAW sin comprimir, otra boda repite ruta y peso)
+                if job and any(f.path in suyas and _same_stat(f.size, f.mtime, suyas[f.path]) for f in job[0]):
+                    return d
+        except OSError:
+            pass
+    return ev
+
+
+def pending_event(bases: Iterable, files: Iterable[RawFile], skip=()) -> tuple[Path | None, int]:
+    """(23-dic-2026) De qué evento cortado a mitad del paso 1 son las fotos de una memoria recién puesta, y cuántas de ellas le
+    faltan; (None, 0) si de ninguno. Se mira en la lista que deja el paso 1 en la carpeta de cada evento: la ventana solo se
+    acordaba del ÚLTIMO que se paró, y con otro entre medias (o con la carpeta renombrada), al volver la memoria empezaba OTRO
+    evento con lo que faltaba de la boda."""
+    clave = lambda f: (os.path.basename(f.path).lower(), f.size)      # noqa: E731
+    suyas: dict[tuple[str, int], list[RawFile]] = {}
+    for f in files:
+        suyas.setdefault(clave(f), []).append(f)
+    vistas, mejor = {os.path.normcase(str(p)) for p in skip}, (None, 0, 0)
+    for base in bases:
+        try:
+            with os.scandir(base) as it:
+                carpetas = [Path(e.path) for e in it if e.is_dir()]
+        except OSError:
+            continue
+        for d in carpetas:
+            k = os.path.normcase(str(d))
+            job = _move_job_read(d) if k not in vistas and (d / MOVE_JOB).is_file() else None
+            vistas.add(k)
+            mias = [q for q in job[0] if any(_same_stat(f.size, f.mtime, q) for f in suyas.get(clave(q), ()))] if job else []
+            if len(mias) > mejor[2]:
+                ya = EventPhotos(d)
+                mejor = d, sum(not ya(q) for q in mias) or len(mias), len(mias)
+    return mejor[:2]
+
+
+def move_job_left(event_dir: Path):
+    """Lo que le falta a un paso 1 que se quedó a medias, según la lista de su carpeta (ver photos_left). None = nada."""
+    job = _move_job_read(event_dir)
+    if job is None:
+        return None
+    out = photos_left(event_dir, *job)
+    if out is None:
+        move_job_done(event_dir)
+        return None
+    return out
+
+
 # --------------------------------------------------------------------------
 # DxO
 # --------------------------------------------------------------------------
-def find_dxo_apps() -> List[str]:
+def find_dxo_apps() -> list[str]:
     """Busca DxO PureRAW / PhotoLab instalados. Lo más nuevo primero."""
-    found: List[str] = []
+    found: list[str] = []
     if SYSTEM == "Darwin":
         patterns = [
             "/Applications/DxO PureRAW*.app",
@@ -984,7 +1507,7 @@ def eject_drive(mountpoint: str) -> bool:
         return False
 
 
-def release_drive(mountpoint: str) -> Optional[str]:
+def release_drive(mountpoint: str) -> str | None:
     """Mac: deja la memoria lista para sacarla SIN expulsarla: la desmonta (todo escrito, nada abierto) pero el lector
     sigue viéndola, así RawFlow sabe cuándo la retiras de verdad (desaparece /dev/diskN; ver drive_present).
     Devuelve el disco que vigilar («disk4»), "" si ya no estaba montada, o None si no se pudo (sigue ocupada)."""
@@ -1247,7 +1770,37 @@ def _rename_retry(old: Path, new: Path, tries: int = 6) -> None:
             time.sleep(0.25)
 
 
-def migrate_event_layout(ev) -> List[str]:
+def unlink_retry(path: Path, tries: int = 12) -> None:
+    """(23-dic-2026) Borrar con la misma paciencia que replace_retry (≈3 s): un JPEG cortado que alguien tiene abierto un
+    instante gastaba un intento entero del paso."""
+    import time
+    for i in range(tries):
+        try:
+            Path(path).unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if i == tries - 1 or SYSTEM != "Windows":
+                raise
+            time.sleep(0.25)
+
+
+def replace_retry(src: Path, dst: Path, tries: int = 12) -> None:
+    """(23-dic-2026) os.replace con paciencia (≈3 s). En Windows, una foto que otro programa tiene abierta un instante
+    (miniaturas del Explorador, antivirus, Bridge) no se deja mover: en la Selección IA eso paraba el evento entero. Si
+    sigue abierta, un error que dice cuál es y qué hacer (es un OSError, como el de siempre)."""
+    import time
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as e:
+            if i == tries - 1 or SYSTEM != "Windows":
+                raise PermissionError(f"«{Path(src).name}» está abierta en otro programa y no se puede mover: "
+                                      "ciérralo y pulsa Reintentar.") from e
+            time.sleep(0.25)
+
+
+def migrate_event_layout(ev) -> list[str]:
     """Eventos de versiones anteriores → el orden de 4.59 (1 Original · 2 Fotos finales · 3 Presentación de fotos;
     DNG, Imagen y Retouch4me dentro de «1 Original»). Solo cambia carpetas de sitio (renombrar: instantáneo): no
     copia ni borra ninguna foto. Si ya existen las dos, junta lo que falte en la nueva. Devuelve lo que movió."""
@@ -1323,10 +1876,10 @@ def is_pureraw(app_path: str) -> bool:
     return "pureraw" in os.path.basename(app_path).lower()
 
 
-def pureraw_presets_file(app_path: str = "") -> Optional[Path]:
+def pureraw_presets_file(app_path: str = "") -> Path | None:
     ver = _version_of(app_path) or 6
     names = [f"DxO PureRAW {ver}", "DxO PureRAW 6"]
-    roots: List[Path] = []
+    roots: list[Path] = []
     if SYSTEM == "Darwin":
         roots = [Path.home() / "Library" / "DxO_Labs"]
     elif SYSTEM == "Windows":
@@ -1346,7 +1899,7 @@ def pureraw_presets_file(app_path: str = "") -> Optional[Path]:
     return None
 
 
-def list_pureraw_presets(app_path: str = "") -> List[str]:
+def list_pureraw_presets(app_path: str = "") -> list[str]:
     p = pureraw_presets_file(app_path)
     if not p:
         return []
@@ -1365,11 +1918,16 @@ DNG_COMPRESSION = 1
 # «DeepPRIME XD3 - DNG»; «DeepPRIME 3 - DNG» trae 3). Medido en los eventos reales: «Boda - 6 dic 2026» (A7 III,
 # 24 MP) 266 DNG XD3 + JPEG XL, 10,4 MB de media; «Boda - 5 dic 2026» (26 MP) 310, 18,5 MB.
 DXO_XD3 = 5
+# (23-dic-2026) Lo que el preajuste de PureRAW debe decir siempre: solo DNG, comprimido, con DeepPRIME XD3, y sin mandarlo a
+# otra app al acabar. Un TIFF o un JPEG además del DNG son 140 MB más por foto que RawFlow no usa.
+DXO_MUST = {"DngOutputFormat": True, "DngCompressionTypeSavedValue": DNG_COMPRESSION, "ProcessingTypedValue": DXO_XD3,
+            "JpegOutputFormat": False, "TiffOutputFormat": False, "SmartObjectFormat": False,
+            "ExportToApplicationActivatedValue": False}
 DNG_JPEG_XL = 52546                 # etiqueta TIFF 259 (Compression) de la imagen principal; 7 = JPEG sin pérdida
 
 
 def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
-                        subfolder: str = OUTPUT_SUBFOLDER, destination: Optional[Path] = None) -> str:
+                        subfolder: str = OUTPUT_SUBFOLDER, destination: Path | None = None) -> str:
     """Pone el preajuste primero. Con `destination`, los DNG van a esa carpeta exacta
     (p. ej. <evento>/DNGs); si no, a <carpeta de los RAW>/<subfolder>.
     Devuelve el nombre exacto del preajuste. Lanza RuntimeError si no existe."""
@@ -1393,19 +1951,14 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
             "SubfolderActivatedValue": False,
             "CustomDestinationFolderActivatedValue": True,
             "CustomDestinationFolderValue": str(destination),
-            "DngOutputFormat": True,
-            "DngCompressionTypeSavedValue": DNG_COMPRESSION,
-            "ProcessingTypedValue": DXO_XD3,
         }
     else:
         wanted = {
             "SubfolderActivatedValue": bool(subfolder),
             "SubfolderValue": subfolder,
             "CustomDestinationFolderActivatedValue": False,
-            "DngOutputFormat": True,
-            "DngCompressionTypeSavedValue": DNG_COMPRESSION,
-            "ProcessingTypedValue": DXO_XD3,
         }
+    wanted.update({k: v for k, v in DXO_MUST.items() if v or k in match})     # (los «no» solo si esa versión los tiene)
     changed = data[0] is not match or any(match.get(k) != v for k, v in wanted.items())
     if changed:
         backup = path.with_name("ProcessingPresets.backup-antes-de-RawFlow.json")
@@ -1428,7 +1981,7 @@ def _batch_dir() -> Path:
     return Path(tempfile.gettempdir())
 
 
-def start_pureraw_batch(app_path: str, raw_paths: List[str]) -> Path:
+def start_pureraw_batch(app_path: str, raw_paths: list[str]) -> Path:
     """Manda los RAW a PureRAW para que los procese solo. Devuelve el batch file."""
     import uuid
     batch = _batch_dir() / f"DxO-BatchFile-RawFlow-{uuid.uuid4().hex[:12]}.txt"
@@ -1439,6 +1992,8 @@ def start_pureraw_batch(app_path: str, raw_paths: List[str]) -> Path:
     elif SYSTEM == "Windows":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        # (22-dic-2026) lanzarlo «minimizado» (STARTUPINFO) no sirve: DxO enseña su ventana igual, medido 3 y 3 veces. En
+        # un evento la mandan al monitor izquierdo winscreen._hook_loop (asoma 0,02-0,1 s) y minimize_quiet
         subprocess.Popen([app_path, *args], creationflags=flags, close_fds=True)
     else:
         subprocess.Popen([app_path, *args])
@@ -1519,7 +2074,8 @@ def finals_issues(folder, limit: int = 0) -> str:
 def jpeg_cut(path) -> bool:
     """(14-dic-2026) ¿JPEG cortado a medias? Vacío, o empieza como JPEG (FF D8) y su marca de fin (FF D9) no está en
     sus últimos 4 KB (detrás puede haber relleno o MPF): el programa se cerró o se paró escribiéndolo. Lo que no
-    empieza como JPEG no se juzga (no es de un programa del evento). Como `imagen_win._jpeg_complete` y
+    empieza como JPEG no se juzga (no es de un programa del evento), salvo si empieza por ceros: así queda un archivo a
+    medio guardar tras un corte de luz (con su nombre y su tamaño). Como `imagen_win._jpeg_complete` y
     `jpegmini_win._is_jpeg`, que ya lo miraban en Bridge y en JPEGmini."""
     try:
         with open(path, "rb") as f:
@@ -1527,7 +2083,7 @@ def jpeg_cut(path) -> bool:
             if not head:
                 return True
             if head != b"\xff\xd8":
-                return False
+                return head == b"\0\0"
             f.seek(0, 2)
             n = f.tell()
             f.seek(max(0, n - 4096))
@@ -1580,7 +2136,7 @@ def _mp4_boxes_ok(path, size: int) -> bool:
 _DNG_OK: dict = {}
 
 
-def dng_compression(path) -> Optional[int]:
+def dng_compression(path) -> int | None:
     """La compresión (etiqueta TIFF 259) de la imagen PRINCIPAL de un DNG (no de sus vistas previas): 52546 = JPEG
     XL, 7 = JPEG sin pérdida, 1 = sin comprimir. None si el archivo no lo dice (o no se puede leer)."""
     import struct
@@ -1624,7 +2180,7 @@ def dng_compression(path) -> Optional[int]:
     return None
 
 
-def dng_quality(dngs, sample: int = 6) -> Tuple[List[str], float]:
+def dng_quality(dngs, sample: int = 6) -> tuple[list[str], float]:
     """(problemas, MB de media) de los DNG de DxO: que sean DeepPRIME XD3 (lo dice su nombre, «…-DxO_DeepPRIME
     XD3.dng») y que la imagen vaya en JPEG XL. Se miran unos pocos repartidos (la cabecera, no la foto entera)."""
     dngs = [Path(q) for q in dngs]
@@ -1746,7 +2302,7 @@ NIVEL_MARK = b"rawflow:Nivelado"      # (8-dic-2026) o editada por RawFlow en ve
 EDIT_MARKS = (IMAGEN_MARK, NIVEL_MARK)
 
 
-def _xmp_blocks(p: Path) -> Optional[List[bytes]]:
+def _xmp_blocks(p: Path) -> list[bytes] | None:
     """XMP de un DNG/TIFF (etiqueta 700 del primer IFD) o de un JPEG (segmentos APP1). None = no se pudo leer
     la estructura (entonces se busca en el archivo entero)."""
     import struct
@@ -1815,7 +2371,7 @@ def has_imagen_edits(p) -> bool:
         return False
 
 
-def parse_volume_health(text: str) -> List[Tuple[str, str, str]]:
+def parse_volume_health(text: str) -> list[tuple[str, str, str]]:
     """Líneas «G|MI BODA|Warning» (salida de failing_drives) → [("G", "MI BODA", "Warning")], sin las sanas."""
     out = []
     for line in (text or "").splitlines():
@@ -1825,7 +2381,7 @@ def parse_volume_health(text: str) -> List[Tuple[str, str, str]]:
     return out
 
 
-def failing_drives(timeout: float = 15.0) -> List[Tuple[str, str, str]]:
+def failing_drives(timeout: float = 15.0) -> list[tuple[str, str, str]]:
     """(9-dic-2026, «XV años») Unidades que Windows marca con avería (Get-Volume: HealthStatus ≠ Healthy). La memoria
     USB G: «MI BODA» daba errores de lectura (eventos 51/153 de «disk») justo cuando Retouch4me se cayó (17:41) y cada
     vez que se abría Luminar (18:18, 18:21, 18:23, 18:24): las 4 veces se quedó en blanco. Sin ella, Luminar abrió en
@@ -1898,7 +2454,7 @@ def event_unmark() -> None:
         pass
 
 
-def event_running() -> Optional[dict]:
+def event_running() -> dict | None:
     """La marca de un evento en marcha con su pid vivo, o None."""
     import json
     try:
@@ -1930,7 +2486,7 @@ def trailer_just_opened(window_s: float = 90.0) -> bool:
 KEEP_BAD_JPEGS = 10           # JPEG malos guardados como prueba (~12 MB cada uno): los más nuevos
 
 
-def keep_bad_jpeg(p, dng_dir=None) -> Optional[Path]:
+def keep_bad_jpeg(p, dng_dir=None) -> Path | None:
     """(9-dic-2026, «XV años»: Bridge sacó IMG_1408.jpg sin las ediciones de Imagen y el arreglo lo BORRÓ: no quedó
     nada para saber por qué) El JPEG sin Imagen se MUEVE a «diagnostico» con un .txt de lo que se sabe (su XMP, el de
     su DNG, horas), en vez de borrarlo. Devuelve dónde quedó (None si no se pudo: entonces se borra, como antes)."""
@@ -1974,9 +2530,29 @@ def keep_bad_jpeg(p, dng_dir=None) -> Optional[Path]:
         return None
 
 
-def without_imagen(paths) -> List[Path]:
+def without_imagen(paths) -> list[Path]:
     """Las que NO llevan las ediciones de Imagen."""
     return [Path(p) for p in paths if not has_imagen_edits(p)]
+
+
+# (23-dic-2026, «verifica que Imagen tenga su perfil con sus 5 herramientas activadas») Lo que cada herramienta de IA de
+# Imagen deja escrito en el DNG. Medido en «Boda - 12 dic 2026» (682 DNG): recorte y giro en 682, máscara de fondo en 682,
+# la de sujeto en 676 y dientes en 374 (las fotos donde se ven).
+IMAGEN_TOOL_XMP = {"recortar": rb'crs:HasCrop(?:="|>)True', "enderezar": rb'crs:CropAngle(?:="|>)[-+]?(?!0+(?:\.0*)?["<])[0-9.]',
+                   "sujeto": rb'Imagen Subjects? Mask', "dientes": rb'Imagen Masks - Whiten Teeth',
+                   "fondo": rb'Imagen Background Mask', "piel": rb'Imagen Masks - (?:Smooth )?Skin'}
+
+
+def imagen_tools_in(paths) -> dict[str, int]:
+    """En cuántas de estas fotos se ve cada herramienta de Imagen (solo lee sus metadatos: 682 DNG, unos 2 s)."""
+    import re
+    rx = {k: re.compile(v) for k, v in IMAGEN_TOOL_XMP.items()}
+    out = dict.fromkeys(rx, 0)
+    for p in paths:
+        data = b"".join(_xmp_blocks(Path(p)) or [])
+        for k, r in rx.items():
+            out[k] += bool(r.search(data))
+    return out
 
 
 def source_stem(p) -> str:
@@ -2019,15 +2595,27 @@ def files_settled(paths, wait: float = 0.6) -> bool:
     return a == sizes() and all(v > 0 for v in a.values())
 
 
-def remove_broken_dngs(out_dir: Path) -> List[str]:
+def remove_broken_dngs(out_dir: Path) -> list[str]:
     """Borra los DNG cortados (para que DxO los vuelva a hacer). Devuelve sus nombres."""
     gone = []
+    ev = event_of_dngs(out_dir)
+    # (23-dic-2026) solo si está su RAW para rehacerlo: de una recuperada de un evento terminado, ese DNG es lo único que queda
+    raws = {p.stem.lower() for p in originals(ev)} if raw_dir(ev) in Path(out_dir).parents and raw_dir(ev) != ev else None
     if out_dir.is_dir():
         for p in out_dir.glob("*.dng"):
             try:
-                if not dng_complete(p):
+                if dng_complete(p):
+                    continue
+                if raws is None or dng_base(p) in raws:
                     p.unlink()
                     gone.append(p.name)
+                    continue
+                mal = raw_dir(ev) / BAD_SUBFOLDER        # sin su RAW no se puede rehacer: ni se borra ni para el evento
+                mal.mkdir(exist_ok=True)
+                if not (mal / p.name).exists():
+                    replace_retry(p, mal / p.name)
+                    with open(mal / "motivos.txt", "a", encoding="utf-8") as fh:
+                        fh.write(f"{p.name}\tDNG dañado (se cortó al escribirlo) y su RAW ya no está\n")
             except OSError:
                 pass
     return gone
@@ -2100,7 +2688,7 @@ def raw_dir(event_dir: Path) -> Path:
 APARTADAS = ".rawflow_apartadas.json"     # en «2 DNGs»: fotos que un paso no pudo hacer tras todos sus reintentos
 
 
-def apartadas(event_dir: Path) -> Dict[str, str]:
+def apartadas(event_dir: Path) -> dict[str, str]:
     """{nombre base en minúsculas: motivo} de las fotos apartadas del evento (el resto sigue sin ellas)."""
     import json
     try:
@@ -2123,11 +2711,12 @@ def apartar(event_dir: Path, stems: Iterable[str], motivo: str) -> None:
     tmp.replace(f)
 
 
-def good_raws(event_dir: Path, exts: Optional[set] = None) -> List[Path]:
+def good_raws(event_dir: Path, exts: set | None = None) -> list[Path]:
     """Los RAW que siguen el proceso: los de «1 Original» (aún sin separar, o de antes de la Selección IA) y los de
     «1 Original/Fotos buenas». Nunca los de «Fotos malas»."""
     exts = exts or RAW_EXTENSIONS
-    out: List[Path] = []
+    out: list[Path] = []
+    hechas = delivered(event_dir)                  # (23-dic-2026) de un evento terminado: ya entregadas, no son trabajo
     for d in (raw_dir(event_dir), raw_dir(event_dir) / GOOD_SUBFOLDER):
         if d.is_dir():
             todos = [p for p in d.iterdir() if p.is_file() and not p.name.startswith(".")]
@@ -2137,7 +2726,8 @@ def good_raws(event_dir: Path, exts: Optional[set] = None) -> List[Path]:
             # como si fuera nuevo y el paso nunca terminaba.
             out += [p for p in todos if p.suffix.lower() in exts
                     and not (p.suffix.lower() == ".dng" and "-DxO" in p.stem and dng_base(p) in fuentes)
-                    and not is_named_dng(p)]       # (14-dic-2026) los DNG ya renombrados al acabar: no son fotos nuevas
+                    and not is_named_dng(p)        # (14-dic-2026) los DNG ya renombrados al acabar: no son fotos nuevas
+                    and p.stem.lower() not in hechas]
     return sorted(out, key=lambda p: p.name)
 
 
@@ -2150,9 +2740,9 @@ def parked_dir(event_dir: Path) -> Path:
     return raw_dir(event_dir) / BAD_SUBFOLDER / BAD_DNG_SUBFOLDER
 
 
-def _dng_index(*dirs: Path) -> Dict[str, Path]:
+def _dng_index(*dirs: Path) -> dict[str, Path]:
     """{nombre base del RAW: su DNG de DxO completo} de esas carpetas (sin subcarpetas)."""
-    out: Dict[str, Path] = {}
+    out: dict[str, Path] = {}
     for d in dirs:
         if d.is_dir():
             ok = processed_stems(d)                      # los completos (comprobados enteros: dng_complete)
@@ -2162,7 +2752,7 @@ def _dng_index(*dirs: Path) -> Dict[str, Path]:
     return out
 
 
-def _raw_files(d: Path) -> List[Path]:
+def _raw_files(d: Path) -> list[Path]:
     """Los RAW de la cámara en esa carpeta (no los DNG que hizo DxO)."""
     return [p for p in d.iterdir() if p.is_file() and p.suffix.lower() in RAW_EXTENSIONS and "-DxO" not in p.stem
             and not p.name.startswith(".")] if d.is_dir() else []
@@ -2181,60 +2771,248 @@ def park_bad_dngs(event_dir: Path) -> int:
         for base, p in _dng_index(d).items():            # es un DNG hecho, no una foto que revelar → con los DNG
             if base not in good and not (dngs / p.name).exists():
                 dngs.mkdir(parents=True, exist_ok=True)
-                os.replace(p, dngs / p.name)
+                replace_retry(p, dngs / p.name)
                 n += 1
     for src, dst, want in ((dngs, parked, bad), (parked, dngs, good)):
         for base, p in _dng_index(src).items():
             if base in want:
                 dst.mkdir(parents=True, exist_ok=True)
                 if not (dst / p.name).exists():
-                    os.replace(p, dst / p.name)
+                    replace_retry(p, dst / p.name)
                     n += 1
     return n
 
 
-def delete_originals(event_dir: Path) -> Tuple[int, int, List[str]]:
-    """(7-dic-2026, pedido: «elimina las originales y deja solo la de DxO») Borra PARA SIEMPRE cada RAW cuyo DNG de DxO
-    está completo (comprobado entero, ver dng_complete). El de una foto mala ocupa su sitio en «Fotos malas» (con su
-    motivo), así se puede seguir recuperando. Los RAW sin DNG (DxO no los revela) se quedan.
-    Devuelve (borrados, bytes liberados, nombres que se quedaron)."""
-    raw = raw_dir(event_dir)
-    dngs = Path(event_dir) / OUTPUT_SUBFOLDER
-    parked = parked_dir(event_dir)
-    park_bad_dngs(event_dir)
-    idx = _dng_index(dngs, parked)
-    n, freed, kept, renamed = 0, 0, [], {}
-    for d in (raw, raw / GOOD_SUBFOLDER, raw / BAD_SUBFOLDER):
-        for p in _raw_files(d):
-            dng = idx.get(p.stem.lower())
-            if dng is None or not dng.is_file():
-                kept.append(p.name)
-                continue
-            if d.name == BAD_SUBFOLDER and d != raw:     # la mala: su DNG se queda en su lugar, con su motivo
-                target = d / dng.name
-                if not target.exists():
-                    os.replace(dng, target)
-                renamed[p.name] = target.name
-            try:
-                size = p.stat().st_size
-                p.unlink()
-            except OSError:
-                kept.append(p.name)
-                continue
-            n, freed = n + 1, freed + size
-            for side in (p.with_suffix(".xmp"), p.with_suffix(".XMP")):
-                side.unlink(missing_ok=True)
-    if renamed:                                          # «motivos.txt»: el motivo pasa al nombre del DNG
-        f = raw / BAD_SUBFOLDER / "motivos.txt"
+# (23-dic-2026, el usuario: «NUNCA DEBE ELIMINAR RAWFLOW LAS FOTOS ORIGINALES… los RAW sí elimínalos, lo que no debes son los
+# DNG») Hasta la 5.42, al acabar se borraba «Fotos malas» con los DNG de DxO de las apartadas: en «Boda - 12 dic 2026» quedaron
+# 682 de sus 1.044 fotos, y entre las 362 que faltaban había familias que la Selección IA había tomado por repetidas (se rehicieron
+# porque sus RAW aún estaban en otro disco). Ahora se borran los RAW con su DNG entero y los JPEG de paso; un DNG, nunca.
+# Esta marca, dentro de «Original», dice qué fotos entregó ya este evento y hasta qué número: si vuelves a abrirlo no se repite
+# nada, y una mala que recuperas (o una foto nueva) sale detrás, sin tocar las entregadas.
+DONE_MARK = ".rawflow_entregadas.json"
+
+
+def originals(event_dir: Path) -> list[Path]:
+    """Los RAW de la cámara de un evento, estén sueltos en «Original», en «Fotos buenas» o en «Fotos malas»."""
+    raw = raw_dir(Path(event_dir))
+    return [p for d in (raw, raw / GOOD_SUBFOLDER, raw / BAD_SUBFOLDER) for p in _raw_files(d)
+            if not (d == raw and is_named_dng(p))]
+
+
+def _done_mark(event_dir: Path) -> dict:
+    import json
+    try:
+        d = json.loads((raw_dir(Path(event_dir)) / DONE_MARK).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _delivered_when(event_dir: Path) -> dict[str, float | None]:
+    """{nombre base: hora de la toma, o None si no se sabe} de las fotos que el evento ya entregó."""
+    fotos = _done_mark(event_dir).get("fotos")
+    if isinstance(fotos, dict):
+        return {str(k).lower(): float(v) if isinstance(v, (int, float)) else None for k, v in fotos.items()}
+    return {str(k).lower(): None for k in fotos} if isinstance(fotos, list) else {}
+
+
+def delivered(event_dir: Path) -> set:
+    """Las fotos que un evento ya terminado entregó (nombre base del RAW, en minúsculas). Vacío: aún no terminó ninguna vez."""
+    return set(_delivered_when(event_dir))
+
+
+def _taken(p) -> float | None:
+    """La hora de la toma que guardó la cámara (la llevan el RAW, su DNG y el JPEG); None si no la trae."""
+    from . import seleccion_win                          # (solo lee la cabecera; vale en Mac y en Windows)
+    return seleccion_win.shot_time(str(p))
+
+
+def separate_twins(event_dir: Path) -> int:
+    """(23-dic-2026) RAW añadidos a un evento terminado que se llaman como una foto ya entregada, pero son otra (la segunda
+    cámara numera igual): pasan a «DSC1000_1.ARW». Con el mismo nombre se daban por entregados: ni se procesaban ni se decía, y
+    al acabar se podían borrar emparejados con el DNG de la otra. Se sabe por la hora de la toma. Devuelve cuántos."""
+    ev = Path(event_dir)
+    raw, cuando, malas = raw_dir(ev), _delivered_when(ev), {dng_base(q): q for q in bad_dngs(ev)}
+    n = 0
+    for p in originals(ev) if cuando or malas else []:
+        s = p.stem.lower()
+        t0 = cuando.get(s)
+        if t0 is None and s in malas and p.parent != raw / BAD_SUBFOLDER:      # (o como una apartada: al recuperarla, se daba por
+            t0 = _taken(malas[s])                                             # entregada y no salía)
+        if t0 is None or p.parent == raw / BAD_SUBFOLDER:
+            continue
+        t = _taken(p)
+        if t is None or abs(t - t0) < 1.0:                # (el DNG puede no traer las centésimas de la cámara)
+            continue
+        ocupados = set(cuando) | set(malas) | {q.stem.lower() for q in originals(ev)}
+        k = next(i for i in range(1, 10_000) if f"{p.stem}_{i}".lower() not in ocupados)
+        for x in (p, p.with_suffix(".xmp"), p.with_suffix(".XMP")):
+            if x.is_file():
+                try:
+                    _rename_retry(x, x.with_name(f"{p.stem}_{k}{x.suffix}"))
+                except OSError:
+                    break
+        else:
+            n += 1
+    return n
+
+
+def bad_dngs(event_dir: Path) -> list[Path]:
+    """Los DNG de DxO de las fotos apartadas («Fotos malas», o su carpeta «DxO» mientras el evento trabaja)."""
+    bad = raw_dir(Path(event_dir)) / BAD_SUBFOLDER
+    return sorted(p for d in (bad, bad / BAD_DNG_SUBFOLDER) if d.is_dir() for p in d.iterdir()
+                  if p.is_file() and p.suffix.lower() == ".dng" and "-DxO" in p.stem)
+
+
+def delivered_finals(event_dir: Path) -> int:
+    """Hasta qué número entregó un evento ya terminado («682.jpg» → 682); 0 si aún no terminó ninguna vez. Las de un segundo pase
+    (una mala que recuperas, fotos nuevas) van detrás, y las entregadas no se tocan: antes se perdían unas u otras."""
+    try:
+        return max(0, int(_done_mark(event_dir).get("finales") or 0))
+    except (ValueError, TypeError):
+        return 0
+
+
+def all_delivered(event_dir: Path) -> bool:
+    """¿Este evento ya terminó y no hay nada nuevo desde entonces (ni un RAW ni un DNG de DxO sin entregar)?"""
+    ev = Path(event_dir)
+    if not delivered_finals(ev) or good_raws(ev):
+        return False
+    return processed_stems(ev / OUTPUT_SUBFOLDER) <= delivered(ev)
+
+
+def pending_dngs(event_dir: Path) -> list[Path]:
+    """Los DNG de «DNGs» que un evento ya entregado aún no entregó (una mala recuperada, fotos nuevas)."""
+    d, ya = Path(event_dir) / OUTPUT_SUBFOLDER, delivered(event_dir)
+    return sorted(p for p in d.glob("*.dng") if not p.name.startswith(".") and dng_base(p) not in ya) if d.is_dir() else []
+
+
+def final_number(p) -> int | None:
+    """7 para «7.jpg»; None para cualquier otro nombre («Portada.jpg», o «0007.jpg»: un RAW que ya se llamaba solo con números)."""
+    p = Path(p)
+    s = p.stem
+    return int(s) if p.suffix.lower() in (".jpg", ".jpeg") and s.isascii() and s.isdigit() and str(int(s)) == s else None
+
+
+def _last_final(final: Path) -> int:
+    fin = Path(final)
+    return max((n for j in fin.iterdir() if (n := final_number(j)) is not None), default=0) if fin.is_dir() else 0
+
+
+def _mark_delivered(event_dir: Path, fotos: dict[str, float | None], finales: int, en: str = "") -> None:
+    """`en`: la carpeta en la que se entregaron («Retouch4me», si no pudieron pasar a «Fotos finales»): de ahí no se borra ninguna."""
+    import json
+    from datetime import datetime as _dt
+    p = raw_dir(Path(event_dir)) / DONE_MARK
+    tmp = p.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"que_es": "Fotos de este evento que RawFlow ya entregó: si lo vuelves a abrir, no se repiten",
+                   "cuando": _dt.now().isoformat(timespec="seconds"), "finales": finales, "en": en or _done_mark(event_dir).get("en", ""),
+                   "fotos": dict(sorted(fotos.items()))},
+                  fh, ensure_ascii=False, indent=0)
+        fh.flush()
+        os.fsync(fh.fileno())                            # (si se va la luz justo ahora, que no quede en ceros)
+    os.replace(tmp, p)
+    if SYSTEM == "Windows":                              # (con un punto delante, el Explorador la enseñaría igual)
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(str(p), 0x2)
+
+
+def swap_finals(tmp: Path, out: Path, keep: int = 0) -> None:
+    """La exportación nueva (`tmp`) pasa a ser la carpeta de fotos finales `out`. Con `keep` (las que ya entregó este evento,
+    1.jpg … keep.jpg) se añaden a las que hay; si no, la sustituye entera. (23-dic-2026) Se sustituía siempre: una sola foto
+    procesada después de terminar se llevaba por delante todas las entregadas."""
+    import shutil
+    tmp, out = Path(tmp), Path(out)
+    nuevas = [p for p in tmp.iterdir() if p.is_file()]
+    if keep and out.is_dir():
+        pisan = [p.name for p in nuevas if (n := final_number(p)) is not None and n <= keep]
+        if pisan:
+            raise RuntimeError(f"«{pisan[0]}» ya es una foto entregada de este evento: no la sustituyo.")
+    elif out.is_dir():
+        ev = out.parent
+        if _last_final(out) and (named_dngs(ev) or (raw_dir(ev) / DONE_MARK).exists()):
+            _rename_retry(out, unique_folder(out.with_name(f"{out.name} (antes)")))     # ya terminó una vez y no se sabe cuántas
+        else:                                            # entregó: aparte, nunca fuera
+            for p in list(out.iterdir()):                # (las de un intento anterior; una portada tuya, o una carpeta, se queda)
+                if p.is_file() and final_number(p) is not None:
+                    unlink_retry(p)
+            if not any(out.iterdir()):
+                out.rmdir()
+    if not out.is_dir():
+        tmp.rename(out)
+        return
+    for p in nuevas:
+        replace_retry(p, out / p.name)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def finish_event(event_dir: Path, final: Path) -> tuple[int, int, list[str]]:
+    """Con el evento entregado (sus finales, en `final`): apunta qué fotos entregó (DONE_MARK) y borra PARA SIEMPRE cada RAW cuyo
+    DNG de DxO está completo (comprobado entero, ver dng_complete). (23-dic-2026) Nunca un DNG: el de una foto mala ocupa el sitio
+    de su RAW en «Fotos malas», con su motivo, y se puede seguir recuperando. Los RAW sin DNG (DxO no los revela) se quedan.
+    Si se corta a mitad, se puede repetir. Devuelve (RAW borrados, bytes liberados, los que se quedaron)."""
+    ev = Path(event_dir)
+    raw = raw_dir(ev)
+    dngs, parked = ev / OUTPUT_SUBFOLDER, parked_dir(ev)
+    park_bad_dngs(ev)
+    entregadas = _delivered_when(ev)
+    entregadas.update({dng_base(p): _taken(p) for p in _dng_index(dngs).values() if entregadas.get(dng_base(p)) is None})
+    ultima, antes = _last_final(final), delivered_finals(ev)
+    _mark_delivered(ev, entregadas, max(antes, ultima), Path(final).name if ultima > antes else "")      # (repetido: sigue donde se entregó)
+    idx = _dng_index(dngs, parked, raw / BAD_SUBFOLDER)
+    # (los que ya se entregaron, «<evento> -N.dng»: si devolviste sus RAW al evento, aquí se quedaban para siempre)
+    nombradas = {Path(s).stem.lower(): q for q in named_dngs(ev) if (s := raw_name_in(q))}
+    n, freed, kept = 0, 0, []
+    todos = originals(ev)
+    veces: dict[str, int] = {}
+    for p in todos:
+        veces[p.stem.lower()] = veces.get(p.stem.lower(), 0) + 1
+    for p in todos:
+        mala = p.parent == raw / BAD_SUBFOLDER
+        dng = idx.get(p.stem.lower())
+        if dng is None and not mala:                     # (una entregada no se mueve nunca a «Fotos malas»)
+            dng = nombradas.get(p.stem.lower())
+            dng = dng if dng is not None and dng_complete(dng) else None
+        t, t_dng = (_taken(p), _taken(dng)) if dng is not None else (None, None)
+        # (el DNG tiene que ser el de ESTE RAW, no el de otra foto con su número —la 2.ª cámara, o DSC1.CR2 y DSC1.ARW—: misma
+        # hora de la toma; si no la traen, solo si no hay otro RAW que se llame igual)
+        otra = abs(t - t_dng) >= 1.0 if t is not None and t_dng is not None else veces[p.stem.lower()] > 1
+        if dng is None or not dng.is_file() or otra:
+            kept.append(p.name)
+            continue
+        if mala:                                         # su DNG se queda en su lugar, con su motivo
+            target = p.parent / dng.name
+            if dng != target:
+                if target.exists():
+                    kept.append(p.name)
+                    continue
+                try:
+                    replace_retry(dng, target)
+                except OSError:                          # abierto en otro programa: ese se queda; los demás siguen
+                    kept.append(p.name)
+                    continue
         try:
-            lines = f.read_text(encoding="utf-8").splitlines()
-            out = []
-            for line in lines:
-                name, tab, why = line.partition("\t")
-                out.append(renamed.get(name, name) + tab + why if tab else line)
-            f.write_text("\n".join(out) + "\n", encoding="utf-8")
+            size = p.stat().st_size
+            p.unlink()
         except OSError:
-            pass
+            kept.append(p.name)
+            continue
+        n, freed = n + 1, freed + size
+        for side in (p.with_suffix(".xmp"), p.with_suffix(".XMP")):
+            side.unlink(missing_ok=True)
+    f = raw / BAD_SUBFOLDER / "motivos.txt"              # el motivo de cada una pasa al nombre de su DNG (también las de antes, si
+    try:                                                 # se cortó a mitad: se quedaban sin motivo para siempre)
+        suyo = {dng_base(q): q.name for q in bad_dngs(ev)}
+        lineas = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+        out = []
+        for line in lineas:
+            name, tab, why = line.partition("\t")
+            out.append(suyo.get(dng_base(name), name) + tab + why if tab and not (f.parent / name).exists() else line)
+        if out != lineas:
+            f.write_text("\n".join(out) + "\n", encoding="utf-8")
+    except OSError:
+        pass
     for d in (parked, raw / GOOD_SUBFOLDER):             # carpetas que quedaron vacías
         try:
             d.rmdir()
@@ -2243,13 +3021,109 @@ def delete_originals(event_dir: Path) -> Tuple[int, int, List[str]]:
     return n, freed, kept
 
 
-def clean_original(event_dir: Path, final: Path) -> Tuple[int, int]:
-    """(7-dic-2026, pedido: «Fotos malas, Imagen AI, Retouch4me, .rawflow_jpegmini… ESOS LOS ELIMINAS, y en Original
-    dejas los DNGs comprimidos») Con el evento terminado y revisado, en «1 Original» queda solo la carpeta «DNGs».
-    Se borran para siempre los JPEG de paso («Imagen AI», «JPEG sin Imagen», «Retouch4me»), «Fotos malas» y las marcas
-    de RawFlow. Nunca lo que todavía hace falta: un RAW que DxO no reveló se queda (y su carpeta), y `final` (la
-    carpeta de las fotos entregadas, que según los pasos encendidos puede ser «1 Original/Retouch4me») no se toca;
-    sin fotos en `final` no se borra nada.
+def raw_name_in(p) -> str:
+    """De qué RAW viene un DNG de DxO, según él mismo (OriginalRawFileName, etiqueta 50827: «DSC05915.ARW»); «» si no lo dice.
+    Vale también cuando ya se llama «<evento> -7.dng»."""
+    import struct
+    try:
+        st = os.stat(p)
+        k = (str(p), st.st_size, st.st_mtime_ns)
+        if k not in _RAW_NAME:
+            _RAW_NAME[k] = _raw_name_in(p, struct)
+        return _RAW_NAME[k]
+    except OSError:
+        return ""
+
+
+_RAW_NAME: dict[tuple, str] = {}     # (la ventana «Fotos malas» lo pregunta de todos los DNG por cada foto que miras)
+
+
+def _raw_name_in(p, struct) -> str:
+    try:
+        with open(p, "rb") as f:
+            h = f.read(8)
+            e = "<" if h[:2] == b"II" else ">"
+            f.seek(struct.unpack(e + "I", h[4:8])[0])
+            for _ in range(struct.unpack(e + "H", f.read(2))[0]):
+                tag, _typ, n, val = struct.unpack(e + "HHII", f.read(12))
+                if tag == 50827 and 4 < n < 1024:
+                    f.seek(val)
+                    return f.read(n).split(b"\0")[0].decode("utf-8", "replace")
+    except (OSError, struct.error):
+        pass
+    return ""
+
+
+def adopt_delivered(event_dir: Path, final: Path) -> int:
+    """(23-dic-2026) Un evento terminado con una versión de antes (borraba los RAW y no dejaba marca): se apunta qué fotos entregó
+    (lo dicen sus DNG «<evento> -N.dng», ver raw_name_in, y los metadatos de las finales) y hasta qué número. Así, si le devuelves
+    sus RAW, no se revela y se retoca otra vez entero, y lo que añadas va detrás. El número lo dan los mismos DNG: vale aunque
+    renombraras las finales para el cliente, las repartieras en carpetas o te las llevaras. Devuelve cuántas; 0 si no es el caso."""
+    ev, fin = Path(event_dir), Path(final)
+    raw = raw_dir(ev)
+    suyos = named_dngs(ev)
+    if _done_mark(ev):            # (una marca ilegible, en ceros por un corte de luz, no cuenta)
+        return 0
+    jpgs = [j for j in fin.rglob("*") if j.suffix.lower() in (".jpg", ".jpeg") and not j.name.startswith(".")] if fin.is_dir() else []
+    if not suyos and jpgs and not (ev / IMAGEN_SUBFOLDER).is_dir() and not (ev / JPEG_SIN_SUBFOLDER).is_dir():
+        # (7 al 14-dic: los DNG se quedaban en «DNGs») con finales y sin JPEG de paso, ya terminó. Suyos: todos si hay una final por
+        # cada uno; si hay más DNG que finales (añadiste fotos), los que ya no tienen su RAW
+        d, con_raw, hay = _dng_index(ev / OUTPUT_SUBFOLDER), {p.stem.lower() for p in originals(ev)}, max(_last_final(fin), len(jpgs))
+        sin = [q for b, q in d.items() if b not in con_raw]
+        suyos = list(d.values()) if hay >= len(d) else sin if hay * 2 >= len(sin) else []
+    if not suyos:
+        return 0
+    hechas = {Path(n).stem.lower(): _taken(q) for q in suyos if (n := raw_name_in(q))}
+    if len(hechas) < len(suyos):                         # (alguno no lo dice: lo que digan sus finales)
+        for s in filter(None, map(source_stem, jpgs)):
+            hechas.setdefault(s, None)
+    try:
+        _mark_delivered(ev, hechas, max(_last_final(fin), len(jpgs), *(int(m.group(0)[2:]) for q in suyos if (m := _NAMED_DNG.search(q.stem)))))
+    except OSError:
+        return 0
+    return len(hechas)
+
+
+def bring_finals(event_dir: Path, final: Path) -> Path:
+    """(24-dic-2026) Las fotos que se entregan, siempre en «Fotos finales»: con Luminar apagado a mitad del evento (o sin instalar) se
+    quedaban dentro de «Original/Retouch4me», y en «Original» solo tienen que quedar los DNG. Si en «Fotos finales» ya hay alguna, o una está
+    abierta en otro programa, se entregan donde están. Devuelve la carpeta en la que quedan."""
+    ev, final = Path(event_dir), Path(final)
+    top = ev / LUMINAR_SUBFOLDER
+    if final.resolve() != (ev / FINAL_SUBFOLDER).resolve() or not final.is_dir() or any(top.glob("*.jp*g")):
+        return final
+    try:
+        if top.is_dir():
+            top.rmdir()                                      # (vacía: si tiene algo tuyo, no se deja)
+        replace_retry(final, top)
+    except OSError:
+        return final
+    return top
+
+
+def kept_retouched(event_dir: Path, final: Path) -> bool:
+    """¿Hay en «Original/Retouch4me» fotos que no están entre las entregadas (`final`), o están más pequeñas? Entonces no se borra.
+    (23-dic-2026) Con Luminar apagado se entregó ahí, y con unas pocas copiadas a «Fotos finales» para redes se borraban todas las demás
+    (tampoco las que ya llevan el nombre de su parte: «Iglesia 012.jpg»)."""
+    ev, final = Path(event_dir), Path(final)
+    if (ev / FINAL_SUBFOLDER).resolve() == final.resolve():
+        return False
+    ahi = _done_mark(ev).get("en") == (ev / FINAL_SUBFOLDER).name      # (se entregó ahí)
+    entregadas = {q.name.lower(): q for q in final.glob("*.jp*g")}
+    entregadas.update({f"{k}.jpg": final / nombre for nombre, k in renamed_finals(ev).items() if (final / nombre).is_file()})
+    for q in (ev / FINAL_SUBFOLDER).rglob("*"):
+        if q.is_file() and q.suffix.lower() in (".jpg", ".jpeg") and not q.name.startswith("."):
+            esta = entregadas.get(q.name.lower())
+            if ahi or esta is None or _smaller(esta, q):
+                return True
+    return False
+
+
+def clean_original(event_dir: Path, final: Path) -> tuple[int, int]:
+    """(7-dic-2026, pedido) Con el evento terminado y revisado se borran los JPEG de paso («Imagen AI», «JPEG sin Imagen»,
+    «Retouch4me») y las marcas de RawFlow. (23-dic-2026) Nunca «Fotos malas» (ahí están los DNG de las apartadas), ni una carpeta
+    de paso en la que haya un DNG o un RAW. Tampoco `final` (la carpeta de las fotos entregadas, que según los pasos encendidos
+    puede ser «Original/Retouch4me»); sin fotos en `final` no se borra nada.
     Devuelve (archivos borrados, bytes liberados)."""
     import shutil
     ev = Path(event_dir)
@@ -2261,22 +3135,21 @@ def clean_original(event_dir: Path, final: Path) -> Tuple[int, int]:
         return 0, 0
     gone = [ev / IMAGEN_SUBFOLDER, ev / JPEG_SIN_SUBFOLDER, ev / FINAL_SUBFOLDER]
     gone = [d for d in gone if d.resolve() != final and d.resolve() not in final.parents]
-    bad = raw / BAD_SUBFOLDER
-    if not _raw_files(bad):
-        gone.append(bad)                                 # (un RAW sin DNG dentro: se queda, es la única copia)
     n = size = 0
     for d in gone:
-        if not d.is_dir():
+        dentro = [q for q in d.rglob("*") if q.is_file()] if d.is_dir() else []
+        if not d.is_dir() or any(q.suffix.lower() in RAW_EXTENSIONS for q in dentro):
             continue
-        for q in d.rglob("*"):
-            if q.is_file():
-                try:
-                    n, size = n + 1, size + q.stat().st_size
-                except OSError:
-                    pass
+        if d == ev / FINAL_SUBFOLDER and kept_retouched(ev, final):
+            continue
+        for q in dentro:
+            try:
+                n, size = n + 1, size + q.stat().st_size
+            except OSError:
+                pass
         shutil.rmtree(d, ignore_errors=True)
-    for q in list(raw.glob(".rawflow_*")):               # marcas (JPEGmini…): sueltas en «1 Original»
-        if q.is_file():
+    for q in list(raw.glob(".rawflow_*")):               # marcas (JPEGmini…): sueltas en «Original»
+        if q.is_file() and q.name not in (DONE_MARK, NUMBERS_MARK, NAMES_MARK, NAMING_MARK):      # (los números, hasta que rename_dngs los use)
             q.unlink(missing_ok=True)
     return n, size
 
@@ -2294,7 +3167,7 @@ def is_named_dng(p) -> bool:
     return p.suffix.lower() == ".dng" and bool(_NAMED_DNG.search(p.stem))
 
 
-def named_dngs(event_dir) -> List[Path]:
+def named_dngs(event_dir) -> list[Path]:
     """Los DNG renombrados sueltos en «Original» (evento terminado), por su número."""
     raw = Path(event_dir) / RAW_SUBFOLDER
     if not raw.is_dir():
@@ -2303,24 +3176,125 @@ def named_dngs(event_dir) -> List[Path]:
     return sorted(out, key=lambda q: int(_NAMED_DNG.search(q.stem).group(0)[2:]))
 
 
-def rename_dngs(event_dir, final) -> Tuple[int, List[str]]:
+# (23-dic-2026) Las finales que exporta Luminar no llevan el nombre de su RAW (en «Boda - 12 dic 2026», ninguna de las 682): los DNG
+# se numeraban por orden de nombre y las finales por la hora de la toma. Con una cámara sale igual; con dos, o cuando el contador
+# de la cámara da la vuelta (DSC09999 → DSC00001), el DNG «-7» no era el de «7.jpg». Se apunta al numerarlas.
+NUMBERS_MARK = ".rawflow_numeros.json"
+
+
+NAMES_MARK = ".rawflow_nombres.json"         # en «Original», oculta: {"Maquillaje 001.jpg": 1, …} (ver pasos/partes.py)
+NAMES_LIST = "nombres de las finales.csv"    # …y lo mismo a la vista, para el usuario (se abre con Excel)
+NAMING_MARK = ".rawflow_por_nombrar"         # el evento se cerró y aún falta ponerles nombre (se cortó justo ahí)
+
+
+def renamed_finals(event_dir) -> dict[str, int]:
+    """(23-dic-2026) {nombre: el número que tenía} de las finales que llevan el nombre de su parte del evento ({} si van numeradas).
+    Sin la marca (o en ceros por un corte de luz), lo que diga la lista: la boda del 12-dic se nombró a mano y solo tiene la lista."""
+    import csv
+    import json
+    raw = raw_dir(Path(event_dir))
+    try:
+        d = json.loads((raw / NAMES_MARK).read_text(encoding="utf-8"))
+        if isinstance(d, dict) and d:
+            return {str(k): int(v) for k, v in d.items()}
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        with open(raw / NAMES_LIST, encoding="utf-8-sig", newline="") as fh:
+            return {f["foto final"]: int(f["número de antes"]) for f in csv.DictReader(fh, delimiter=";")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def note_numbers(event_dir, numeros: dict[str, int]) -> None:
+    """Qué número le tocó a cada foto final ({nombre base del RAW: número}); se suma a lo ya apuntado."""
+    import json
+    p = raw_dir(Path(event_dir)) / NUMBERS_MARK
+    try:
+        tmp = p.with_suffix(".tmp")
+        nuevos = set(numeros.values())                   # (una que ya no está tuvo quizá ese número: el de ahora manda)
+        antes = {k: v for k, v in noted_numbers(event_dir).items() if v not in nuevos}
+        tmp.write_text(json.dumps({**antes, **numeros}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass                              # (sin apuntar: se numeran como antes, por los metadatos o por nombre)
+
+
+def noted_numbers(event_dir) -> dict[str, int]:
+    import json
+    try:
+        d = json.loads((raw_dir(Path(event_dir)) / NUMBERS_MARK).read_text(encoding="utf-8"))
+        return {str(k).lower(): int(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _smaller(a: Path, b: Path) -> bool:
+    """¿La foto `a` es una copia más pequeña de la `b`? Los píxeles, que los dice el JPEG sin abrirlo; si no se saben, lo que ocupa."""
+    from rawflow import etiquetas
+    x, y = etiquetas.medidas(a), etiquetas.medidas(b)
+    if x is None or y is None:
+        return Path(a).stat().st_size < 0.5 * Path(b).stat().st_size
+    return x[0] * x[1] < 0.9 * y[0] * y[1]
+
+
+def only_new(event_dir: Path, final: Path) -> int:
+    """(23-dic-2026) Antes de un segundo pase, fuera de las carpetas de trabajo lo que ya se entregó: los DNG que se quedaron en
+    «DNGs» (un RAW que DxO no reveló, un JPEG abierto en un visor al limpiar, la luz) salen con su número, y los JPEG de paso de
+    fotos ya entregadas se quitan. Si no, con una sola recuperada pasaba otra vez por Imagen la boda entera, y cada foto salía
+    dos veces. Devuelve cuántos DNG sacó."""
+    ev, n = Path(event_dir), delivered_finals(event_dir)
+    if not n:
+        return 0
+    ya, fin = delivered(ev), Path(final).resolve()
+    nombres, en = renamed_finals(ev), _done_mark(ev).get("en")
+    suya = {k: fin / nombre for nombre, k in nombres.items() if (fin / nombre).is_file()}      # («Iglesia 012.jpg» era la 233.jpg)
+    fuera, _avisos = rename_dngs(ev, final, ya)
+    de_paso = jpg_stems(ev / IMAGEN_SUBFOLDER) | jpg_stems(ev / JPEG_SIN_SUBFOLDER)
+    quedan = 0
+    for d in (ev / IMAGEN_SUBFOLDER, ev / JPEG_SIN_SUBFOLDER, ev / FINAL_SUBFOLDER):
+        if not d.is_dir() or d.resolve() == fin:
+            continue
+        for q in list(d.glob("*.jp*g")):
+            k = (final_number(q) or nombres.get(q.name)) if d == ev / FINAL_SUBFOLDER else None
+            try:
+                esta = fin / q.name if (fin / q.name).is_file() else suya.get(k)
+                # (se entregó aquí y en «Fotos finales» hay una copia pequeña, la de redes: la buena es esta)
+                if q.stem.lower() in ya or (k is not None and k <= n and d.name != en and esta is not None and not _smaller(esta, q)):
+                    unlink_retry(q)
+                # entregada (o tuya, si se entregó ahí: tu portada pasaba por Luminar), y no está en la que se entrega: aparte, no fuera
+                elif k is not None and k <= n or (k is None and d.name == en and not q.name.startswith(".") and q.stem.lower() not in de_paso):
+                    aparte = d.with_name(f"{d.name} (antes)")
+                    aparte.mkdir(exist_ok=True)
+                    replace_retry(q, aparte / q.name)
+                else:
+                    quedan += 1
+            except OSError:
+                quedan += 1
+    if not quedan and _last_final(fin) > n:              # (pusiste tú ahí una «683.jpg»: la siguiente será la 684)
+        _mark_delivered(ev, _delivered_when(ev), _last_final(fin))
+    return fuera
+
+
+def rename_dngs(event_dir, final, solo: set | None = None) -> tuple[int, list[str]]:
     """Saca los DNG de «Original/DNGs» a «Original» como «<evento> -N.dng», N = el número de su foto final (lo dicen
     los metadatos de la final, `source_stem`); los que no tengan final van detrás, en orden de nombre. Su .xmp (las
     ediciones de Imagen) se lleva el mismo nombre. Nunca pisa nada: si el nombre ya existe, ese DNG se queda donde
     estaba. Las «Tanda N» (enlaces a los mismos DNG) se quitan solo si de verdad son el mismo archivo. Si «DNGs»
-    queda vacía (o solo con marcas de RawFlow), se quita. Solo renombra: no copia ni borra ninguna foto.
+    queda vacía (o solo con marcas de RawFlow), se quita. Solo renombra: no copia ni borra ninguna foto. `solo`: nada más
+    que los de esas fotos (nombres base).
     Devuelve (DNG movidos, avisos)."""
     ev = Path(event_dir)
     src = ev / OUTPUT_SUBFOLDER
     raw = ev / RAW_SUBFOLDER
-    avisos: List[str] = []
+    avisos: list[str] = []
     if not src.is_dir() or not raw.is_dir():
         return 0, avisos
     dngs = sorted((q for q in src.iterdir() if q.is_file() and q.suffix.lower() == ".dng"
-                   and not q.name.startswith(".")), key=lambda q: q.name.lower())
+                   and not q.name.startswith(".") and (solo is None or dng_base(q) in solo)), key=lambda q: q.name.lower())
     if not dngs:
         return 0, avisos
-    numero: Dict[str, int] = {}                          # «dsc1000» → 7 (su final es «7.jpg»)
+    numero: dict[str, int] = {}                          # «dsc1000» → 7 (su final es «7.jpg»)
     fin = Path(final) if final else None
     if fin is not None and fin.is_dir():
         for j in fin.iterdir():
@@ -2328,6 +3302,10 @@ def rename_dngs(event_dir, final) -> Tuple[int, List[str]]:
                 s = source_stem(j) or ""
                 if s and s not in numero:
                     numero[s] = int(j.stem)
+        con_nombre = {k for nombre, k in renamed_finals(ev).items() if (fin / nombre).is_file()}      # («Iglesia 002.jpg» era la 5)
+        for s, n in noted_numbers(ev).items():           # lo que no dicen los metadatos, lo dice lo apuntado al numerarlas
+            if s not in numero and n not in numero.values() and ((fin / f"{n}.jpg").is_file() or n in con_nombre):
+                numero[s] = n
     usados = {int(_NAMED_DNG.search(q.stem).group(0)[2:]) for q in named_dngs(ev)}
     siguiente = max(list(numero.values()) + list(usados) + [0]) + 1
     plan = []
@@ -2348,7 +3326,7 @@ def rename_dngs(event_dir, final) -> Tuple[int, List[str]]:
             ino = os.stat(q).st_ino
             _rename_retry(q, dest)
         except OSError as e:
-            avisos.append(f"No pude mover «{q.name}» ({str(e).splitlines()[0][:60]})")
+            avisos.append(f"No pude mover «{q.name}» ({error_text(e, 60)})")
             continue
         movidos += 1
         inodos.add(ino)
@@ -2379,10 +3357,12 @@ def rename_dngs(event_dir, final) -> Tuple[int, List[str]]:
             src.rmdir()
         except OSError:
             pass
+    if not src.exists():                                 # todos con su número: lo apuntado ya no hace falta
+        (raw / NUMBERS_MARK).unlink(missing_ok=True)
     return movidos, avisos
 
 
-def pending_raws(event_dir: Path, subfolder: str = OUTPUT_SUBFOLDER, exts: Optional[set] = None) -> List[str]:
+def pending_raws(event_dir: Path, subfolder: str = OUTPUT_SUBFOLDER, exts: set | None = None) -> list[str]:
     done = processed_stems(event_dir / subfolder)
     skip = apartadas(event_dir)
     return [str(p) for p in good_raws(event_dir, exts) if p.stem.lower() not in done and p.stem.lower() not in skip]

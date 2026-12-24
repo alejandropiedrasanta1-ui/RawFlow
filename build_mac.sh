@@ -45,6 +45,7 @@ done
   $IA_PY \
   --add-data "rawflow/fondo:rawflow/fondo" \
   --add-data "rawflow/preajustes_base:rawflow/preajustes_base" \
+  --add-data "rawflow/modelos/lugar_clip.json:rawflow/modelos" \
   --collect-data qtawesome --hidden-import qtawesome --collect-submodules rawflow \
   --osx-bundle-identifier com.rawflow.app RawFlow.py
 

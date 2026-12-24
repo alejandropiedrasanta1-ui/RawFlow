@@ -13,11 +13,23 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Dict, Optional, Tuple
 
 PREFIX = "RawFlow/"
-_FAKE: Dict[str, Tuple[str, str]] = {}           # pruebas
-NAMES = {"imagen": "Imagen AI"}                  # programas en los que RawFlow sabe iniciar sesión por ti
+_FAKE: dict[str, tuple[str, str]] = {}           # pruebas
+# (21-dic-2026, el usuario: «PARA TODOS LOS PROGRAMAS») la cuenta de los 7 se puede guardar
+NAMES = {"dxo": "DxO PureRAW", "imagen": "Imagen AI", "bridge": "Adobe Bridge", "arams": "Retouch4me Arams",
+         "luminar": "Luminar Neo", "cineslide": "CineSlide", "jpegmini": "JPEGmini Pro"}
+# en los que RawFlow ve su pantalla de iniciar sesión y la escribe por ti (imagen_win._login y pasos/sesion.py)
+AUTO = ("imagen", "luminar", "dxo", "jpegmini")
+# y por qué no en los demás (se dice en la ficha y en la ventana de la cuenta)
+NOTA = {"bridge": "Adobe pide la cuenta en tu navegador y suele mandar un código: eso no lo puede hacer RawFlow",
+        "arams": "el motor de Retouch4me trabaja sin ventana: si su licencia pide entrar, hazlo en la app Retouch4me",
+        "cineslide": "RawFlow le habla a CineSlide por dentro, sin pasar por su pantalla de entrada"}
+
+
+def auto(key: str) -> bool:
+    """¿RawFlow escribe esta cuenta por ti cuando el programa la pide?"""
+    return key in AUTO
 
 
 def _testing() -> bool:
@@ -87,7 +99,7 @@ def save(key: str, email: str, password: str) -> bool:
         return False
 
 
-def _read(key: str, with_password: bool) -> Optional[Tuple[str, str]]:
+def _read(key: str, with_password: bool) -> tuple[str, str] | None:
     """(correo, contraseña o "") de la bóveda, o None. (21-dic-2026) Nunca lanza: una credencial dañada o la bóveda
     sin responder es como no tener cuenta (antes rompía la pestaña Programas y el paso de Imagen)."""
     if _testing():
@@ -111,7 +123,7 @@ def _read(key: str, with_password: bool) -> Optional[Tuple[str, str]]:
         return None
 
 
-def load(key: str) -> Optional[Tuple[str, str]]:
+def load(key: str) -> tuple[str, str] | None:
     """(correo, contraseña) guardados, o None (también si la bóveda falla: ver LAST_ERROR)."""
     got = _read(key, True)
     return got if got and got[0] and got[1] else None

@@ -26,7 +26,7 @@ import os
 import struct
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 VERSION = "3"                                # 3: 45 medidas (con la piel), 8 eventos (8-dic-2026)
 SIDE = 256                                   # la vista previa se mide a 256 px de lado largo
@@ -45,7 +45,7 @@ SKIN = (145.0, 165.0, 90.0, 125.0)           # Cr y Cb de la piel (elegidos midi
 
 
 # ------------------------------------------------------------------------------------------------ vista previa
-def _preview_bytes(path: Path) -> Optional[bytes]:
+def _preview_bytes(path: Path) -> bytes | None:
     """La vista previa JPEG más grande que lleva dentro el DNG (o el JPEG entero)."""
     from rawflow import seleccion_win as sw
     try:
@@ -93,7 +93,7 @@ def _pixels(data: bytes):
     return w, h, raw
 
 
-def features(path) -> Optional[List[float]]:
+def features(path) -> list[float] | None:
     """Las medidas de una foto, o None si no trae vista previa: 29 de brillo (para exposición, altas luces y
     blancos), 9 de color (8-dic-2026, para el balance de blancos: rojo/verde y azul/verde de toda la foto, de los
     medios tonos, de las luces y de lo casi gris, y cuánto casi gris hay) y 7 de la piel (8-dic-2026, «Sigue puliendo»:
@@ -116,7 +116,7 @@ def features(path) -> Optional[List[float]]:
     return _measure(w, h, raw)
 
 
-def _measure(w: int, h: int, raw: bytes) -> List[float]:
+def _measure(w: int, h: int, raw: bytes) -> list[float]:
     """Las medidas de `features` sobre los píxeles BGRA, en Python puro (≈70 ms por foto)."""
     wx = [math.exp(-((x - w / 2) / (w * 0.3)) ** 2) for x in range(w)]
     wy = [math.exp(-((y - h / 2) / (h * 0.3)) ** 2) for y in range(h)]
@@ -126,14 +126,14 @@ def _measure(w: int, h: int, raw: bytes) -> List[float]:
     cr_r, cr_g, cr_b = _PCR
     cb_r, cb_g, cb_b = _PCB
     cr_lo, cr_hi, cb_lo, cb_hi = SKIN
-    skin: List[float] = []
+    skin: list[float] = []
     s_y8 = sk_w = sk_wy = sk_cr = sk_cb = 0.0
-    lgs: List[float] = []
+    lgs: list[float] = []
     hist = [0] * 16
     s_lg = s_y = cw = cws = 0.0
     hi = lo = 0
     log2 = math.log2
-    ys: List[float] = []
+    ys: list[float] = []
     i = 0
     for y in range(h):
         wyy = wy[y]
@@ -204,7 +204,7 @@ def _measure(w: int, h: int, raw: bytes) -> List[float]:
                 s[1] += g
                 s[2] += b
                 s[3] += 1
-    color: List[float] = []
+    color: list[float] = []
     for s in groups:
         if s[3] < 20 or s[1] <= 0:
             s = groups[0]
@@ -223,7 +223,7 @@ def _measure(w: int, h: int, raw: bytes) -> List[float]:
 _NP_TABLES: list = []
 
 
-def _measure_np(w: int, h: int, raw: bytes) -> List[float]:
+def _measure_np(w: int, h: int, raw: bytes) -> list[float]:
     """(14-dic-2026, «sigue puliendo») `_measure` con numpy: toda la vista previa de una vez en vez de píxel a píxel.
     Mismas tablas, mismos umbrales y mismo orden de cada suma por píxel: las medidas coinciden con las de Python puro
     (comprobado en 1.776 fotos de 5 bodas: los ajustes que salen, iguales). ≈79 → ≈10 ms por foto."""
@@ -275,7 +275,7 @@ def _measure_np(w: int, h: int, raw: bytes) -> List[float]:
             groups.append([float(r.sum()), float(g.sum()), float(b.sum()), n])
         else:
             groups.append([float(r[m].sum()), float(g[m].sum()), float(b[m].sum()), int(m.sum())])
-    color: List[float] = []
+    color: list[float] = []
     for s in groups:
         if s[3] < 20 or s[1] <= 0:
             s = groups[0]
@@ -295,7 +295,7 @@ def _measure_np(w: int, h: int, raw: bytes) -> List[float]:
 
 
 # ------------------------------------------------------------------------------------------------ cálculo
-def _model() -> Optional[dict]:
+def _model() -> dict | None:
     try:
         from rawflow import nivelar_modelo
         return nivelar_modelo.MODEL
@@ -303,10 +303,10 @@ def _model() -> Optional[dict]:
         return None
 
 
-def predict(f: List[float], model: Optional[dict] = None) -> Dict[str, float]:
+def predict(f: list[float], model: dict | None = None) -> dict[str, float]:
     """Ajustes de esa foto: {"Exposure2012": 0.42, "Highlights2012": -9, "Whites2012": 19}."""
     m = model or _model()
-    out: Dict[str, float] = {}
+    out: dict[str, float] = {}
     if not m:
         return out
     z = [(v - mu) / (sd or 1.0) for v, mu, sd in zip(f[:len(m["mean"])], m["mean"], m["scale"])]
@@ -326,7 +326,7 @@ DINO_LOTE = 300                              # fotos por tanda (la tanda viaja a
 DINO_SCRIPT = "nivelar_dino_run.py"
 
 
-def _model_dino() -> Optional[dict]:
+def _model_dino() -> dict | None:
     try:
         from rawflow import nivelar_modelo_dino
         return nivelar_modelo_dino.MODEL
@@ -348,7 +348,7 @@ def _rgb(path):
 _PIX_LIN: list = []
 
 
-def pix_features(rgb) -> List[float]:
+def pix_features(rgb) -> list[float]:
     """52 medidas más de la vista previa RGB: histograma del brillo en 24 tramos (log2 de la luminancia lineal, de −12
     a 0), su media en una rejilla 4 × 4, 6 percentiles del centro, lo quemado / casi quemado / negro / el centro muy
     claro, si es vertical y la saturación media. (Las mismas cuentas con las que se aprendió nivelar_modelo_dino.py.)"""
@@ -372,7 +372,7 @@ def pix_features(rgb) -> List[float]:
 
 
 # (21-dic-2026) Por qué no se usó DINOv2 (para el registro): «raro» si debería estar y no se pudo preparar
-DINO_WHY: Dict[str, str] = {"tipo": "", "motivo": ""}
+DINO_WHY: dict[str, str] = {"tipo": "", "motivo": ""}
 
 
 def _dino_why(tipo: str, motivo: str) -> None:
@@ -471,14 +471,14 @@ def dino_prints(rgbs, should_stop: Callable[[], bool] = lambda: False):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def predict_dino(f: List[float], pix: List[float], emb, md: Optional[dict] = None,
-                 model: Optional[dict] = None) -> Dict[str, float]:
+def predict_dino(f: list[float], pix: list[float], emb, md: dict | None = None,
+                 model: dict | None = None) -> dict[str, float]:
     """Lo de `predict`, con el modelo de DINOv2: las 45 medidas, las 52 de `pix_features` y la huella."""
     import numpy as np
     md, m = md or _model_dino(), model or _model()
     x = np.concatenate([np.asarray(f[:45], float), np.asarray(pix, float), np.asarray(emb, float)])
     z = (x - np.asarray(md["mean"])) / np.where(np.asarray(md["scale"]) == 0, 1.0, md["scale"])
-    out: Dict[str, float] = {}
+    out: dict[str, float] = {}
     for k, t in md["targets"].items():
         lim = m["targets"][k]
         v = min(lim["hi"], max(lim["lo"], t["b"] + float(np.dot(t["coef"], z))))
@@ -491,7 +491,7 @@ def _fmt(v: float, dec: bool) -> str:
     return f"{v:.2f}" if dec else str(int(round(v)))         # (como los escribe Imagen: «0.22», «-15»)
 
 
-def build_xmp(values: Dict[str, float], model: Optional[dict] = None) -> bytes:
+def build_xmp(values: dict[str, float], model: dict | None = None) -> bytes:
     """El paquete XMP de Camera Raw: el perfil fijo aprendido de Imagen + los ajustes de esta foto."""
     m = model or _model() or {}
     attrs = dict(m.get("profile", {}))
@@ -600,14 +600,14 @@ IGUALAR_ACUERDO = 1.0                                  # la piel vale si su dife
 IGUALAR_TOPE = 0.5                                     # lo más que el igualado mueve una foto (pasos)
 
 
-def _luz_piel(f) -> Optional[float]:
+def _luz_piel(f) -> float | None:
     """Luz de la piel (log2, lineal aprox.: brillo de la piel hacia el centro ^2,2), o None si hay poca piel."""
     if len(f) < 43 or f[38] < IGUALAR_PIEL or f[42] <= 0:
         return None
     return 2.2 * math.log2(max(f[42], 1e-3))
 
 
-def igualar(calc, model: Optional[dict] = None) -> List[float]:
+def igualar(calc, model: dict | None = None) -> list[float]:
     """Iguala la exposición de las fotos de una tanda, [(foto, ajustes, medidas, huella DINOv2 o None)]: cambia
     «Exposure2012» de cada una (en su sitio) hacia la de sus vecinas de escena. Devuelve cuánto se movió cada una que
     cambió. Una foto sin medidas o sin hora de la toma se queda como estaba. RAWFLOW_IGUALAR=0 lo apaga."""
@@ -672,7 +672,7 @@ def igualar(calc, model: Optional[dict] = None) -> List[float]:
 
 
 def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[float], None] = lambda f: None,
-               should_stop: Callable[[], bool] = lambda: False, cams: Optional[Dict[str, int]] = None) -> int:
+               should_stop: Callable[[], bool] = lambda: False, cams: dict[str, int] | None = None) -> int:
     """Pone sus ajustes en cada DNG de `paths`. Devuelve cuántos editó. Una foto sin vista previa que medir lleva
     igual el perfil (con exposición 0): así sigue como las demás y no se queda fuera."""
     model = _model()
@@ -735,7 +735,7 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
                         pass
             yield [(q, r, extra.get(i)) for i, (q, r) in enumerate(zip(lote, res))]
 
-    def ajustes(q: Path, f, tags, err, extra) -> Dict[str, float]:
+    def ajustes(q: Path, f, tags, err, extra) -> dict[str, float]:
         """Los ajustes de una foto, calculada sola."""
         if err is not None:
             log(f"   {q.name}: no pude medir su vista previa ({type(err).__name__}): va con la exposición tal cual.")
@@ -763,7 +763,7 @@ def edit_files(paths, log: Callable[[str], None] = print, progress: Callable[[fl
             log(f"   {q.name}: no pude leer su color ({type(e).__name__}): balance de la cámara.")
         return v
 
-    movidas: List[float] = []                          # cuánto movió el igualado cada exposición que tocó
+    movidas: list[float] = []                          # cuánto movió el igualado cada exposición que tocó
     try:
         for lote in measured():
             calc = []
@@ -814,7 +814,7 @@ def _write_retry(q: Path, xmp: bytes, tries: int = 5, wait: float = 1.0) -> None
                                "Reintentar: DxO lo vuelve a hacer.") from e
 
 
-def camera_note(cams: Dict[str, int], model: Optional[dict] = None) -> str:
+def camera_note(cams: dict[str, int], model: dict | None = None) -> str:
     """(15-dic-2026, mejora 13) «Canon R6 (120 fotos): aún no aprendida…» para el registro, o "" si todas lo están. Una
     cámara aprendida acierta el color de Imagen bastante mejor (la FX30: 208 → 140 K al aprenderla)."""
     m = model or _model() or {}
@@ -839,7 +839,7 @@ def edit_dir(dng_dir, log: Callable[[str], None] = print, progress: Callable[[fl
 SHADOW_KEYS = ("Exposure2012", "Highlights2012", "Whites2012", "Temperature", "Tint")
 
 
-def imagen_values(path) -> Optional[Dict[str, float]]:
+def imagen_values(path) -> dict[str, float] | None:
     """Los ajustes que puso Imagen AI en ese DNG (su XMP, etiqueta 700), o None si no los tiene o los puso RawFlow."""
     import re
     from rawflow import core
@@ -857,7 +857,7 @@ def imagen_values(path) -> Optional[Dict[str, float]]:
     return out if "Exposure2012" in out else None
 
 
-def shadow(paths, event: str, out_dir: Path, should_stop: Callable[[], bool] = lambda: False) -> Optional[dict]:
+def shadow(paths, event: str, out_dir: Path, should_stop: Callable[[], bool] = lambda: False) -> dict | None:
     """(15-dic-2026, mejora 86, «modo sombra») Con Imagen editando el evento, RawFlow calcula a la vez lo que habría
     puesto él en cada foto (sin tocar nada) y lo guarda junto a lo de Imagen en «<out_dir>/<evento>.jsonl»: así cada
     evento con Imagen deja datos para seguir aprendiendo y se sabe cuánto se acerca RawFlow. Solo lee los DNG.
@@ -914,7 +914,7 @@ def shadow_text(res: dict) -> str:
     """«Modo sombra: en 512 fotos, RawFlow habría quedado a 0,14 pasos de Imagen (color: 180 K)…»."""
     t = f"Modo sombra: en {res['n']:,} fotos, RawFlow habría quedado"
     if res.get("exp") is not None:
-        t += f" a {res['exp']:.2f} pasos de Imagen".replace(".", ",")
+        t += f" a {res['exp']:.2f} pasos de Imagen"
     if res.get("temp") is not None:
         t += f" (color: {res['temp']:.0f} K)"
     return t + ". Guardado para seguir aprendiendo."

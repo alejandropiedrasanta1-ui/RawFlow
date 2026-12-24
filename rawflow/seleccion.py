@@ -41,12 +41,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 from .core import BAD_SUBFOLDER as DIR_NAME, GOOD_SUBFOLDER as GOOD_NAME   # «Fotos malas» / «Fotos buenas»
+from .core import replace_retry
 REASONS_FILE = "motivos.txt"
 
 BURST_GAP = 3.0          # s entre dos tomas de la misma ráfaga (hora de la cámara, con centésimas)
@@ -129,6 +131,26 @@ CLIP_DUP_BACK = 12       # con la huella se compara con cualquiera de antes: un 
 # «BODA 27» 67 → 36 de 428, y de las que el fotógrafo SÍ entregó se apartan 18 en vez de 47.
 DINO_DUP = 0.035         # seguidas (misma orientación, ≤ CLIP_DUP_GAP s) a esta distancia o menos: la misma toma…
 DINO_DUP_ALL = 0.050     # …y TODAS las del grupo, entre sí, a esta o menos
+# (23-dic-2026, el usuario: «Sigue mejorando la selección de ia») Con DINOv2 sola se colaba más de la mitad: de 1.359 parejas
+# de la misma toma en dos bodas (2.233 fotos etiquetadas a ciegas, sin saber qué había decidido RawFlow), cazaba 541, y de las
+# que cazaba 85 de cada 100 lo eran. Con las dos huellas y los segundos a la vez (regresión logística; ajustada en una boda y
+# probada en la otra, y al revés: AUC 0,937 frente a 0,896) caza 866, y lo son 90 de cada 100. p = 1 / (1 + e^-(…)).
+SAME_SHOT = (7.942, -4.928, -15.06, -1.361)     # constante, √DINOv2, √CLIP, ln(1 + segundos)
+SAME_SHOT_P = 0.70       # con la anterior del grupo…
+SAME_SHOT_ALL = 0.50     # …y con TODAS las del grupo (una serie que va cambiando se corta)
+CLOSE_COUPLE = 0.50      # CLIP ve un beso o un abrazo («clip_beso»): ahí solo sobra la que es casi idéntica. En el altar, de 13
+SAME_SHOT_CLOSE = 0.96   # tomas en 26 s quedaba el abrazo y se iba el beso (0,9 de parecido, a 3 s). Cuesta 6 fotos más por boda
+# (23-dic-2026, el usuario: «Sigue mejorando la selección de ia») En «Boda - 12 dic 2026» (1.044 ARW, mirada foto a foto) se
+# perdieron las fotos de dos familias en el altar: «repetida: se queda DSC06386», y era OTRA familia con los novios en el
+# mismo sitio (el fondo y la pose son iguales: DINOv2 0,02-0,034). Ahora, además de parecerse, tiene que salir la misma gente,
+# por la huella de cada cara (SFace, también las de 36-80 px de las fotos de grupo: seleccion_win.ID_SMALL_PX).
+PEOPLE_SAME = 0.42       # coseno: es la misma persona (da 0,91 de mediana, 0,73 el 5 % más bajo; dos distintas, 0,19 y 0,47 el 1 %)
+PEOPLE_OTHER = 0.30      # …y por debajo, en su mismo sitio hay OTRA
+PEOPLE_MISS = 0.25       # con 4 personas claras o más, si falta más de una de cada cuatro ya es otro grupo: de 38 parejas así,
+PEOPLE_MISS_FEW = 0.5    # 32 eran otra foto; con 2 o 3 personas, si faltan más de la mitad (27 de 35)
+POSED_YAW = 0.3          # Posando (4 o más en las dos, y 8 de cada 10 de frente), basta UNA que falte y que se vea sin duda en la
+FEW_YAW = 0.45           # con 1, 2 o 3 personas, de frente hasta aquí (con 0,6 ya volvían 4 repetidas más)
+POSED_SURE = 0.93        # otra (YuNet ≥ 0,93): la misma familia con un tío más. De 59 parejas así, 51 eran otra foto
 FAILED_AEST = -0.2       # sin ninguna cara y con nota de la IA por debajo de esto: toma fallida (medido: OSZ_0001
                          # negra -0,91, baile movido -0,50, disparo al techo -0,27; la peor buena, la banda, -0,04)
 FACE_BLOWN = 245         # luz media de las caras: blancas del todo
@@ -170,11 +192,11 @@ def engine(quick: bool = False) -> str:
     return ""
 
 
-def analyze(paths: List[str], rfui: str, log: Callable[[str], None] = lambda m: None,
+def analyze(paths: list[str], rfui: str, log: Callable[[str], None] = lambda m: None,
             should_stop: Callable[[], bool] = lambda: False,
-            progress: Callable[[float], None] = lambda f: None) -> List[dict]:
+            progress: Callable[[float], None] = lambda f: None) -> list[dict]:
     """Una fila por foto (en el orden dado: el de la toma), con lo que ve la IA del Mac (ver «rfui cull»)."""
-    rows: List[dict] = []
+    rows: list[dict] = []
     if not paths:
         return rows
     extra = None
@@ -247,7 +269,7 @@ def _edge_ghost(r: dict, f: dict) -> bool:
     return x <= FACE_EDGE or x + w >= 1 - FACE_EDGE or y + h >= 1 - FACE_EDGE
 
 
-def _main_faces(r: dict) -> List[dict]:
+def _main_faces(r: dict) -> list[dict]:
     fs = [f for f in r.get("caras", []) if _area(f) >= 0.0025 and not _edge_ghost(r, f)]
     if not fs:
         return []
@@ -275,7 +297,7 @@ def _sharp(r: dict) -> float:
     return max(vals) if vals else float(r.get("nit", 0) or 0)
 
 
-def _face_lum(r: dict) -> Optional[float]:
+def _face_lum(r: dict) -> float | None:
     vals = [f.get("lum", -1) for f in _main_faces(r) if f.get("lum", -1) >= 0]
     return sum(vals) / len(vals) if vals else None
 
@@ -483,7 +505,7 @@ def _face_sharp_at_100(r: dict) -> bool:
     return f["nitn"] >= GEMMA_FACE_NITN and float(f.get("malla", 1.0)) >= FALSE_FACE_MESH
 
 
-def _hugging(fs: List[dict]) -> bool:
+def _hugging(fs: list[dict]) -> bool:
     """¿Dos caras pegadas (beso, abrazo, baile)? Ahí los ojos cerrados son a propósito."""
     for i, a in enumerate(fs):
         for b in fs[i + 1:]:
@@ -510,11 +532,78 @@ FACE_EDGE = 0.02         # (15-dic-2026, el usuario: «no pierdas ningún moment
 #                          cambio. Con 0,03 o 0,05 de borde, o nitz ≥ 0,6, empieza a soltar fotos movidas de verdad.
 
 
-def _false_faces(r: dict, fs: List[dict]) -> bool:
+def _false_faces(r: dict, fs: list[dict]) -> bool:
     """¿Son dudosas TODAS las caras (ver FALSE_FACE_CONF) y la foto tiene algo muy nítido?"""
     return bool(fs) and float(r.get("nitz", -1) or -1) >= FALSE_FACE_NITZ and all(
         float(f.get("conf", 1) or 0) < FALSE_FACE_CONF and float(f.get("malla", 1) or 0) < FALSE_FACE_MESH
         for f in fs if f.get("px", 0) >= BLUR_FACE_PX)
+
+
+# (23-dic-2026) En «Boda - 12 dic 2026», de las 75 que apartó por movidas, 38 estaban bien mirándolas a ciegas: juzgaba la
+# nitidez en unos pies, el hombro de la novia, una flor o una bolsa (el detector las da por cara, y más grandes que las de
+# verdad: se perdió una foto de grupo de 9 personas, las dos tomas), o en un invitado cortado por el borde con los novios
+# nítidos en medio (la entrada de la novia). Nunca aparta más: solo devuelve las que lo eran por eso.
+CREDIBLE = 0.83          # seguridad del detector: por debajo, la mitad no son caras (nucas, manos, imágenes de la iglesia)
+OTHER_SHARP = 0.12       # nitidez («nitn») de otra persona de verdad: la foto no está movida
+GEMMA_SHARP_SEEN = 0.30  # Gemma la ve borrosa (oscura, humo, luces de fiesta) y hay una cara así de nítida: no lo está
+EDGE_PERSON = 0.12       # alguien con la cara a menos del 12 % del borde: pasaba por ahí
+BOTH_FACE, BOTH_EYES = 0.80, 3.0     # Gemma y SigLIP2 (cara y ojos) la ven borrosa a la vez: lo está (dos bailes del 14-nov)
+ALL_BLURRED = 0.40       # CLIP ve borrosa la foto ENTERA: entonces sí lo está (en las dos bodas, de 45 perdonadas, la única así
+#                          era mala de verdad; en el banco, las tres de «30 nov»)
+
+
+def _credible(f: dict) -> bool:
+    c = float(f.get("conf", 1) or 0)
+    return c >= CREDIBLE or (float(f.get("malla", 1) or 0) >= 0.9 and c >= 0.75)
+
+
+def _not_blurred(r: dict, why: str) -> bool:
+    """¿Se la da por movida mirando algo que no es la persona de la foto? (ver CREDIBLE). Solo con el motor de Windows, que
+    mide cada cara («nitn») y dice lo seguro que está de ella."""
+    caras = r.get("caras", [])
+    main = _main_faces(r)
+    if not main or "nitn" not in main[0] or "conf" not in main[0] or float(r.get("clip_borrosa") or 0) >= ALL_BLURRED:
+        return False
+    nitida = lambda fs: max((float(f.get("nitn", -1)) for f in fs), default=-1.0)      # noqa: E731
+    # (de 40 px o más; las de una toma general —la entrada a la iglesia—, desde 32 si se ven sin duda)
+    buenas = [f for f in caras if _credible(f) and f.get("px", 0) >= (32 if float(f.get("conf", 1)) >= 0.9
+                                                                     and float(f.get("malla", 1)) >= 0.9 else 40)]
+    if "Gemma" in why:
+        if float(r.get("clip_cara") or 0) >= BOTH_FACE and float(r.get("clip_ojos") or 0) >= BOTH_EYES:
+            return False                                 # SigLIP2 también la ve borrosa, en la cara y en los ojos
+        return (not any(_credible(f) for f in caras) and float(r.get("nitz") or 0) >= OTHER_SHARP) \
+            or nitida(buenas) >= GEMMA_SHARP_SEEN
+
+    def grandes(fs):                                     # (la cara nítida de alguien del fondo no dice nada de la persona de la foto)
+        big = max((_area(f) for f in fs), default=0.0)
+        return [f for f in fs if _area(f) >= SAVE_MAIN * big]
+    if not any(_credible(f) for f in main):
+        return nitida(grandes(buenas)) >= OTHER_SHARP
+    borde = lambda f: not EDGE_PERSON <= f["x"] + f["w"] / 2 <= 1 - EDGE_PERSON        # noqa: E731
+    return all(borde(f) or not _credible(f) for f in main) and \
+        nitida(grandes([f for f in buenas if not any(f is m for m in main) and not borde(f)])) >= OTHER_SHARP
+
+
+FLASH_LUM = 12           # (23-dic-2026) negra con gente: el flash no llegó a cargar. Luz media < 12 (de 255) y ≥ 75 % negro, y en
+FLASH_BLACK = 75         # los 5 s de alrededor otra toma con cuatro veces más luz y con caras. En la boda del 12-dic pasaban 6
+FLASH_REST = 4.0         # (con caras no se miraba); si es la única de su momento se queda: el revelado aún saca algo
+
+
+def _no_flash(rows: list[dict], i: int, out=()) -> bool:
+    """¿Negra porque no saltó el flash? Con otra toma con luz y con caras a ≤ DUP_GAP s que no esté en `out`."""
+    r = rows[i]
+    lum = float(r.get("lum", 99) or 0)
+    if not r.get("caras") or lum >= FLASH_LUM or float(r.get("negro", 0) or 0) < FLASH_BLACK or "t" not in r:
+        return False
+    for step in (-1, 1):
+        j = i + step
+        while 0 <= j < len(rows) and "t" in rows[j] and abs(float(rows[j]["t"]) - float(r["t"])) <= DUP_GAP:
+            q = rows[j]
+            if not q.get("error") and q["foto"] not in out and q.get("caras") \
+                    and float(q.get("lum", 0) or 0) >= max(40.0, FLASH_REST * lum):
+                return True
+            j += step
+    return False
 
 
 def _defect(r: dict, face_med: float = 0.0) -> str:
@@ -534,11 +623,11 @@ def _defect(r: dict, face_med: float = 0.0) -> str:
         if max(f.get("px", 0) for f in fs) >= BLUR_FACE_PX and 0 <= nit < BLUR_FACE_REL * face_med:
             # (20-dic-2026, MEJORAS-400 nº 355) el motivo con la cifra: cuánto le falta frente a lo normal del evento
             return ("movida o desenfocada: ninguna cara está nítida (la más nítida, al "
-                    f"{nit / face_med * 100:.1f} % de lo normal en este evento)".replace(".", ","))
+                    f"{nit / face_med * 100:.1f} % de lo normal en este evento)")
     big = [f.get("nitn", -1) for f in fs if f.get("px", 0) >= BLUR_FACE_PX]
     if big and min(big) >= 0 and max(big) < BLUR_NORM and not _false_faces(r, fs):   # (solo Windows mide «nitn»)
         return ("movida o desenfocada: ninguna cara está nítida (nitidez "     # (nº 355)
-                f"{max(big):.3f}; nítida desde {BLUR_NORM:.2f})".replace(".", ","))
+                f"{max(big):.3f}; nítida desde {BLUR_NORM:.2f})")
     shut = [f for f in fs if _measurable(f) and f["ojoI"] < EYES_SHUT and f["ojoD"] < EYES_SHUT]
     if shut and not _hugging(fs):
         # 6-dic-2026 (el usuario: «motivos confusos»): antes «no hay otra toma igual con los ojos abiertos», que se leía
@@ -548,9 +637,9 @@ def _defect(r: dict, face_med: float = 0.0) -> str:
     return ""
 
 
-def bursts(rows: List[dict]) -> List[List[int]]:
+def bursts(rows: list[dict]) -> list[list[int]]:
     """Grupos de tomas seguidas casi iguales (ráfagas), por hora de la cámara y parecido."""
-    groups: List[List[int]] = []
+    groups: list[list[int]] = []
     for i, r in enumerate(rows):
         if i and groups and _same_moment(rows[i - 1], r, BURST_DIST):
             groups[-1].append(i)
@@ -573,7 +662,7 @@ def _center(f: dict):
     return f["x"] + f["w"] / 2, f["y"] + f["h"] / 2
 
 
-def _near(p: dict, other: List[dict], dx: float = 0.0, dy: float = 0.0, lo: float = 0.6, hi: float = 1.6):
+def _near(p: dict, other: list[dict], dx: float = 0.0, dy: float = 0.0, lo: float = 0.6, hi: float = 1.6):
     """(la cara de «other» más cerca de donde estaría p tras moverse la cámara dx, dy, con tamaño parecido; distancia)"""
     cx, cy = _center(p)
     best, bd = None, 9.0
@@ -594,7 +683,7 @@ def _close(p: dict) -> float:
     return 0.7 * max(p["w"], 0.02)       # en una foto de grupo la vecina está a ≥1,5 caras; la gente se balancea un poco
 
 
-def camera_shift(ref: List[dict], other: List[dict]):
+def camera_shift(ref: list[dict], other: list[dict]):
     """Lo que se movió la cámara entre dos tomas: el desplazamiento con el que MÁS caras coinciden (si una persona se
     mueve, mandan las demás; con la mediana de dos caras mandaba justo la que se movía)."""
     if not ref or not other:
@@ -613,7 +702,7 @@ def camera_shift(ref: List[dict], other: List[dict]):
     return best if best == (0.0, 0.0) or votes(best) >= 2 else (0.0, 0.0)
 
 
-def pair_faces(ref: List[dict], other: List[dict]) -> List[Optional[dict]]:
+def pair_faces(ref: list[dict], other: list[dict]) -> list[dict | None]:
     """La MISMA persona en la otra toma, para cada cara de «ref» (None si no sale). Primero se corrige el pequeño
     movimiento de la cámara entre una toma y otra (camera_shift); luego cada cara tiene que caer a menos de media cara
     de donde estaba y con el mismo tamaño (o, si el tamaño cambió mucho —un bebé que se gira—, a menos de un tercio de
@@ -621,7 +710,7 @@ def pair_faces(ref: List[dict], other: List[dict]) -> List[Optional[dict]]:
     if not ref or not other:
         return [None] * len(ref)
     dx, dy = camera_shift(ref, other)
-    out: List[Optional[dict]] = []
+    out: list[dict | None] = []
     used = set()
     for p in ref:
         g, d = _near(p, [o for o in other if id(o) not in used], dx, dy)
@@ -642,7 +731,7 @@ def pair_faces(ref: List[dict], other: List[dict]) -> List[Optional[dict]]:
 
 
 # --- caras que Vision no vio en una toma (en las fotos de grupo pasa: de 15 personas ve 7 en una toma y 10 en otra)
-def rescue_requests(rows: List[dict]) -> Dict[int, List[list]]:
+def rescue_requests(rows: list[dict]) -> dict[int, list[list]]:
     """{toma: [zonas]} donde volver a buscar una cara: en cada par de tomas que se van a comparar (repetidas y vecinas
     casi iguales), las caras de una que no salen en la otra, en el sitio donde estarían (corregido el movimiento)."""
     pairs = set()
@@ -652,7 +741,7 @@ def rescue_requests(rows: List[dict]) -> Dict[int, List[list]]:
         a, b = rows[i - 1], rows[i]
         if not a.get("error") and not b.get("error") and _same_moment(a, b, STRICT_DIST):
             pairs |= {(i - 1, i), (i, i - 1)}
-    req: Dict[int, List[list]] = {}
+    req: dict[int, list[list]] = {}
     for a, b in sorted(pairs):
         fx = _people(rows[a])
         if not fx:
@@ -669,7 +758,7 @@ def rescue_requests(rows: List[dict]) -> Dict[int, List[list]]:
     return req
 
 
-def rescue(rows: List[dict], req: Dict[int, List[list]], path_of: Callable[[str], Path], rfui: str) -> int:
+def rescue(rows: list[dict], req: dict[int, list[list]], path_of: Callable[[str], Path], rfui: str) -> int:
     """Vuelve a buscar esas caras con «rfui caras» (en una zona pequeña Vision sí las ve) y las añade a su toma; las
     que no aparecen quedan como «ocultas» (tapadas por un brazo, un teléfono, o giradas). Devuelve cuántas encontró."""
     if not req:
@@ -677,7 +766,7 @@ def rescue(rows: List[dict], req: Dict[int, List[list]], path_of: Callable[[str]
     lines = [json.dumps({"foto": str(path_of(rows[i]["foto"])), "cajas": boxes}) for i, boxes in sorted(req.items())]
     p = subprocess.run([rfui, "caras"], input="\n".join(lines) + "\n", capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=60 + 3 * len(lines))
-    got: Dict[str, dict] = {}
+    got: dict[str, dict] = {}
     for line in p.stdout.splitlines():
         if line.startswith("{"):
             try:
@@ -723,7 +812,7 @@ STRICT_DIST = 0.22       # para comparar dos tomas, tienen que ser CASI IGUALES 
 
 
 # --- repetidas
-def _dist(rows: List[dict], i: int, j: int) -> Optional[float]:
+def _dist(rows: list[dict], i: int, j: int) -> float | None:
     """Parecido de Vision entre la toma i y una anterior j (rfui da el de las 4 anteriores). None = no se sabe."""
     k = i - j - 1
     ds = rows[i].get("dists")
@@ -739,7 +828,7 @@ def _centesimas(r: dict) -> bool:
     return abs(float(r["t"]) - round(float(r["t"]))) > 1e-6
 
 
-def _twins(rows: List[dict], i: int, j: int, limit: float) -> Optional[float]:
+def _twins(rows: list[dict], i: int, j: int, limit: float) -> float | None:
     """Parecido si i y j (anterior) son la misma pose repetida; None si no lo son."""
     a, b = rows[j], rows[i]
     d = _dist(rows, i, j)
@@ -778,7 +867,7 @@ def _emb(r: dict):
     return e if e is not None and e is not False else None
 
 
-def clip_dist(a: dict, b: dict) -> Optional[float]:
+def clip_dist(a: dict, b: dict) -> float | None:
     """1 − coseno entre las huellas de CLIP de dos fotos; None si a alguna le falta."""
     x, y = _emb(a), _emb(b)
     if x is None or y is None:
@@ -802,7 +891,7 @@ def _dino(r: dict):
     return e if e is not None and e is not False else None
 
 
-def dino_dist(a: dict, b: dict) -> Optional[float]:
+def dino_dist(a: dict, b: dict) -> float | None:
     """1 − coseno entre las huellas de DINOv2 de dos fotos; None si a alguna le falta."""
     x, y = _dino(a), _dino(b)
     if x is None or y is None:
@@ -810,9 +899,21 @@ def dino_dist(a: dict, b: dict) -> Optional[float]:
     return max(0.0, 1.0 - float(x @ y))
 
 
-def _dino_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optional[float]]]:
+def same_shot(a: dict, b: dict) -> float | None:
+    """(23-dic-2026) 0-1: lo seguro que es que dos tomas sean la misma disparada otra vez (ver SAME_SHOT); None si a alguna le
+    falta una huella, la orientación o la hora."""
+    d, c = dino_dist(a, b), clip_dist(a, b)
+    if d is None or c is None or "t" not in a or "t" not in b or a.get("ori") != b.get("ori"):
+        return None
+    import math
+    k, w_d, w_c, w_s = SAME_SHOT
+    x = k + w_d * d ** 0.5 + w_c * c ** 0.5 + w_s * math.log1p(abs(float(a["t"]) - float(b["t"])))
+    return 1.0 / (1.0 + math.exp(-x))
+
+
+def _dino_twins(rows: list[dict], i: int, g: list[int]) -> list[float | None] | None:
     """(15-dic-2026) Como _clip_twins, con la huella de DINOv2 (ver DINO_DUP). None = a alguna le falta: se decide
-    con CLIP o, sin él, como siempre."""
+    con CLIP o, sin él, como siempre. (23-dic-2026) Con las dos huellas y la hora, con todo a la vez (same_shot)."""
     r = rows[i]
     if _dino(r) is None or not r.get("ori") or any(_dino(rows[m]) is None or not rows[m].get("ori") for m in g):
         return None
@@ -821,12 +922,20 @@ def _dino_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optiona
         return [None]
     if "t" in r and "t" in last and abs(float(r["t"]) - float(last["t"])) > CLIP_DUP_GAP:
         return [None]
+    p = same_shot(last, r)
+    if p is not None:
+        junto = max(float(q.get("clip_beso") or 0) for q in (r, *(rows[m] for m in g))) >= CLOSE_COUPLE
+        lim, todas = (SAME_SHOT_CLOSE, SAME_SHOT_CLOSE) if junto else (SAME_SHOT_P, SAME_SHOT_ALL)
+        if p < lim or ("ev" in r and "ev" in last and abs(float(r["ev"]) - float(last["ev"])) >= DUP_EV):
+            return [None]                                # (o un horquillado, HDR)
+        ps = [same_shot(rows[m], r) for m in g]
+        return [1.0 - q if q is not None and q >= todas else None for q in ps]
     d_last = dino_dist(r, last)
     if d_last is None or d_last > DINO_DUP or last.get("ori") != r.get("ori"):
         return [None]
     if "ev" in r and "ev" in last and abs(float(r["ev"]) - float(last["ev"])) >= DUP_EV:
         return [None]                                    # horquillado (HDR)
-    out: List[Optional[float]] = []
+    out: list[float | None] = []
     for m in g:
         x = rows[m]
         d = dino_dist(r, x)
@@ -834,7 +943,7 @@ def _dino_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optiona
     return out
 
 
-def _clip_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optional[float]]]:
+def _clip_twins(rows: list[dict], i: int, g: list[int]) -> list[float | None] | None:
     """(11-dic-2026) ¿Va la toma i al grupo g de repetidas, según la huella de CLIP? None = sin huella o sin
     orientación en alguna (se decide como siempre); si no, la distancia con cada una del grupo (None en la que no
     cuadra: otra orientación, demasiado lejos en el tiempo o en el parecido). Ver CLIP_DUP."""
@@ -860,7 +969,7 @@ def _clip_twins(rows: List[dict], i: int, g: List[int]) -> Optional[List[Optiona
         return [None]
     if "ev" in r and "ev" in last and abs(float(r["ev"]) - float(last["ev"])) >= DUP_EV:
         return [None]                                    # horquillado (HDR)
-    out: List[Optional[float]] = []
+    out: list[float | None] = []
     for m in g:
         x = rows[m]
         d = clip_dist(r, x)
@@ -882,16 +991,69 @@ def _same_people(a: dict, b: dict) -> bool:
     return 2 * found >= len(ref)
 
 
-def dup_limit(rows: List[dict]) -> float:
+def _print(f: dict):
+    """La huella de una cara (también la de las pequeñas), o None."""
+    return f.get("id") or f.get("idc")
+
+
+def _cos(v, w) -> float:
+    return sum(a * b for a, b in zip(v, w)) / ((sum(a * a for a in v) * sum(b * b for b in w)) ** 0.5 + 1e-9)
+
+
+def _clear_faces(r: dict) -> list[dict]:
+    """Las caras de las que se sabe bien quién es: seguras, de frente, con huella y no muy pequeñas frente a la mayor."""
+    fs = [f for f in r.get("caras", []) if _print(f) and float(f.get("conf", 1)) >= 0.88 and float(f.get("malla", 1)) >= 0.9
+          and abs(f.get("yaw", 0.0)) <= PROFILE]
+    big = max((_area(f) for f in fs), default=0.0)
+    return [f for f in fs if _area(f) >= 0.25 * big]
+
+
+def _missing(fs: list[dict], r: dict, sure: float = 0.0) -> int:
+    """Cuántas de esas personas no salen en la toma r: ni su huella, ni nadie en su sitio (o en su sitio hay otra). `sure`: sin
+    nadie en su sitio, solo cuentan las caras tan seguras como eso (en un grupo grande alguna se queda sin ver)."""
+    otras = [_print(g) for g in r.get("caras", []) if _print(g)]
+    clear = _clear_faces(r)
+    n = 0
+    for f, g in zip(fs, pair_faces(fs, [g for g in r.get("caras", []) if _area(g) >= 0.0004])):
+        v = _print(f)
+        if any(_cos(v, w) >= PEOPLE_SAME for w in otras):
+            continue
+        n += (float(f.get("conf", 1)) >= sure if g is None else
+              any(g is c for c in clear) and _cos(v, _print(g)) < PEOPLE_OTHER)
+    return n
+
+
+def _other_people(a: dict, b: dict) -> bool:
+    """(23-dic-2026) ¿Sale otra gente? Ver PEOPLE_SAME. Sin huellas de cara (Mac, detalles, una sola persona): no se sabe, no."""
+    fa, fb = _clear_faces(a), _clear_faces(b)
+    n = max(len(fa), len(fb))
+    ppal = []                                            # (de 1 a 3 posando: los novios con cada invitado, una dama tras otra)
+    for r, fs in ((a, fa), (b, fb)):
+        big = max((_area(f) for f in r.get("caras", []) if _credible(f)), default=0.0)
+        ppal.append([f for f in fs if _area(f) >= SAVE_MAIN * big])
+    pa, pb = ppal
+    if 1 <= len(pa) <= 3 and 1 <= len(pb) <= 3 and all(abs(f.get("yaw", 0.0)) <= FEW_YAW for f in pa + pb) \
+            and _missing(pa, b) and _missing(pb, a):
+        return True
+    if n < 2:
+        return False
+    if min(len(fa), len(fb)) >= 4 and sum(abs(f.get("yaw", 0.0)) <= POSED_YAW for f in fa + fb) >= 0.8 * len(fa + fb) \
+            and _missing(fa, b, POSED_SURE) + _missing(fb, a, POSED_SURE) >= 1:
+        return True
+    parte = max(_missing(fa, b) / max(1, len(fa)), _missing(fb, a) / max(1, len(fb)))
+    return parte > (PEOPLE_MISS if n >= 4 else PEOPLE_MISS_FEW)
+
+
+def dup_limit(rows: list[dict]) -> float:
     """Parecido máximo de las repetidas para estas medidas: DUP_DIST_WIN si las midió el motor de Windows."""
     ok = [r for r in rows if not r.get("error")]
     return DUP_DIST_WIN if ok and sum(r.get("motor") == "win" for r in ok) * 2 > len(ok) else DUP_DIST
 
 
-def repeat_groups(rows: List[dict], limit: float = DUP_DIST, skip=()) -> List[List[int]]:
+def repeat_groups(rows: list[dict], limit: float = DUP_DIST, skip=()) -> list[list[int]]:
     """Grupos de la misma pose repetida: cada toma, a ≤DUP_GAP s de la anterior del grupo, y TODAS parecidas entre sí
     (no solo con la de al lado: así una ráfaga larga que va cambiando no se junta entera)."""
-    groups: List[List[int]] = []
+    groups: list[list[int]] = []
     for i, r in enumerate(rows):
         if r.get("error") or r.get("foto") in skip:
             continue
@@ -909,6 +1071,8 @@ def repeat_groups(rows: List[dict], limit: float = DUP_DIST, skip=()) -> List[Li
                 ds = [_twins(rows, i, m, limit) for m in g]
             if not ds or any(d is None for d in ds):
                 continue
+            if any(_other_people(r, rows[m]) for m in g):     # (23-dic-2026) la misma pose, con otra gente
+                continue
             if max(ds) < bd:
                 best, bd = g, max(ds)
         if best is not None:
@@ -918,7 +1082,7 @@ def repeat_groups(rows: List[dict], limit: float = DUP_DIST, skip=()) -> List[Li
     return [g for g in groups if len(g) > 1]
 
 
-def _people(r: dict) -> List[dict]:
+def _people(r: dict) -> list[dict]:
     """Las caras de la foto que cuentan (también las pequeñas de una foto de grupo; no la gente lejos del fondo)."""
     fs = [f for f in r.get("caras", []) if _area(f) >= 0.0004]
     if not fs:
@@ -927,19 +1091,19 @@ def _people(r: dict) -> List[dict]:
     return [f for f in fs if _area(f) >= 0.12 * big]
 
 
-def _openness(f: Optional[dict]) -> Optional[float]:
+def _openness(f: dict | None) -> float | None:
     """Lo abiertos que están sus ojos (el más cerrado de los dos), si se pueden juzgar."""
     return min(float(f["ojoI"]), float(f["ojoD"])) if f and _measurable(f) else None
 
 
-def _more_open(f: Optional[dict], g: Optional[dict]) -> bool:
+def _more_open(f: dict | None, g: dict | None) -> bool:
     """¿Ojos claramente más abiertos en f que en g? (abiertos en f; en g cerrados o a medio cerrar, p. ej. comiendo
     pastel o riéndose; y bastante más: ≥1,35 veces)."""
     a, b = _openness(f), _openness(g)
     return a is not None and b is not None and a >= EYE_OPEN and b < EYE_OPEN and a >= EYES_CLEAR * b
 
 
-def _eyes(f: Optional[dict]) -> str:
+def _eyes(f: dict | None) -> str:
     """'a' abiertos, 'c' cerrados, '' no se sabe (de perfil, mirando abajo o a medias)."""
     if not f or not _measurable(f):
         return ""
@@ -950,7 +1114,7 @@ def _eyes(f: Optional[dict]) -> str:
     return ""
 
 
-def _better(f: dict, g: Optional[dict], big: float) -> str:
+def _better(f: dict, g: dict | None, big: float) -> str:
     """Qué tiene CLARAMENTE mejor esta persona en la cara f que en g (ella misma en otra toma); '' si nada.
     big = la cara más grande de la toma de f (para saber si es protagonista)."""
     main = _area(f) >= 0.45 * big
@@ -968,7 +1132,7 @@ def _better(f: dict, g: Optional[dict], big: float) -> str:
     return ""
 
 
-def _seen_by_id(f: dict, others: List[dict]) -> bool:
+def _seen_by_id(f: dict, others: list[dict]) -> bool:
     """¿Sale esta persona (por la huella de su cara, «id») entre `others`? False si no hay huellas que comparar."""
     v = f.get("id")
     if not v:
@@ -1022,7 +1186,7 @@ def _gemma_good(r: dict) -> float:
     return float(p[0]) if isinstance(p, list) and p else 0.0
 
 
-def _gemma_blurred(rows: List[dict], g: List[int], letter: int = 1, limit: float = GEMMA_BLUR) -> Dict[int, int]:
+def _gemma_blurred(rows: list[dict], g: list[int], letter: int = 1, limit: float = GEMMA_BLUR) -> dict[int, int]:
     """(7-dic-2026) En un grupo de tomas casi iguales: 1 a las que Gemma ve borrosas (≥ GEMMA_BLUR) cuando otra del
     grupo la ve claramente nítida (< GEMMA_BURST). Si las ve todas igual, no cuenta (0 a todas). Con letter=2 y
     limit=GEMMA_EYES, lo mismo con los ojos cerrados."""
@@ -1033,11 +1197,11 @@ def _gemma_blurred(rows: List[dict], g: List[int], letter: int = 1, limit: float
             (rows[i].get("gemma_borrosa") if letter == 1 else None)
     seen = [float(v) for v in gb.values() if v is not None]
     if not seen or min(seen) >= GEMMA_BURST:
-        return {i: 0 for i in g}
+        return dict.fromkeys(g, 0)
     return {i: int(v is not None and float(v) >= limit) for i, v in gb.items()}
 
 
-def best_of(rows: List[dict], g: List[int]):
+def best_of(rows: list[dict], g: list[int]):
     """(tomas del grupo de mejor a peor, {toma: personas con los ojos cerrados que en otra toma los tienen abiertos}).
     La mejor: menos ojos cerrados, luego menos a medio cerrar, luego la que Gemma no ve movida (si otra del grupo
     sí sale nítida); luego mejor calidad de cara (pesan más las caras grandes: los protagonistas),
@@ -1046,8 +1210,8 @@ def best_of(rows: List[dict], g: List[int]):
     ref = max(g, key=lambda i: len(faces[i]))               # la toma donde se ven más caras
     persons = faces[ref]
     seen = {i: (persons if i == ref else pair_faces(persons, faces[i])) for i in g}
-    closed = {i: 0 for i in g}
-    half = {i: 0 for i in g}                                # ojos a medio cerrar donde en otra toma están abiertos
+    closed = dict.fromkeys(g, 0)
+    half = dict.fromkeys(g, 0)                                # ojos a medio cerrar donde en otra toma están abiertos
     for k in range(len(persons)):
         states = {i: _eyes(seen[i][k]) for i in g}
         if "a" in states.values():                          # esa persona sale bien en alguna toma
@@ -1064,7 +1228,7 @@ def best_of(rows: List[dict], g: List[int]):
     gemma_eyes = _gemma_blurred(rows, g, 2, GEMMA_EYES)
     ga = {i: _gemma_good(rows[i]) for i in g}
     if max(ga.values()) - min(ga.values()) < GEMMA_BEST_CLEAR:      # 0,97 contra 0,94 es ruido: no cuenta
-        ga = {i: 0.0 for i in g}
+        ga = dict.fromkeys(g, 0.0)
 
     weights = [_area(p) ** 0.5 for p in persons]
 
@@ -1082,7 +1246,7 @@ def best_of(rows: List[dict], g: List[int]):
     return sorted(g, key=score, reverse=True), closed
 
 
-def _expr(f: Optional[dict]) -> Optional[float]:
+def _expr(f: dict | None) -> float | None:
     """Expresión de una cara para elegir entre repetidas (29-nov-2026): sonriendo suma, la boca abierta a media
     palabra (sin sonrisa) y mirar a otro lado restan. None si no se midió (Mac, o cara de perfil)."""
     if not f or ("sonrisa" not in f and "mirada" not in f):
@@ -1095,7 +1259,7 @@ def _expr(f: Optional[dict]) -> Optional[float]:
     return v
 
 
-def nota(rows: List[dict]) -> None:
+def nota(rows: list[dict]) -> None:
     """29-nov-2026: «nota» de 0 a 1 de cada foto donde no hay nota estética de la IA (Windows): nitidez frente al resto
     del evento, luz de las caras, caras enteras (no cortadas por el borde), de frente, con los ojos abiertos y
     sonriendo. SOLO sirve para elegir la mejor de unas repetidas: nunca aparta una foto por sí sola."""
@@ -1128,16 +1292,16 @@ PROTA_REL = 0.4          # y al menos en el 40 % de las fotos que la persona que
 PROTA_MAX = 3            # como mucho 3 protagonistas
 
 
-def protagonists(rows: List[dict]) -> int:
+def protagonists(rows: list[dict]) -> int:
     """Marca «prota» en las fotos donde sale un protagonista (reconocido por la huella de su cara, «id», que mide el
     motor de Windows). Devuelve cuántos protagonistas encontró. Sin huellas (Mac), nada."""
     faces = [(i, f["id"]) for i, r in enumerate(rows) if not r.get("error")
              for f in r.get("caras", []) if f.get("id")]
     if len(faces) < PROTA_MIN:
         return 0
-    cent: List[List[float]] = []                        # (en Python puro: en el Mac no hay numpy)
-    norms: List[float] = []
-    members: List[set] = []
+    cent: list[list[float]] = []                        # (en Python puro: en el Mac no hay numpy)
+    norms: list[float] = []
+    members: list[set] = []
     for i, v in faces:
         best, bs = -1, -2.0
         for c, (cv, cn) in enumerate(zip(cent, norms)):
@@ -1190,11 +1354,11 @@ def _why_best(k: dict, x: dict) -> str:
     return "casi idénticas"
 
 
-def _repeats(rows: List[dict], skip, limit: float = DUP_DIST, kept_better: Optional[dict] = None) -> Dict[str, str]:
+def _repeats(rows: list[dict], skip, limit: float = DUP_DIST, kept_better: dict | None = None) -> dict[str, str]:
     """Repetidas que sobran. De cada grupo se queda la mejor, y TAMBIÉN cualquier otra que tenga algo claramente mejor
     que todas las que se quedan (una persona con los ojos abiertos, más nítida o con mejor cara): solo sobra la toma
     que otra que se queda iguala o mejora en todo. kept_better: {foto: qué tenía mejor} de las que se salvaron así."""
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     for g in repeat_groups(rows, limit, skip):
         ranked, closed = best_of(rows, g)
         best = ranked[0]
@@ -1223,13 +1387,14 @@ def _repeats(rows: List[dict], skip, limit: float = DUP_DIST, kept_better: Optio
     return out
 
 
-def decide(rows: List[dict]) -> Dict[str, str]:
+def decide(rows: list[dict]) -> dict[str, str]:
     """{foto: motivo} de las que se apartan. Ver la explicación del módulo."""
     ok_rows = [r for r in rows if not r.get("error")]
     n = len(ok_rows)
     nota(rows)
     protagonists(rows)
     accidental = {r["foto"]: why for r in ok_rows if (why := _accidental(r))}
+    negras = [i for i, r in enumerate(rows) if not r.get("error") and r["foto"] not in accidental and _no_flash(rows, i)]
     nits = sorted(float(r["nit"]) for r in ok_rows if float(r.get("nit", 0) or 0) > 0)
     nit_med = nits[len(nits) // 2] if len(nits) >= 20 else 0.0     # con pocas fotos no hay mediana fiable
     soft = {r["foto"]: why for r in ok_rows if r["foto"] not in accidental and (why := _soft_bad(r, nit_med))}
@@ -1238,11 +1403,12 @@ def decide(rows: List[dict]) -> Dict[str, str]:
     fn = sorted(_sharp(r) for r in ok_rows if _main_faces(r) and _sharp(r) > 0)
     face_med = fn[len(fn) // 2] if len(fn) >= 20 else 0.0
     defects = {r["foto"]: why for r in ok_rows
-               if r["foto"] not in accidental and r["foto"] not in soft and (why := _defect(r, face_med))}
+               if r["foto"] not in accidental and r["foto"] not in soft and (why := _defect(r, face_med))
+               and not (why.startswith(BLUR_WHY) and _not_blurred(r, why))}
     if len(defects) > max(3, int(DEFECT_MAX_SHARE * n)):
         defects = {}
     zone = {r["foto"]: why for r in ok_rows if r["foto"] not in accidental and r["foto"] not in soft
-            and r["foto"] not in defects and (why := _zone_blur(r))}
+            and r["foto"] not in defects and (why := _zone_blur(r)) and not _not_blurred(r, why)}
     if len(zone) > max(3, int(ZONE_MAX_SHARE * n)):
         zone = {}
     defects.update(zone)
@@ -1254,11 +1420,13 @@ def decide(rows: List[dict]) -> Dict[str, str]:
     shut = {k: v for k, v in defects.items() if v.startswith("ojos cerrados")}   # al final: si hay una toma gemela,
     defects = {k: v for k, v in defects.items() if k not in shut}                # su motivo («en A1… está bien») vale más
     lone = {**accidental, **soft, **defects}
+    for i in negras:                                     # (no compiten con las repetidas)
+        lone[rows[i]["foto"]] = NO_FLASH
     repes = _repeats(rows, lone, dup_limit(rows))
     if len(repes) > max(10, DUP_MAX_SHARE * n):          # más de la mitad repetida: solo las clavadas
         repes = _repeats(rows, lone, DUP_STRICT)
     taken = set(lone) | set(repes)
-    comp: Dict[str, str] = {}
+    comp: dict[str, str] = {}
     for i in range(1, len(rows)):
         a, b = rows[i - 1], rows[i]
         if a.get("error") or b.get("error") or not _same_moment(a, b, STRICT_DIST):
@@ -1278,15 +1446,21 @@ def decide(rows: List[dict]) -> Dict[str, str]:
         out.pop(keep, None)
     for keep in keep_unique(rows, out):
         out.pop(keep, None)
+    for i in negras:                                     # la negra solo se va si QUEDA la de luz, y de seguido (≤ DUP_GAP)
+        if out.get(rows[i]["foto"]) == NO_FLASH and not _no_flash(rows, i, out):
+            out.pop(rows[i]["foto"])
     return out
 
 
-def cross_repeats(rows: List[dict], out: Dict[str, str]) -> Dict[str, str]:
+NO_FLASH = "toma negra (no saltó el flash; la de al lado sí tiene luz)"
+
+
+def cross_repeats(rows: list[dict], out: dict[str, str]) -> dict[str, str]:
     """29-nov-2026 (segundo fotógrafo): dos cámaras con la MISMA toma casi igual en el mismo instante («xcam», que
     mide el motor de Windows): sobra la peor, con las mismas reglas que las repetidas (solo si la otra es igual o
     mejor para todas las personas)."""
     idx = {r["foto"]: i for i, r in enumerate(rows) if not r.get("error")}
-    res: Dict[str, str] = {}
+    res: dict[str, str] = {}
     seen = set()
     for i, r in enumerate(rows):
         for name, d in r.get("xcam", []) or []:
@@ -1297,6 +1471,8 @@ def cross_repeats(rows: List[dict], out: Dict[str, str]) -> Dict[str, str]:
             a, b = rows[i]["foto"], rows[j]["foto"]
             if a in out or b in out or a in res or b in res:
                 continue
+            if _other_people(rows[i], rows[j]):
+                continue
             ranked, closed = best_of(rows, [i, j])
             best, worst = ranked
             if not better_in(rows[worst], rows[best]):
@@ -1306,9 +1482,10 @@ def cross_repeats(rows: List[dict], out: Dict[str, str]) -> Dict[str, str]:
     return res
 
 
-def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
+def _twin_kept(rows: list[dict], i: int, out: dict[str, str]) -> bool:
     """¿Queda (no apartada) otra toma CASI IGUAL a la i (misma escena: parecido ≤ BURST_DIST, y ≤ MOMENT_GAP s)?
-    Solo se mira lo que la IA midió (las 4 tomas de antes y las 4 de después): sin medida, no hay gemela."""
+    Solo se mira lo que la IA midió (las 4 tomas de antes y las 4 de después): sin medida, no hay gemela.
+    (23-dic-2026) Con otra gente (_other_people) no es la misma foto: la de esa familia es la única que hay."""
     a = rows[i]
     for j in range(max(0, i - DUP_BACK), min(len(rows), i + DUP_BACK + 1)):
         if j == i or rows[j].get("error") or rows[j]["foto"] in out:
@@ -1318,6 +1495,8 @@ def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
             continue
         b = rows[j]
         if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > MOMENT_GAP:
+            continue
+        if _other_people(a, b):
             continue
         return True
     for name, d in a.get("xcam", []) or []:             # la misma escena desde la otra cámara
@@ -1331,7 +1510,7 @@ def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
             if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > CLIP_DUP_GAP:
                 continue
             d = dino_dist(a, b)
-            if d is not None and d <= DINO_DUP:
+            if d is not None and d <= DINO_DUP and not _other_people(a, b):
                 return True
     elif _emb(a) is not None and a.get("ori"):          # (11-dic-2026) o la misma toma según la huella de CLIP
         for j in range(max(0, i - CLIP_DUP_BACK), min(len(rows), i + CLIP_DUP_BACK + 1)):
@@ -1341,12 +1520,12 @@ def _twin_kept(rows: List[dict], i: int, out: Dict[str, str]) -> bool:
             if "t" in a and "t" in b and abs(float(a["t"]) - float(b["t"])) > CLIP_DUP_GAP:
                 continue
             d = clip_dist(a, b)
-            if d is not None and d <= CLIP_DUP:
+            if d is not None and d <= CLIP_DUP and not _other_people(a, b):
                 return True
     return False
 
 
-def keep_unique(rows: List[dict], out: Dict[str, str]) -> List[str]:
+def keep_unique(rows: list[dict], out: dict[str, str]) -> list[str]:
     """29-nov-2026, el usuario: «que ningún momento importante descarte si solo hay una foto de ese momento». Antes,
     una cara movida, oscura o con los ojos cerrados se apartaba si en los 10 s de alrededor quedaba CUALQUIER foto,
     aunque fuera de otra persona u otra pose: esa foto única se perdía. Ahora solo se aparta si queda otra toma casi
@@ -1354,7 +1533,7 @@ def keep_unique(rows: List[dict], out: Dict[str, str]) -> List[str]:
     Las tomas accidentales (negra, blanca, al piso, fallida sin nadie) no son un momento: esas sí se apartan."""
     idx = {r["foto"]: i for i, r in enumerate(rows) if not r.get("error")}
     cands = [idx[k] for k, why in out.items() if k in idx and not why.startswith(NOT_A_MOMENT + ("repetida",))]
-    cands.sort(key=lambda i: _least_bad(rows[i], out[rows[i]["foto"]]), reverse=True)
+    cands.sort(key=lambda i: _first_saved(rows[i], out), reverse=True)
     keep = []
     cur = dict(out)
     for i in cands:
@@ -1371,9 +1550,9 @@ NOT_A_MOMENT = ("toma negra", "toma blanca", "toma al piso", "toma fallida",
                 "oscura: las caras casi") + BLUR_WHY      # (7-dic-2026) la oscura de un JPG terminado tampoco se rescata
 
 
-def moments(rows: List[dict]) -> List[List[int]]:
+def moments(rows: list[dict]) -> list[list[int]]:
     """Tomas seguidas del mismo momento (≤ MOMENT_GAP s entre una y la siguiente; sin hora, casi iguales)."""
-    groups: List[List[int]] = []
+    groups: list[list[int]] = []
     for i, r in enumerate(rows):
         a = rows[i - 1] if i else None
         if a is not None and groups:
@@ -1397,7 +1576,14 @@ def _least_bad(r: dict, why: str):
             max(nn) if nn else 0.0, _sharp(r))
 
 
-def keep_one_per_moment(rows: List[dict], out: Dict[str, str]) -> List[str]:
+def _first_saved(r: dict, out: dict[str, str]):
+    """Cuál se salva antes cuando todas salieron mal: la que un motivo nombra («se queda K»: best_of ya comparó a cada persona con
+    las otras tomas, también los ojos) y, si no, la menos mala. (23-dic-2026) De tres tomas de 11 personas quedaba la peor."""
+    elegidas = {m.group(1) for w in out.values() if w.startswith("repetida") and (m := re.search(r"se queda (.+?) \(", w))}
+    return (Path(r["foto"]).stem in elegidas, *_least_bad(r, out[r["foto"]]))
+
+
+def keep_one_per_moment(rows: list[dict], out: dict[str, str]) -> list[str]:
     """26-nov-2026, el usuario: «nunca me dejes sin ninguna foto de algún momento… si las 4 fotos están malas, aunque sea
     déjame una». Fotos de un momento donde TODAS se apartaban: la menos mala se queda. (Las tomas accidentales —negra,
     blanca, al piso, fallida sin nadie— no son un momento.)"""
@@ -1408,7 +1594,7 @@ def keep_one_per_moment(rows: List[dict], out: Dict[str, str]) -> List[str]:
             continue
         cands = [i for i in g if not out[rows[i]["foto"]].startswith(NOT_A_MOMENT + ("repetida",))]
         if cands:
-            keep.append(rows[max(cands, key=lambda i: _least_bad(rows[i], out[rows[i]["foto"]]))]["foto"])
+            keep.append(rows[max(cands, key=lambda i: _first_saved(rows[i], out))]["foto"])
     return keep
 
 
@@ -1424,7 +1610,7 @@ def kind(why: str) -> str:
     return next((k for k, *_ in KINDS if k in w), "otra")
 
 
-def summary(decisions: Dict[str, str]) -> str:
+def summary(decisions: dict[str, str]) -> str:
     """«8 repetidas · 2 con ojos cerrados · 1 negra»."""
     from collections import Counter
     names = {k: (one, many) for k, one, many in KINDS}
@@ -1433,7 +1619,7 @@ def summary(decisions: Dict[str, str]) -> str:
 
 
 # ------------------------------------------------------------------------------------------------- apartar
-def apply(raw_dir: Path, decisions: Dict[str, str], bad_name: str = DIR_NAME) -> int:
+def apply(raw_dir: Path, decisions: dict[str, str], bad_name: str = DIR_NAME) -> int:
     """Mueve las apartadas a «1 Original/Fotos malas» (mismo disco: instantáneo; nunca se borran) y apunta el
     motivo de cada una en «motivos.txt». Devuelve cuántas movió. bad_name: otra carpeta (7-dic-2026: «Descartadas»,
     al analizar una carpeta arrastrada en su sitio)."""
@@ -1442,31 +1628,33 @@ def apply(raw_dir: Path, decisions: Dict[str, str], bad_name: str = DIR_NAME) ->
     dest = Path(raw_dir) / bad_name
     dest.mkdir(exist_ok=True)
     moved = []
-    for name, why in sorted(decisions.items()):
-        src = Path(raw_dir) / name
-        if not src.is_file():
-            continue
-        target = dest / name
-        if target.exists():
-            target = dest / f"{src.stem}_{int(time.time())}{src.suffix}"
-        os.replace(src, target)
-        moved.append((target.name, why))
-        had = False
-        for side in (src.with_suffix(".xmp"), src.with_suffix(".XMP")):     # su .xmp, si lo tenía, la acompaña
-            if side.exists():
-                os.replace(side, dest / side.name)
-                had = True
-        if not had and bad_name == DIR_NAME:            # (20-dic-2026, nº 399) el motivo, visible en Bridge/Lightroom
-            write_reason_xmp(target, why)                # (en «Descartadas» —la carpeta del usuario, en su sitio— no)
-    if moved:
-        with open(dest / REASONS_FILE, "a", encoding="utf-8") as f:
-            if f.tell() == 0:
-                f.write("Fotos que la Selección IA de RawFlow apartó (no se borró ninguna).\n"
-                        + ("Para recuperar una: botón «Fotos malas» en RawFlow (o muévela a «Fotos buenas» y pulsa «Seguir»).\n\n"
-                           if bad_name == DIR_NAME else
-                           "Para recuperar una: devuélvela a la carpeta de arriba (no se vuelve a apartar).\n\n"))
-            for n, why in moved:
-                f.write(f"{n}\t{why}\n")
+    try:
+        for name, why in sorted(decisions.items()):
+            src = Path(raw_dir) / name
+            if not src.is_file():
+                continue
+            target = dest / name
+            if target.exists():
+                target = dest / f"{src.stem}_{int(time.time())}{src.suffix}"
+            replace_retry(src, target)
+            moved.append((target.name, why))
+            had = False
+            for side in (src.with_suffix(".xmp"), src.with_suffix(".XMP")):     # su .xmp, si lo tenía, la acompaña
+                if side.exists():
+                    replace_retry(side, dest / side.name)
+                    had = True
+            if not had and bad_name == DIR_NAME:            # (20-dic-2026, nº 399) el motivo, visible en Bridge/Lightroom
+                write_reason_xmp(target, why)                # (en «Descartadas» —la carpeta del usuario, en su sitio— no)
+    finally:                                             # (23-dic-2026) también si una no se deja mover: las ya
+        if moved:                                        # apartadas se quedaban sin su motivo
+            with open(dest / REASONS_FILE, "a", encoding="utf-8") as f:
+                if f.tell() == 0:
+                    f.write("Fotos que la Selección IA de RawFlow apartó (no se borró ninguna).\n"
+                            + ("Para recuperar una: botón «Fotos malas» en RawFlow (o muévela a «Fotos buenas» y pulsa «Seguir»).\n\n"
+                               if bad_name == DIR_NAME else
+                               "Para recuperar una: devuélvela a la carpeta de arriba (no se vuelve a apartar).\n\n"))
+                for n, why in moved:
+                    f.write(f"{n}\t{why}\n")
     return len(moved)
 
 
@@ -1514,7 +1702,7 @@ def kept_restored(raw_dir: Path, bad_name: str = DIR_NAME) -> set:
             or (Path(raw_dir) / DNG_NAME / n).exists()}
 
 
-def bad_photos(raw_dir: Path, bad_name: str = DIR_NAME, exts=None) -> List[tuple]:
+def bad_photos(raw_dir: Path, bad_name: str = DIR_NAME, exts=None) -> list[tuple]:
     """[(ruta, motivo)] de las fotos que siguen en «1 Original/Fotos malas», en orden de nombre (el de la toma).
     (7-dic-2026) bad_name/exts: las de «Descartadas» del Modo selección (también JPG)."""
     from . import core
@@ -1522,7 +1710,7 @@ def bad_photos(raw_dir: Path, bad_name: str = DIR_NAME, exts=None) -> List[tuple
     bad = Path(raw_dir) / bad_name
     if not bad.is_dir():
         return []
-    why: Dict[str, str] = {}
+    why: dict[str, str] = {}
     f = bad / REASONS_FILE
     if f.exists():
         for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1534,7 +1722,7 @@ def bad_photos(raw_dir: Path, bad_name: str = DIR_NAME, exts=None) -> List[tuple
     return [(q, why.get(q.name, "")) for q in fotos]
 
 
-def kept_partner(raw_dir: Path, bad: Path, why: str, bad_name: str = DIR_NAME, exts=None) -> Optional[Path]:
+def kept_partner(raw_dir: Path, bad: Path, why: str, bad_name: str = DIR_NAME, exts=None) -> Path | None:
     """(7-dic-2026, «aplica todo», mejora 5) La buena de su momento, para verlas lado a lado: la que el motivo dice que se
     quedó («se queda FOTO 288…», «se quedan A y B»), o si no, la buena de la misma cámara tomada más cerca en el tiempo."""
     from . import core
@@ -1550,13 +1738,31 @@ def kept_partner(raw_dir: Path, bad: Path, why: str, bad_name: str = DIR_NAME, e
         named = [q for q in good if q.stem and q.stem in why[k:]]
         if named:
             return max(named, key=lambda q: len(q.stem))
+        # (23-dic-2026) evento terminado: su DNG ya se llama «<evento> -7.dng»; de qué RAW es lo dice él mismo. Sin él, ninguna:
+        # salía la de fecha más cercana, que era siempre la misma, al lado de fotos de otra escena
+        de = {Path(core.raw_name_in(q)).stem: q for q in good if core.is_named_dng(q)}
+        if de:
+            named = [s for s in de if s and s in why[k:]]
+            return de[max(named, key=len)] if named else None
     try:
-        t = bad.stat().st_mtime
         cam = _camera(bad.stem)
-        same = [q for q in good if _camera(q.stem) == cam] or good
-        return min(same, key=lambda q: abs(q.stat().st_mtime - t))
+        same = [q for q in good if _camera(Path(core.raw_name_in(q)).stem if core.is_named_dng(q) else q.stem) == cam] or good
+        hora = _hora_toma if _is_dxo(bad) else lambda q: q.stat().st_mtime     # (la fecha de un DNG es de cuando se escribió)
+        t = hora(bad)
+        return min(same, key=lambda q: abs(hora(q) - t))
     except OSError:
         return None
+
+
+_HORAS: dict[str, float] = {}      # (se pregunta de todos por cada foto que miras en «Fotos malas»)
+
+
+def _hora_toma(q: Path) -> float:
+    from . import core
+    k = str(q)
+    if k not in _HORAS:
+        _HORAS[k] = core._taken(q) or q.stat().st_mtime
+    return _HORAS[k]
 
 
 DNG_NAME = "DNGs"                                    # «1 Original/DNGs» (core.OUTPUT_SUBFOLDER)
@@ -1567,7 +1773,7 @@ def _is_dxo(p: Path) -> bool:
     return p.suffix.lower() == ".dng" and "-DxO" in p.stem
 
 
-def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
+def restore(raw_dir: Path, names: list[str], bad_name: str = DIR_NAME) -> int:
     """Devuelve a «Fotos buenas» las fotos elegidas de «Fotos malas» (con su .xmp). Su línea en «motivos.txt» se queda:
     así kept_restored() sabe que tú la recuperaste y nunca se vuelve a apartar. Devuelve cuántas movió.
     (7-dic-2026) bad_name «Descartadas» (Modo selección): vuelven a la carpeta misma, no a «Fotos buenas»."""
@@ -1587,7 +1793,10 @@ def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
             target = raw_dir / DNG_NAME / name
         if target.exists():                              # (no debería: la misma foto en buenas y en malas)
             continue
-        os.replace(src, target)
+        try:
+            replace_retry(src, target, 4)
+        except PermissionError:                          # (23-dic-2026) abierta en otro programa: se queda en la lista
+            continue
         n += 1
         done.append(name)
         for side in (src.with_suffix(".xmp"), src.with_suffix(".XMP")):
@@ -1595,7 +1804,7 @@ def restore(raw_dir: Path, names: List[str], bad_name: str = DIR_NAME) -> int:
                 if _ours_xmp(side):                      # (nº 399) el que puso RawFlow con el motivo: no viaja
                     side.unlink(missing_ok=True)
                     continue
-                os.replace(side, good / side.name)
+                replace_retry(side, good / side.name)
     note_corrections(raw_dir, done, bad_name)
     return n
 
@@ -1609,7 +1818,7 @@ MAX_BYTES = 20 * 1024 * 1024
 IA_SEEN = "ia_seleccion.json"
 
 
-def ia_missing(log: Callable[[str], None] = lambda m: None) -> List[str]:
+def ia_missing(log: Callable[[str], None] = lambda m: None) -> list[str]:
     """(5.01) Las IAs locales (CLIP, Gemma) que ESTABAN en este equipo y ya no. El 10-dic-2026 en Windows desaparecieron
     sus modelos (la cache de Hugging Face) y la Selección siguió sin ellas, sin decir nada: ahora se avisa en cada
     selección hasta que vuelvan. Si se quitan a propósito (⚙ › IA local › Quitar, en el Mac), se olvida."""
@@ -1666,7 +1875,7 @@ def _data_dir() -> Path:
     return d
 
 
-def _append(name: str, recs: List[dict]) -> None:
+def _append(name: str, recs: list[dict]) -> None:
     if not recs:
         return
     f = _data_dir() / name
@@ -1681,7 +1890,7 @@ def _append(name: str, recs: List[dict]) -> None:
         pass
 
 
-def _read(name: str) -> List[dict]:
+def _read(name: str) -> list[dict]:
     f = _data_dir() / name
     out = []
     try:
@@ -1695,12 +1904,15 @@ def _read(name: str) -> List[dict]:
     return out
 
 
-def remember(raw_dir: Path, rows: List[dict], decisions: Dict[str, str]) -> None:
+def remember(raw_dir: Path, rows: list[dict], decisions: dict[str, str]) -> None:
     """Apunta cada foto apartada con su motivo y sus medidas (fuera de la carpeta de fotos: junto a registro.log)."""
     by = {r.get("foto"): r for r in rows}
     t = time.strftime("%Y-%m-%d %H:%M")
     def fila(n):                                         # sin la huella de CLIP (2 KB por foto) ni lo interno («_…»)
-        return {k: v for k, v in (by.get(n) or {}).items() if not k.startswith("_") and k not in ("clip_emb", "dino_emb")}
+        q = {k: v for k, v in (by.get(n) or {}).items() if not k.startswith("_") and k not in ("clip_emb", "dino_emb")}
+        if q.get("caras"):                               # (23-dic-2026: ni la huella de las caras pequeñas, solo para comparar)
+            q["caras"] = [{k: v for k, v in f.items() if k != "idc"} for f in q["caras"]]
+        return q
     _append(APARTADAS_FILE, [{"t": t, "carpeta": str(raw_dir), "foto": n, "motivo": why, "fila": fila(n)}
                              for n, why in decisions.items()])
 
@@ -1716,16 +1928,16 @@ def _same_dir(a, b) -> bool:
     return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
 
 
-def ai_rows(raw_dir: Path) -> Dict[str, dict]:
+def ai_rows(raw_dir: Path) -> dict[str, dict]:
     """{foto: medidas} de las apartadas de esa carpeta (lo último que se apuntó de cada una, ver remember())."""
-    out: Dict[str, dict] = {}
+    out: dict[str, dict] = {}
     for r in _read(APARTADAS_FILE):
         if r.get("foto") and _same_dir(r.get("carpeta", ""), raw_dir):
             out[r["foto"]] = r.get("fila") or {}
     return out
 
 
-def ai_view(row: Optional[dict], why: str) -> Tuple[str, float]:
+def ai_view(row: dict | None, why: str) -> tuple[str, float]:
     """(texto, duda) de una apartada: lo que Gemma ve en ella (en el Mac o sin Gemma: «», 0). Para ordenar, la duda:
     su «buena para entregar» si se apartó por un defecto y es ≥ GEMMA_DOUBT; 0,1 si Gemma no ve ese defecto; 0 si lo
     confirma. En las repetidas, nada: ahí ya se sabe que es buena (sobra porque otra igual se queda)."""
@@ -1759,7 +1971,7 @@ def note_corrections(raw_dir: Path, names, bad_name: str = DIR_NAME) -> int:
     if not nuevas:
         return 0
     last = {r.get("foto"): r for r in _read(APARTADAS_FILE) if r.get("carpeta") == carpeta and r.get("foto") in nuevas}
-    why: Dict[str, str] = {}                             # (si no hay medidas guardadas: el motivo de «motivos.txt»)
+    why: dict[str, str] = {}                             # (si no hay medidas guardadas: el motivo de «motivos.txt»)
     try:
         for line in (Path(raw_dir) / bad_name / REASONS_FILE).read_text(encoding="utf-8", errors="replace").splitlines():
             if "\t" in line:
@@ -1774,19 +1986,19 @@ def note_corrections(raw_dir: Path, names, bad_name: str = DIR_NAME) -> int:
     return len(nuevas)
 
 
-def corrections_summary() -> Dict[str, int]:
+def corrections_summary() -> dict[str, int]:
     """{tipo de motivo: cuántas te ha hecho recuperar la IA}: dónde se equivoca más (para afinar sus umbrales)."""
     from collections import Counter
     return dict(Counter(kind(r.get("motivo", "")) or "otras" for r in _read(CORRECCIONES_FILE)))
 
 
-def rule_report(carpeta=None) -> List[Tuple[str, int, int]]:
+def rule_report(carpeta=None) -> list[tuple[str, int, int]]:
     """(20-dic-2026, MEJORAS-400 nº 387) Por regla (tipo de motivo): [(regla, apartadas, recuperadas por ti)], de un
     evento (`carpeta`, su «1 Original») o de todos. Una foto apartada dos veces (reanálisis) cuenta una vez; una
     recuperada cuenta en la regla por la que se apartó. Ordenado por apartadas."""
     from collections import Counter
     same = (lambda r: True) if carpeta is None else (lambda r: _same_dir(r.get("carpeta", ""), carpeta))
-    last: Dict[tuple, str] = {}
+    last: dict[tuple, str] = {}
     for r in _read(APARTADAS_FILE):
         if r.get("foto") and same(r):
             last[(os.path.normcase(str(r.get("carpeta", ""))), r["foto"])] = kind(r.get("motivo", ""))
@@ -1806,21 +2018,23 @@ def rule_report(carpeta=None) -> List[Tuple[str, int, int]]:
 
 
 def rule_report_text(carpeta=None) -> str:
-    """«repetida 412 apartadas, 3 recuperadas (0,7 %) · movida 120, 14 (11,7 %) · …» (nº 387)."""
+    """«repetida 412 apartadas, 3 recuperadas (0.7 %) · movida 120, 14 (11.7 %) · …» (nº 387)."""
     out = []
     for k, a, r in rule_report(carpeta):
-        pct = f" ({r / a * 100:.1f} %)".replace(".", ",") if a else ""
+        pct = f" ({r / a * 100:.1f} %)" if a else ""
         out.append(f"{k}: {a} apartada{'s' if a != 1 else ''}, {r} recuperada{'s' if r != 1 else ''}{pct}")
     return " · ".join(out)
 
 
 def move_rest_to_good(raw_dir: Path) -> int:
     """Las fotos que quedan sueltas en «1 Original» (las buenas) → «1 Original/Fotos buenas» (con su .xmp, si tenían).
-    Mismo disco: instantáneo. Devuelve cuántas movió."""
+    Mismo disco: instantáneo. Devuelve cuántas movió. (Las que un evento terminado ya entregó, y sus DNG, se quedan donde están)"""
     from . import core
     raw_dir = Path(raw_dir)
+    hechas = core.delivered(raw_dir.parent) if raw_dir.name == core.RAW_SUBFOLDER else set()
     fotos = [q for q in raw_dir.iterdir() if q.is_file() and q.suffix.lower() in core.RAW_EXTENSIONS
-             and not q.name.startswith(".")] if raw_dir.is_dir() else []
+             and not q.name.startswith(".") and q.stem.lower() not in hechas
+             and not (raw_dir.name == core.RAW_SUBFOLDER and core.is_named_dng(q))] if raw_dir.is_dir() else []
     if not fotos:
         return 0
     good = raw_dir / GOOD_NAME
@@ -1828,13 +2042,16 @@ def move_rest_to_good(raw_dir: Path) -> int:
     n = 0
     for q in fotos:
         target = good / q.name
+        if target.exists() and core._same_content(str(q), target):      # (23-dic-2026) la misma foto otra vez, igual byte a byte
+            q.unlink()                                                 # (copiaste sus RAW de nuevo): salía dos veces
+            continue
         if target.exists():
             target = good / f"{q.stem}_{int(time.time())}{q.suffix}"
-        os.replace(q, target)
+        replace_retry(q, target)
         n += 1
         for side in (q.with_suffix(".xmp"), q.with_suffix(".XMP")):
             if side.exists():
-                os.replace(side, good / side.name)
+                replace_retry(side, good / side.name)
     return n
 
 
@@ -1850,7 +2067,7 @@ def _camera(stem: str) -> str:
 def run(raw_dir: Path, rfui: str, done_stems: set, log: Callable[[str], None] = lambda m: None,
         should_stop: Callable[[], bool] = lambda: False,
         progress: Callable[[float], None] = lambda f: None, bad_name: str = DIR_NAME,
-        only: Optional[set] = None, exts=None) -> Dict[str, str]:
+        only: set | None = None, exts=None) -> dict[str, str]:
     """Selección IA de las fotos de «1 Original» que aún no tienen DNG (las recuperadas a mano nunca se vuelven a
     apartar): las analiza en el orden de la toma, decide y aparta. Devuelve {foto: motivo} de las apartadas.
     rfui: el ayudante del Mac; vacío o None = el motor de Windows (seleccion_win).

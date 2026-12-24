@@ -10,6 +10,7 @@
 - historial: los últimos eventos con su duración y sus fotos (49).
 - export_settings / import_settings: pasar los ajustes a otro equipo, sin claves (100).
 - NOVEDADES: lo nuevo de cada versión, en 3 líneas, la primera vez que se abre (99).
+- Recolector: la memoria de Python se recoge solo en el hilo de la interfaz (22-dic-2026).
 """
 from __future__ import annotations
 
@@ -19,7 +20,6 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -76,7 +76,7 @@ class _HoverVeil(QWidget):
 _NO_VEIL = {"primary", "ghost", "kindPill", "gearButton", "danger"}
 
 
-def _veil_for(b) -> Optional[_HoverVeil]:
+def _veil_for(b) -> _HoverVeil | None:
     v = getattr(b, "_rf_veil", None)
     if v is not None:
         return v
@@ -133,17 +133,45 @@ def install(app: QApplication) -> AppPolish:
     return f
 
 
+# ------------------------------------------------------------------ Recolector (22-dic-2026)
+class Recolector(QObject):
+    """La basura de Python (objetos que se apuntan unos a otros) se recoge SOLO aquí: en el hilo de la interfaz y entre
+    dos eventos. En automático salta en el hilo que toque (medido con la ventana abierta: 10 de 10 veces en otro) y Qt no
+    aguanta que le borren desde otro hilo un temporizador o una animación en marcha: con PySide solo, 15 caídas de 15
+    (0xC0000005); en este hilo, ninguna. A RawFlow no le ha pasado, y así no puede pasarle. Con los mismos umbrales que
+    Python: ≈0,3 ms lo reciente y 14 ms todo, cada varios minutos."""
+    CADA_MS = 1000
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        import gc
+        self._gc, self.umbral = gc, gc.get_threshold()
+        gc.disable()
+        self._t = QTimer(self)
+        self._t.setInterval(self.CADA_MS)
+        self._t.timeout.connect(self.mira)
+        self._t.start()
+
+    def mira(self) -> int:
+        """Recoge si ya toca (lo reciente casi siempre; todo, de vez en cuando). Cuántos objetos soltó."""
+        n = self._gc.get_count()
+        toca = [i for i in range(3) if n[i] > self.umbral[i]]
+        if 0 not in toca:                          # casi nada nuevo desde la última vez
+            return 0
+        return self._gc.collect(2 if toca == [0, 1, 2] else 1 if 1 in toca else 0)
+
+
 # ------------------------------------------------------------------ Toast (mejora 52)
 class Toast(QWidget):
     """Aviso leve abajo en el centro: entra deslizando, se va solo. `kind`: info, ok, warn, error."""
     COLORS = {"info": T.TEXT, "ok": T.OK, "warn": T.WARN, "error": T.DANGER}
     ICONS = {"info": "ph.info", "ok": "ph.check-circle", "warn": "ph.warning", "error": "ph.warning-circle"}
-    _live: List["Toast"] = []
+    _live: list[Toast] = []
 
     def __init__(self, host: QWidget, text: str, kind: str = "info", ms: int = 4200,
-                 action: Optional[tuple] = None, icon: str = ""):
+                 action: tuple | None = None, icon: str = ""):
         super().__init__(host)
-        self.host, self.kind = host, kind
+        self.kind = kind
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setObjectName("toast")
         c = self.COLORS.get(kind, T.TEXT)
@@ -183,7 +211,7 @@ class Toast(QWidget):
         self.a = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=anim.dur(anim.ENTER_MS + 60),
                                    easingCurve=anim.EASE_ENTER)
         self.a.valueChanged.connect(self._step)
-        mine = [t for t in Toast._live if t.host is host and not getattr(t, "_closing", False)]
+        mine = [t for t in Toast._de(host) if not getattr(t, "_closing", False)]
         for old in mine[:max(0, len(mine) - 2)]:        # como mucho 3 a la vez: el más viejo se va
             old.close_now()
         Toast._live.append(self)
@@ -211,6 +239,26 @@ class Toast(QWidget):
         if not T.reduce_motion():
             self.bar.start()
         host.installEventFilter(self)
+
+    @property
+    def host(self) -> QWidget | None:
+        """Su ventana. (22-dic-2026) Se le pregunta a Qt, NO se guarda: si el aviso era lo último que la sujetaba, al
+        borrarse él Python borraba la ventana, y ella lo borraba a él otra vez a mitad (0xC0000005 en Qt6Widgets
+        +0x3ec170). Tumbaba las pruebas 60 s después de la de los avisos, en la que tocara. En la app no pasaba: van sobre
+        la ventana principal o algo suyo."""
+        return self.parentWidget()
+
+    @classmethod
+    def _de(cls, host) -> list[Toast]:
+        """Los avisos de esa ventana, el más viejo primero. Los que se fueron con la suya se olvidan."""
+        out = []
+        for t in list(cls._live):
+            try:
+                if t.parentWidget() is host:
+                    out.append(t)
+            except RuntimeError:                  # (su ventana se cerró con él dentro)
+                cls._live.remove(t)
+        return out
 
     def remaining(self) -> float:
         """Lo que le queda (0..1) antes de irse solo."""
@@ -254,12 +302,12 @@ class Toast(QWidget):
         p.drawRoundedRect(QRectF(inset, self.height() - 3.5, w, 2), 1, 1)
 
     def eventFilter(self, obj, ev):  # noqa: N802
-        if obj is self.host and ev.type() == QEvent.Type.Resize:
+        if ev.type() == QEvent.Type.Resize and obj is self.host:
             self._place()
         return False
 
     def _slot(self) -> int:
-        live = [t for t in Toast._live if t.host is self.host]
+        live = Toast._de(self.host)
         return live.index(self) if self in live else 0
 
     def _target_y(self) -> int:
@@ -342,7 +390,7 @@ class Toast(QWidget):
         self.a.start()
 
 
-def toast(host: QWidget, text: str, kind: str = "info", ms: int = 4200, action=None, icon: str = "") -> Optional[Toast]:
+def toast(host: QWidget, text: str, kind: str = "info", ms: int = 4200, action=None, icon: str = "") -> Toast | None:
     try:
         if host is None or not host.isVisible():
             return None
@@ -422,7 +470,7 @@ class TaskbarProgress:
             except Exception:  # noqa: BLE001
                 self.ok = False
 
-    def set(self, frac: Optional[float], state: int = NORMAL) -> None:
+    def set(self, frac: float | None, state: int = NORMAL) -> None:
         """frac 0..1; None = sin barra. state: NORMAL, INDETERMINATE, ERROR, PAUSED."""
         if not self.ok:
             return
@@ -458,7 +506,7 @@ class TaskbarProgress:
 
 
 # ------------------------------------------------------------------ icono con anillo de avance (mejoras 97 y 98)
-def progress_icon(base: QIcon, frac: Optional[float], fail: bool = False) -> QIcon:
+def progress_icon(base: QIcon, frac: float | None, fail: bool = False) -> QIcon:
     """El icono de RawFlow con un anillo lima que se llena (bandeja de Windows y barra de menús del Mac)."""
     S = 64
     pm = QPixmap(S, S)
@@ -483,7 +531,7 @@ def progress_icon(base: QIcon, frac: Optional[float], fail: bool = False) -> QIc
 _CHIME: list = []
 
 
-def _chime_wav() -> Optional[str]:
+def _chime_wav() -> str | None:
     """Dos notas suaves (Mi y Si, con caída) en un .wav temporal: se hace una vez."""
     if _CHIME:
         return _CHIME[0]
@@ -561,11 +609,15 @@ def history_add(log: Path, entry: dict, keep: int = 300) -> None:
         pass
 
 
-def history_csv(items: list, path: Path) -> int:
+def history_csv(items: list, path: Path, dec: str = "") -> int:
     """(20-dic-2026, MEJORAS-400 nº 171) El historial de eventos a un .csv (se abre en Excel): fecha, evento, fotos,
     minutos, si terminó bien, el error y la carpeta. Con «;» y BOM: el Excel en español lo abre en columnas. Devuelve
-    cuántas filas escribió."""
+    cuántas filas escribió. `dec`: el separador decimal; "" = el de este equipo (22-dic-2026: siempre con coma, un Excel
+    de Guatemala, donde la coma es la de los miles, leería «43,9» minutos como 439)."""
     import csv
+    if not dec:
+        from PySide6.QtCore import QLocale
+        dec = QLocale.system().decimalPoint() or "."
     rows = 0
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
@@ -573,7 +625,7 @@ def history_csv(items: list, path: Path) -> int:
         for it in items:
             seg = float(it.get("segundos") or 0)
             w.writerow([str(it.get("fecha", "")).replace("T", " "), it.get("nombre", ""), int(it.get("fotos") or 0),
-                        f"{seg / 60:.1f}".replace(".", ","), "sí" if it.get("ok") else "no", it.get("error", "") or "",
+                        f"{seg / 60:.1f}".replace(".", dec), "sí" if it.get("ok") else "no", it.get("error", "") or "",
                         it.get("carpeta", "")])
             rows += 1
     return rows
@@ -632,6 +684,42 @@ def import_settings(settings, path: Path) -> int:
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
     # (20-dic-2026) lo de MEJORAS-400, para la próxima versión (aún sin publicar)
+    "5.42": ["Bodas y XV: las fotos finales se llaman por su parte: Maquillaje 001, Iglesia 001, Recepción 001… (⚙ › General).",
+             "Al terminar se borran los RAW, nunca un DNG: los de las apartadas quedan en «Fotos malas», con su motivo.",
+             "Recupera fotos malas con el evento ya terminado: salen detrás de las entregadas, que no se tocan.",
+             "Lo que pongas tú en «Fotos finales» (portada, carpetas, otros nombres) se queda como está al seguir el evento.",
+             "Dos cámaras con la misma numeración: cada foto con su DNG y su número, sin mezclarse.",
+             "La barra de cada paso, más limpia: sin la rayita de lo estimado.",
+             "Selección IA: la misma pose con otra familia ya no es repetida, y cuida más los besos y los abrazos.",
+             "Selección IA: quita más repetidas de verdad y aparta menos fotos buenas por un defecto que no tenían.",
+             "Varios eventos en una memoria: se hacen todos, y el PC no se apaga hasta acabar el último.",
+             "Varias memorias: la siguiente entra limpia y con su nombre, y «Parar» ya no vuelve a empezar solo.",
+             "Soporte › «Este equipo»: la huella de tu PC, su IP, MAC, ID de Windows y números de serie, para copiar.",
+             # (22-dic-2026)
+             "Cuenta nueva de Imagen: RawFlow le pone solo su perfil CLEAN & CRISP.",
+             "⚙ › Programas › «Chequeo»: abre el perfil de cada programa, dice qué lleva y pone el que falte.",
+             "«Chequeo» también dice si Imagen tiene marcadas sus 5 herramientas, sin abrirla.",
+             "Nunca medio evento: si la copia se corta o sacas la memoria, al ponerla otra vez RawFlow sigue ese evento.",
+             "La memoria se expulsa solo si no le queda ninguna foto sin copiar; si una carpeta no se deja leer, lo dice.",
+             "Si se desconecta el disco del evento, lo dice; al conectarlo otra vez, «Reintentar» sigue donde iba.",
+             "Cola: si falta la memoria de un evento, lo deja apuntado y sigue con el siguiente.",
+             "Cola con un solo lector: sacas una tarjeta, pones la siguiente en la misma ranura y también entra.",
+             "La Selección IA también se reintenta sola, sin perder lo que ya había apartado.",
+             "Herramientas de Imagen: si no quedan a la primera se repite, y su registro confirma con cuáles se creó.",
+             "Tiempos más reales: cuentan solo las fotos que quedan tras la Selección IA, y un reintento empieza de cero.",
+             "Pantalla de proceso: cada paso tiene su animación, y su barra crece y dice su porcentaje.",
+             "El paso de Imagen dice en qué va: abrir, entrar, crear el proyecto, subir, editar en la nube o descargar.",
+             "Retouch4me usa solo los motores que caben en la tarjeta gráfica: con DaVinci abierto ya no se atasca.",
+             "Retouch4me no pierde tiempo entre foto y foto, y si no puede trabajar lo avisa desde el paso de Imagen.",
+             "JPEGmini ya no se queda con tu teclado mientras trabaja.",
+             "Desinstalar de raíz limpia más a fondo, también si falta el desinstalador del programa.",
+             "Los avisos largos se leen enteros en la pantalla de proceso, y los números van todos igual (1,044 y 3.3).",
+             "RawFlow reserva 640 MB menos de memoria: queda libre para DxO, Retouch4me y DaVinci.",
+             "Entrar con tu cuenta espera a la pantalla de la contraseña aunque internet vaya lento.",
+             "Las novedades, en su tarjeta: una por línea y también las de las versiones que te saltaste."],
+    "5.41": ["Cuenta para iniciar sesión en los 7 programas (clic derecho en ⚙ › Programas), cifrada en la bóveda de Windows.",
+             "RawFlow entra solo en Luminar, DxO y JPEGmini (como en Imagen) cuando piden iniciar sesión.",
+             "Si un programa pide un código por correo o SMS, RawFlow se para y te lo dice: eso lo escribes tú."],
     "5.40": ["Cola nocturna: «Añadir a la cola» junto a Empezar; los eventos se hacen solos, uno tras otro, y por la mañana el resumen.",
              "Disco lleno al copiar la memoria: el paso 1 se para y lo dice, sin expulsar la memoria; «Reintentar» sigue.",
              "Si la IA local no se usa (etiquetas, nivelado, Selección IA), el registro dice por qué.",
@@ -684,7 +772,7 @@ NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de lle
              "El instalador dice los pasos en su orden real: DxO antes de la Selección IA."],
     "5.35": ["Si la prueba de Imagen no alcanza para el evento, RawFlow avisa antes de empezar y ofrece «Editar con RawFlow».",
              "Si Imagen bloquea la descarga por la prueba, el paso 4 para al momento y dice por qué (antes reintentaba minutos)."],
-    "5.34": ["El botón de Imagen AI dice tu plan: «plan de pago» o «prueba: quedan N de 2.000 fotos» (en rojo si no quedan).",
+    "5.34": ["El botón de Imagen AI dice tu plan: «plan de pago» o «prueba: quedan N de 2,000 fotos» (en rojo si no quedan).",
              "El dato es el que anota Imagen al preparar cada descarga; al pasar el ratón ves cuándo lo dijo."],
     "5.33": ["«Editar con RawFlow» iguala la exposición entre fotos de una misma escena: quedan más parejas que con Imagen.",
              "Cuando hay personas compara la piel, y nunca mueve una foto más de medio paso.",
@@ -694,7 +782,7 @@ NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de lle
     "5.31": ["Cada foto final lleva etiquetas: momento (Ceremonia, Baile…), vertical u horizontal y tipo de evento. Las ven Windows y Lightroom.",
              "Si las fotos no cuadran con el tipo de evento (una «Boda» que parece un XV años o al revés), RawFlow te avisa.",
              "IA local: el botón «Actualizar» la pone al día (Python 3.15 y PyTorch 2.16) sin borrar nada si algo falla."],
-    "5.30": ["El nivelado de exposición usa la IA local (DINOv2): mira qué hay en cada foto y acierta más (error 0,17 → 0,14 pasos).",
+    "5.30": ["El nivelado de exposición usa la IA local (DINOv2): mira qué hay en cada foto y acierta más (error 0.17 → 0.14 pasos).",
              "Imagen: si al descargar pide «Origen de las fotos», RawFlow la reinicia al momento en vez de perder 3 minutos.",
              "Arreglado un error de los avisos flotantes cuando el ratón estaba encima al aparecer."],
     "5.29": ["Imagen y Bridge se maximizan siempre en el monitor del evento: sus botones ya no quedan cortados.",
@@ -755,8 +843,27 @@ NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de lle
 }
 
 
-def news_for(version: str) -> List[str]:
+def news_for(version: str) -> list[str]:
     return NOVEDADES.get(version, [])
+
+
+def news_since(seen: str, current: str, limit: int = 14):
+    """(21-dic-2026) Las novedades de TODAS las versiones desde la que se vio (sin incluirla) hasta la actual, la más
+    nueva primero: [(versión, [novedades])]. Antes solo las de la actual: de la 5.35 a la 5.41 no se veía nada de lo
+    de en medio. Como mucho `limit` líneas (las más nuevas). Sin versión vista: solo la actual."""
+    from rawflow.update import version_tuple
+    cur = version_tuple(current)
+    old = version_tuple(seen) if seen else cur[:-1] + (cur[-1] - 1,) if cur else ()
+    out, n = [], 0
+    for v in sorted(NOVEDADES, key=version_tuple, reverse=True):
+        if not (old < version_tuple(v) <= cur):
+            continue
+        items = NOVEDADES[v][: max(0, limit - n)]
+        if not items:
+            break
+        out.append((v, items))
+        n += len(items)
+    return out
 
 
 # ------------------------------------------------------------------ tarjetas: días, cámaras, ya copiadas, miniaturas

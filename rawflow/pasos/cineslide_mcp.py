@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from collections.abc import Callable
 
 MIN_VERSION = (9, 89)
 COLGADO_S = 300            # sin ningún avance en 5 min → se corta (como el vigilante de cineslide_run.py)
@@ -43,11 +43,11 @@ def exit_text(code: int) -> str:
     return f"código {code}"
 
 
-def version(cs_dir: Optional[Path]) -> Optional[tuple]:
+def version(cs_dir: Path | None) -> tuple | None:
     """(9, 89) del CineSlide instalado; None si no se puede leer."""
     try:
         f = Path(cs_dir) / "CineSlide.py"
-        with open(f, "r", encoding="utf-8", errors="replace") as fh:
+        with open(f, encoding="utf-8", errors="replace") as fh:
             for i, linea in enumerate(fh):
                 m = re.match(r'^VERSION_MOTOR\s*=\s*"(\d+)\.(\d+)"', linea)
                 if m:
@@ -59,7 +59,7 @@ def version(cs_dir: Optional[Path]) -> Optional[tuple]:
     return None
 
 
-def soporta_mcp(cs_dir: Optional[Path]) -> bool:
+def soporta_mcp(cs_dir: Path | None) -> bool:
     v = version(cs_dir)
     return bool(v) and v >= MIN_VERSION
 
@@ -67,7 +67,7 @@ def soporta_mcp(cs_dir: Optional[Path]) -> bool:
 class ClienteMCP:
     """Cliente MCP por stdio, el mínimo que hace falta: initialize, tools/list y tools/call."""
 
-    def __init__(self, py: Path, cs_dir: Path, cwd: Optional[Path] = None, env: Optional[dict] = None):
+    def __init__(self, py: Path, cs_dir: Path, cwd: Path | None = None, env: dict | None = None):
         self.p = subprocess.Popen([str(py), str(Path(cs_dir) / "CineSlide.py"), "--mcp"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(cwd) if cwd else None,
                                   env=dict(env or os.environ, PYTHONIOENCODING="utf-8"),
@@ -97,8 +97,8 @@ class ClienteMCP:
             self._fin = True
             self._cv.notify_all()
 
-    def pedir(self, metodo: str, params: Optional[dict] = None, timeout: float = 60.0,
-              parar: Optional[Callable[[], bool]] = None) -> dict:
+    def pedir(self, metodo: str, params: dict | None = None, timeout: float = 60.0,
+              parar: Callable[[], bool] | None = None) -> dict:
         """parar(): se mira cada medio segundo mientras se espera (un álbum largo se puede cancelar)."""
         with self._cv:
             self._n += 1
@@ -143,7 +143,7 @@ class ClienteMCP:
                     for h in self.pedir("tools/list", {}, timeout).get("tools", []))
 
     def llamar(self, herramienta: str, args: dict, timeout: float = 120.0,
-               parar: Optional[Callable[[], bool]] = None) -> dict:
+               parar: Callable[[], bool] | None = None) -> dict:
         r = self.pedir("tools/call", {"name": herramienta, "arguments": args}, timeout, parar)
         txt = "".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
         try:
@@ -154,7 +154,7 @@ class ClienteMCP:
             raise RuntimeError(str(datos.get("error") or txt or "error de CineSlide"))
         return datos
 
-    def cerrar(self) -> Optional[int]:
+    def cerrar(self) -> int | None:
         """Cierra la conexión (así termina un servidor MCP) y devuelve cómo acabó CineSlide (0 = bien)."""
         try:
             self.p.stdin.close()
@@ -181,10 +181,10 @@ class Sesion:
             s.album(fotos, carpeta_album, 20)
     """
 
-    def __init__(self, py: Path, cs_dir: Path, cs_data: Optional[Path], parar: Callable[[], bool],
-                 matar: Optional[Callable[[int], None]] = None):
+    def __init__(self, py: Path, cs_dir: Path, cs_data: Path | None, parar: Callable[[], bool],
+                 matar: Callable[[int], None] | None = None):
         self.parar, self.matar = parar, matar
-        self.codigo: Optional[int] = None                 # cómo acabó CineSlide al cerrar la sesión (0 = bien)
+        self.codigo: int | None = None                 # cómo acabó CineSlide al cerrar la sesión (0 = bien)
         self.c = ClienteMCP(py, cs_dir, cs_data)
         try:
             self.herramientas = self.c.iniciar()
@@ -202,7 +202,7 @@ class Sesion:
         return False
 
     def video(self, fotos: Path, salida: Path, nombre: str, tema: str, segundos: float,
-              al_avanzar: Callable[[float, str], None], evento: Optional[dict] = None) -> dict:
+              al_avanzar: Callable[[float, str], None], evento: dict | None = None) -> dict:
         """Los dos videos (horizontal y vertical), SIN álbum (ese lo pide RawFlow aparte, donde él diga). → resultado.
         (7-dic-2026) `evento` = lo que RawFlow ya sabe del evento (tipo_evento.datos_evento): {"ocasion": "Boda" | "XV años" | "",
         "fecha": "AAAA-MM-DD" | ""}. La ocasión que sabe RawFlow manda (CineSlide no la vuelve a adivinar por los colores) y,

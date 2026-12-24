@@ -8,7 +8,6 @@ from __future__ import annotations
 import glob
 import os
 from pathlib import Path
-from typing import List, Optional
 
 from rawflow import core
 
@@ -16,9 +15,9 @@ WIN = core.SYSTEM == "Windows"
 MAC = core.SYSTEM == "Darwin"
 
 
-def _program_dirs() -> List[str]:
+def _program_dirs() -> list[str]:
     """Carpetas de programas de Windows (sin repetir): 64 bits, 32 bits y las de usuario."""
-    out: List[str] = []
+    out: list[str] = []
     for k in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
         v = os.environ.get(k, "")
         if v and v not in out:
@@ -29,7 +28,7 @@ def _program_dirs() -> List[str]:
     return out
 
 
-def _first(patterns: List[str]) -> Optional[Path]:
+def _first(patterns: list[str]) -> Path | None:
     for pat in patterns:
         for p in sorted(glob.glob(pat), reverse=True):        # la versión más nueva primero
             low = os.path.basename(p).lower()
@@ -45,7 +44,7 @@ def dxo() -> str:
     return apps[0] if apps else ""
 
 
-def imagen() -> Optional[Path]:
+def imagen() -> Path | None:
     if MAC:
         p = Path("/Applications/ImagenAI.app")
         return p if p.exists() else None
@@ -57,7 +56,7 @@ def imagen() -> Optional[Path]:
     return None
 
 
-def bridge() -> Optional[Path]:
+def bridge() -> Path | None:
     if MAC:
         hits = sorted(Path("/Applications").glob("Adobe Bridge*/Adobe Bridge*.app"), reverse=True)
         return hits[0] if hits else None
@@ -70,7 +69,7 @@ def bridge() -> Optional[Path]:
     return None
 
 
-def arams() -> Optional[Path]:
+def arams() -> Path | None:
     if MAC:
         p = Path("/Applications/Retouch4me Arams.app")
         return p if p.exists() else None
@@ -84,7 +83,7 @@ def arams() -> Optional[Path]:
     return None
 
 
-def cineslide_dir() -> Optional[Path]:
+def cineslide_dir() -> Path | None:
     """Carpeta del programa CineSlide (la que tiene su propio Python)."""
     if MAC:
         d = Path.home() / "Library/Application Support/CineSlide"
@@ -97,7 +96,7 @@ def cineslide_dir() -> Optional[Path]:
     return None
 
 
-def cineslide_python() -> Optional[Path]:
+def cineslide_python() -> Path | None:
     d = cineslide_dir()
     if not d:
         return None
@@ -105,7 +104,7 @@ def cineslide_python() -> Optional[Path]:
     return p if p.exists() else None
 
 
-def cineslide_data() -> Optional[Path]:
+def cineslide_data() -> Path | None:
     d = cineslide_dir()
     return (d / "datos") if d else None
 
@@ -116,7 +115,7 @@ def found() -> dict:
             "Retouch4me Arams": str(arams() or ""), "CineSlide": str(cineslide_dir() or "")}
 
 
-def missing(api_key: bool = False) -> List[str]:
+def missing(api_key: bool = False) -> list[str]:
     """Programas que faltan (Imagen no hace falta con clave de API; Bridge solo hace falta si se usa la app de Imagen)."""
     f = found()
     out = [n for n in ("DxO PureRAW", "Retouch4me Arams", "CineSlide") if not f[n]]

@@ -17,7 +17,6 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 PENDING_DIRS = {"Imagen AI": "imagenai-updater", "Retouch4me Arams": "retouch4me-arams-updater"}
 _STATUS_RE = re.compile(r'update-manager status change \{"0":\{"status":"(\w+)","version":"([\d.]+)"')
@@ -27,7 +26,7 @@ def enabled() -> bool:
     return sys.platform == "win32" and os.environ.get("RAWFLOW_SIN_APPS") != "1"
 
 
-def vt(v: str) -> Tuple[int, ...]:
+def vt(v: str) -> tuple[int, ...]:
     """«27.10.9» → (27, 10, 9). Los ceros del final no cuentan («6.2.0.0» = «6.2»)."""
     t = [int(x) for x in re.findall(r"\d+", v or "")[:4]]
     while t and t[-1] == 0:
@@ -65,7 +64,7 @@ def file_version(path: str) -> str:
         return ""
 
 
-def installed() -> Dict[str, str]:
+def installed() -> dict[str, str]:
     """{programa: versión instalada} de los que están y se pueden leer."""
     from rawflow import programas
     exes = {k: v for k, v in programas.found().items() if v and str(v).lower().endswith(".exe")}
@@ -101,7 +100,7 @@ def downloaded(name: str) -> str:
     return m.group(1) if m else ""
 
 
-def imagen_says() -> Tuple[str, str]:
+def imagen_says() -> tuple[str, str]:
     """Lo último que dijo el actualizador de Imagen en su registro: (estado, versión), p. ej. ("NO_UPDATE",
     "27.10.9"); ("", "") si no dijo nada."""
     try:
@@ -115,7 +114,7 @@ def imagen_says() -> Tuple[str, str]:
     return "", ""
 
 
-def pending(have: Optional[Dict[str, str]] = None) -> List[Tuple[str, str, str]]:
+def pending(have: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """[(programa, versión instalada, versión que espera)] con una actualización ya bajada o anunciada."""
     have = installed() if have is None else have
     out = []
@@ -130,7 +129,7 @@ def pending(have: Optional[Dict[str, str]] = None) -> List[Tuple[str, str, str]]
     return out
 
 
-def changed(store: Path, have: Optional[Dict[str, str]] = None) -> List[Tuple[str, str, str]]:
+def changed(store: Path, have: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """[(programa, versión de la última vez, versión de ahora)] de los que cambiaron desde el arranque anterior. Apunta
     las de ahora en `store` (la primera vez no hay con qué comparar: [])."""
     have = installed() if have is None else have
@@ -152,7 +151,7 @@ def changed(store: Path, have: Optional[Dict[str, str]] = None) -> List[Tuple[st
     return out
 
 
-def check(store: Path) -> Tuple[List[str], List[str]]:
+def check(store: Path) -> tuple[list[str], list[str]]:
     """(avisos de actualizaciones PENDIENTES, avisos de programas que se ACTUALIZARON desde la última vez)."""
     if not enabled():
         return [], []

@@ -5,7 +5,6 @@ from rawflow import RAIZ
 import math
 import re
 import time
-from typing import List
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
@@ -470,6 +469,9 @@ class SlimProgress(QWidget):
             g.setColorAt(1, QColor(T.ACCENT))
             p.setBrush(g)
             p.drawRoundedRect(fill, rad, rad)
+            if self._value < 0.999 and fill.width() > r.height() * 1.5:    # (22-dic-2026) la punta encendida, como en la
+                p.setBrush(mix(QColor(T.ACCENT), QColor("#FFFFFF"), 0.6))  # pantalla de proceso
+                p.drawEllipse(QPointF(fill.right() - rad, r.center().y()), rad * 0.6, rad * 0.6)
             fk = getattr(self, "_flash", 0.0)
             if 0.0 < fk < 1.0:                      # el destello del 100 %: una luz que cruza y se apaga al final
                 x = -r.width() * 0.25 + r.width() * 1.5 * fk
@@ -744,8 +746,8 @@ class ActivityView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         import collections
-        self._pending: "collections.deque" = collections.deque()
-        self._lines: List[tuple] = []                 # (hora, texto, momento en que entró)
+        self._pending: collections.deque = collections.deque()
+        self._lines: list[tuple] = []                 # (hora, texto, momento en que entró)
         self.setMinimumHeight(0)                      # lo único que cede si la ventana es baja (nunca pisa «Empezar»)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._poll = QTimer(self, interval=150, timeout=self._drain)
@@ -851,7 +853,7 @@ class DriveCard(QFrame):
         self.visited = 0
         self.found = 0
         self.found_bytes = 0
-        self.formats: List[str] = []
+        self.formats: list[str] = []
         self.events = 0                          # eventos que trae (separados por horas sin fotos); 0 = sin saber
         self._hover = False
         self._pressed = False
@@ -867,11 +869,12 @@ class DriveCard(QFrame):
         self._done_t = 0.0                       # …y al contar sus fotos: el número sube y el icono da un salto
         # (4.81, mejoras 11, 13, 14, 15 y 18) miniaturas, días con sus fotos, cámaras, cuántas ya se copiaron antes y
         # el tiempo estimado; con eso la tarjeta crece (animada) de H a H2
-        self.thumbs: List = []                   # [(QPixmap, hora en que llegó)]
-        self.days: List = []                     # [("sáb 6", 820)]
-        self.cams: List = []                     # [("Canon", 620)]
+        self.thumbs: list = []                   # [(QPixmap, hora en que llegó)]
+        self.days: list = []                     # [("sáb 6", 820)]
+        self.cams: list = []                     # [("Canon", 620)]
         self.copied = 0
         self.est = ""
+        self.unread = ""                         # (23-dic-2026) la carpeta suya que no se dejó leer
         self._h_anim = None
         self.setFixedHeight(self.H)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -886,6 +889,10 @@ class DriveCard(QFrame):
         self._fade.start()
 
     # --- estado ---------------------------------------------------------
+    def set_selected(self, on: bool):
+        self.selected = bool(on)
+        self._go(self._a_sel, "_sel", 1.0 if on else 0.0)
+
     def set_scanning(self, visited: int, found: int):
         self.state = "scanning"
         self.visited, self.found = visited, found
@@ -895,7 +902,7 @@ class DriveCard(QFrame):
 
     RIPPLE, COUNT = 1.6, 0.9                     # s: ondas al aparecer; el número contando al terminar
 
-    def set_done(self, found: int, found_bytes: int, formats: List[str]):
+    def set_done(self, found: int, found_bytes: int, formats: list[str]):
         new = self.state == "scanning" or found != self.found
         self.state = "done" if found else "empty"
         self.found, self.found_bytes, self.formats = found, found_bytes, formats
@@ -905,6 +912,12 @@ class DriveCard(QFrame):
         elif not self._animating():
             self._timer.stop()
         self.update()
+
+    def set_unread(self, name: str) -> None:
+        if name != self.unread:
+            self.unread = name
+            self.setToolTip(f"No pude leer «{name}»: puede tener más fotos." if name else "")
+            self.update()
 
     def _animating(self) -> bool:
         if T.reduce_motion():
@@ -988,8 +1001,7 @@ class DriveCard(QFrame):
     def mouseReleaseEvent(self, e):  # noqa: N802
         self._pressed = False
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
-            self.selected = not self.selected
-            self._go(self._a_sel, "_sel", 1.0 if self.selected else 0.0)
+            self.set_selected(not self.selected)
             self.toggled.emit(self.drive.key, self.selected)
         self.update()
 
@@ -1126,8 +1138,12 @@ class DriveCard(QFrame):
             sub = f"{kind} · {human_size(self.drive.total)} · {self.drive.fstype or '—'}"
         fm = QFontMetrics(p.font())
         sub_w = int(r.right() - 18 - tx)
-        if self.copied:                                    # (4.81, mejora 15) ya pasaron por RawFlow antes
-            tag = f"  ·  {self.copied:,} ya copiadas".replace(",", ".")
+        if self.unread:
+            p.setPen(QColor(T.WARN))
+            p.drawText(QPointF(tx, iy + 36), fm.elidedText(f"⚠ No pude leer «{self.unread}»", Qt.TextElideMode.ElideRight, sub_w))
+            p.setPen(QColor(T.MUTED))
+        elif self.copied:                                  # (4.81, mejora 15) ya pasaron por RawFlow antes
+            tag = f"  ·  {self.copied:,} ya copiadas"
             sub_t = fm.elidedText(sub, Qt.TextElideMode.ElideRight, max(40, sub_w - fm.horizontalAdvance(tag)))
             p.drawText(QPointF(tx, iy + 36), sub_t)
             p.setPen(QColor(T.WARN))
@@ -1156,11 +1172,11 @@ class DriveCard(QFrame):
                 p.restore()
             # «dom 16 · Sony»; con varios días o cámaras, cuántas de cada: «vie 13 (1) · sáb 14 (4) · Canon 4 · Sony 1»
             one_d = len(self.days) == 1
-            bits = [d if one_d else f"{d} ({n:,})".replace(",", ".") for d, n in self.days[:3]]
+            bits = [d if one_d else f"{d} ({n:,})" for d, n in self.days[:3]]
             if len(self.days) > 3:
                 bits.append(f"+{len(self.days) - 3} días")
             one_c = len(self.cams) == 1
-            bits += [c if one_c else f"{c} {n:,}".replace(",", ".") for c, n in self.cams[:3]]
+            bits += [c if one_c else f"{c} {n:,}" for c, n in self.cams[:3]]
             line = "  ·  ".join(bits)
             if line:
                 p.setFont(font(11, QFont.Weight.Medium))

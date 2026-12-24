@@ -22,7 +22,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 from rawflow import core
 
@@ -36,12 +36,13 @@ class Prog:
     what: str                # qué hace en RawFlow (una línea)
     reg: str                 # expresión del nombre en «Aplicaciones instaladas» (DisplayName)
     url: str                 # página oficial de descarga
-    procs: Tuple[str, ...]   # sus procesos (para cerrarlo antes de desinstalar)
-    leftovers: Tuple[str, ...] = field(default_factory=tuple)   # restos: %VARIABLE%\carpeta o archivo (con * )
+    procs: tuple[str, ...]   # sus procesos (para cerrarlo antes de desinstalar)
+    leftovers: tuple[str, ...] = field(default_factory=tuple)   # restos: %VARIABLE%\carpeta o archivo (con * )
     note: str = ""           # aviso propio al desinstalar
-    keys: Tuple[str, ...] = field(default_factory=tuple)        # sus claves del registro (HKCU\… / HKLM\…, con *)
-    run: Tuple[str, ...] = field(default_factory=tuple)         # sus valores de arranque automático (…\Run)
-    parents: Tuple[str, ...] = field(default_factory=tuple)     # del fabricante: se quitan SOLO si quedan vacías
+    keys: tuple[str, ...] = field(default_factory=tuple)        # sus claves del registro (HKCU\… / HKLM\…, con *)
+    run: tuple[str, ...] = field(default_factory=tuple)         # sus valores de arranque automático (…\Run)
+    parents: tuple[str, ...] = field(default_factory=tuple)     # del fabricante: se quitan SOLO si quedan vacías
+    ids: tuple[str, ...] = field(default_factory=tuple)         # sus identificadores de app en Windows (exactos)
 
 
 _SM_USER = r"%APPDATA%\Microsoft\Windows\Start Menu\Programs"           # menú Inicio (este usuario)
@@ -51,7 +52,7 @@ _SM_ALL = r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"        # menú 
 # escrito uno por uno, visto en el equipo del evento: carpetas, accesos directos (también los de arranque), sus
 # temporales, sus claves y protocolos del registro y su arranque automático. Nunca por parecido de nombre («IMAGEN»
 # coincide con carpetas tuyas del Escritorio) ni nada del fabricante entero que usen otros programas.
-PROGRAMS: Tuple[Prog, ...] = (
+PROGRAMS: tuple[Prog, ...] = (
     Prog("dxo", "DxO PureRAW", "Paso 2 · revela los RAW y quita el ruido", r"^DxO PureRAW",
          "https://www.dxo.com/dxo-pureraw/download/", ("PureRawv6.exe", "DxO.PureRAW.exe", "PureRAW.exe"),
          (r"%ProgramW6432%\DxO\DxO PureRAW*", r"%LOCALAPPDATA%\DxO_Labs\DxO PureRAW*",
@@ -68,7 +69,7 @@ PROGRAMS: Tuple[Prog, ...] = (
           r"%LOCALAPPDATA%\imagenai-updater", _SM_USER + r"\ImagenAI.lnk", r"%TEMP%\imagen-engine-*",
           r"%USERPROFILE%\imagenai"),
          "Al volver a instalarla tendrás que iniciar sesión otra vez.",
-         keys=(r"HKCU\Software\Classes\imagen-app",)),
+         keys=(r"HKCU\Software\Classes\imagen-app",), ids=("electron.app.ImagenAI", "ImagenAI")),
     Prog("bridge", "Adobe Bridge", "Paso 4 · exporta las fotos editadas", r"^Adobe Bridge",
          "https://www.adobe.com/products/bridge.html", ("Adobe Bridge.exe", "Bridge.exe"),
          (r"%ProgramW6432%\Adobe\Adobe Bridge*", r"%APPDATA%\Adobe\Bridge", r"%APPDATA%\Adobe\Bridge 2*",
@@ -84,7 +85,7 @@ PROGRAMS: Tuple[Prog, ...] = (
           r"%LOCALAPPDATA%\retouch4me-arams-updater", _SM_ALL + r"\Retouch4me Arams.lnk",
           r"%TEMP%\Retouch4meContentCache", r"%APPDATA%\Adobe\Lightroom\Modules\R4MArams.lrplugin"),
          "Sus módulos (Heal, Dodge Burn…) y sus ajustes se quedan: se quitan aparte en Aplicaciones instaladas.",
-         keys=(r"HKCU\Software\Classes\arams",)),
+         keys=(r"HKCU\Software\Classes\arams",), ids=("com.retouch4me.arams", "Retouch4me Arams")),
     Prog("luminar", "Luminar Neo", "Paso 6 · aplica el preajuste final", r"^Luminar Neo",
          "https://skylum.com/luminar", ("Luminar Neo.exe",),
          (r"%ProgramW6432%\Skylum\Luminar Neo", r"%APPDATA%\Luminar Neo", r"%ProgramData%\Luminar Neo",
@@ -92,17 +93,18 @@ PROGRAMS: Tuple[Prog, ...] = (
           r"%ProgramData%\Microsoft\Windows\Start Menu\Luminar.lnk"),
          "Tus catálogos y fotos de Luminar (en Imágenes/Documentos) no se tocan.",
          keys=(r"HKLM\SOFTWARE\Skylum\Luminar Neo", r"HKCU\Software\Classes\luminarneo"),
-         parents=(r"%ProgramW6432%\Skylum", r"HKLM\SOFTWARE\Skylum")),
+         parents=(r"%ProgramW6432%\Skylum", r"HKLM\SOFTWARE\Skylum"), ids=("Skylum.LuminarNeo",)),
     Prog("cineslide", "CineSlide", "Paso 7 · arma la presentación de fotos", r"^CineSlide",
          "", ("CineSlide.exe",),
-         (r"%ProgramFiles(x86)%\CineSlide", _SM_ALL + r"\CineSlide.lnk", _SM_ALL + r"\Desinstalar CineSlide.lnk")),
+         (r"%ProgramFiles(x86)%\CineSlide", _SM_ALL + r"\CineSlide.lnk", _SM_ALL + r"\Desinstalar CineSlide.lnk"),
+         ids=("CinemaProductions.CineSlide.App",)),
     Prog("jpegmini", "JPEGmini Pro", "Paso 8 · aligera las fotos finales", r"^JPEGmini",
          "https://www.jpegmini.com/download", ("JPEGmini Pro.exe", "JPEGmini Pro 5.exe"),
          (r"%LOCALAPPDATA%\Programs\jpegmini-pro-5", r"%APPDATA%\JPEGmini Pro 5",
           r"%LOCALAPPDATA%\jpegmini-pro-5-updater", _SM_USER + r"\JPEGmini Pro 5.lnk",
           r"%LOCALAPPDATA%\Packages\jpegmini.pro5.engine"),
          "Al volver a instalarlo tendrás que activar tu licencia otra vez.",
-         keys=(r"HKCU\Software\Classes\jpegmini",)),
+         keys=(r"HKCU\Software\Classes\jpegmini",), ids=("com.beamr.jpegmini",)),
 )
 BY_KEY = {p.key: p for p in PROGRAMS}
 
@@ -111,7 +113,7 @@ BY_KEY = {p.key: p for p in PROGRAMS}
 _UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 
 
-def _entries() -> List[dict]:
+def _entries() -> list[dict]:
     """Todas las entradas de «Aplicaciones instaladas» (64 y 32 bits, todo el equipo y este usuario)."""
     if not WIN or os.environ.get("RAWFLOW_SIN_APPS") == "1":
         return list(_FAKE_ENTRIES)
@@ -143,10 +145,10 @@ def _entries() -> List[dict]:
     return out
 
 
-_FAKE_ENTRIES: List[dict] = []     # pruebas: lo que «está instalado» (nunca el registro de verdad)
+_FAKE_ENTRIES: list[dict] = []     # pruebas: lo que «está instalado» (nunca el registro de verdad)
 
 
-def entry(p: Prog, entries: Optional[List[dict]] = None) -> Optional[dict]:
+def entry(p: Prog, entries: list[dict] | None = None) -> dict | None:
     rx = re.compile(p.reg, re.I)
     for e in (entries if entries is not None else _entries()):
         if rx.search(e.get("DisplayName", "")):
@@ -154,7 +156,19 @@ def entry(p: Prog, entries: Optional[List[dict]] = None) -> Optional[dict]:
     return None
 
 
-def _exe_of(p: Prog, e: Optional[dict]) -> str:
+def _entries_of(p: Prog) -> list[dict]:
+    """TODAS sus fichas (JPEGmini Pro 4 y 5 a la vez, dos Bridge…), no solo la primera."""
+    rx = re.compile(p.reg, re.I)
+    return [e for e in _entries() if rx.search(e.get("DisplayName", ""))]
+
+
+def _broken(e: dict) -> bool:
+    """¿Ficha rota? Sin orden para desinstalar, o la de un desinstalador que ya no existe."""
+    cmd = _uninstall_cmd(e)
+    return not cmd or _uninstaller_gone(cmd)
+
+
+def _exe_of(p: Prog, e: dict | None) -> str:
     """El .exe del programa (para su icono y su versión)."""
     try:
         from rawflow import programas, luminar_win
@@ -184,11 +198,11 @@ class Status:
     version: str = ""
     exe: str = ""
     icon: str = ""           # archivo del que sale su icono (.exe o .ico)
-    entry: Optional[dict] = None
+    entry: dict | None = None
     rest: int = 0            # no instalado, pero quedan restos suyos (carpetas, registro…): «Limpiar restos»
 
 
-def status_all() -> List[Status]:
+def status_all() -> list[Status]:
     entries = _entries()
     out = []
     for p in PROGRAMS:
@@ -218,7 +232,7 @@ _UPD_NAME = {"dxo": "DxO PureRAW", "imagen": "Imagen AI", "bridge": "Adobe Bridg
              "luminar": "Luminar Neo"}
 
 
-def check_update(st: Status) -> Tuple[str, str]:
+def check_update(st: Status) -> tuple[str, str]:
     """(«ok» | «nueva» | «no», texto): si el programa ya bajó o anunció una versión nueva. Mira lo mismo que el aviso
     al arrancar (actualizaciones.py): su actualizador y su registro, sin internet. Si no lo sabe, dice dónde mirar."""
     p = st.prog
@@ -247,7 +261,7 @@ def _testing() -> bool:
 _ENV_FALLBACK = {"ProgramW6432": "ProgramFiles", "CommonProgramW6432": "CommonProgramFiles"}
 
 
-def _env_sub(pattern: str) -> Optional[str]:
+def _env_sub(pattern: str) -> str | None:
     """%VARIABLE% → su valor; None si falta alguna (nunca se queda en la raíz)."""
     bad = []
 
@@ -260,7 +274,7 @@ def _env_sub(pattern: str) -> Optional[str]:
     return None if bad else s
 
 
-def _expand(pattern: str) -> List[Path]:
+def _expand(pattern: str) -> list[Path]:
     """%VARIABLE%\\carpeta o archivo (con *) → lo que existe (carpetas y archivos, también ocultos)."""
     s = _env_sub(pattern)
     if not s:
@@ -272,10 +286,10 @@ def _expand(pattern: str) -> List[Path]:
 _ROOT_ENV = ("APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "TEMP",
              "USERPROFILE", "PUBLIC", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432",
              "SystemRoot")
-_ROOTS_CACHE: Dict[tuple, Tuple[set, set]] = {}
+_ROOTS_CACHE: dict[tuple, tuple[set, set]] = {}
 
 
-def _roots() -> Tuple[set, set]:
+def _roots() -> tuple[set, set]:
     """(bases bajo las que se puede borrar, sitios que nunca se borran). (21-dic-2026) Guardado mientras no cambien
     las variables de entorno: se pedía para cada ruta (≈15 rutas resueltas cada vez: 88 ms por programa)."""
     k = tuple(os.environ.get(v) for v in _ROOT_ENV)
@@ -285,7 +299,7 @@ def _roots() -> Tuple[set, set]:
     return _ROOTS_CACHE[k]
 
 
-def _roots_now() -> Tuple[set, set]:
+def _roots_now() -> tuple[set, set]:
     roots = {os.environ.get(k, "") for k in ("APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles",
                                              "ProgramFiles(x86)", "ProgramW6432", "TEMP", "USERPROFILE", "PUBLIC",
                                              "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432")}
@@ -309,7 +323,7 @@ def _roots_now() -> Tuple[set, set]:
     return roots, never
 
 
-def _under(path: Path) -> Tuple[bool, str]:
+def _under(path: Path) -> tuple[bool, str]:
     """(está por debajo de una base permitida y no es una de ellas ni algo prohibido, su ruta en minúsculas)."""
     try:
         r = path.resolve()
@@ -339,7 +353,7 @@ def _safe(path: Path) -> bool:
     return not (path.name.lower() in vendors and str(path.resolve().parent).lower() in roots)
 
 
-def _auto_files(p: Prog) -> List[str]:
+def _auto_files(p: Prog) -> list[str]:
     """Rastros que Windows y la tarjeta gráfica dejan con el nombre de su .exe: registro de NVIDIA, volcados de
     fallos, informes de errores y Prefetch."""
     out = []
@@ -355,7 +369,7 @@ def _auto_files(p: Prog) -> List[str]:
     return out
 
 
-def leftovers(p: Prog) -> List[Path]:
+def leftovers(p: Prog) -> list[Path]:
     """Carpetas y archivos del programa que existen (también ocultos): lo que se borra."""
     seen, out = set(), []
     for pat in tuple(p.leftovers) + tuple(_auto_files(p)):
@@ -371,7 +385,7 @@ def leftovers(p: Prog) -> List[Path]:
     return out
 
 
-def _path_pats(p: Prog) -> List[str]:
+def _path_pats(p: Prog) -> list[str]:
     """Las carpetas del programa (con su *), en minúsculas: con ellas se reconocen sus rastros en Windows."""
     out = []
     for pat in p.leftovers:
@@ -383,7 +397,7 @@ def _path_pats(p: Prog) -> List[str]:
     return out
 
 
-def _is_ours(path_text: str, pats: List[str]) -> bool:
+def _is_ours(path_text: str, pats: list[str]) -> bool:
     """¿`path_text` (una ruta, o una ruta + «.FriendlyAppName») está dentro de una carpeta del programa?"""
     import fnmatch
     t = path_text.lower().strip('"')
@@ -391,8 +405,8 @@ def _is_ours(path_text: str, pats: List[str]) -> bool:
 
 
 # ---- registro (en las pruebas, uno simulado: nunca se toca el de verdad)
-_FAKE_REG: Dict[str, set] = {}       # pruebas: {«HKCU\\Software\\…» (como se escribió): {nombres de sus valores}}
-_FAKE_FW: List[str] = []             # pruebas: programas con regla en el firewall
+_FAKE_REG: dict[str, set] = {}       # pruebas: {«HKCU\\Software\\…» (como se escribió): {nombres de sus valores}}
+_FAKE_FW: list[str] = []             # pruebas: programas con regla en el firewall
 _RUN = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 _CV = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
 # donde Windows apunta rastros de cada programa (nombre del valor = ruta del programa)
@@ -404,18 +418,19 @@ _TRACE_KEYS = (r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows
                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched",
                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\ShowJumpView",
                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppBadgeUpdated",
-               r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppLaunch")
+               r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppLaunch",
+               r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search\JumplistData")
 _STARTUP_KEYS = tuple(f"{h}\\{_CV}\\Explorer\\StartupApproved\\{k}" for h in ("HKCU", "HKLM")
                       for k in ("Run", "Run32", "StartupFolder"))
 _GENERIC_EXES = {"bridge.exe", "pureraw.exe"}        # nombres que podría tener otro programa: sin App Paths por nombre
 
 
-def _reg_split(path: str) -> Tuple[str, str]:
+def _reg_split(path: str) -> tuple[str, str]:
     hive, _, sub = path.partition("\\")
     return hive.upper(), sub
 
 
-def _fake_find(path: str) -> Optional[str]:
+def _fake_find(path: str) -> str | None:
     low = path.lower()
     return next((k for k in _FAKE_REG if k.lower() == low), None)
 
@@ -437,7 +452,7 @@ def reg_exists(path: str) -> bool:
         return False
 
 
-def _reg_children(path: str) -> List[str]:
+def _reg_children(path: str) -> list[str]:
     if _testing() or not WIN:
         pre = path.lower() + "\\"
         return sorted({k[len(pre):].split("\\")[0] for k in _FAKE_REG if k.lower().startswith(pre)})
@@ -449,7 +464,7 @@ def _reg_children(path: str) -> List[str]:
         return []
 
 
-def _reg_values(path: str) -> List[str]:
+def _reg_values(path: str) -> list[str]:
     if _testing() or not WIN:
         return sorted(_fake_vals(path))
     import winreg
@@ -460,7 +475,7 @@ def _reg_values(path: str) -> List[str]:
         return []
 
 
-def _reg_expand(pattern: str) -> List[str]:
+def _reg_expand(pattern: str) -> list[str]:
     """«HKCU\\Software\\Adobe\\Bridge*» → las claves que existen (el * solo en el último nombre)."""
     import fnmatch
     parent, _, last = pattern.rpartition("\\")
@@ -484,7 +499,7 @@ def _safe_key(path: str) -> bool:
     return True
 
 
-def _auto_keys(p: Prog) -> List[str]:
+def _auto_keys(p: Prog) -> list[str]:
     """Claves que Windows crea con el nombre de su .exe: «Abrir con» (Classes\\Applications) y App Paths."""
     out = []
     for exe in p.procs:
@@ -503,6 +518,9 @@ def _reg_delete(path: str) -> bool:
         low = path.lower()
         for k in [k for k in _FAKE_REG if k.lower() == low or k.lower().startswith(low + "\\")]:
             del _FAKE_REG[k]
+        tail = low.rsplit("\\", 2)                               # (y su ficha simulada de «Aplicaciones instaladas»)
+        if len(tail) == 3 and tail[1] == "uninstall":
+            _FAKE_ENTRIES[:] = [x for x in _FAKE_ENTRIES if str(x.get("id", "")).lower() != tail[2]]
         return True
     import ctypes
     import winreg
@@ -516,7 +534,7 @@ def _reg_delete(path: str) -> bool:
     return not reg_exists(path)
 
 
-def _trace_values(p: Prog, files: List[Path]) -> List[Tuple[str, str]]:
+def _trace_values(p: Prog, files: list[Path]) -> list[tuple[str, str]]:
     """[(clave, valor)] con rastros del programa: su arranque automático, sus permisos de arranque (StartupApproved),
     y lo que Windows apunta con la ruta de su .exe o de sus carpetas (MuiCache, compatibilidad, carpetas de su MSI,
     uso de apps). Solo valores cuyo NOMBRE es una ruta dentro de sus carpetas, o su nombre exacto."""
@@ -533,18 +551,37 @@ def _trace_values(p: Prog, files: List[Path]) -> List[Tuple[str, str]]:
             if v.lower() in names or any(fnmatch.fnmatchcase(v.lower(), ln) for ln in lnks):
                 out.append((key, v))
     pats = _path_pats(p)
-    for key in _TRACE_KEYS:
-        out += [(key, v) for v in _reg_values(key) if _is_ours(v, pats)]
+    ids = {x.lower() for x in p.ids}                             # (22-dic-2026) o su identificador de app, exacto; y
+    for key in _TRACE_KEYS:                                      # la ruta como «{carpeta conocida}\resto» (ver _norm)
+        out += [(key, v) for v in _reg_values(key) if _is_ours(_norm(v), pats) or v.lower() in ids]
     return out
 
 
+def _mru_kind(key: str, name: str) -> str:
+    """Listas «usados recientemente» que llevan un índice aparte: «Abrir con» (`MRUList`, una letra por entrada) y los
+    cuadros de abrir/guardar (`MRUListEx`, un número por entrada)."""
+    kl = key.lower()
+    if kl.endswith("\\openwithlist") and len(name) == 1:
+        return "MRUList"
+    if "\\comdlg32\\" in kl and name.isdigit():
+        return "MRUListEx"
+    return ""
+
+
 def _value_delete(key: str, name: str) -> bool:
+    """Borra un valor. (22-dic-2026) Si es una entrada de una lista «usados recientemente», la quita también de su
+    índice: Windows no se queda con una letra o un número que ya no existe."""
+    mru = _mru_kind(key, name)
     if _testing() or not WIN:
         f = _fake_find(key)
         if f:
             v = _FAKE_REG[f]
             if isinstance(v, dict):
                 v.pop(name, None)
+                if mru == "MRUList" and isinstance(v.get(mru), str):
+                    v[mru] = v[mru].replace(name, "")
+                elif mru == "MRUListEx" and isinstance(v.get(mru), list):
+                    v[mru] = [x for x in v[mru] if x != int(name)]
             else:
                 v.discard(name)
         return True
@@ -556,10 +593,24 @@ def _value_delete(key: str, name: str) -> bool:
             winreg.DeleteValue(k, name)
     except OSError:
         pass
-    return name not in _reg_values(key)
+    gone = name not in _reg_values(key)
+    if mru and gone:                                             # el índice, aparte: si falla, el valor ya se borró
+        import struct
+        try:
+            with winreg.OpenKey(root, sub, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
+                old, typ = winreg.QueryValueEx(k, mru)
+                if mru == "MRUList" and typ == winreg.REG_SZ:
+                    winreg.SetValueEx(k, mru, 0, typ, str(old).replace(name, ""))
+                elif mru == "MRUListEx" and typ == winreg.REG_BINARY:
+                    n = len(old) // 4
+                    nums = [x for x in struct.unpack(f"<{n}I", bytes(old[:n * 4])) if x != int(name)]
+                    winreg.SetValueEx(k, mru, 0, typ, struct.pack(f"<{len(nums)}I", *nums))
+        except (OSError, ValueError, TypeError, struct.error):
+            pass
+    return gone
 
 
-def _firewall(p: Prog) -> List[str]:
+def _firewall(p: Prog) -> list[str]:
     """Programas del firewall de Windows (sus .exe) que están dentro de las carpetas del programa."""
     pats = _path_pats(p)
     if _testing() or not WIN:
@@ -582,23 +633,28 @@ def _firewall(p: Prog) -> List[str]:
 # ---- lo que se borra
 @dataclass
 class Plan:
-    files: List[Path]                    # carpetas y archivos (también ocultos, accesos directos y rastros de Windows)
-    keys: List[str]                      # claves del registro
-    values: List[Tuple[str, str]]        # (clave, valor): arranque automático y rastros de Windows
-    firewall: List[str]                  # sus reglas del firewall (por programa)
-    parents: List[str]                   # del fabricante, que quedarán vacías (carpetas o claves)
-    services: List[str] = field(default_factory=list)   # sus servicios de Windows (búsqueda a fondo)
+    files: list[Path]                    # carpetas y archivos (también ocultos, accesos directos y rastros de Windows)
+    keys: list[str]                      # claves del registro
+    values: list[tuple[str, str]]        # (clave, valor): arranque automático y rastros de Windows
+    firewall: list[str]                  # sus reglas del firewall (por programa)
+    parents: list[str]                   # del fabricante, que quedarán vacías (carpetas o claves)
+    services: list[str] = field(default_factory=list)   # sus servicios de Windows (búsqueda a fondo)
 
-    def lines(self) -> List[str]:
+    def lines(self) -> list[str]:
         out = [f"• {d}" for d in self.files]
         out += [f"• Registro: {k}" for k in self.keys]
-        by_key: Dict[str, List[str]] = {}
+        by_key: dict[str, list[str]] = {}
         for k, v in self.values:
             by_key.setdefault(k, []).append(v)
         for k, vs in by_key.items():
             parts = k.split("\\")
             where = "\\".join(parts[-2:]) if parts[-2] in ("StartupApproved", "Installer", "AppCompatFlags",
-                                                             "FeatureUsage") else parts[-1]
+                                                             "FeatureUsage", "ComDlg32", "UFH") else parts[-1]
+            if "\\userassist\\" in k.lower():                    # (22-dic-2026) Windows los guarda en ROT13: aquí,
+                import codecs                                    # legibles
+                where, vs = "UserAssist", [codecs.decode(v, "rot13") for v in vs]
+            elif parts[-1].lower() == "openwithlist":
+                where = "\\".join(parts[-2:])
             if len(vs) > 3:                                      # (p. ej. las 55 rutas de su MSI): una línea
                 out.append(f"• Registro: {where} › {len(vs)} entradas de este programa")
             else:
@@ -631,7 +687,7 @@ class Plan:
         return " · ".join(parts)
 
 
-def _will_be_empty_dir(d: Path, going: List[Path]) -> bool:
+def _will_be_empty_dir(d: Path, going: list[Path]) -> bool:
     try:
         kids = list(d.iterdir())
     except OSError:
@@ -640,7 +696,7 @@ def _will_be_empty_dir(d: Path, going: List[Path]) -> bool:
     return all(str(k.resolve()).lower() in gone for k in kids)
 
 
-def _will_be_empty_key(k: str, going: List[str]) -> bool:
+def _will_be_empty_key(k: str, going: list[str]) -> bool:
     if _reg_values(k):
         return False
     gone = {x.lower() for x in going}
@@ -697,14 +753,15 @@ def _close(p: Prog, log) -> None:
     procs = []
     for q in psutil.process_iter(["name", "exe"]):
         n_ = (q.info.get("name") or "").lower()
-        if n_ not in low:
-            continue
         exe = q.info.get("exe") or ""
+        # (22-dic-2026) también sus ayudantes: cualquier proceso cuyo .exe esté DENTRO de sus carpetas (el Python de
+        # CineSlide, actualizadores, motores): seguían abiertos y dejaban archivos sin poder borrarse
+        inside = bool(exe) and _is_ours(exe, pats) and not _UNINSTALLER_RX.match(n_)   # (su desinstalador, no)
+        if q.pid == os.getpid() or (n_ not in low and not inside):
+            continue
         # (21-dic-2026, revisión) «Bridge.exe» o «PureRAW.exe» pueden ser de otro programa: esos, solo si su .exe
         # está en las carpetas de este; los demás, también si no deja mirar su ruta
-        if exe and not _is_ours(exe, pats) and n_ in _GENERIC_EXES:
-            continue
-        if not exe and n_ in _GENERIC_EXES:
+        if not inside and n_ in _GENERIC_EXES:
             continue
         procs.append(q)
     for q in procs:
@@ -712,14 +769,36 @@ def _close(p: Prog, log) -> None:
             q.terminate()
         except psutil.Error:
             pass
-    _, alive = psutil.wait_procs(procs, timeout=8)
-    for q in alive:
+    for q in _wait_gone(procs, 8):
         try:
             q.kill()
         except psutil.Error:
             pass
     if procs:
         log(f"{p.name}: cerrado para desinstalarlo.")
+
+
+def _wait_gone(procs, timeout: float) -> list:
+    """Espera a que se cierren y devuelve los que siguen. (22-dic-2026, revisión) psutil.wait_procs cortaba la
+    desinstalación entera («acceso denegado») si uno estaba abierto como administrador: ese cuenta como vivo y se sigue
+    (lo mismo que ya hace el barrido del pipeline)."""
+    import psutil
+    alive, t_end = list(procs), time.monotonic() + timeout
+    while alive:
+        still = []
+        for q in alive:
+            try:
+                if q.is_running() and q.status() != psutil.STATUS_ZOMBIE:
+                    still.append(q)
+            except psutil.NoSuchProcess:
+                pass
+            except psutil.Error:
+                still.append(q)
+        alive = still
+        if not alive or time.monotonic() >= t_end:
+            break
+        time.sleep(0.2)
+    return alive
 
 
 def _uninstall_cmd(e: dict) -> str:
@@ -756,7 +835,7 @@ def _run_elevated(cmd: str, wait_s: int = 1800, show: bool = False) -> int:
     return int(code.value)
 
 
-def _split(cmd: str) -> Tuple[str, str]:
+def _split(cmd: str) -> tuple[str, str]:
     cmd = cmd.strip()
     if cmd.startswith('"'):
         end = cmd.find('"', 1)
@@ -765,7 +844,8 @@ def _split(cmd: str) -> Tuple[str, str]:
     return (m.group(1), m.group(2)) if m else (cmd, "")
 
 
-_UNINSTALLER_RX = re.compile(r"(?i)^(un_.*|au_|.*unins.*|.*uninstall.*|msiexec|hdbox.*|setup)\.exe$")
+_UNINSTALLER_RX = re.compile(r"(?i)^(un_.*|au_|.*unins.*|.*uninstall.*|msiexec|hdbox.*|setup|"
+                             r"installer|.*instalador)\.exe$")   # (22-dic-2026: el de Luminar y el de CineSlide)
 
 
 def _uninstaller_running(since: float) -> bool:
@@ -783,13 +863,14 @@ def _uninstaller_running(since: float) -> bool:
 
 
 def _still_there(p: Prog) -> bool:
-    return entry(p) is not None
+    """¿Queda alguna versión suya instalada de verdad? (una ficha rota no lo es: se quita con los restos)"""
+    return any(not _broken(e) for e in _entries_of(p))
 
 
 _HIVE_LONG = {"HKCU": "HKEY_CURRENT_USER", "HKLM": "HKEY_LOCAL_MACHINE"}
 
 
-def _reg_file(ops: List[Tuple[str, str, str]]) -> str:
+def _reg_file(ops: list[tuple[str, str, str]]) -> str:
     """Texto .reg que borra las claves y valores de `ops` (se importa con permiso, en una sola pregunta)."""
     def long(k):
         h, sub = _reg_split(k)
@@ -801,7 +882,7 @@ def _reg_file(ops: List[Tuple[str, str, str]]) -> str:
     for kind, a, _ in ops:
         if kind == "key":
             lines += [f"[-{long(a)}]", ""]
-    by_key: Dict[str, List[str]] = {}
+    by_key: dict[str, list[str]] = {}
     for kind, a, b in ops:
         if kind == "value":
             by_key.setdefault(a, []).append(b)
@@ -828,18 +909,118 @@ _GUID_RX = re.compile(r"\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _UUID_RX = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _PATH_RX = re.compile(r"[a-z]:\\[^\"|*?<>\r\n,]+", re.I)
 _ENV_PATH_RX = re.compile(r"%[a-z0-9_()]+%\\[^\"|*?<>\r\n,]+", re.I)
-DEEP_ROOTS = ("HKCU\\Software", "HKLM\\SOFTWARE", "HKLM\\SYSTEM\\CurrentControlSet\\Services")
+DEEP_ROOTS = ("HKCU\\Software", "HKLM\\SOFTWARE", "HKLM\\SYSTEM\\CurrentControlSet\\Services",
+              "HKCU\\Control Panel\\NotifyIconSettings")
+
+# (22-dic-2026, «sigue mejorando la desinstalación de raíz, más profunda») Censo en el equipo del evento con los siete
+# programas instalados: quedaban 61 rastros sin cubrir, todos en sitios donde Windows NO escribe la ruta tal cual.
+# UserAssist (programas usados) la guarda en ROT13; la bandeja (NotifyIconSettings), los mosaicos del Inicio
+# (TileProperties) y las listas de salto (JumplistData), como «{carpeta conocida}\resto»; el mezclador de volumen, como
+# «\Device\HarddiskVolume8\resto»; los avisos, las notificaciones y los mosaicos, por el identificador de la app
+# (`Prog.ids`, exacto); «Abrir con» y los cuadros de abrir/guardar, por el nombre de su .exe. Se pasan a rutas normales
+# (`_norm`) y se reconocen con la misma regla de siempre: sus carpetas exactas, nunca un parecido de nombre.
+_KNOWN = {                                           # carpetas conocidas de Windows (FOLDERID) → dónde están
+    "{6d809377-6af0-444b-8957-a3773f02200e}": r"%ProgramW6432%",
+    "{7c5a40ef-a0fb-4bfc-874a-c0f2e0b9fa8e}": r"%ProgramFiles(x86)%",
+    "{905e63b6-c1bf-494e-b29c-65b732d3d21a}": r"%ProgramFiles%",
+    "{f38bf404-1d43-42f2-9305-67de0b28fc23}": r"%SystemRoot%",
+    "{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}": r"%SystemRoot%\System32",
+    "{d65231b0-b2f1-4857-a4ce-a8e7c6ea7d27}": r"%SystemRoot%\SysWOW64",
+    "{0139d44e-6afe-49f2-8690-3dafcae6ffb8}": _SM_ALL,
+    "{a77f5d77-2e2b-44c3-a6a2-aba601054a51}": _SM_USER,
+    "{a4115719-d62e-491d-aa7c-e74b8be3b067}": r"%ProgramData%\Microsoft\Windows\Start Menu",
+    "{625b53c3-ab48-4ec1-ba1f-a1ef4146fc19}": r"%APPDATA%\Microsoft\Windows\Start Menu",
+    "{82a5ea35-d9cd-47c5-9629-e15d2f714e6e}": _SM_ALL + r"\Startup",
+    "{b97d20bb-f46a-4c97-ba10-5e3608430854}": _SM_USER + r"\Startup",
+    "{9e3995ab-1f9c-4f13-b827-48b24b6c7174}": r"%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned",
+    "{f1b32785-6fba-4fcf-9d55-7b8e7f157091}": r"%LOCALAPPDATA%",
+    "{3eb685db-65f9-4cf6-a03a-e3ef65729f3d}": r"%APPDATA%",
+    "{62ab5d82-fdc1-4dc3-a9dd-070d1d495d97}": r"%ProgramData%",
+    "{f7f1ed05-9f6d-47a2-aaae-29d317c6f066}": r"%CommonProgramFiles%",
+    "{6365d5a7-0f0d-45e5-87f6-0da56b6a4f7d}": r"%CommonProgramW6432%",
+    "{de974d24-d9c6-4d3e-bf91-f4455120b917}": r"%CommonProgramFiles(x86)%",
+    "{b4bfcc3a-db2c-424c-b029-7fe99a87c641}": r"%USERPROFILE%\Desktop",
+    "{c4aa340d-f20f-4863-afef-f87ef2e6ba25}": r"%PUBLIC%\Desktop",
+    "{5e6c858f-0e22-4760-9afe-ea3317b67173}": r"%USERPROFILE%",
+}
+_KF_RX = re.compile(r"\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}(?=\\)", re.I)
+_DEV_RX = re.compile(r"\\device\\harddiskvolume\d+(?=\\)", re.I)
+_EXE_RX = re.compile(r"[a-z]:\\[^\"|*?<>,\x00-\x1f]+?\.exe", re.I)
+_KNOWN_CACHE: dict[tuple, dict[str, str]] = {}
+_DEV_CACHE: dict[str, str] = {}
+_FAKE_DEV: dict[str, str] = {}       # pruebas: {«\\device\\harddiskvolume8»: «c:»}
+_ID_PARENTS = ("\\currentversion\\notifications\\settings", "\\currentversion\\pushnotifications\\backup",
+               "\\currentversion\\start\\tileproperties")
+_COMDLG = ("cidsizemru", "lastvisitedpidlmru", "lastvisitedpidlmrulegacy")
 
 
-def _fake_vals(key: str) -> Dict[str, str]:
+def _known_folders() -> dict[str, str]:
+    """{«{guid}» en minúsculas: carpeta}. De verdad se le pregunta a Windows (el Escritorio puede estar en OneDrive);
+    en las pruebas, sale de las variables de entorno. Guardado mientras no cambien."""
+    k = tuple(os.environ.get(v) for v in _ROOT_ENV)
+    if k in _KNOWN_CACHE:
+        return _KNOWN_CACHE[k]
+    out = {g: s for g, s in ((g, _env_sub(pat)) for g, pat in _KNOWN.items()) if s}
+    if WIN and not _testing():
+        try:
+            import ctypes
+            from ctypes import wintypes
+            sh, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")     # (copias propias: sus argtypes, aparte)
+            sh.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+            sh.SHGetKnownFolderPath.restype = ctypes.c_long
+            ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            ole.CLSIDFromString.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+            for g in _KNOWN:
+                rfid = ctypes.create_string_buffer(16)
+                if ole.CLSIDFromString(g, rfid) != 0:
+                    continue
+                ptr = ctypes.c_void_p()
+                if sh.SHGetKnownFolderPath(rfid, 0x4000, None, ctypes.byref(ptr)) == 0 and ptr.value:
+                    out[g] = ctypes.wstring_at(ptr.value)
+                ole.CoTaskMemFree(ptr)
+        except Exception:  # noqa: BLE001
+            pass
+    _KNOWN_CACHE.clear()
+    _KNOWN_CACHE[k] = out
+    return out
+
+
+def _devices() -> dict[str, str]:
+    """{«\\device\\harddiskvolume8»: «c:»} de las unidades de este equipo (así apunta el mezclador de volumen)."""
+    if _testing() or not WIN:
+        return _FAKE_DEV
+    if not _DEV_CACHE:
+        import ctypes
+        import string
+        buf = ctypes.create_unicode_buffer(1024)
+        for c in string.ascii_uppercase:
+            if ctypes.windll.kernel32.QueryDosDeviceW(f"{c}:", buf, 1024):
+                _DEV_CACHE.setdefault(buf.value.lower(), f"{c.lower()}:")
+    return _DEV_CACHE
+
+
+def _norm(text: str) -> str:
+    """Una ruta como la escribe Windows en sus rastros → ruta normal: «{carpeta conocida}\\resto» y
+    «\\Device\\HarddiskVolume8\\resto». Lo demás, igual."""
+    if "}\\" in text:
+        kf = _known_folders()
+        text = _KF_RX.sub(lambda m: kf.get(m.group(0).lower(), m.group(0)), text)
+    if "HarddiskVolume" in text or "harddiskvolume" in text:
+        dv = _devices()
+        text = _DEV_RX.sub(lambda m: dv.get(m.group(0).lower(), m.group(0)), text)
+    return text
+
+
+def _fake_vals(key: str) -> dict[str, str]:
     f = _fake_find(key)
     v = _FAKE_REG.get(f) if f else None
     if isinstance(v, dict):
         return dict(v)
-    return {n: "" for n in (v or ())}
+    return dict.fromkeys(v or (), "")
 
 
-def product_code(e: Optional[dict]) -> str:
+def product_code(e: dict | None) -> str:
     """El código de instalación (GUID) de un programa instalado con MSI, en minúsculas; "" si no lo es."""
     if not e:
         return ""
@@ -865,7 +1046,7 @@ VENDOR_DIRS = {"adobe", "skylum", "dxo", "dxo labs", "dxo_labs", "common files",
                "programs", "packages", "windowsapps", "temp"}
 
 
-def _tokens(p: Prog, e: Optional[dict] = None) -> List[str]:
+def _tokens(p: Prog, e: dict | None = None) -> list[str]:
     """Las carpetas del programa (en minúsculas): con ellas se reconoce lo suyo. Las que vienen de un comodín acaban en
     «*» (prefijo: «…\\dxo pureraw*» vale para «DxO PureRAW 6»); las demás, exactas. (21-dic-2026, revisión) Nunca la
     carpeta de un fabricante entera (una InstallLocation «C:\\Program Files\\Adobe» haría suyo todo Adobe)."""
@@ -904,12 +1085,12 @@ def _tok_at(low: str, t: str) -> bool:
     return False
 
 
-def _hit(text: str, toks: List[str]) -> bool:
+def _hit(text: str, toks: list[str]) -> bool:
     low = text.lower()
     return any(_tok_at(low, t) for t in toks)
 
 
-def _walk_reg(roots) -> "List[Tuple[str, Dict[str, str]]]":
+def _walk_reg(roots) -> list[tuple[str, dict[str, str]]]:
     """(clave, {valor: texto}) de todo lo que cuelga de `roots` (en las pruebas, del registro simulado)."""
     if _testing() or not WIN:
         lows = [r.lower() for r in roots]
@@ -943,8 +1124,8 @@ def _walk_real(roots):
                         n, d, _ = winreg.EnumValue(k, i)
                     except OSError:
                         continue
-                    if isinstance(d, bytes):
-                        d = d.decode("utf-16-le", "ignore") if len(d) % 2 == 0 else ""
+                    if isinstance(d, bytes):                           # (22-dic-2026) también los de tamaño impar:
+                        d = d.decode("utf-16-le", "ignore")            # «programa.exe» + datos, en abrir/guardar
                     elif isinstance(d, list):
                         d = "\n".join(map(str, d))
                     vals[n] = str(d)
@@ -957,11 +1138,15 @@ def _walk_real(roots):
     return out
 
 
-def _container(parts: List[str]) -> Tuple[str, str]:
+def _container(parts: list[str]) -> tuple[str, str]:
     """La clave «dueña» de un valor que apunta al programa: (clave, tipo), o ("", "") si no se borra nada entero."""
     low = [x.lower() for x in parts]
     if len(low) >= 5 and low[:4] == ["hklm", "system", "currentcontrolset", "services"]:
         return "\\".join(parts[:5]), "svc"
+    if len(low) >= 4 and low[1:3] == ["control panel", "notifyiconsettings"]:
+        return "\\".join(parts[:4]), "key"                             # (22-dic-2026) su icono en la bandeja
+    if len(low) >= 9 and low[5:8] == ["audio", "policyconfig", "propertystore"]:
+        return "\\".join(parts[:9]), "key"                             # y su volumen en el mezclador
     if "classes" in low:
         ci = low.index("classes")
         rest, rl = parts[ci + 1:], low[ci + 1:]
@@ -1006,7 +1191,7 @@ def _named_for(p: Prog, name: str) -> bool:
     return any(w in low for w in words)
 
 
-def _owned(key: str, toks: List[str], walk: Dict[str, Dict[str, str]]) -> bool:
+def _owned(key: str, toks: list[str], walk: dict[str, dict[str, str]]) -> bool:
     """¿Todo lo que dentro de `key` apunta a un programa apunta al suyo (o a Windows)?"""
     sysroot = (os.environ.get("SystemRoot") or r"C:\Windows").lower()
     kl = key.lower()
@@ -1015,6 +1200,7 @@ def _owned(key: str, toks: List[str], walk: Dict[str, Dict[str, str]]) -> bool:
         if k.lower() != kl and not k.lower().startswith(kl + "\\"):
             continue
         for d in vals.values():
+            d = _norm(d)
             paths = [m.lower().strip() for m in _PATH_RX.findall(d)]
             for m in _ENV_PATH_RX.findall(d):                  # (21-dic-2026, revisión) «%ProgramFiles%\Otro\x.exe»
                 ex = _env_sub(m)
@@ -1029,48 +1215,120 @@ def _owned(key: str, toks: List[str], walk: Dict[str, Dict[str, str]]) -> bool:
 
 @dataclass
 class Deep:
-    keys: List[str] = field(default_factory=list)
-    values: List[Tuple[str, str]] = field(default_factory=list)
-    services: List[str] = field(default_factory=list)
-    files: List[Path] = field(default_factory=list)
+    keys: list[str] = field(default_factory=list)
+    values: list[tuple[str, str]] = field(default_factory=list)
+    services: list[str] = field(default_factory=list)
+    files: list[Path] = field(default_factory=list)
     scanned: int = 0
+    parents: list[str] = field(default_factory=list)     # claves y carpetas que quedarán vacías (de dentro afuera)
 
 
-def deep_scan(p: Prog, e: Optional[dict] = None) -> Deep:
+def _lnk_test(p: Prog, files: list[Path]) -> Callable[[str], bool]:
+    """→ ¿esta ruta (en minúsculas) es un acceso directo del programa? Los de su lista (existan o ya no) y los que se
+    vieron apuntando a sus carpetas."""
+    import fnmatch
+    pats = [s.lower() for s in (_env_sub(x) for x in p.leftovers if x.lower().endswith((".lnk", ".url"))) if s]
+    have = {str(f).lower() for f in files if f.suffix.lower() in (".lnk", ".url")}
+
+    def test(low: str) -> bool:
+        return low.endswith((".lnk", ".url")) and (low in have or any(fnmatch.fnmatchcase(low, x) for x in pats))
+    return test
+
+
+def _class_exists(name: str) -> bool:
+    return reg_exists(f"HKCU\\Software\\Classes\\{name}") or reg_exists(f"HKLM\\SOFTWARE\\Classes\\{name}")
+
+
+def deep_scan(p: Prog, e: dict | None = None, lnks: list[Path] | None = None) -> Deep:
     """Todo el registro (y los accesos directos de Escritorio, Inicio y barra de tareas) buscando lo del programa.
-    Tarda ~1 min con todo el registro; en segundo plano."""
+    Tarda ~1 min con todo el registro; en segundo plano. `lnks`: sus accesos directos vistos ANTES de su desinstalador
+    oficial (que los borra): con ellos se reconocen sus rastros en UserAssist y en el historial de accesos."""
+    import codecs
     toks = _tokens(p, e)
     guid = product_code(e)
     packed = packed_guid(guid) if guid else ""
     ids = [x for x in (guid, packed) if x]
+    app_ids = {x.lower() for x in p.ids}
+    exes = {x.lower() for x in p.procs if x.lower() not in _GENERIC_EXES}
+    protos = {k.rsplit("\\", 1)[-1].lower() for k in p.keys if "\\classes\\" in k.lower() and "*" not in k}
+    _DEV_CACHE.clear()
+    files = _deep_files(toks, guid)
+    lnk_ours = _lnk_test(p, list(files) + list(lnks or []))
     walk = _walk_reg(DEEP_ROOTS)
     by_key = {k: v for k, v in walk}
     out = Deep(scanned=len(walk))
-    keys: List[str] = []
+    keys: list[str] = []
+    keys_low: list[str] = []
+    tiles: list[str] = []
     handlers, progids = set(), set()
 
     def under(k):
-        kl = k.lower()
-        return any(kl == x.lower() or kl.startswith(x.lower() + "\\") for x in keys)
+        while len(keys_low) < len(keys):                               # (en minúsculas una vez, no en cada pregunta)
+            keys_low.append(keys[len(keys_low)].lower() + "\\")
+        kl = k.lower() + "\\"
+        return any(kl.startswith(x) for x in keys_low)
+
+    def mine(text):                                    # ¿una ruta dentro de sus carpetas? (como la escriba Windows)
+        return bool(toks) and _hit(_norm(text), toks)
 
     for k, vals in walk:
-        if under(k) or k.lower().endswith("\\firewallpolicy\\firewallrules"):   # (el firewall: con netsh)
+        kl = k.lower()
+        if under(k) or kl.endswith("\\firewallpolicy\\firewallrules"):         # (el firewall: con netsh)
             continue
         parts = k.split("\\")
-        low = [x.lower() for x in parts]
+        low = kl.split("\\")
+        last = low[-1]
         hit = next((i for i, x in enumerate(low) if any(t in x for t in ids)), None) if ids else None
         if hit is not None and hit >= 3:                               # su MSI, su desinstalación, su ficha del Inicio
             keys.append("\\".join(parts[:hit + 1]))
             continue
+        # ---- (22-dic-2026) sitios de Windows con su propia forma de apuntar a un programa
+        if app_ids and (last[2:] if last.startswith("w~") else last) in app_ids and \
+                kl.rsplit("\\", 1)[0].endswith(_ID_PARENTS):          # avisos, notificaciones y mosaico: por su id
+            keys.append(k)
+            continue
+        ti = kl.find("\\start\\tileproperties\\w~{")
+        if ti >= 0:                                    # mosaico por ruta: «W~{carpeta conocida}\Fabricante\Programa»
+            base = kl.count("\\", 0, ti) + 3           # (la clave «W~{…}» es de todos: solo de su carpeta para abajo)
+            for j in range(base + 2, len(parts) + 1):
+                if mine(parts[base][2:] + "\\" + "\\".join(parts[base + 1:j])):
+                    keys.append("\\".join(parts[:j]))
+                    tiles.append("\\".join(parts[:j]))
+                    break
+            continue
+        if last == "count" and "\\explorer\\userassist\\" in kl:
+            for name in vals:                          # programas usados: el nombre va en ROT13
+                dec = _norm(codecs.decode(name, "rot13")).lower()
+                if dec in app_ids or (toks and _hit(dec, toks)) or lnk_ours(dec):
+                    out.values.append((k, name))
+            continue
+        if last == "shc" and kl.endswith("\\currentversion\\ufh\\shc"):
+            for name, data in vals.items():            # historial de accesos: [acceso, programa, argumentos]
+                two = [_norm(x).lower() for x in data.split("\n")[:2]]
+                if any((toks and _hit(x, toks)) or lnk_ours(x) for x in two):
+                    out.values.append((k, name))
+            continue
+        if exes:                                       # por el nombre exacto de su .exe (nunca uno genérico)
+            if last == "openwithlist" and "\\explorer\\fileexts\\." in kl:
+                out.values += [(k, n) for n, d in vals.items() if n.lower() != "mrulist" and d.strip().lower() in exes]
+                continue
+            if last in exes and len(low) > 1 and low[-2] == "openwithlist":
+                keys.append(k)
+                continue
+            if last in _COMDLG and len(low) > 1 and low[-2] == "comdlg32":     # cuadros de abrir/guardar
+                out.values += [(k, n) for n, d in vals.items()
+                               if n.isdigit() and d.split("\x00", 1)[0].strip().lower() in exes]
+                continue
+        idk = bool(app_ids) and (last == "jumplistdata" or (len(low) > 1 and low[-2] == "featureusage"))
         for name, data in vals.items():
             nl = name.lower()
             if ids and (nl in ids or any(t in nl for t in ids)):       # p. ej. componentes de su MSI
                 out.values.append((k, name))
                 continue
-            if toks and _hit(nl, toks):                                # el nombre del valor ES una ruta suya
+            if mine(nl) or (idk and nl in app_ids):                    # el nombre del valor ES una ruta suya (o su id)
                 out.values.append((k, name))
                 continue
-            if not (toks and _hit(data, toks)) and not (ids and any(t in data.lower() for t in ids)):
+            if not mine(data) and not (ids and any(t in data.lower() for t in ids)):
                 continue
             owner, typ = _container(parts)
             if not owner or under(owner):
@@ -1096,25 +1354,87 @@ def deep_scan(p: Prog, e: Optional[dict] = None) -> Deep:
                     handlers.add(owner.rsplit("\\", 1)[-1].lower())
                 if typ == "progid":
                     progids.add(owner.rsplit("\\", 1)[-1].lower())
-    # lo que apuntaba a lo que se va: eventos de AutoPlay y «Abrir con» de las extensiones
+    # lo que apuntaba a lo que se va: eventos de AutoPlay, «Abrir con» de las extensiones y los avisos de «tienes una
+    # app nueva para este tipo de archivo»; y el .msi que Windows guardó de SU instalación
+    inst = str(Path(os.environ["SystemRoot"]) / "Installer").lower() if os.environ.get("SystemRoot") else ""
     for k, vals in walk:
+        kl = k.lower()
+        if packed and inst and kl.endswith("\\" + packed + "\\installproperties"):
+            lp = next((d for n, d in vals.items() if n.lower() == "localpackage"), "")
+            f = Path(lp) if lp else None
+            if f and str(f.parent).lower() == inst and f.suffix.lower() in (".msi", ".msp") and f.is_file():
+                files += _tmp_only([f])
         if under(k):
             continue
-        kl = k.lower()
         if "autoplayhandlers\\eventhandlers" in kl:
             out.values += [(k, n) for n in vals if n.lower() in handlers]
         if kl.endswith("\\openwithprogids") and progids:
             out.values += [(k, n) for n in vals if n.lower() in progids]
+        if kl.endswith("\\currentversion\\applicationassociationtoasts"):
+            for n in vals:                             # «<tipo de archivo o protocolo>_<extensión>»
+                pre = n.rsplit("_", 1)[0].lower()
+                if (pre in progids or pre in protos or (pre.startswith("applications\\") and pre[13:] in exes) or
+                        ("\\" not in pre and _named_for(p, pre) and not _class_exists(pre))):   # (suyo y ya colgado)
+                    out.values.append((k, n))
     keys = [k for k in keys if k.split("\\")[0].upper() in ("HKCU", "HKLM") and len(k.split("\\")) >= 3]
+    del keys_low[:]
     out.keys = sorted(set(keys), key=str.lower)
     seen = set()
     out.values = [(k, n) for k, n in out.values if not under(k) and not ((k.lower(), n.lower()) in seen or
                                                                          seen.add((k.lower(), n.lower())))]
-    out.files = _deep_files(toks, guid)
+    out.files = files
+    going = list(out.keys)                             # los mosaicos se guardan anidados por ruta: lo que quede vacío
+    for t in tiles:                                    # por encima (sin llegar nunca a «TileProperties»)
+        par = t.rsplit("\\", 1)[0]
+        while "\\tileproperties\\w~" in par.lower() and par not in out.parents and _will_be_empty_key(par, going):
+            out.parents.append(par)
+            going.append(par)
+            par = par.rsplit("\\", 1)[0]
+    out.parents += _menu_dirs(list(files) + leftovers(p))
     return out
 
 
-def _deep_files(toks: List[str], guid: str) -> List[Path]:
+def _tmp_only(paths: list[Path]) -> list[Path]:
+    """(pruebas: solo dentro de la carpeta temporal, nunca lo de verdad)"""
+    if not _testing():
+        return paths
+    import tempfile
+    tmp = str(Path(tempfile.gettempdir()).resolve()).lower() + os.sep
+    return [f for f in paths if str(f.resolve()).lower().startswith(tmp)]
+
+
+def _menu_dirs(files: list[Path]) -> list[str]:
+    """Las carpetas del menú Inicio que quedarán vacías al quitar sus accesos («Programas\\Fabricante\\Programa»),
+    de dentro afuera. Nunca «Programas» ni «Inicio» (arranque)."""
+    out: list[str] = []
+    going = list(files)
+    for f in files:
+        if f.suffix.lower() not in (".lnk", ".url"):
+            continue
+        par = f.parent
+        while ("\\start menu\\programs\\" in str(par).lower() and str(par) not in out and _under(par)[0]
+               and _will_be_empty_dir(par, going)):
+            out.append(str(par))
+            going.append(par)
+            par = par.parent
+    return out
+
+
+def _only_ours(raw: bytes, toks: list[str]) -> bool:
+    """¿Los programas (.exe) que nombra este archivo son SOLO de sus carpetas (o de Windows)? Para su lista de salto."""
+    sysroot = (os.environ.get("SystemRoot") or r"C:\Windows").lower()
+    text = raw.decode("latin-1") + "\n" + raw.replace(b"\x00", b"").decode("latin-1")   # (ANSI y UTF-16)
+    seen = False
+    for m in _EXE_RX.findall(text):
+        ml = m.lower()
+        if _hit(ml, toks):
+            seen = True
+        elif not ml.startswith(sysroot):
+            return False
+    return seen
+
+
+def _deep_files(toks: list[str], guid: str) -> list[Path]:
     """Accesos directos que apuntan a sus carpetas (Escritorio, Inicio, barra de tareas, Enviar a) y la caché de su MSI
     en Windows\\Installer. Los recientes que apuntan a TUS archivos (catálogos, fotos) se quedan."""
     out = []
@@ -1141,19 +1461,24 @@ def _deep_files(toks: List[str], guid: str) -> List[Path]:
             text = (raw.decode("utf-16-le", "ignore") + "\n" + raw.decode("latin-1", "ignore")).lower()
             if _hit(text, toks) and _safe(f):
                 out.append(f)
+    if os.environ.get("APPDATA"):                    # (22-dic-2026) su lista de salto (clic derecho en la barra de
+        cd = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Recent" / "CustomDestinations"   # tareas)
+        for f in (sorted(cd.glob("*.customDestinations-ms")) if cd.is_dir() else ()):
+            try:
+                raw = f.read_bytes()[:1 << 20]
+            except OSError:
+                continue
+            if _only_ours(raw, toks) and _safe(f):   # solo si TODOS los programas que nombra son de sus carpetas
+                out.append(f)
     sysroot = os.environ.get("SystemRoot")
     if guid and sysroot:
         d = Path(sysroot) / "Installer" / guid.upper()
         if d.is_dir():
             out.append(d)
-    if _testing():                                   # (pruebas: solo dentro de la carpeta temporal)
-        import tempfile
-        tmp = str(Path(tempfile.gettempdir()).resolve()).lower() + os.sep
-        out = [f for f in out if str(f.resolve()).lower().startswith(tmp)]
-    return out
+    return _tmp_only(out)
 
 
-def merge(pl: "Plan", deep: Deep) -> "Plan":
+def merge(pl: Plan, deep: Deep) -> Plan:
     """El plan de siempre + lo que encontró la búsqueda a fondo (sin repetir)."""
     files = list(pl.files)
     fl = {str(f).lower() for f in files}
@@ -1167,10 +1492,12 @@ def merge(pl: "Plan", deep: Deep) -> "Plan":
     have = {(k.lower(), v.lower()) for k, v in pl.values}
     values = list(pl.values) + [(k, v) for k, v in deep.values if (k.lower(), v.lower()) not in have and not any(
         k.lower() == x or k.lower().startswith(x + "\\") for x in kl)]
-    return Plan(files, keys, values, list(pl.firewall), list(pl.parents), services=list(deep.services))
+    pars = list(pl.parents)
+    pars += [x for x in deep.parents if x.lower() not in {y.lower() for y in pars}]
+    return Plan(files, keys, values, list(pl.firewall), pars, services=list(deep.services))
 
 
-def remaining(pl: "Plan") -> "Plan":
+def remaining(pl: Plan) -> Plan:
     """De `pl`, lo que sigue en el equipo (comprobación final, uno por uno)."""
     return Plan([f for f in pl.files if os.path.lexists(f)], [k for k in pl.keys if reg_exists(k)],
                 [(k, v) for k, v in pl.values if v in _reg_values(k)],
@@ -1179,7 +1506,7 @@ def remaining(pl: "Plan") -> "Plan":
                 services=[s for s in pl.services if reg_exists(f"HKLM\\SYSTEM\\CurrentControlSet\\Services\\{s}")])
 
 
-def _firewall_all() -> List[str]:
+def _firewall_all() -> list[str]:
     if _testing() or not WIN:
         return list(_FAKE_FW)
     import winreg
@@ -1197,7 +1524,7 @@ def _firewall_all() -> List[str]:
     return apps
 
 
-def _admin_cmd(ops: List[Tuple[str, str, str]], reg_path: Optional[Path]) -> str:
+def _admin_cmd(ops: list[tuple[str, str, str]], reg_path: Path | None) -> str:
     """Una sola orden (una sola pregunta de Windows) para todo lo que necesita permiso de administrador: el registro
     del equipo con un .reg, las reglas del firewall con netsh y las carpetas/archivos protegidos."""
     parts = []
@@ -1214,11 +1541,37 @@ def _admin_cmd(ops: List[Tuple[str, str, str]], reg_path: Optional[Path]) -> str
             parts.append(f'rmdir /s /q "{a}"')
         elif kind == "file":
             parts.append(f'attrib -r -s -h "{a}" & del /f /q /a "{a}"')
+        elif kind == "empty":                        # (22-dic-2026) la carpeta del fabricante: SOLO si sigue vacía
+            parts.append(f'rmdir "{a}"')             # (sin /s: con algo nuevo dentro, Windows no la borra)
     return "cmd.exe /c " + " & ".join(parts)
 
 
+def _uninstaller_gone(cmd: str) -> bool:
+    """¿El desinstalador oficial ya no existe? (instalación rota: su carpeta se borró a mano o una actualización se
+    quedó a medias). Solo con ruta completa, en una unidad que sí está; nunca el de Windows (MsiExec)."""
+    exe = os.path.expandvars(_split(cmd)[0]) if cmd else ""
+    if "\\" not in exe or not exe.lower().endswith(".exe") or exe.lower().endswith("msiexec.exe"):
+        return False                                 # (sin ruta clara a un .exe no se da por perdido)
+    f = Path(exe)
+    if f.exists() or not f.anchor or not Path(f.anchor).exists():
+        return False
+    if _testing():                                   # (pruebas: solo rutas de la carpeta temporal)
+        return bool(_tmp_only([f]))
+    return True
+
+
+def _entry_key(e: dict | None) -> str:
+    """La clave de su ficha en «Aplicaciones instaladas»; "" si no se encuentra."""
+    eid = str((e or {}).get("id") or "")
+    if not eid:
+        return ""
+    cands = ([f"HKLM\\{_UNINSTALL}\\{eid}", f"HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\"
+              f"Uninstall\\{eid}"] if e.get("machine") else [f"HKCU\\{_UNINSTALL}\\{eid}"])
+    return next((k for k in cands if reg_exists(k)), "")
+
+
 def _uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
-               runner: Optional[Callable[[str, bool], int]] = None, step=lambda i, n, t: None) -> Tuple[bool, str]:
+               runner: Callable[[str, bool], int] | None = None, step=lambda i, n, t: None) -> tuple[bool, str]:
     """Desinstala `p` desde la raíz: cerrarlo, su desinstalador oficial y después TODO lo que deja (carpetas, archivos
     ocultos, accesos directos, temporales, claves y protocolos del registro, arranque automático, rastros de Windows
     —MuiCache, compatibilidad, carpetas de su MSI, App Paths, «Abrir con», firewall, Prefetch, volcados, informes de
@@ -1234,16 +1587,27 @@ def _uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
                 return _run_elevated(cmd, show=not cmd.lower().startswith("cmd.exe /c "))   # limpieza, escondida)
             exe, args = _split(cmd)
             return subprocess.run(f'"{exe}" {args}', timeout=1800).returncode
-    e = entry(p)
+    # (22-dic-2026, revisión) con dos versiones (JPEGmini Pro 4 rota y Pro 5 sana) mandaba la PRIMERA ficha: por estar
+    # rota se saltaba «sigue instalado: no borré nada» y se borraban a mano también las carpetas de la sana. Ahora va
+    # primero la sana, con su desinstalador; solo si no queda ninguna sana se quitan las fichas rotas y los restos.
+    fichas = _entries_of(p)
+    e = next((x for x in fichas if not _broken(x)), fichas[0] if fichas else None)
     step(1, 5, "Cerrando el programa y guardando tu preajuste")
     _close(p, log)
     # (21-dic-2026) antes de nada, una copia de su preajuste «CINEMA» (el tuyo): al reinstalarlo se pone ese
     ok_b, why_b = presets_backup(p)
     if why_b:
         log(f"{p.name}: " + ("copia de tu preajuste «CINEMA» guardada en RawFlow." if ok_b else why_b))
+    # (22-dic-2026) sus accesos directos, ANTES de su desinstalador (que los borra): con ellos se reconocen después sus
+    # rastros en «programas usados» (UserAssist) y en el historial de accesos de Windows
+    pre = _deep_files(_tokens(p, e), product_code(e))
     if e:
         cmd = _uninstall_cmd(e)
-        if cmd:
+        if _broken(e):
+            # instalación rota: sin desinstalador que abrir. Antes se quedaba para siempre en «Windows no dio permiso»
+            # o «sigue en Aplicaciones instaladas»; ahora se limpia igual: su ficha y todos sus restos
+            log(f"{p.name}: su desinstalador oficial ya no existe; quito su ficha de Windows y todos sus restos.")
+        else:
             step(2, 5, "Su desinstalador oficial")
             log(f"{p.name}: abriendo su desinstalador…")
             code = runner(cmd, bool(e.get("machine")))
@@ -1263,9 +1627,13 @@ def _uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
             _close(p, log)                                        # (alguno vuelve a abrir el programa al acabar)
     step(3, 5, "Buscando restos a fondo en el registro y el disco")
     log(f"{p.name}: buscando restos a fondo en todo el registro y el disco…")
-    pl = merge(plan(p), deep_scan(p, e))
+    pl = merge(plan(p), deep_scan(p, e, pre))
+    for x in _entries_of(p):                                      # (aquí ya solo quedan fichas rotas)
+        ek = _entry_key(x)
+        if ek and not any(ek.lower() == y.lower() or ek.lower().startswith(y.lower() + "\\") for y in pl.keys):
+            pl.keys.append(ek)
     step(4, 5, f"Borrando {pl.count()} restos")
-    admin: List[Tuple[str, str, str]] = [("svc", x, "") for x in pl.services]
+    admin: list[tuple[str, str, str]] = [("svc", x, "") for x in pl.services]
     for d in pl.files:                                            # 1) carpetas y archivos de este usuario
         if not _rm(d):
             admin.append(("dir" if d.is_dir() else "file", str(d), ""))
@@ -1286,7 +1654,7 @@ def _uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
             try:
                 os.rmdir(par)
             except OSError:
-                admin.append(("dir", par, ""))
+                admin.append(("empty", par, ""))                  # (con permiso, y también solo si sigue vacía)
     if admin:                                                     # todo lo que pide permiso, de una vez
         import tempfile
         log(f"{p.name}: borrando {len(admin)} restos que necesitan permiso de administrador…")
@@ -1307,6 +1675,11 @@ def _uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
             for kind, a, b in admin:
                 if kind in ("dir", "file"):
                     _rm(Path(a))
+                elif kind == "empty":
+                    try:
+                        os.rmdir(a)
+                    except OSError:
+                        pass
                 elif kind == "key":
                     _reg_delete(a)
                 elif kind == "value":
@@ -1323,7 +1696,7 @@ def _uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
     if not left.count():
         left = plan(p)                                            # y otra vez la lista de siempre
     total = pl.count()
-    if _still_there(p):
+    if entry(p) is not None:
         return False, (f"{p.name} sigue en Aplicaciones instaladas: su desinstalador no terminó. Ábrelo desde "
                        "Configuración › Aplicaciones o pulsa otra vez «Desinstalar».")
     if left.count():
@@ -1371,12 +1744,12 @@ def download_dir() -> Path:
     return Path(tempfile.gettempdir()) / "RawFlow-instaladores"
 
 
-def _vtuple(name: str) -> Tuple[int, ...]:
+def _vtuple(name: str) -> tuple[int, ...]:
     m = re.search(r"(\d+(?:[._]\d+)+)", name)
     return tuple(int(x) for x in re.split(r"[._]", m.group(1))) if m else ()
 
 
-def find_installer(p: Prog, dirs: Optional[List[Path]] = None) -> Optional[Path]:
+def find_installer(p: Prog, dirs: list[Path] | None = None) -> Path | None:
     """El instalador más nuevo que ya está en el equipo (o None)."""
     import fnmatch
     cfg = INSTALL.get(p.key, {})
@@ -1395,7 +1768,7 @@ def find_installer(p: Prog, dirs: Optional[List[Path]] = None) -> Optional[Path]
     return max(hits, key=lambda f: (_vtuple(f.name), f.stat().st_mtime))
 
 
-def signature(path: Path) -> Tuple[str, str]:
+def signature(path: Path) -> tuple[str, str]:
     """(estado, firmante) de la firma digital del instalador, p. ej. ("Valid", "CN=RELU OÜ")."""
     if not WIN:
         return "", ""
@@ -1426,7 +1799,7 @@ def _signer_matches(subject: str, signer: str) -> bool:
     return False
 
 
-def signature_ok(p: Prog, path: Path) -> Tuple[bool, str]:
+def signature_ok(p: Prog, path: Path) -> tuple[bool, str]:
     """¿Se puede ejecutar? Firmado (válido) por su fabricante. Sin firmante esperado (CineSlide, tuyo): solo si viene
     de la carpeta de instaladores de RawFlow."""
     signer = INSTALL.get(p.key, {}).get("signer", "")
@@ -1491,7 +1864,7 @@ def _run_wait(exe: str, args: str, wait_s: int = 3600) -> int:
     return int(code.value)
 
 
-def install_source(p: Prog) -> Tuple[str, str]:
+def install_source(p: Prog) -> tuple[str, str]:
     """De dónde saldría: ("guardado", ruta) · ("bajar", url) · ("pagina", url) · ("", "")."""
     f = find_installer(p)
     if f:
@@ -1504,7 +1877,7 @@ def install_source(p: Prog) -> Tuple[str, str]:
 
 def _install(p: Prog, log: Callable[[str], None] = lambda s: None,
              progress: Callable[[int, int], None] = lambda d, t: None, runner=None, fetch=None, verify=None,
-             wait_s: float = 120, clean_runner=None, step=lambda i, n, t: None) -> Tuple[bool, str]:
+             wait_s: float = 120, clean_runner=None, step=lambda i, n, t: None) -> tuple[bool, str]:
     """Busca o baja el instalador oficial, comprueba su firma, lo instala y comprueba que quedó instalado.
     → (bien, resumen). `runner(exe, args)`, `fetch(url, carpeta, progreso)` y `verify(prog, ruta)` (pruebas)
     sustituyen a ejecutar, bajar y mirar la firma de verdad; en las pruebas, sin `runner`, no hace nada."""
@@ -1577,11 +1950,11 @@ def _install(p: Prog, log: Callable[[str], None] = lambda s: None,
     return True, msg
 
 
-PAGE_PENDING: Dict[str, str] = {}          # {programa: su página}, para que la abra la pestaña (hilo principal)
+PAGE_PENDING: dict[str, str] = {}          # {programa: su página}, para que la abra la pestaña (hilo principal)
 
 
 # ---- informes («Ver informe»: la prueba de lo que se hizo, 21-dic-2026)
-LAST_REPORT: Dict[str, Path] = {}
+LAST_REPORT: dict[str, Path] = {}
 
 
 def reports_dir() -> Path:
@@ -1590,7 +1963,7 @@ def reports_dir() -> Path:
     return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "diagnostico" / "programas"
 
 
-def _report(p: Prog, kind: str, ok: bool, msg: str, lines: List[str]) -> Optional[Path]:
+def _report(p: Prog, kind: str, ok: bool, msg: str, lines: list[str]) -> Path | None:
     """Guarda el informe (texto) y se queda con los 40 más nuevos. → su ruta."""
     try:
         d = reports_dir()
@@ -1608,7 +1981,7 @@ def _report(p: Prog, kind: str, ok: bool, msg: str, lines: List[str]) -> Optiona
         return None
 
 
-def last_report(key: str) -> Optional[Path]:
+def last_report(key: str) -> Path | None:
     """El informe más nuevo de ese programa (de esta sesión o de antes)."""
     f = LAST_REPORT.get(key)
     if f and f.exists():
@@ -1618,9 +1991,9 @@ def last_report(key: str) -> Optional[Path]:
 
 
 def uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
-              runner: Optional[Callable[[str, bool], int]] = None, step=None, report: bool = True) -> Tuple[bool, str]:
+              runner: Callable[[str, bool], int] | None = None, step=None, report: bool = True) -> tuple[bool, str]:
     """Desinstalar desde la raíz (ver _uninstall), con pasos y su informe guardado (LAST_REPORT)."""
-    lines: List[str] = []
+    lines: list[str] = []
 
     def tee(t):
         lines.append(t)
@@ -1638,9 +2011,9 @@ def uninstall(p: Prog, log: Callable[[str], None] = lambda s: None,
 
 def install(p: Prog, log: Callable[[str], None] = lambda s: None,
             progress: Callable[[int, int], None] = lambda d, t: None, runner=None, fetch=None, verify=None,
-            wait_s: float = 120, clean_runner=None, step=None) -> Tuple[bool, str]:
+            wait_s: float = 120, clean_runner=None, step=None) -> tuple[bool, str]:
     """Volver a instalar (ver _install), con pasos y su informe guardado (LAST_REPORT)."""
-    lines: List[str] = []
+    lines: list[str] = []
 
     def tee(t):
         lines.append(t)
@@ -1656,7 +2029,7 @@ def install(p: Prog, log: Callable[[str], None] = lambda s: None,
     return ok, msg
 
 
-def presets_backup(p: Prog) -> Tuple[bool, str]:
+def presets_backup(p: Prog) -> tuple[bool, str]:
     """Copia del preajuste «CINEMA» del usuario antes de desinstalar (DxO, Arams, Luminar). En pruebas, nada."""
     if _testing():
         return True, ""
@@ -1668,7 +2041,8 @@ def presets_restore(p: Prog) -> str:
     """Tras instalar: pone su preajuste «CINEMA» (tu copia o la de fábrica). → frase para el usuario ("" si no usa)."""
     from rawflow import preajustes
     if p.key == "imagen":
-        return "Su perfil «CLEAN & CRISP» vuelve al iniciar sesión con tu cuenta (RawFlow lo añade si falta)."
+        return ("Su perfil «CLEAN & CRISP» vuelve al iniciar sesión con tu cuenta; si es una cuenta nueva, pulsa "
+                "«Chequeo» y RawFlow lo añade (o lo hará al empezar el evento).")
     if p.key not in ("dxo", "arams", "luminar") or _testing():
         return ""
     ok, why = preajustes.ensure(p.key)
@@ -1695,7 +2069,7 @@ def open_download(p: Prog) -> str:
     return target
 
 
-def startup_items(p: Prog) -> List[str]:
+def startup_items(p: Prog) -> list[str]:
     """Lo que hace que el programa se abra solo al encender Windows: sus accesos en las carpetas «Inicio» y sus
     valores de arranque automático (…\\Run). Solo se lee."""
     out = [f"Acceso «{d.name}» en la carpeta Inicio" for pat in p.leftovers if "\\startup\\" in pat.lower()
@@ -1723,7 +2097,7 @@ def _reg_data(key: str, name: str) -> str:
 _MODULE_RX = {"arams": re.compile(r"^Retouch4me (?!Arams)(.+?)(?: version [\d.]+)?$", re.I)}
 
 
-def modules(p: Prog, entries: Optional[List[dict]] = None) -> List[Tuple[str, str]]:
+def modules(p: Prog, entries: list[dict] | None = None) -> list[tuple[str, str]]:
     """[(nombre, versión)] de los módulos instalados aparte que usa el programa (los de Retouch4me con Arams)."""
     rx = _MODULE_RX.get(p.key)
     if rx is None:
@@ -1736,7 +2110,7 @@ def modules(p: Prog, entries: Optional[List[dict]] = None) -> List[Tuple[str, st
     return sorted(out)
 
 
-def summary_line(statuses: List[Status]) -> str:
+def summary_line(statuses: list[Status]) -> str:
     n = sum(1 for s in statuses if s.installed)
     return f"{n} de {len(statuses)} instalados"
 

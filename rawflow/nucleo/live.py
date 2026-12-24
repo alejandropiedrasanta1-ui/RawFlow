@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
 
 _lock = threading.Lock()
-_lanes: Dict[str, Tuple[str, float]] = {}
-_eta: Dict[int, Tuple[float, float]] = {}
-_metrics: Dict = {}
-_checks: Dict[int, Tuple[str, str, float]] = {}
+_lanes: dict[str, tuple[str, float]] = {}
+_eta: dict[int, tuple[float, float]] = {}
+_metrics: dict = {}
+_checks: dict[int, tuple[str, str, float]] = {}
 
 ORDER = ("mover", "dxo", "ia", "subida", "imagen", "bridge", "ret", "lum", "pres", "mini")
 NAMES = {"mover": "Memoria", "ia": "Selección IA", "dxo": "DxO PureRAW", "subida": "Subida a Imagen", "imagen": "Imagen AI",
@@ -50,7 +49,7 @@ def clear(*lanes: str):
                 _ver[0] += 1
 
 
-def lanes(max_age: float = 180.0) -> List[Tuple[str, str]]:
+def lanes(max_age: float = 180.0) -> list[tuple[str, str]]:
     """[(carril, texto)] en orden del proceso; lo que lleva mucho sin actualizarse se descarta."""
     now = time.monotonic()
     with _lock:
@@ -63,7 +62,7 @@ def set_eta(step: int, seconds: float):
         _eta[step] = (max(0.0, float(seconds)), time.monotonic())
 
 
-def eta(step: int, max_age: float = 90.0) -> Optional[float]:
+def eta(step: int, max_age: float = 90.0) -> float | None:
     """Lo que le falta ahora al paso según él mismo (descontando lo que pasó desde que lo dijo), o None."""
     with _lock:
         v = _eta.get(step)
@@ -76,14 +75,14 @@ def eta(step: int, max_age: float = 90.0) -> Optional[float]:
     return max(0.0, sec - age)
 
 
-def set_metrics(m: Dict):
+def set_metrics(m: dict):
     with _lock:
         _metrics.clear()
         _metrics.update(m)
         _ver[0] += 1
 
 
-def metrics() -> Dict:
+def metrics() -> dict:
     with _lock:
         return dict(_metrics)
 
@@ -104,7 +103,7 @@ def check(step: int, state: str, text: str):
         _checks[step] = (state, text, ts)
 
 
-def checks() -> Dict[int, Tuple[str, str, float]]:
+def checks() -> dict[int, tuple[str, str, float]]:
     with _lock:
         return dict(_checks)
 

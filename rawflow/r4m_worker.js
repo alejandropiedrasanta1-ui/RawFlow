@@ -7,6 +7,7 @@
 // trabajo.json = {
 //   "logDir": "...",                               carpeta (ya creada) para el registro del motor
 //   "stopFile": "...",                             si aparece, se interrumpe la foto en curso y se sale
+//   "lastFile": "...",                             (opcional) si aparece, acaba la foto en curso y sale bien
 //   "plugins": [{"id","path","User Params"}, ...], cadena de plugins (como la arma Arams con el preajuste)
 //   "quality": 100,
 //   "items": [{"in": "...jpg", "tmp": "...", "out": "...jpg"}, ...]
@@ -81,13 +82,22 @@ const PARENT = process.ppid;                 // si RawFlow se cierra, el motor n
 // (en Windows el «padre» de un proceso no cambia aunque muera: hay que preguntar si sigue vivo; sin esto, si RawFlow
 // se cerraba de golpe, el motor seguía horas con la tarjeta gráfica)
 const parentAlive = () => { try { process.kill(PARENT, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// (23-dic-2026) El motor pregunta ≈340 veces por foto, esperando la respuesta, y en Windows leer `process.ppid` recorre
+// todos los procesos del equipo (7,5 ms): 2,6 s de cada foto se iban en eso. Ahora se mira cada 0,2 s y, en Windows, sin
+// `ppid` (allí no cambia aunque el padre muera: lo que vale es si sigue vivo).
+let stopping = false, looked = 0;
 const stopNow = () => {
-  if (process.ppid !== PARENT || !parentAlive()) return true;
-  try { return !!job.stopFile && fs.existsSync(job.stopFile); } catch (e) { return false; }
+  const now = Date.now();
+  if (stopping || now - looked < 200) return stopping;
+  looked = now;
+  if ((process.platform !== 'win32' && process.ppid !== PARENT) || !parentAlive()) return (stopping = true);
+  try { stopping = !!job.stopFile && fs.existsSync(job.stopFile); } catch (e) { stopping = false; }
+  return stopping;
 };
 
 for (let i = 0; i < job.items.length; i++) {
   if (stopNow()) { stopped = true; break; }
+  if (job.lastFile && fs.existsSync(job.lastFile)) break;   // (adelanto) la anterior era la última: acaba bien
   const it = job.items[i];
   const ts = Date.now();
   let lastProg = 0;

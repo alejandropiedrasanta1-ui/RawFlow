@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 BASE_URL = "https://api.imagen-ai.com/v1"
 FINAL_SUBFOLDER = "Original/Retouch4me"       # (= core.FINAL_SUBFOLDER; 4.38; sin número: 14-dic-2026)
@@ -145,8 +145,8 @@ class Client:
             raise ImagenError("Falta la clave API de Imagen («Configurar Imagen»).")
         self.key, self.base = api_key, base_url.rstrip("/")
 
-    def _req(self, method: str, path: str, body: Optional[dict] = None, params: Optional[dict] = None,
-             content_type: Optional[str] = "application/json", retries: int = 3):
+    def _req(self, method: str, path: str, body: dict | None = None, params: dict | None = None,
+             content_type: str | None = "application/json", retries: int = 3):
         url = f"{self.base}/{path.lstrip('/')}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -179,14 +179,14 @@ class Client:
                                   "Este paso necesita internet.")
 
     # ---- API
-    def profiles(self) -> List[dict]:
+    def profiles(self) -> list[dict]:
         r = self._req("GET", "/profiles")
         return r if isinstance(r, list) else r.get("profiles", [])
 
     def create_project(self, name: str) -> str:
         return self._req("POST", "/projects/", {"name": name})["project_uuid"]
 
-    def upload_links(self, uuid: str, names: List[str]) -> Dict[str, str]:
+    def upload_links(self, uuid: str, names: list[str]) -> dict[str, str]:
         r = self._req("POST", f"/projects/{uuid}/get_temporary_upload_links",
                       {"files_list": [{"file_name": n} for n in names]})
         return {f["file_name"]: f["upload_link"] for f in r["files_list"]}
@@ -202,7 +202,7 @@ class Client:
     def start_export(self, uuid: str):
         self._req("POST", f"/projects/{uuid}/export")
 
-    def links(self, uuid: str, op: str) -> List[dict]:
+    def links(self, uuid: str, op: str) -> list[dict]:
         path = "edit/get_temporary_download_links" if op == "edit" else "export/get_temporary_download_links"
         return self._req("GET", f"/projects/{uuid}/{path}")["files_list"]
 
@@ -298,7 +298,7 @@ def final_name(name: str, default_ext: str) -> str:
     return p.stem.split("-DxO")[0] + (p.suffix or default_ext)
 
 
-def find_profile(profiles: List[dict], name: str) -> dict:
+def find_profile(profiles: list[dict], name: str) -> dict:
     want = name.strip().lower()
     for p in profiles:
         if p.get("profile_name", "").strip().lower() == want:
@@ -312,8 +312,8 @@ def find_profile(profiles: List[dict], name: str) -> dict:
 # --------------------------------------------------------------------------
 def edit_event(event_dir: Path, dng_subfolder: str, log: Log, progress: Callable[[float], None] = lambda f: None,
                profile_name: str = DEFAULT_PROFILE, photo_type: str = DEFAULT_TYPE,
-               tools: Optional[dict] = None, should_stop=lambda: False, api_key: str = "",
-               out_dir: Optional[Path] = None) -> Path:
+               tools: dict | None = None, should_stop=lambda: False, api_key: str = "",
+               out_dir: Path | None = None) -> Path:
     """Sube <evento>/<dng_subfolder>/*.dng a Imagen, edita, exporta JPEG a <evento>/Fotos finales."""
     dng_dir = event_dir / dng_subfolder
     dngs = sorted(p for p in dng_dir.glob("*") if p.suffix.lower() == ".dng") if dng_dir.is_dir() else []

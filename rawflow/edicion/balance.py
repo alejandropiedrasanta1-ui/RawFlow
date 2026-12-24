@@ -13,7 +13,6 @@ import math
 import os
 import struct
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 # Robertson (mired, u, v, pendiente), como en dng_temperature.cpp
 _T = [(0, 0.18006, 0.26352, -0.24341), (10, 0.18066, 0.26589, -0.25479), (20, 0.18133, 0.26846, -0.26876),
@@ -33,7 +32,7 @@ _ILL = {17: 2850.0, 21: 6500.0, 20: 5500.0, 22: 7500.0, 23: 5000.0, 1: 5500.0, 2
         11: 7500.0, 9: 5500.0, 12: 6400.0, 13: 5000.0, 14: 4200.0, 15: 3450.0, 18: 4874.0, 19: 6774.0, 24: 3200.0}
 
 
-def xy_to_temp(x: float, y: float) -> Tuple[float, float]:
+def xy_to_temp(x: float, y: float) -> tuple[float, float]:
     u = 2 * x / (1.5 - x + 6 * y)
     v = 3 * y / (1.5 - x + 6 * y)
     ldt = ldu = ldv = 0.0
@@ -56,7 +55,7 @@ def xy_to_temp(x: float, y: float) -> Tuple[float, float]:
     return 5000.0, 0.0
 
 
-def temp_to_xy(temp: float, tint: float) -> Tuple[float, float]:
+def temp_to_xy(temp: float, tint: float) -> tuple[float, float]:
     r = 1e6 / temp
     off = tint / _TINT
     for i in range(30):
@@ -78,7 +77,7 @@ def temp_to_xy(temp: float, tint: float) -> Tuple[float, float]:
     return 0.3457, 0.3585
 
 
-def _inv3(m: List[float]) -> List[float]:
+def _inv3(m: list[float]) -> list[float]:
     a, b, c, d, e, f, g, h, i = m
     det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
     return [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det,
@@ -86,7 +85,7 @@ def _inv3(m: List[float]) -> List[float]:
             (d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det]
 
 
-def _matrix(tags: dict, x: float, y: float) -> List[float]:
+def _matrix(tags: dict, x: float, y: float) -> list[float]:
     """XYZ → cámara para el blanco xy: ColorMatrix1/2 mezcladas según la temperatura, por AnalogBalance."""
     cm1, cm2 = tags["cm1"], tags.get("cm2")
     t1 = _ILL.get(tags.get("ill1") or 21, 6500.0)
@@ -103,7 +102,7 @@ def _matrix(tags: dict, x: float, y: float) -> List[float]:
     return m
 
 
-def neutral_to_temp(neutral: List[float], tags: dict) -> Tuple[float, float]:
+def neutral_to_temp(neutral: list[float], tags: dict) -> tuple[float, float]:
     """Neutro de la cámara → (Kelvin, matiz) de Camera Raw."""
     x, y = 0.3457, 0.3585
     for k in range(30):
@@ -118,7 +117,7 @@ def neutral_to_temp(neutral: List[float], tags: dict) -> Tuple[float, float]:
     return xy_to_temp(x, y)
 
 
-def temp_to_neutral(temp: float, tint: float, tags: dict) -> List[float]:
+def temp_to_neutral(temp: float, tint: float, tags: dict) -> list[float]:
     """(Kelvin, matiz) de Camera Raw → neutro de la cámara (verde = 1)."""
     x, y = temp_to_xy(temp, tint)
     m = _matrix(tags, x, y)
@@ -127,7 +126,7 @@ def temp_to_neutral(temp: float, tint: float, tags: dict) -> List[float]:
     return [n[0] / n[1], 1.0, n[2] / n[1]]
 
 
-def dng_tags(path) -> Optional[dict]:
+def dng_tags(path) -> dict | None:
     """Del primer IFD del DNG: cámara, AsShotNeutral, matrices de color, iluminantes y AnalogBalance."""
     try:
         with open(path, "rb") as f:
@@ -184,7 +183,7 @@ _ADOBE_STD = (Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Adobe"
               Path("/Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard"))
 
 
-def adobe_profile(tags: Optional[dict]) -> str:
+def adobe_profile(tags: dict | None) -> str:
     """El perfil que pondría Imagen con una cámara que RawFlow no aprendió (8-dic-2026, prueba de 20 casos: la Canon
     T7 tratada como nueva salía verde, −8 a −13, con «Adobe Standard»). Imagen usa «Adobe Standard v2» cuando Adobe lo
     tiene para esa cámara: la T7 (Canon EOS 1500D) lo tiene y lo usó; la T7i (800D), la Nikon Z 6II, la D7500 y la Sony
@@ -200,22 +199,22 @@ def adobe_profile(tags: Optional[dict]) -> str:
     return "Adobe Standard"
 
 
-def _z(f: List[float], m: dict) -> List[float]:
+def _z(f: list[float], m: dict) -> list[float]:
     return [(v - mu) / (sd or 1.0) for v, mu, sd in zip(f, m["mean"], m["scale"])]
 
 
-def _lin(c: dict, z: List[float]) -> float:
+def _lin(c: dict, z: list[float]) -> float:
     v = c["b"] + sum(a * x for a, x in zip(c["coef"], z))
     return min(c["hi"], max(c["lo"], v))
 
 
-def _from_shot(tags: dict, d_r: float, d_b: float) -> Tuple[float, float]:
+def _from_shot(tags: dict, d_r: float, d_b: float) -> tuple[float, float]:
     """Kelvin + matiz del neutro de la cámara corregido (log2 del rojo y del azul)."""
     n = tags["neutral"]
     return neutral_to_temp([n[0] / n[1] * 2 ** d_r, 1.0, n[2] / n[1] * 2 ** d_b], tags)
 
 
-def predict(f: List[float], tags: Optional[dict], model: Optional[dict]) -> Dict[str, object]:
+def predict(f: list[float], tags: dict | None, model: dict | None) -> dict[str, object]:
     """Temperatura y matiz que pondría Imagen en esta foto (8-dic-2026; «Sigue puliendo», 8 eventos y 5 cámaras).
 
     Tres modelos y una mezcla, medida dejando fuera cada vez el evento (o la cámara) que se prueba:
@@ -232,7 +231,7 @@ def predict(f: List[float], tags: Optional[dict], model: Optional[dict]) -> Dict
         return {}
     cam = model.get("cameras", {}).get(camera_key(tags))
     g = model.get("general")
-    mix: List[Tuple[float, float]] = []                 # (peso, log de la temperatura)
+    mix: list[tuple[float, float]] = []                 # (peso, log de la temperatura)
     tint = None
     zg = _z(f, g) if g else None
     rel = g.get("rel") if g else None
@@ -254,7 +253,7 @@ def predict(f: List[float], tags: Optional[dict], model: Optional[dict]) -> Dict
         return {}
     w = sum(p for p, _ in mix)
     temp = math.exp(sum(p * v for p, v in mix) / w)
-    out: Dict[str, object] = {"Temperature": float(round(min(50000.0, max(2000.0, temp)))),
+    out: dict[str, object] = {"Temperature": float(round(min(50000.0, max(2000.0, temp)))),
                               "Tint": float(round(min(150.0, max(-150.0, tint))))}
     if cam and cam.get("profile"):
         out["CameraProfile"] = cam["profile"]

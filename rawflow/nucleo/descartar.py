@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Dict, Iterable, List
+from collections.abc import Iterable
 
 from PySide6.QtCore import QThread, Signal
 
@@ -23,10 +23,10 @@ EXTS = frozenset(core.RAW_EXTENSIONS) | {".jpg", ".jpeg"}
 SKIP_DIRS = {DIR_NAME.lower(), core.BAD_SUBFOLDER.lower()}     # lo ya apartado no se vuelve a mirar
 
 
-def groups(dropped: Dict[str, List[str]]) -> Dict[Path, set]:
+def groups(dropped: dict[str, list[str]]) -> dict[Path, set]:
     """Carpeta → nombres de los RAW a analizar en ella. Carpetas arrastradas: todos sus RAW, subcarpeta por
     subcarpeta; fotos sueltas: solo esas, en su carpeta."""
-    out: Dict[Path, set] = {}
+    out: dict[Path, set] = {}
 
     def add(f: Path):
         if (f.suffix.lower() in EXTS and not f.name.startswith(".")
@@ -45,7 +45,7 @@ def groups(dropped: Dict[str, List[str]]) -> Dict[Path, set]:
     return out
 
 
-def count(dropped: Dict[str, List[str]]) -> int:
+def count(dropped: dict[str, list[str]]) -> int:
     return sum(len(v) for v in groups(dropped).values())
 
 
@@ -57,7 +57,7 @@ class CullWorker(QThread):
     begin = Signal(int, str)            # (7-dic-2026) cuántas fotos y de qué carpeta, para la animación
     seen = Signal(str, bytes, list)     # una foto ya mirada: nombre, miniatura JPEG y sus caras [(x, y, w, h) de 0 a 1]
 
-    def __init__(self, dropped: Dict[str, List[str]], parent=None):
+    def __init__(self, dropped: dict[str, list[str]], parent=None):
         super().__init__(parent)
         self.dropped = {k: list(v) for k, v in dropped.items()}
         self._stop = False

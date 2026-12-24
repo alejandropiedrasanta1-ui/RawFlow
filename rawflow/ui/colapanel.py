@@ -3,7 +3,6 @@ cuántas fotos traen, de dónde salen y cuánto tardarán; cada uno se quita con
 quita todos. La lógica está en rawflow/nucleo/cola.py; la ventana (app.py) la llena con set_jobs()."""
 from __future__ import annotations
 
-from typing import List
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
@@ -76,10 +75,10 @@ class QueuePanel(QFrame):
         self.foot = QLabel("", objectName="queueSub")
         self.foot.setWordWrap(True)
         lay.addWidget(self.foot)
-        self._rows: List[QWidget] = []
+        self._rows: list[QWidget] = []
         self.hide()
 
-    def set_jobs(self, jobs: List["cola.Trabajo"], running: bool = False, extra: str = "") -> None:
+    def set_jobs(self, jobs: list[cola.Trabajo], running: bool = False, extra: str = "") -> None:
         """Enseña los eventos que esperan. `running`: la cola va (sin ✕ ni «Vaciar»: el que está en marcha se para
         con Cancelar). `extra`: una línea abajo («En pausa: …»)."""
         for w in self._rows:
@@ -98,7 +97,7 @@ class QueuePanel(QFrame):
         self.foot.setVisible(bool(tip) and bool(jobs))
         self.setVisible(bool(jobs))
 
-    def _row(self, i: int, j: "cola.Trabajo", running: bool) -> QWidget:
+    def _row(self, i: int, j: cola.Trabajo, running: bool) -> QWidget:
         w = QWidget()
         r = QHBoxLayout(w)
         r.setContentsMargins(0, 4, 0, 4)

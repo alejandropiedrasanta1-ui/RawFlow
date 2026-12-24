@@ -7,7 +7,6 @@ import re
 import subprocess
 import threading
 import time
-from typing import Dict, Optional
 
 from rawflow import core, live
 
@@ -29,7 +28,7 @@ PROGRAMS = (
 _NO_NVIDIA = [False]          # sin nvidia-smi en este equipo: no volver a intentarlo cada 4 s
 
 
-def gpu_info() -> Dict[str, object]:
+def gpu_info() -> dict[str, object]:
     """Tarjeta gráfica: {"gpu": uso 0-100, "vram_used": GB, "vram_total": GB, "gpu_temp": °C}. En el Mac solo el uso
     (la memoria es la del sistema); en Windows, de nvidia-smi (la tarjeta más ocupada si hay varias). {} si no se
     puede leer."""
@@ -47,7 +46,7 @@ def gpu_info() -> Dict[str, object]:
         return {}
     except subprocess.SubprocessError:
         return {}
-    best: Dict[str, object] = {}
+    best: dict[str, object] = {}
     for line in r.stdout.splitlines() if r.returncode == 0 else ():
         try:
             use, used, total, temp = [float(x) for x in line.split(",")[:4]]
@@ -58,7 +57,7 @@ def gpu_info() -> Dict[str, object]:
     return best
 
 
-def gpu_percent() -> Optional[int]:
+def gpu_percent() -> int | None:
     """Uso de la tarjeta gráfica (0-100) que publica macOS; None si no se puede leer."""
     if core.SYSTEM != "Darwin":
         return None
@@ -76,13 +75,13 @@ class Sampler(threading.Thread):
         super().__init__(daemon=True)
         self.every = every
         self._stop = threading.Event()
-        self._procs: Dict[int, object] = {}        # pid → psutil.Process (para medir su CPU entre vueltas)
-        self._label: Dict[int, Optional[str]] = {}
+        self._procs: dict[int, object] = {}        # pid → psutil.Process (para medir su CPU entre vueltas)
+        self._label: dict[int, str | None] = {}
 
     def stop(self):
         self._stop.set()
 
-    def _label_of(self, p) -> Optional[str]:
+    def _label_of(self, p) -> str | None:
         pid = p.pid
         if pid in self._label:
             return self._label[pid]
@@ -127,7 +126,7 @@ class Sampler(threading.Thread):
                     gpu, t_gpu = gpu_info(), now
                 if now - t_pow >= 20:
                     power, t_pow = core.power_state(), now
-                per: Dict[str, float] = {}
+                per: dict[str, float] = {}
                 seen = set()
                 for p in psutil.process_iter(["name"]):
                     lab = self._label_of(p)

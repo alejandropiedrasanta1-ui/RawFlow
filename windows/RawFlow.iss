@@ -130,8 +130,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\RawFlow.exe"; WorkingDir: "{a
 ; (9-dic-2026) la caché de iconos de Windows, renovada: si no, los accesos directos seguían con el icono viejo
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden waituntilterminated skipifdoesntexist
 Filename: "{app}\RawFlow.exe"; Description: "Abrir RawFlow ahora"; Flags: nowait postinstall skipifsilent
-; Actualización desde la propia RawFlow (instalador en silencio): al terminar se vuelve a abrir sola.
-Filename: "{app}\RawFlow.exe"; Flags: nowait; Check: WizardSilent
+; Actualización desde la propia RawFlow (instalador en silencio): al terminar se vuelve a abrir sola. (23-dic-2026) Con /ABRIR=0, no:
+; al abrirse cierra Retouch4me, Bridge o Imagen, y podía haber fotos procesándose fuera de ella.
+Filename: "{app}\RawFlow.exe"; Flags: nowait; Check: AbrirAlAcabar
 
 [UninstallDelete]
 ; Solo el programa: las fotos, los eventos y los ajustes (AppData\Roaming\RawFlow) no se tocan.
@@ -166,6 +167,11 @@ begin
       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Cmd + '"', '', SW_HIDE, ewWaitUntilTerminated, R) then
     R := 0;
   Result := R;
+end;
+
+function AbrirAlAcabar(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:ABRIR|1}') <> '0');
 end;
 
 function SiCerrar(const Para: String): Boolean;

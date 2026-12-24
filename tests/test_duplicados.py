@@ -9,6 +9,7 @@ from __future__ import annotations
 import os as _os
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
 _os.environ["RAWFLOW_ETIQUETAS"] = "0"     # (17-dic-2026) ni etiquetas en las finales de prueba
+_os.environ["RAWFLOW_PARTES"] = "0"        # (23-dic-2026) ni nombres por partes: preguntaría a la IA local de verdad
 import hashlib
 import json
 import os
@@ -626,8 +627,10 @@ def banco_descarte():
     # 54, boda14nov 104 → 109, jutiapa 101 → 115, xv15 46 → 56, xv8 93 → 107, 30nov 202 → 210, 26nov 9 → 10,
     # zona14nov 49 → 65; de las fotos marcadas «buena» solo DSC01759 (boda14nov), la de respaldo «casi idéntica» a
     # DSC01760.
-    ref = {"20nov_480": 54, "boda14nov_1604": 109, "jutiapa_597": 115, "xv15nov_376_win": 56, "xv8nov_516_win": 107,
-           "30nov_917_win": 210, "26nov_343_win": 10, "zona14nov_394_win": 65}
+    # (23-dic-2026) unos pies tomados por cara o un invitado en el borde ya no la hacen «movida» (_not_blurred): 30 nov 210 → 208,
+    # 26 nov 10 → 9; las negras con gente porque no saltó el flash (_no_flash): boda14nov 109 → 112
+    ref = {"20nov_480": 54, "boda14nov_1604": 112, "jutiapa_597": 115, "xv15nov_376_win": 56, "xv8nov_516_win": 107,
+           "30nov_917_win": 208, "26nov_343_win": 9, "zona14nov_394_win": 65}
     # (14-dic-2026: zona14nov 45 → 44, _MG_9555, los anillos entre hojas: una «cara» falsa en las hojas, ver
     # seleccion.FALSE_FACE_CONF)
     vistas = {}
@@ -671,7 +674,7 @@ def banco_descarte():
     # 7-dic-2026 (4.68), SigLIP2 large mirando los ojos: las borrosas de pista del 26 nov (de noche, ISO alto)
     q = vistas["26nov_343_win"]["decisiones"]
     ojos = "desenfocada o movida: los ojos se ven borrosos a tamaño real"
-    for k in ("9331", "9579", "9758", "9787", "9797", "9813", "9838", "9840"):
+    for k in ("9331", "9579", "9758", "9787", "9797", "9813", "9840"):     # (23-dic-2026: la 9838 no; ver borrosas_revisadas_a_mano)
         assert q.get(f"IMG_{k}.CR2") == ojos, (k, q.get(f"IMG_{k}.CR2"))
 
 
@@ -699,7 +702,8 @@ def borrosas_revisadas_a_mano():
     assert not nitidas, nitidas
     # (4.68) SigLIP2 large mirando los ojos: 26 nov 1 → 9 de 22; en total 22 → 30 de 48, y ninguna nítida
     # (14-dic-2026) _MG_9555 pasa a S (ver el .tsv): zona14nov [1, 1] → [0, 1]
-    assert atrapadas == {"26nov_343_win": [9, 13], "30nov_917_win": [20, 4], "zona14nov_394_win": [0, 1]}, atrapadas
+    # (23-dic-2026) IMG_9838: la borrosa es la cara de un invitado pegado al borde izquierdo; detrás hay cinco nítidas: se queda
+    assert atrapadas == {"26nov_343_win": [8, 14], "30nov_917_win": [20, 4], "zona14nov_394_win": [0, 1]}, atrapadas
 
 
 @caso
@@ -1323,7 +1327,11 @@ def seleccion_ia_en_windows():
     cv2.rectangle(otra, (20, 20), (120, 90), (0, 0, 0), -1)
     _raw_falso(d / "DSC_0003.NEF", otra, fecha="2026:11:15 18:32:10")
     _raw_falso(d / "DSC_0004.NEF", np.zeros((200, 300, 3), np.uint8), fecha="2026:11:15 18:40:00")
-    rows = W.analyze([str(d / f"DSC_000{k}.NEF") for k in (1, 2, 3, 4)])
+    # (23-dic-2026) sin la IA local, aunque esté en este PC: cargar CLIP en la tarjeta gráfica tardaba hasta 2 min y le
+    # quitaba 3 GB a lo que hubiera en marcha; aquí se prueban las cuentas de OpenCV, iguales en todos los equipos
+    from unittest import mock
+    with mock.patch.dict(os.environ, {"RAWFLOW_CLIP": "0", "RAWFLOW_GEMMA": "0"}):
+        rows = W.analyze([str(d / f"DSC_000{k}.NEF") for k in (1, 2, 3, 4)])
     assert [r.get("error") for r in rows] == [None] * 4 and rows[1]["dist_prev"] < 0.05 < rows[2]["dist_prev"], rows
     assert all(k in rows[0] for k in ("foto", "t", "ev", "lum", "negro", "quemado", "desv", "nit", "caras", "personas"))
     dec = S.decide(rows)
@@ -1592,6 +1600,13 @@ def numero_gigante_de_la_pantalla_de_proceso():
         assert rs._count_now(4) is None, rs._count_now(4)              # un resumen, no avance
         rs.set_texts(detail="Retouch4me: 661 ya estaban hechas; sigo con las 177 que faltan.")
         assert rs._count(4) == ("661", "/ 838"), rs._count(4)          # (evento real del 30-nov)
+        for a, b, dice in ((1, 4, "1 ya estaba hecha; sigo con las 4 que faltan."),
+                           (4, 1, "4 ya estaban hechas; sigo con la 1 que falta.")):          # (23-dic-2026)
+            assert core.resume_text(a, b) == dice
+            rs.set_texts(detail="Retouch4me: " + dice)
+            assert rs._count(4) == (str(a), "/ 5"), rs._count(4)
+        rs.set_texts(detail="Retouch4me: " + core.resume_text(661, 177))
+        assert rs._count(4) == ("661", "/ 838"), rs._count(4)
         live.set("ret", "838 de 838 fotos")
         rs.set_step(4, "done")
         assert "ret" not in dict(live.lanes())                          # al acabar el paso se quita de «EN MARCHA»
@@ -3138,7 +3153,7 @@ def ventana_481():
         for i in range(4):
             ux.toast(w.centralWidget(), f"aviso {i}", "info")
         pump(0.1)
-        vivos = [t for t in ux.Toast._live if t.host is w.centralWidget() and not getattr(t, "_closing", False)]
+        vivos = [t for t in ux.Toast._de(w.centralWidget()) if not getattr(t, "_closing", False)]
         assert len(vivos) == 3, len(vivos)
         # mejora 54 en la ventana: «No cerrar»
         class _P:
@@ -3287,7 +3302,30 @@ def pantallas_sin_cortes():
         w.close()
 
 
+def limpiar_ventanas() -> None:
+    """(22-dic-2026) Las ventanas de cada prueba se borran DE VERDAD al terminarla: un `deleteLater()` pedido fuera del
+    bucle de eventos no se cumple con `processEvents()`, y las de pruebas ya pasadas seguían vivas (y animándose) durante
+    las siguientes. La memoria se recoge solo aquí, entre prueba y prueba: las dos tandas corren con el recolector de
+    Python parado, como RawFlow (`ux.Recolector` dice por qué)."""
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    if QCoreApplication.instance() is None:
+        return
+    import gc
+    puesto = gc.isenabled()
+    gc.disable()
+    try:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        gc.collect()
+    finally:
+        if puesto:
+            gc.enable()
+
+
 def main() -> int:
+    import gc
+    gc.disable()                                   # (ver limpiar_ventanas)
     ok = 0
     for fn in RESULTS:
         try:
@@ -3297,6 +3335,7 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             print(f"  ✗ {fn.__name__}")
             traceback.print_exc()
+        limpiar_ventanas()
     shutil.rmtree(TMP, ignore_errors=True)
     print(f"\n{ok} de {len(RESULTS)} pruebas bien")
     return 0 if ok == len(RESULTS) else 1

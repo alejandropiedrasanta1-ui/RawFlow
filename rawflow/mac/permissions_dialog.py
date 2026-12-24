@@ -1,7 +1,6 @@
 """Diálogo «Permisos»: pide de una vez todos los permisos de macOS y muestra cuáles faltan."""
 from __future__ import annotations
 
-from typing import Dict, List
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
@@ -21,7 +20,7 @@ class PermWorker(QThread):
     status = Signal(str, object)
     finished_all = Signal()
 
-    def __init__(self, perms: List[P.Perm], ask: bool, parent=None):
+    def __init__(self, perms: list[P.Perm], ask: bool, parent=None):
         super().__init__(parent)
         self.perms, self.ask = perms, ask
 
@@ -46,7 +45,7 @@ class PermissionsDialog(QDialog):
         self.setMinimumWidth(760)
         self.setStyleSheet(f"QDialog {{ background: {T.BG}; }}")
         self.perms = P.all_perms()
-        self.chips: Dict[str, QLabel] = {}
+        self.chips: dict[str, QLabel] = {}
         self.worker: PermWorker | None = None
 
         lay = QVBoxLayout(self)

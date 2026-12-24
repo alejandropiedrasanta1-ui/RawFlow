@@ -27,7 +27,7 @@ import struct
 import time
 import zipfile
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 MODELS = Path(__file__).resolve().parent / "modelos"
 YUNET = "face_detection_yunet_2023mar.onnx"
@@ -44,6 +44,9 @@ BLEND_IDX = (0, 1, 4, 5, 6, 7, 8, 10, 13, 14, 17, 21, 33, 37, 39, 40, 46, 52, 53
              378, 379, 380, 381, 382, 384, 385, 386, 387, 388, 389, 390, 397, 398, 400, 402, 405, 409, 415, 454, 466,
              468, 469, 470, 471, 472, 473, 474, 475, 476, 477)
 ID_MIN_PX = 80           # cara de al menos 80 px en la vista de 1600 para sacar su huella (quién es)
+ID_SMALL_PX = 36         # (23-dic-2026) …y las de grupo (36-80 px, de frente y seguras), aparte («idc»): solo para no dar por
+#                          repetidas dos fotos con OTRA gente (seleccion._otra_gente). La misma persona da 0,91 de coseno (de
+#                          45 a 80 px) y otra distinta 0,19 (p99 0,47): medido con 4.596 caras de la boda del 12-dic
 XCAM_WIN = 3.0           # s: dos cámaras, tomas del mismo instante (tras corregir la diferencia de reloj)
 XCAM_SEARCH = 300.0      # s: para medir la diferencia de reloj entre cámaras
 
@@ -65,7 +68,7 @@ def _models_dir() -> Path:
     return MODELS
 
 
-def available(quick: bool = False) -> Tuple[bool, str]:
+def available(quick: bool = False) -> tuple[bool, str]:
     """¿Se puede analizar en este equipo? (OpenCV instalado y los modelos en su sitio). «quick»: sin cargar OpenCV,
     solo si está (al abrir RawFlow: cargarlo en la ventana tardaba 0,15 s, más en frío; se carga de verdad aparte)."""
     try:
@@ -90,7 +93,7 @@ def available(quick: bool = False) -> Tuple[bool, str]:
 _TYPES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
 
 
-def _tiff(m, exif_root: bool = False) -> Optional[dict]:
+def _tiff(m, exif_root: bool = False) -> dict | None:
     """Lee la estructura TIFF de un RAW (NEF, ARW, CR2, DNG, PEF…): dónde están sus JPEG incrustados, cómo está girada
     la foto y los datos de la toma (hora con centésimas, apertura, velocidad, ISO). None si no es un TIFF.
     (15-dic-2026) Un CR3 de Canon no es un TIFF, pero lleva esos datos en TIFF dentro: ver _cr3. exif_root: el primer
@@ -170,7 +173,7 @@ def _tiff(m, exif_root: bool = False) -> Optional[dict]:
     return out
 
 
-def _cr3(m) -> Optional[dict]:
+def _cr3(m) -> dict | None:
     """(15-dic-2026, «XV años - 5 dic 2026», Canon con CR3) Un CR3 es una caja ISO (como un MP4), no un TIFF: antes no se
     leía nada de su cabecera. Las fotos VERTICALES se analizaban tumbadas (87 de las 184 apartadas de ese evento: el
     detector de caras no ve una cara de lado, y salían «sin caras» o «nada nítido») y ninguna traía la hora de la toma
@@ -196,10 +199,10 @@ def _cr3(m) -> Optional[dict]:
 
 # (7-dic-2026) Quien quiera ver cada foto mientras se analiza (la animación del Modo selección): hook(ruta, imagen BGR
 # de ≤ PREVIEW px, caras). Se llama desde los hilos del análisis: que sea rápido y no toque la ventana.
-ON_IMAGE: List[Optional[Callable]] = [None]
+ON_IMAGE: list[Callable | None] = [None]
 
 
-def _jpeg_exif(m) -> Optional[dict]:
+def _jpeg_exif(m) -> dict | None:
     """(7-dic-2026) Un JPEG (Modo selección con «Fotos finales»): su EXIF va en el bloque APP1 «Exif», que lleva
     dentro una estructura TIFF. Se lee con _tiff (hora de la toma, orientación, exposición); sin JPEG incrustados: la
     imagen es el propio archivo. None si no es un JPEG o no trae EXIF."""
@@ -222,7 +225,7 @@ def _jpeg_exif(m) -> Optional[dict]:
     return None
 
 
-def _scan_jpegs(m, limit: int = 6) -> List[Tuple[int, int]]:
+def _scan_jpegs(m, limit: int = 6) -> list[tuple[int, int]]:
     """Sin estructura TIFF que valga (CR3, RAF, RW2…): los JPEG incrustados se buscan por su cabecera."""
     out, pos = [], 0
     while len(out) < limit:
@@ -235,7 +238,7 @@ def _scan_jpegs(m, limit: int = 6) -> List[Tuple[int, int]]:
     return out
 
 
-def shot_info(path) -> Tuple[Optional[float], str]:
+def shot_info(path) -> tuple[float | None, str]:
     """(17-dic-2026) (hora de la toma, cámara «modelo serie») de un RAW o JPG; (None, "") si no se sabe."""
     try:
         with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -246,7 +249,7 @@ def shot_info(path) -> Tuple[Optional[float], str]:
         return None, ""
 
 
-def _exif_time(ex: dict) -> Optional[float]:
+def _exif_time(ex: dict) -> float | None:
     try:
         t = time.mktime(time.strptime(str(ex["fecha"])[:19], "%Y:%m:%d %H:%M:%S"))
     except (KeyError, ValueError, OverflowError):
@@ -270,19 +273,23 @@ def _orient(path) -> int:
         return 1
 
 
-def shot_time(path) -> Optional[float]:
+def shot_time(path) -> float | None:
     """(14-dic-2026) Hora de la toma (con centésimas) leída solo de la cabecera del RAW o del JPG; None si no la trae.
     Para ordenar las fotos: la fecha del ARCHIVO no sirve cuando se copiaron con otro programa (en «BODA 27» todas
     tenían las 04:18 y el orden salía revuelto: 50 saltos atrás de 427, y las repetidas no quedaban seguidas)."""
     try:
         with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            t = _jpeg_exif(m) if bytes(m[0:2]) == b"\xff\xd8" else _tiff(m)
+            if bytes(m[0:15]) == b"FUJIFILMCCD-RAW" and len(m) > 92:     # RAF: la hora va en el EXIF de su JPEG (dónde está, en el byte 84)
+                off = struct.unpack(">I", bytes(m[84:88]))[0]
+                t = _jpeg_exif(m[off:off + (1 << 18)])
+            else:
+                t = _jpeg_exif(m) if bytes(m[0:2]) == b"\xff\xd8" else _tiff(m)
             return _exif_time(t["exif"]) if t else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def read_raw(path) -> Tuple[Optional["object"], dict]:
+def read_raw(path) -> tuple[object | None, dict]:
     """(vista previa GRANDE del RAW como imagen BGR ya derecha, {"t": hora de la toma, "ev": exposición a ISO 100}).
     La imagen es None si el archivo no trae ninguna vista previa que se pueda leer."""
     import cv2
@@ -331,7 +338,7 @@ def _gray_resized(img, w: int):
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
 
 
-def region_stats(gray) -> Dict[str, float]:
+def region_stats(gray) -> dict[str, float]:
     """Luz media, % negro, % quemado, desviación y nitidez (varianza del laplaciano): las cuentas de regionStats."""
     import numpy as np
     g = gray.astype(np.float32)
@@ -343,7 +350,7 @@ def region_stats(gray) -> Dict[str, float]:
             "desv": float(c.std()), "nit": float(lap.var())}
 
 
-def burn_channels(img, w: int = 768) -> Dict[str, float]:
+def burn_channels(img, w: int = 768) -> dict[str, float]:
     """(20-dic-2026, MEJORAS-400 nº 302) Lo quemado por canales: «quemado3» = % de la foto con los TRES colores al
     tope (blanco sin detalle: no se recupera) y «quemado1» = % con alguno al tope pero no los tres (un cielo o un
     vestido con color: se recupera al revelar). Medido en la vista previa a `w` px de ancho (como lo demás)."""
@@ -419,7 +426,7 @@ def zone_sharpness(img) -> float:
     return round(best, 4)
 
 
-def ground_stats(img) -> Dict[str, float]:
+def ground_stats(img) -> dict[str, float]:
     """Para la toma «al piso / al monte» (en Windows no hay etiquetas de escena): «igual» = parte de la rejilla 4×4
     cuyo color medio (Lab) está a < 12 del de la mediana (1 = toda la foto la misma superficie); «verde» = parte de
     píxeles de hierba (tono verde con color). Ver GROUND_* en seleccion.py."""
@@ -533,7 +540,7 @@ class Engine:
         self.gemma = False                              # (7-dic-2026) True: y la foto para Gemma («_gemma»)
 
     # ---- caras
-    def detect(self, img, score: float = DET_SCORE, raw: Optional[list] = None):
+    def detect(self, img, score: float = DET_SCORE, raw: list | None = None):
         """Caras de una imagen BGR: [(x, y, w, h, ojo_d, ojo_i, confianza)] en píxeles de esa imagen. `raw`: lista donde
         dejar la fila de YuNet de cada una (con sus 5 puntos: para la huella de la cara)."""
         h, w = img.shape[:2]
@@ -550,7 +557,7 @@ class Engine:
                 raw.append(f)
         return out
 
-    def face_id(self, img, row) -> Optional[list]:
+    def face_id(self, img, row) -> list | None:
         """Huella de la cara (SFace, 128 números, normalizada): para saber si es la MISMA persona en otra foto."""
         if self.rec is None:
             return None
@@ -649,7 +656,7 @@ class Engine:
         g = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 1.0)
         return (v / n if n > 0 else v), g
 
-    def distance(self, a, b) -> Tuple[float, float]:
+    def distance(self, a, b) -> tuple[float, float]:
         """(contenido, composición) entre dos fotos, en crudo."""
         return distance(a, b)
 
@@ -719,6 +726,10 @@ class Engine:
                 fid = self.face_id(img, row)
                 if fid is not None:
                     d["id"] = fid
+            elif w >= ID_SMALL_PX and sc >= 0.88 and d.get("malla", 1) >= 0.9 and abs(d.get("yaw", 0)) <= 0.6:
+                fid = self.face_id(img, row)
+                if fid is not None:
+                    d["idc"] = fid
             caras.append(d)
         o["caras"] = caras
         o["personas"] = len(caras)
@@ -745,7 +756,7 @@ class Engine:
         return o, self.signature(img)
 
 
-def distance(a, b) -> Tuple[float, float]:
+def distance(a, b) -> tuple[float, float]:
     """(contenido, composición) entre dos huellas, en crudo."""
     import numpy as np
     return float(np.linalg.norm(a[0] - b[0])), _struct_dist(a[1], b[1])
@@ -799,7 +810,7 @@ class Prefetch:
         from concurrent.futures.thread import ThreadPoolExecutor
         self.local = threading.local()
         self.lock = threading.Lock()
-        self.jobs: Dict[str, tuple] = {}            # ruta en minúsculas → (clave, futuro)
+        self.jobs: dict[str, tuple] = {}            # ruta en minúsculas → (clave, futuro)
         self.pool = ThreadPoolExecutor(max_workers=max(1, n_workers), thread_name_prefix="seleccion-al-copiar")
         self.closed = False
         # (5-dic-2026) CLIP también se carga ya, con la primera foto que llega: con todo medido, el paso 2 aún tardaba
@@ -926,7 +937,7 @@ class Prefetch:
                 x.cancel()
 
 
-_PREFETCH: List[Optional[Prefetch]] = [None]
+_PREFETCH: list[Prefetch | None] = [None]
 
 
 # ------------------------------------------------------------------ (4.75) recordar lo ya analizado
@@ -943,7 +954,7 @@ class Cache:
         import sqlite3
         import threading
         from . import __version__
-        self.ver = f"{__version__}/1"
+        self.ver = f"{__version__}/3"                  # (23-dic-2026: las caras pequeñas traen su huella y la foto, «clip_beso»)
         self.lock = threading.Lock()
         self.db = sqlite3.connect(ruta, timeout=5, check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS fotos (k TEXT PRIMARY KEY, ver TEXT, t REAL, dato BLOB)")
@@ -951,7 +962,7 @@ class Cache:
         self.db.commit()
 
     @classmethod
-    def open(cls) -> Optional["Cache"]:
+    def open(cls) -> Cache | None:
         if os.environ.get("RAWFLOW_CACHE") == "0":
             return None
         try:
@@ -973,10 +984,10 @@ class Cache:
         st = os.stat(path)
         return f"{Path(path).name.lower()}|{st.st_size}|{st.st_mtime_ns}"
 
-    def load(self, paths: List[str]) -> Dict[str, dict]:
+    def load(self, paths: list[str]) -> dict[str, dict]:
         """{ruta: {"o", "cur", "clip", "gemma"}} de las fotos ya analizadas con esta versión."""
         import pickle
-        out: Dict[str, dict] = {}
+        out: dict[str, dict] = {}
         with self.lock:
             for p in paths:
                 try:
@@ -988,7 +999,7 @@ class Cache:
                     continue
         return out
 
-    def save(self, items: List[tuple]) -> None:
+    def save(self, items: list[tuple]) -> None:
         """items: (ruta, fila, huella, clip, gemma)."""
         import pickle
         filas = []
@@ -1009,7 +1020,7 @@ class Cache:
             pass
 
 
-def _cache_ok(c: Optional[dict], clip, gemma) -> bool:
+def _cache_ok(c: dict | None, clip, gemma) -> bool:
     """¿Sirve lo guardado? Si ahora hay CLIP o Gemma y entonces no contestaron, la foto se vuelve a analizar."""
     if clip is not None and isinstance(c, dict) and isinstance(c.get("clip"), dict) and not c["clip"].get("dino"):
         from . import clip_win                       # (15-dic-2026) guardada antes de DINOv2: sin su huella, otra vez
@@ -1031,12 +1042,14 @@ def _set_clip(row: dict, d: dict) -> None:
         row["clip_ojos"] = d["ojos"]
     if d.get("dino"):                                # (15-dic-2026) la huella de DINOv2: las repetidas (DINO_DUP)
         row["dino_emb"] = d["dino"]
+    if d.get("beso") is not None:                    # (23-dic-2026) ¿un beso o un abrazo? (seleccion.CLOSE_COUPLE)
+        row["clip_beso"] = d["beso"]
 
 
 CLIP_REDO_MIN = 0.02    # si CLIP dejó sin mirar más del 2 % de las fotos (o 3+), se le mandan otra vez
 
 
-def _clip_redo(rows: List[dict], paths: List[str], log: Callable[[str], None], to_cache: Optional[dict] = None,
+def _clip_redo(rows: list[dict], paths: list[str], log: Callable[[str], None], to_cache: dict | None = None,
                should_stop: Callable[[], bool] = lambda: False) -> int:
     """(11-dic-2026, el usuario: «la Selección IA deja pasar tomas del suelo y repetidas») En «Boda - 6 dic 2026»
     (memoria copiada: CLIP arranca al copiar y espera a que DxO acabe) ninguna foto apartada traía lo de CLIP, y en
@@ -1126,11 +1139,11 @@ def _gemma_ready() -> bool:
 
 
 # ------------------------------------------------------------------------------------------- lo que usa seleccion.py
-def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
+def analyze(paths: list[str], log: Callable[[str], None] = lambda m: None,
             should_stop: Callable[[], bool] = lambda: False,
-            progress: Callable[[float], None] = lambda f: None, raw_metrics: bool = False) -> List[dict]:
+            progress: Callable[[float], None] = lambda f: None, raw_metrics: bool = False) -> list[dict]:
     """Una fila por foto (en el orden dado: el de la toma), con las mismas claves que «rfui cull»."""
-    rows: List[dict] = []
+    rows: list[dict] = []
     if not paths:
         return rows
     try:                                             # (11-dic-2026) decir qué IA falta, no seguir callado
@@ -1143,12 +1156,12 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
     import threading
     from concurrent.futures.thread import ThreadPoolExecutor   # (3.15: el de «concurrent.futures» llega perezoso)
     local = threading.local()
-    engines: List[Engine] = []
+    engines: list[Engine] = []
     lock = threading.Lock()
     pre = _PREFETCH[0]
     reused = [0]
     cache = Cache.open()                             # (4.75) lo ya analizado antes no se vuelve a mirar
-    hits: Dict[str, dict] = {}
+    hits: dict[str, dict] = {}
     if cache is not None:
         try:
             hits = {p: c for p, c in cache.load(paths).items()
@@ -1176,10 +1189,10 @@ def analyze(paths: List[str], log: Callable[[str], None] = lambda m: None,
             gemma = gemma_win.Gemma.start(log, clip)
     except Exception:  # noqa: BLE001
         gemma = None
-    clip_ids: Dict[int, int] = {}                    # fila → número con que la Prefetch se la mandó a CLIP (y Gemma)
+    clip_ids: dict[int, int] = {}                    # fila → número con que la Prefetch se la mandó a CLIP (y Gemma)
     total = len(paths)
-    from_cache: Dict[int, dict] = {}                 # fila → lo guardado (CLIP y Gemma de entonces)
-    to_cache: Dict[int, dict] = {}                   # fila → lo que se guarda al final (sin lo de las vecinas)
+    from_cache: dict[int, dict] = {}                 # fila → lo guardado (CLIP y Gemma de entonces)
+    to_cache: dict[int, dict] = {}                   # fila → lo que se guarda al final (sin lo de las vecinas)
     n_gemma = max(1, total - len(hits))              # las que Gemma mira de verdad (las demás ya las miró)
     if gemma is not None:                            # la barra: mitad medir, mitad lo que ya contestó Gemma
         _progress = progress
@@ -1365,14 +1378,14 @@ def _cam(name: str) -> str:
     return _camera(Path(name).stem)
 
 
-def cross_camera(rows: List[dict], sigs: list) -> int:
+def cross_camera(rows: list[dict], sigs: list) -> int:
     """29-nov-2026 (segundo fotógrafo): con DOS cámaras o más, cada foto se compara también con las de la otra cámara
     del mismo instante. Los relojes de las cámaras no suelen ir a la par: primero se mide su diferencia con las tomas
     más parecidas de un lado y otro (mediana; si no hay bastantes, se supone 0). Deja en cada fila «xcam»:
     [[foto de la otra cámara, parecido], …] (en la escala de Vision), solo las parecidas (≤ 0,33)."""
     from .seleccion import BURST_DIST
     import statistics
-    cams: Dict[str, List[int]] = {}
+    cams: dict[str, list[int]] = {}
     for i, r in enumerate(rows):
         if not r.get("error") and "t" in r and i < len(sigs) and sigs[i] is not None:
             cams.setdefault(_cam(r["foto"]), []).append(i)
@@ -1444,19 +1457,19 @@ PEOPLE_K = 40            # se comparan sus 40 caras más grandes (los protagonis
 PEOPLE_MIN_W = 80        # px de la cara en la vista de 1600: más pequeñas no se reconocen bien
 PEOPLE_MATCH = 0.5       # coseno SFace: «es la misma persona» (estricto: con 0,363 los invitados del fondo se parecían)
 PEOPLE_MIN_FACES = 8     # con menos caras claras a un lado, no se opina
-_PEOPLE_CACHE: Dict[tuple, Optional[float]] = {}
+_PEOPLE_CACHE: dict[tuple, float | None] = {}
 
 
 def _group_key(files) -> tuple:
     return (len(files), str(files[0].path), str(files[-1].path)) if files else (0, "", "")
 
 
-def people_cached(before, after) -> Optional[float]:
+def people_cached(before, after) -> float | None:
     """Lo ya medido por people_overlap (o None): para la ventana, que nunca debe esperar."""
     return _PEOPLE_CACHE.get((_group_key(before), _group_key(after)))
 
 
-def people_overlap(before, after, should_stop: Callable[[], bool] = lambda: False) -> Optional[float]:
+def people_overlap(before, after, should_stop: Callable[[], bool] = lambda: False) -> float | None:
     """Qué parte de las caras principales de un tramo son personas del otro (0..1), o None si no hay caras claras
     suficientes o no se puede medir. Medido (24-nov-2026) en 5 eventos reales: el MISMO evento 28-71 %; eventos
     DISTINTOS 0 % en los 12 pares (BODA 14 NOV: el día de la boda frente al día siguiente 2 %; las dos tandas del
@@ -1521,7 +1534,7 @@ def people_overlap(before, after, should_stop: Callable[[], bool] = lambda: Fals
     return res
 
 
-def rescue(rows: List[dict], req: Dict[int, List[list]], path_of: Callable[[str], Path]) -> int:
+def rescue(rows: list[dict], req: dict[int, list[list]], path_of: Callable[[str], Path]) -> int:
     """Vuelve a buscar las caras que no se vieron en una toma, cada una en su sitio (zona pequeña y ampliada: ahí sí
     se ven), y las añade; las que no aparecen quedan como «ocultas». Como «rfui caras». Devuelve cuántas encontró."""
     if not req:

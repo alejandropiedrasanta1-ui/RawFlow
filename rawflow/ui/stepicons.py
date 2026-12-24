@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from rawflow import theme as T
@@ -209,6 +209,322 @@ def paint(p: QPainter, step: int, cx: float, cy: float, size: float, color, t: f
             p.drawLine(QPointF(X(sx * 0.98), Y(sy * 0.98)), QPointF(X(tip[0]), Y(tip[1])))
             p.drawLine(QPointF(X(tip[0]), Y(tip[1])), QPointF(X(tip[0] + sx * 0.24), Y(tip[1])))
             p.drawLine(QPointF(X(tip[0]), Y(tip[1])), QPointF(X(tip[0]), Y(tip[1] + sy * 0.24)))
+    p.restore()
+
+
+# ---------------------------------------------------------------- en grande: cada paso cuenta lo que hace (22-dic-2026)
+# El usuario: «mejora las animaciones de cada paso y sus barras de progreso». Los iconos de paint() valen a 20 px, pero en
+# el anillo grande de la pantalla de proceso los ocho se movían casi igual (un latido) y no se distinguía qué hacía cada
+# uno. scene() dibuja una escena corta en bucle, en dos tonos: el lima y el color del paso.
+def _seg(u: float, a: float, b: float) -> float:
+    """El tramo [a, b] del bucle, de 0 a 1 (0 antes, 1 después)."""
+    return 0.0 if u <= a else 1.0 if u >= b else (u - a) / (b - a)
+
+
+def _out(x: float) -> float:
+    return 1 - (1 - x) ** 3
+
+
+def _inout(x: float) -> float:
+    return x * x * (3 - 2 * x)
+
+
+def _over(x: float) -> float:
+    """Llega pasándose un poco y se asienta."""
+    return 1 + 2.70158 * (x - 1) ** 3 + 1.70158 * (x - 1) ** 2
+
+
+def _a(c: QColor, k: float) -> QColor:
+    q = QColor(c)
+    q.setAlphaF(c.alphaF() * max(0.0, min(1.0, k)))
+    return q
+
+
+def scene(p: QPainter, step: int, cx: float, cy: float, size: float, color, color2=None, t: float = 0.0,
+          anim: bool = False) -> None:
+    """La escena del paso `step` (0-7 o BRIDGE) centrada en (cx, cy), en `size` px. `color2`: el tono del paso.
+    anim=False: una pose fija que se entiende igual (con «Reducir movimiento» o el ahorro del Mac)."""
+    c = QColor(color)
+    d = QColor(color2) if color2 is not None else QColor(color)
+    s = size / 2.0
+    w = max(1.4, size * 0.055)
+    X = lambda v: cx + v * s             # noqa: E731
+    Y = lambda v: cy + v * s             # noqa: E731
+    none, nob = Qt.PenStyle.NoPen, Qt.BrushStyle.NoBrush
+
+    def foto(x, y, k=1.0, a=1.0, giro=0.0, col=c, relleno=0.16):
+        """Una foto pequeña (marco, montaña y sol) con su centro en (x, y)."""
+        if a <= 0.01 or k <= 0.02:
+            return
+        hw, hh = 0.42 * k * s, 0.31 * k * s
+        p.save()
+        p.translate(X(x), Y(y))
+        if giro:
+            p.rotate(giro)
+        p.setPen(_pen(_a(col, a), w * 0.9))
+        p.setBrush(_a(col, a * relleno))
+        p.drawRoundedRect(QRectF(-hw, -hh, 2 * hw, 2 * hh), 0.09 * s * k, 0.09 * s * k)
+        p.setBrush(nob)
+        p.setPen(_pen(_a(col, a), w * 0.7))
+        m = QPainterPath(QPointF(-hw * 0.72, hh * 0.62))
+        m.lineTo(-hw * 0.2, -hh * 0.12)
+        m.lineTo(hw * 0.2, hh * 0.42)
+        m.lineTo(hw * 0.42, hh * 0.16)
+        m.lineTo(hw * 0.74, hh * 0.62)
+        p.drawPath(m)
+        p.setPen(none)
+        p.setBrush(_a(col, a))
+        p.drawEllipse(QPointF(hw * 0.42, -hh * 0.42), hh * 0.17, hh * 0.17)
+        p.restore()
+
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(nob)
+    p.setPen(_pen(c, w))
+    if step == 0:                        # MOVER: las fotos caen una tras otra y la bandeja acusa el golpe
+        T_ = 1.7
+        golpe = 0.0
+        for k in (0, 1):
+            u = ((t / T_ + k * 0.5) % 1.0) if anim else (0.42 if k == 0 else 2.0)
+            if u > 1:
+                continue
+            y = -0.98 + 1.22 * _seg(u, 0.0, 0.5) ** 2                 # cae acelerando…
+            foto(0, y, 0.86, _seg(u, 0.0, 0.12) * (1 - _seg(u, 0.5, 0.66)), 0.0, d, 0.22)
+            if 0.48 < u < 0.8:                                        # …y la bandeja baja y vuelve
+                golpe = max(golpe, math.sin(math.pi * _seg(u, 0.48, 0.8)))
+        dy = 0.09 * golpe
+        b = QPainterPath(QPointF(X(-0.86), Y(0.26 + dy)))
+        b.lineTo(X(-0.86), Y(0.84 + dy))
+        b.lineTo(X(0.86), Y(0.84 + dy))
+        b.lineTo(X(0.86), Y(0.26 + dy))
+        p.setPen(_pen(c, w * 1.15))
+        p.drawPath(b)
+        p.setPen(_pen(_a(d, 0.55 + 0.45 * golpe), w * 0.9))
+        for k, yy in enumerate((0.62, 0.46)):                         # las que ya están dentro
+            p.drawLine(QPointF(X(-0.52 + 0.06 * k), Y(yy + dy)), QPointF(X(0.52 - 0.06 * k), Y(yy + dy)))
+    elif step == 1:                      # DxO: el diafragma abre y cierra, y al abrirse la foto queda sin ruido
+        u = (t / 3.4) % 1.0 if anim else 0.42
+        ab = _inout(_seg(u, 0.04, 0.42)) * (1 - _inout(_seg(u, 0.72, 0.98)))
+        R = 0.88 * s
+        ri = (0.20 + 0.36 * ab) * R
+        rot = math.radians(28 * ab + (t * 9 if anim else 0.0))
+        p.setPen(none)
+        p.setBrush(_a(d, 0.10 + 0.22 * ab))                           # la luz que entra
+        p.drawEllipse(QPointF(cx, cy), ri * 1.12, ri * 1.12)
+        limpio = _seg(u, 0.34, 0.62)
+        for k in range(12):                                           # el grano, que se va apagando
+            an, rr = k * 2.399, ri * 0.92 * math.sqrt((k + 0.6) / 12)
+            pt = QPointF(cx + rr * math.cos(an), cy + rr * math.sin(an))
+            p.setBrush(_a(d, (0.95 - 0.35 * (k % 3) / 2) * (1 - _seg(limpio, k / 18, k / 18 + 0.35))))
+            p.drawEllipse(pt, w * 0.42, w * 0.42)
+        p.setBrush(nob)
+        p.setPen(_pen(c, w * 1.1))
+        p.drawEllipse(QPointF(cx, cy), R, R)
+        clip = QPainterPath()
+        clip.addEllipse(QPointF(cx, cy), R, R)
+        p.setClipPath(clip)
+        p.setPen(_pen(c, w * 0.95))
+        h = ri * math.tan(math.pi / 6)
+        for k in range(6):
+            an = rot + k * math.pi / 3
+            ux, uy, vx, vy = math.cos(an), math.sin(an), -math.sin(an), math.cos(an)
+            x0, y0 = cx + ri * ux - h * vx, cy + ri * uy - h * vy
+            p.drawLine(QPointF(x0, y0), QPointF(x0 + 2.2 * R * vx, y0 + 2.2 * R * vy))
+        p.setClipping(False)
+    elif step == 2:                      # SELECCIÓN IA: mira cada foto y decide (✓ se queda, ✗ se aparta)
+        T_ = 2.3
+        n, u = (int(t / T_), (t / T_) % 1.0) if anim else (0, 0.66)
+        mala = n % 3 == 2
+        entra, sale = _out(_seg(u, 0.0, 0.16)), _seg(u, 0.82, 1.0) ** 2
+        x = -0.75 * (1 - entra) + (0.0 if mala else 0.8 * sale)
+        y = 0.08 + (0.75 * sale if mala else 0.0)
+        al = entra * (1 - sale)
+        foto(x, y, 1.55, al, 16 * sale if mala else 0.0)
+        lee = _seg(u, 0.18, 0.5)
+        if 0 < lee < 1:                                               # la línea que la recorre
+            yy = y + (-0.44 + 0.88 * _inout(lee))
+            g = QLinearGradient(0, Y(yy - 0.26), 0, Y(yy))
+            g.setColorAt(0, _a(d, 0.0))
+            g.setColorAt(1, _a(d, 0.55))
+            p.fillRect(QRectF(X(x - 0.62), Y(max(yy - 0.26, y - 0.44)), 1.24 * s, (yy - max(yy - 0.26, y - 0.44)) * s), g)
+            p.setPen(_pen(d, w))
+            p.drawLine(QPointF(X(x - 0.7), Y(yy)), QPointF(X(x + 0.7), Y(yy)))
+        v = _seg(u, 0.52, 0.66)
+        if v > 0:                                                     # el veredicto, con un saltito
+            col, r = QColor(T.DANGER if mala else T.OK), 0.3 * s * max(0.01, _over(v))
+            bx, by = X(x + 0.56), Y(y + 0.42)
+            p.setPen(none)
+            p.setBrush(_a(col, al))
+            p.drawEllipse(QPointF(bx, by), r, r)
+            p.setPen(_pen(_a(QColor(T.BG), al), w))
+            if mala:
+                q = r * 0.36
+                p.drawLine(QPointF(bx - q, by - q), QPointF(bx + q, by + q))
+                p.drawLine(QPointF(bx - q, by + q), QPointF(bx + q, by - q))
+            else:
+                p.drawPolyline([QPointF(bx - r * 0.42, by + r * 0.02), QPointF(bx - r * 0.1, by + r * 0.34),
+                                QPointF(bx + r * 0.44, by - r * 0.3)])
+        p.setPen(none)
+        p.setBrush(d)
+        p.drawPath(_star(X(0.74), Y(-0.74), 0.26 * s * (0.72 + 0.28 * _wave(t, 0.9) if anim else 1.0)))
+    elif step == 3:                      # IMAGEN AI: la varita se mueve y suelta chispas
+        u = (t / 2.4) % 1.0 if anim else 0.0
+        gi = 13 * math.sin(2 * math.pi * u)
+        px, py = X(-0.74), Y(0.78)
+        p.save()
+        p.translate(px, py)
+        p.rotate(gi)
+        L = 1.36 * s
+        k = math.sqrt(0.5)
+        p.setPen(_pen(c, w * 1.7))
+        p.drawLine(QPointF(0, 0), QPointF(L * 0.72 * k, -L * 0.72 * k))
+        p.setPen(_pen(d if d != c else c, w * 1.7))
+        p.drawLine(QPointF(L * 0.84 * k, -L * 0.84 * k), QPointF(L * k, -L * k))
+        p.restore()
+        an = math.radians(gi - 45)
+        tx, ty = px + L * 1.1 * math.cos(an), py + L * 1.1 * math.sin(an)
+        p.setPen(none)
+        if anim:
+            for k in range(7):                                        # cada chispa nace en la punta y se va
+                v = (t / 1.5 + k / 7) % 1.0
+                a2 = math.radians(-150 + 41 * ((k * 3) % 7)) + 0.4 * v
+                dist = (0.14 + 0.62 * _out(v)) * s
+                p.setBrush(_a(c if k % 2 else QColor(T.TEXT), (1 - v) ** 0.7))
+                p.drawPath(_star(tx + dist * math.cos(a2), ty + dist * math.sin(a2) + 0.16 * s * v * v,
+                                 (0.2 if k % 2 else 0.14) * s * math.sin(math.pi * min(1.0, 0.18 + v * 0.82))))
+            p.setBrush(c)
+            p.drawPath(_star(tx, ty, (0.24 + 0.08 * _wave(t, 1.6)) * s))
+        else:
+            p.setBrush(c)
+            for x, y, r in ((0.55, -0.55, 0.34), (0.8, 0.12, 0.2), (-0.12, -0.78, 0.2)):
+                p.drawPath(_star(X(x), Y(y), r * s))
+    elif step == BRIDGE:                 # BRIDGE: de la carpeta salen los JPEG, uno tras otro
+        carpeta = QPainterPath(QPointF(X(0.05), Y(-0.62)))
+        for x, y in ((-0.2, -0.62), (-0.34, -0.82), (-0.86, -0.82), (-0.86, 0.72), (0.05, 0.72)):
+            carpeta.lineTo(X(x), Y(y))
+        p.setPen(_pen(c, w * 1.1))
+        p.drawPath(carpeta)
+        for k in (0, 1):                                              # (dos a la vez: con tres se amontonaban)
+            u = (t / 2.0 + k / 2) % 1.0 if anim else (0.55 if k == 0 else 2.0)
+            if u <= 1:
+                foto(-0.62 + 1.42 * u ** 1.25, -0.02, 0.86, _seg(u, 0.0, 0.18) * (1 - _seg(u, 0.8, 1.0)), 0.0, d, 0.25)
+    elif step == 4:                      # RETOUCH4ME: el visor enfoca y la pasada va dejando la piel limpia
+        u = (t / 3.0) % 1.0 if anim else 0.9
+        foco = _over(_seg(u, 0.0, 0.16)) * (1 - _inout(_seg(u, 0.92, 1.0)))
+        e, L = 0.98 - 0.12 * foco, 0.32
+        p.setPen(_pen(c, w * 1.1))
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                p.drawPolyline([QPointF(X(sx * e), Y(sy * (e - L))), QPointF(X(sx * e), Y(sy * e)),
+                                QPointF(X(sx * (e - L)), Y(sy * e))])
+        fw, fh = 0.47, 0.56
+        cara = QRectF(X(-fw), Y(-fh), 2 * fw * s, 2 * fh * s)
+        pasa = _inout(_seg(u, 0.18, 0.72))
+        yy = -fh + 2 * fh * pasa
+        p.setPen(none)
+        clip = QPainterPath()
+        clip.addEllipse(cara)
+        p.save()
+        p.setClipPath(clip)
+        p.fillRect(QRectF(X(-fw), Y(-fh), 2 * fw * s, (yy + fh) * s), _a(d, 0.24))          # lo ya retocado
+        p.restore()
+        for mx, my in ((-0.27, 0.04), (0.29, -0.3), (0.2, 0.18), (-0.13, -0.38), (-0.06, 0.4)):   # las marcas
+            v = 1 - _seg(yy, my - 0.02, my + 0.12)
+            p.setBrush(_a(d, 0.95 * v * (_seg(u, 0.0, 0.12) if anim else 1.0)))
+            p.drawEllipse(QPointF(X(mx), Y(my)), 0.052 * s, 0.052 * s)
+        p.setBrush(nob)
+        p.setPen(_pen(c, w))
+        p.drawEllipse(cara)
+        p.setPen(none)
+        p.setBrush(c)
+        ojo = 0.075 * s * (0.15 if anim and 0.80 < u < 0.835 else 1.0)          # un parpadeo al acabar
+        for ex in (-0.17, 0.17):
+            p.drawEllipse(QPointF(X(ex), Y(-0.1)), 0.07 * s, ojo)
+        p.setBrush(nob)
+        p.setPen(_pen(c, w * 0.85))
+        p.drawArc(QRectF(X(-0.2), Y(-0.02), 0.4 * s, 0.3 * s), 200 * 16, 140 * 16)
+        if 0 < pasa < 1:
+            p.setPen(_pen(d, w))
+            p.drawLine(QPointF(X(-0.72), Y(yy)), QPointF(X(0.72), Y(yy)))
+        br = math.sin(math.pi * _seg(u, 0.72, 0.92))
+        if br > 0.02:                                                  # y el brillo de «lista»
+            p.setPen(none)
+            p.setBrush(QColor(T.TEXT))
+            p.drawPath(_star(X(0.42), Y(-0.44), 0.2 * s * br))
+    elif step == 5:                      # LUMINAR: amanece (el sol sube, los rayos crecen) y vuelve a empezar
+        u = (t / 5.0) % 1.0 if anim else 0.4
+        sube = _inout(_seg(u, 0.0, 0.42)) * (1 - _inout(_seg(u, 0.72, 1.0)))
+        hy = 0.52
+        sy = hy + 0.12 - 0.6 * sube
+        clip = QPainterPath()
+        clip.addRect(QRectF(cx - s * 1.2, cy - s * 1.3, s * 2.4, (hy + 1.3) * s - w * 0.5))
+        p.save()
+        p.setClipPath(clip)
+        luz = QRadialGradient(QPointF(X(0), Y(sy)), 1.15 * s)
+        luz.setColorAt(0, _a(d, 0.42 * (0.35 + 0.65 * sube)))
+        luz.setColorAt(1, _a(d, 0.0))
+        p.setPen(none)
+        p.setBrush(luz)
+        p.drawEllipse(QPointF(X(0), Y(sy)), 1.15 * s, 1.15 * s)
+        p.setPen(_pen(d, w))
+        giro = t * 14 if anim else 0.0
+        for k in range(12):
+            an = math.radians(giro + k * 30)
+            r0, ln = 0.52, (0.10 + 0.16 * sube) * (1.0 if k % 2 else 0.6)
+            p.drawLine(QPointF(X(r0 * math.cos(an)), Y(sy + r0 * math.sin(an))),
+                       QPointF(X((r0 + ln) * math.cos(an)), Y(sy + (r0 + ln) * math.sin(an))))
+        p.setPen(_pen(c, w * 1.1))
+        p.setBrush(_a(c, 0.25 + 0.35 * sube))
+        p.drawEllipse(QPointF(X(0), Y(sy)), 0.37 * s, 0.37 * s)
+        p.restore()
+        p.setBrush(nob)
+        p.setPen(_pen(c, w * 1.15))
+        p.drawLine(QPointF(X(-0.95), Y(hy)), QPointF(X(0.95), Y(hy)))
+        p.setPen(_pen(_a(d, 0.35 + 0.5 * sube), w * 0.9))              # el reflejo en el agua
+        for k, (hw, yy) in enumerate(((0.5, 0.7), (0.28, 0.87))):
+            ond = 0.05 * math.sin(t * 2.4 + k * 1.7) if anim else 0.0
+            p.drawLine(QPointF(X(-hw + ond), Y(yy)), QPointF(X(hw + ond), Y(yy)))
+    elif step == 6:                      # CINESLIDE: la película corre y las fotos pasan de una a otra
+        rect = QRectF(X(-0.96), Y(-0.74), 1.92 * s, 1.48 * s)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 0.16 * s, 0.16 * s)
+        p.save()
+        p.setClipPath(clip)
+        v = t / 1.7 if anim else 0.0
+        pos = int(v) + _inout(_seg(v % 1.0, 0.52, 1.0))                # se queda quieta y pasa a la siguiente
+        for k in range(int(pos) - 1, int(pos) + 3):
+            x = (k - pos) * 1.34
+            if abs(x) < 1.6:
+                z = 1.14 + 0.10 * max(0.0, min(1.5, v - k + 0.48)) / 1.5  # (mientras se ve, se acerca despacio)
+                foto(x, 0, z, 1.0, 0.0, d if k % 2 else c, 0.2)
+        p.setPen(none)
+        p.setBrush(c)
+        h = 0.13 * s
+        x = -1.2 - (pos * 1.34) % 0.34
+        while x < 1.05:
+            for yy in (-0.58, 0.58):
+                p.drawRoundedRect(QRectF(X(x), Y(yy) - h / 2, h * 1.15, h), h * 0.28, h * 0.28)
+            x += 0.34
+        p.restore()
+        p.setBrush(nob)
+        p.setPen(_pen(c, w * 1.1))
+        p.drawRoundedRect(rect, 0.16 * s, 0.16 * s)
+    elif step == 7:                      # JPEGMINI: la aprietan, pesa menos y sigue siendo la misma foto
+        u = (t / 2.6) % 1.0 if anim else 0.5
+        ap = _inout(_seg(u, 0.08, 0.4)) * (1 - _over(_seg(u, 0.74, 0.96)))
+        k = 1.0 - 0.3 * ap
+        foto(0, -0.14, 1.62 * k, 1.0, 0.0, c, 0.12 + 0.16 * ap)
+        p.setPen(_pen(d, w * 1.05))
+        hw, hh = 0.68 * k, 0.5 * k
+        for sx, sy_ in ((-1, -1), (1, -1), (-1, 1), (1, 1)):           # cuatro flechas, desde las esquinas
+            ax, ay = sx * (hw + 0.09), -0.14 + sy_ * (hh + 0.08)
+            p.drawLine(QPointF(X(ax + sx * 0.2), Y(ay + sy_ * 0.17)), QPointF(X(ax), Y(ay)))
+            p.drawPolyline([QPointF(X(ax + sx * 0.15), Y(ay)), QPointF(X(ax), Y(ay)), QPointF(X(ax), Y(ay + sy_ * 0.15))])
+        p.setPen(none)
+        p.setBrush(_a(c, 0.18))                                        # el peso, que baja
+        p.drawRoundedRect(QRectF(X(-0.66), Y(0.86), 1.32 * s, 0.13 * s), 0.065 * s, 0.065 * s)
+        p.setBrush(d)
+        p.drawRoundedRect(QRectF(X(-0.66), Y(0.86), 1.32 * s * (1.0 - 0.62 * max(0.0, ap)), 0.13 * s), 0.065 * s, 0.065 * s)
     p.restore()
 
 

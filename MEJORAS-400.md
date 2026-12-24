@@ -235,7 +235,7 @@ Las marcadas con ★ son las que yo haría primero.
 206. Esperas por cambio de píxeles en vez de lecturas cada segundo. — **en parte ya estaba: wait_stable por píxeles existe (winscreen.py:372) pero solo en 3 sitios — pendiente lo que falta**
 207. Abrir Bridge durante la subida (ya se hace): además precargar la carpeta de DNG. — **en parte ya estaba: Bridge se calienta con 1 DNG copiado (imagen_win.py:2677), no con la carpeta real — pendiente lo que falta**
 208. Preparar la plantilla de exportación de Bridge una vez y reutilizarla. — **en parte ya estaba: la exportación se rehace cada vez; solo se recuerda la calidad 12 (nº 203) — pendiente lo que falta**
-209. Exportar con Bridge en dos tandas paralelas si el procesador no está al tope. — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
+209. Exportar con Bridge en dos tandas paralelas si el procesador no está al tope. — **descartada (23-dic-2026): Bridge exporta un trabajo a la vez; el segundo espera al primero (su propio registro: 57 exportaciones, ninguna solapada)**
 210. Evaluar exportar los JPEG sin Bridge (motor propio) para eventos grandes. — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
 211. Comprobar las ediciones de los DNG en paralelo (hoy 479 en 42 s incluida la descarga). — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
 212. No reabrir Imagen entre intentos si la ventana responde. — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
@@ -262,7 +262,7 @@ Las marcadas con ★ son las que yo haría primero.
 
 ### DxO, Retouch4me y resto
 231. ★ Retouch4me: probar 4 motores cuando sobran más de 5 GB de memoria gráfica (hoy 3 con 14 GB libres). — **descartada: medido 25-nov, 4 motores 17,4 s/foto contra 17,5 con 3 y 15,3 GB de 16; con 14 GB libres solo caben 3**
-232. Retouch4me: ordenar las fotos por tamaño para llenar mejor los motores. — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
+232. Retouch4me: ordenar las fotos por tamaño para llenar mejor los motores. — **descartada (23-dic-2026): en la boda de 682 fotos los 3 motores acabaron con 83 s de diferencia en 2 h 40; repartir mejor ahorraría unos 40 s, no compensa**
 233. Retouch4me: saltar filtros sin efecto en fotos sin caras (Heal, Portrait Volumes). — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
 234. Retouch4me: mantener los motores vivos entre eventos seguidos. — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**
 235. Retouch4me: leer y escribir en un disco distinto si el de trabajo está al tope. — **pendiente: cambia cómo se maneja el programa, necesita probarse con él abierto**

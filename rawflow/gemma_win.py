@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from collections.abc import Callable
 
 from . import clip_win
 
@@ -45,14 +45,14 @@ ESPERA_LISTO = 240.0                  # s para cargar Gemma (en frío, 15 GB des
 SIN_RESPUESTA = 90.0                  # s sin ninguna foto contestada: Gemma se trabó, se sigue sin lo que falte
 
 
-def _modelo() -> Optional[str]:
+def _modelo() -> str | None:
     otra = os.environ.get("RAWFLOW_GEMMA_MODELO", "").strip()
     if otra and os.path.isfile(os.path.join(otra, "model.safetensors")):
         return otra
     return clip_win._snapshot(REPO)
 
 
-def _script() -> Optional[Path]:
+def _script() -> Path | None:
     p = Path(__file__).with_name("gemma_run.py")
     if not p.is_file() and sys.platform == "darwin":     # (5.01) la app del Mac: la copia de ia_mac
         from . import ia_mac
@@ -76,7 +76,7 @@ def tamano(alto: int, ancho: int) -> tuple:
     return max(lado, int(f * alto / lado) * lado), max(lado, int(f * ancho / lado) * lado)
 
 
-def prep(img_bgr) -> Optional[bytes]:
+def prep(img_bgr) -> bytes | None:
     """La foto como la quiere Gemma, ya de su tamaño (así no la redimensiona ella), en PNG (sin pérdida: ver arriba)
     para que espere en menos sitio. Se hace en el hilo que mide la foto."""
     import cv2
@@ -97,15 +97,15 @@ def _rgb(png: bytes):
 class Gemma:
     def __init__(self, log: Callable[[str], None], clip=None):
         self.log, self.clip = log, clip
-        self.res: Dict[int, dict] = {}
-        self.cola: "collections.deque" = collections.deque()      # (número, PNG o archivo con el PNG) por mandar
-        self.tmp: Optional[str] = None                             # carpeta de las que esperan en el disco
+        self.res: dict[int, dict] = {}
+        self.cola: collections.deque = collections.deque()      # (número, PNG o archivo con el PNG) por mandar
+        self.tmp: str | None = None                             # carpeta de las que esperan en el disco
         self.cv = threading.Condition()
         self.cerrado = False             # finish(): ya no llegan más fotos
         self.parado = False              # cancel()
         self.turno = threading.Event()   # CLIP terminó: si Gemma no cabía a su lado, ahora sí
         self.fin = threading.Event()     # el trabajo de Gemma acabó (bien o no)
-        self.p: Optional[subprocess.Popen] = None
+        self.p: subprocess.Popen | None = None
         self.disp = "?"
         self.aviso = ""
         self.enviadas = 0
@@ -114,7 +114,7 @@ class Gemma:
         threading.Thread(target=self._trabajar, daemon=True, name="gemma").start()
 
     @classmethod
-    def start(cls, log: Callable[[str], None] = lambda m: None, clip=None) -> Optional["Gemma"]:
+    def start(cls, log: Callable[[str], None] = lambda m: None, clip=None) -> Gemma | None:
         if not available():
             return None
         return cls(log, clip)
@@ -148,7 +148,7 @@ class Gemma:
         """CLIP ya soltó la tarjeta (si Gemma esperaba su turno, entra)."""
         self.turno.set()
 
-    def finish(self, avance: Callable[[int], None] = lambda n: None) -> Dict[int, dict]:
+    def finish(self, avance: Callable[[int], None] = lambda n: None) -> dict[int, dict]:
         """Espera a que Gemma conteste todas las fotos (mientras sigan llegando respuestas) y la cierra."""
         with self.cv:
             self.cerrado = True
@@ -189,7 +189,7 @@ class Gemma:
                 pass
 
     # ---- por dentro (un hilo)
-    def _lanzar(self) -> Optional[subprocess.Popen]:
+    def _lanzar(self) -> subprocess.Popen | None:
         """Arranca gemma_run y espera a que cargue: el proceso, o None (no cabe en la GPU, no arrancó…)."""
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)

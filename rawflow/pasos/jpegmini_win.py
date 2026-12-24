@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 
 EXE = "JPEGmini Pro 5.exe"
 MAC_NAME = "JPEGmini Pro 5"              # el proceso y la app en el Mac («JPEGmini Pro 5.app»)
@@ -55,7 +55,7 @@ def _appdata() -> Path:
     return Path(os.environ.get("APPDATA", str(Path.home() / "AppData/Roaming"))) / "JPEGmini Pro 5"
 
 
-def _mac_app() -> Optional[Path]:
+def _mac_app() -> Path | None:
     for root in (Path("/Applications"), Path.home() / "Applications"):
         for name in (f"{MAC_NAME}.app", "JPEGmini Pro.app"):
             if (root / name).is_dir():
@@ -63,7 +63,7 @@ def _mac_app() -> Optional[Path]:
     return None
 
 
-def app_path() -> Optional[Path]:
+def app_path() -> Path | None:
     if sys.platform == "darwin":
         return _mac_app()
     """El .exe de JPEGmini Pro 5 (se instala por usuario en %LOCALAPPDATA%\\Programs\\jpegmini-pro-5)."""
@@ -78,7 +78,7 @@ def app_path() -> Optional[Path]:
     return None
 
 
-def available() -> Tuple[bool, str]:
+def available() -> tuple[bool, str]:
     """(se puede usar, por qué no). En pruebas (RAWFLOW_SIN_APPS=1) nunca se abre."""
     if sys.platform not in ("win32", "darwin"):
         return False, "solo en Windows y Mac"
@@ -148,7 +148,7 @@ def fix_setup() -> str:
     return str(good[0].get("name") or good[0]["id"])
 
 
-def _jpgs(folder: Path) -> List[Path]:
+def _jpgs(folder: Path) -> list[Path]:
     return sorted(p for p in folder.glob("*") if p.suffix.lower() in (".jpg", ".jpeg") and not p.name.startswith("."))
 
 
@@ -173,7 +173,7 @@ def _read_mark(folder: Path) -> dict:
     return {}
 
 
-def pending(folder: Path) -> List[Path]:
+def pending(folder: Path) -> list[Path]:
     """Las fotos de `folder` que aún no pasaron por JPEGmini (o que cambiaron después: otra exportación de Luminar)."""
     mark = _read_mark(folder)
     out = []
@@ -187,7 +187,7 @@ def pending(folder: Path) -> List[Path]:
     return out
 
 
-def _log_files(since_utc: dt.datetime) -> List[Path]:
+def _log_files(since_utc: dt.datetime) -> list[Path]:
     d = _appdata() / "logs"
     days = {since_utc.date(), dt.datetime.now(dt.timezone.utc).date()}
     return [d / f"jpegmini-{x:%Y-%m-%d}.jsonl" for x in sorted(days)]
@@ -205,7 +205,7 @@ class _Tail:
             except OSError:
                 self.pos[f] = 0
 
-    def new(self) -> List[dict]:
+    def new(self) -> list[dict]:
         out = []
         for f in _log_files(self.t0):
             start = self.pos.get(f, 0)
@@ -275,7 +275,7 @@ def _is_jpeg(p: Path) -> bool:
         return False
 
 
-def _header_marks(f) -> Tuple[bool, int]:
+def _header_marks(f) -> tuple[bool, int]:
     """Recorre los segmentos de la cabecera (hasta FFDA, donde empieza la imagen) leyendo solo lo necesario.
     → (¿hay un comentario FFFE con «JPEGmini»?, bytes de cabecera)."""
     f.seek(0)
@@ -377,6 +377,50 @@ def run(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: Fal
         return r
 
 
+LOGIN_AFTER = 30.0                       # s sin empezar a partir de los que se mira si pide iniciar sesión
+
+
+_FRONT: dict = {}                        # la ventana que la persona tenía delante (ver winscreen.keep_away)
+MINIMIZE = False                         # minimizarlo además NO: medido alternando 3 y 3 veces con 5 fotos, minimizado
+#                                          tarda 4,1-4,4 s y sin minimizar 3,1-3,2 s (Chromium frena lo minimizado)
+
+
+def _window_away(away: bool) -> None:
+    """(22-dic-2026, «sin que me toque el mouse o el teclado para el monitor derecho») En Windows, JPEGmini se pone
+    delante al abrirse y se queda con el teclado mientras trabaja (medido con 3 fotos: 2,1 s; en un evento entero, todo
+    el paso). Su avance se lee de su registro, no de su ventana: con `away`, si tiene el teclado vuelve a la ventana que
+    la persona tenía delante (winscreen.keep_away; medido: 0,06-0,10 s delante en vez de todo el paso); sin `away`,
+    una suya minimizada se vuelve a mostrar, sin activarla, para poder leerla. En pruebas, nada."""
+    if sys.platform != "win32" or os.environ.get("RAWFLOW_SIN_APPS") == "1":
+        return
+    try:
+        from rawflow import winscreen
+        if away:
+            winscreen.keep_away(("jpegmini",), _FRONT, minimize=MINIMIZE)
+        else:
+            winscreen.restore_quiet(("jpegmini",))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _login_if_asked(log: Log, should_stop=lambda: False) -> str:
+    """(21-dic-2026) JPEGmini no empieza: ¿su ventana pide iniciar sesión o activar? Con la cuenta guardada en
+    ⚙ › Programas › JPEGmini Pro, RawFlow la escribe (pasos/sesion.py). "" = no pide nada (o no se ve su ventana);
+    "ok" = entró; si no, el texto de qué hacer."""
+    try:
+        from rawflow import imagen_win as iw, sesion
+        s = iw.Screen(log, should_stop, EXE)
+        if s.window() is None:
+            return ""
+        boxes = s.ocr()
+        if not sesion.asks(boxes):
+            return ""
+        r = sesion.entrar(s, "jpegmini", "JPEGmini", boxes)
+        return "ok" if r == sesion.HECHO else sesion.aviso(r, "JPEGmini", "JPEGmini Pro")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: False,
               live_set=lambda text: None) -> dict:
     """Optimiza con JPEGmini las fotos de `folder`, en su sitio. → {"n", "optimized", "already", "bytes_in",
@@ -400,10 +444,13 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
     if sys.platform == "darwin":                      # como soltar la carpeta en su icono, sin ponerla delante
         subprocess.Popen(["/usr/bin/open", "-g", "-a", str(exe), str(folder)], close_fds=True)
     else:
+        _FRONT.clear()
+        _window_away(True)                            # (apunta la ventana que la persona tiene delante ahora)
         subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                          close_fds=True)
     started = finished = None
-    codes: Dict[str, int] = {}                     # motivo de cada foto que no pudo («FILE_HARD_LINK»…)
+    login_tried = False                            # (21-dic-2026) su pantalla de iniciar sesión, una vez
+    codes: dict[str, int] = {}                     # motivo de cada foto que no pudo («FILE_HARD_LINK»…)
     done = 0
     last = time.monotonic()
     try:
@@ -432,12 +479,24 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
             if finished is not None:
                 break
             now = time.monotonic()
+            if sys.platform == "win32" and started is None and not login_tried and now - t0 > LOGIN_AFTER:
+                login_tried = True                 # (21-dic-2026, «para todos los programas») ¿pide iniciar sesión?
+                _window_away(False)                # (estaba minimizada: que se vea, para poder leerla)
+                r = _login_if_asked(log, should_stop)
+                if r == "ok":
+                    log("JPEGmini: entré con tu cuenta guardada; espero a que empiece…")
+                    t0 = time.monotonic()
+                elif r:
+                    raise JPEGminiError(r)
             if started is None and now - t0 > START_TIMEOUT:
                 raise JPEGminiError("JPEGmini no empezó en 2 min (¿pide iniciar sesión, la licencia o aceptar algo? "
                                     "Ábrelo, revísalo y pulsa Reintentar).")
             if started is not None and now - last > STALL_TIMEOUT:
                 raise JPEGminiError(f"JPEGmini lleva 3 min sin avanzar ({done} de {n} fotos).")
-            time.sleep(0.3)
+            if started is not None or now - t0 < LOGIN_AFTER - 5:   # (si tarda en empezar, su ventana se deja ver:
+                _window_away(True)                                  # puede estar pidiendo iniciar sesión)
+            # mientras se abre (es cuando se pone delante, dos veces en 1 s) se mira más seguido: el teclado vuelve antes
+            time.sleep(0.1 if started is None and now - t0 < LOGIN_AFTER - 5 else 0.3)
     finally:
         if finished is None:                       # cortado o parado: que JPEGmini no reemplace nada más después
             try:
@@ -459,7 +518,9 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
     if len(after) < n:
         raise JPEGminiError(f"Después de JPEGmini faltan fotos: hay {len(after)} de {n}.")
     if broken:
-        raise JPEGminiError(f"{len(broken)} foto(s) no quedaron bien después de JPEGmini ({', '.join(broken[:3])}).")
+        from rawflow import core
+        raise JPEGminiError(core.segun(len(broken), "{n} foto[s] no [quedó|quedaron] bien después de JPEGmini ")
+                            + f"({', '.join(broken[:3])}).")
     if bad:
         raise JPEGminiError("JPEGmini no pudo con " + ", ".join(f"{v} ({k})" for k, v in bad.items()) + ".")
     left = int(finished.get("leftAsIs", 0) or 0)

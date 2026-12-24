@@ -14,7 +14,6 @@ contador y la barra, y el resultado con los nombres.
 from __future__ import annotations
 
 import time
-from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen
@@ -52,17 +51,17 @@ class CullView(QWidget):
     def clear(self) -> None:
         self.phase = ""                                  # "" · "scan" · "result"
         self.total, self.done, self.label = 0, 0, ""
-        self.jpgs: Dict[str, bytes] = {}                 # miniaturas de todas (para enseñar las descartadas al final)
-        self.order: List[str] = []
-        self.shown: List[Tuple[str, QImage, list, float]] = []   # (nombre, imagen, caras, cuándo se enseñó)
-        self.pending: Optional[Tuple[str, bytes, list]] = None
+        self.jpgs: dict[str, bytes] = {}                 # miniaturas de todas (para enseñar las descartadas al final)
+        self.order: list[str] = []
+        self.shown: list[tuple[str, QImage, list, float]] = []   # (nombre, imagen, caras, cuándo se enseñó)
+        self.pending: tuple[str, bytes, list] | None = None
         self.last_show = 0.0
-        self.why: Dict[str, str] = {}
-        self.parade: List[str] = []
+        self.why: dict[str, str] = {}
+        self.parade: list[str] = []
         self.t_result = 0.0
         self.n_good = self.n_bad = 0
         self.err = ""
-        self._imgs: Dict[str, QImage] = {}
+        self._imgs: dict[str, QImage] = {}
         if hasattr(self, "timer"):
             self.timer.stop()
         self.update()
@@ -284,7 +283,7 @@ class CullView(QWidget):
             right = W / 2 - 110
         self._counter(p, min(right, W - 250), cy - 10)
 
-    def _pile(self, p: QPainter, c: QPointF, names: List[str], color: str, title: str, count: int,
+    def _pile(self, p: QPainter, c: QPointF, names: list[str], color: str, title: str, count: int,
               h: float, extra: str = "") -> None:
         rots = (-7.0, 5.0, -2.0)
         for k, name in enumerate(names[-3:]):

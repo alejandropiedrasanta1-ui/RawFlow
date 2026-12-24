@@ -16,7 +16,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict
 
 SERVICES = ("DiagTrack", "dmwappushservice")
 _AE = "\\Microsoft\\Windows\\Application Experience\\"
@@ -64,9 +63,9 @@ def _task_enabled(path: str, name: str):
     return "<Enabled>false</Enabled>" not in (r.stdout or "")
 
 
-def status() -> Dict[str, object]:
+def status() -> dict[str, object]:
     """Servicios (tipo de inicio), directiva AllowTelemetry y tareas de recogida de datos que siguen activas."""
-    st: Dict[str, object] = {s: _start_type(s) for s in SERVICES}
+    st: dict[str, object] = {s: _start_type(s) for s in SERVICES}
     st["AllowTelemetry"] = _policy()
     st["tareas activas"] = [n for p, n in TASKS if _task_enabled(p, n)]
     return st

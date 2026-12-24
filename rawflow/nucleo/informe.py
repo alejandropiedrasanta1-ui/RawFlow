@@ -23,7 +23,7 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
 TAIL = 4_000_000                       # del registro, solo el final (lo de los últimos eventos)
 SECRET = re.compile(r"(key|clave|token|pass|secret|api)", re.I)
@@ -94,7 +94,7 @@ def _gb(b: float) -> str:
     return f"{b / 1e9:,.1f} GB"
 
 
-def last_event(log: Path) -> Optional[Path]:
+def last_event(log: Path) -> Path | None:
     """La carpeta del último evento del registro («=== EVENTO <ruta> (…)»)."""
     try:
         for line in reversed(_tail(log, 2_000_000).decode("utf-8", "replace").splitlines()):
@@ -106,7 +106,7 @@ def last_event(log: Path) -> Optional[Path]:
     return None
 
 
-def _tree(ev: Path) -> List[str]:
+def _tree(ev: Path) -> list[str]:
     """Carpetas del evento con cuántos archivos y cuánto pesan (dos niveles; ninguna foto va en el informe)."""
     out = [f"{ev}"]
     if not ev.is_dir():
@@ -130,7 +130,7 @@ def _tree(ev: Path) -> List[str]:
 def summary(settings=None) -> str:
     """El texto de LEEME.txt."""
     from rawflow import __version__
-    L: List[str] = []
+    L: list[str] = []
     w = L.append
     w(f"INFORME DE RAWFLOW {__version__} · {time.strftime('%Y-%m-%d %H:%M:%S')}")
     w("Mándalo tal cual a quien te ayuda con RawFlow: lleva lo necesario para ver qué pasó.")
@@ -275,7 +275,7 @@ def compact_crash_log(p: Path, cap: int = 1_000_000) -> None:
 
 
 def _recent(folder: Path, days: float, limit: int, pattern: str = "*",
-            keep: Optional[Callable[[Path], bool]] = None) -> List[Path]:
+            keep: Callable[[Path], bool] | None = None) -> list[Path]:
     """Los `limit` archivos más nuevos de `folder` que casan con `pattern` (y con `keep`, si se da: se mira antes de
     cortar, de los más nuevos a los más viejos)."""
     if not folder.is_dir():
@@ -283,7 +283,7 @@ def _recent(folder: Path, days: float, limit: int, pattern: str = "*",
     cut = time.time() - days * 86400
     fs = sorted((p for p in folder.glob(pattern) if p.is_file() and p.stat().st_mtime >= cut),
                 key=lambda p: p.stat().st_mtime, reverse=True)
-    out: List[Path] = []
+    out: list[Path] = []
     for p in fs:
         if len(out) >= limit:
             break
@@ -310,11 +310,11 @@ def _de_cineslide(p: Path) -> bool:
         return False
 
 
-def mac_crash_reports(folder: Optional[Path] = None) -> List[Path]:
+def mac_crash_reports(folder: Path | None = None) -> list[Path]:
     """Los informes de cierre de macOS que van al .zip (sin repetir), los más nuevos primero en cada programa; también
     los de «Retired» (los ya enviados a Apple)."""
     base = Path(folder) if folder else Path.home() / "Library/Logs/DiagnosticReports"
-    out: List[Path] = []
+    out: list[Path] = []
     for d in (base, base / "Retired"):
         for pattern, days, limit in MAC_CRASHES:
             for p in _recent(d, days, limit, pattern):
@@ -341,17 +341,17 @@ ERR_WORDS = re.compile(r"(⚠|✗|\berror\b|traceback|exception|falló|fallo|no 
                        r"se frenó|se cayó|no encuentro|no existe|cancelad|sin retocar|no respond)", re.I)
 
 
-def _lines_tail(p: Path, n_bytes: int) -> List[str]:
+def _lines_tail(p: Path, n_bytes: int) -> list[str]:
     if not p.is_file():
         return []
     return _tail(p, n_bytes).decode("utf-8", "replace").splitlines()
 
 
-def collapse_progress(lines: List[str]) -> List[str]:
+def collapse_progress(lines: list[str]) -> list[str]:
     """Las líneas seguidas que solo cambian en los números («Retouch4me: 178 de 1111 retocadas…», cientos) quedan en
     la primera, «… (N iguales) …» y la última."""
-    out: List[str] = []
-    run: List[str] = []
+    out: list[str] = []
+    run: list[str] = []
     key = None
 
     def flush():
@@ -371,9 +371,9 @@ def collapse_progress(lines: List[str]) -> List[str]:
     return out
 
 
-def problems_now() -> List[str]:
+def problems_now() -> list[str]:
     """Lo que ya se sabe que está mal en este equipo (para leerlo primero)."""
-    out: List[str] = []
+    out: list[str] = []
     try:
         from rawflow import programas
         for k, v in programas.found().items():
@@ -463,7 +463,7 @@ def _ips(p: Path) -> dict:
     return out
 
 
-def mac_crash_lines(days: int = 2, folder: Optional[Path] = None) -> List[str]:
+def mac_crash_lines(days: int = 2, folder: Path | None = None) -> list[str]:
     """Una línea por cierre inesperado reciente de RawFlow o de los programas que maneja (macOS DiagnosticReports)."""
     base = Path(folder) if folder else Path.home() / "Library/Logs/DiagnosticReports"
     lines = []
@@ -478,7 +478,7 @@ def mac_crash_lines(days: int = 2, folder: Optional[Path] = None) -> List[str]:
     return lines[:12]
 
 
-def pureraw_log_tail(n: int = 30) -> List[str]:
+def pureraw_log_tail(n: int = 30) -> list[str]:
     """(5.03) Las últimas líneas del registro de DxO PureRAW (Mac o Windows): dice por qué no procesa o se cierra."""
     home = Path.home()
     if sys.platform == "win32":
@@ -514,12 +514,21 @@ def pureraw_log_tail(n: int = 30) -> List[str]:
     return [f"({best})"] + [ln[:300] for ln in keep]
 
 
+def _equipo() -> str:
+    """«Equipo: ESTUDIO · huella RF-7C1A-93F0-2B6E-D415» (ver ⚙ › Soporte › Este equipo)."""
+    from rawflow import huella
+    d = huella.collect()
+    return f"Equipo: {d.get('nombre') or '?'} · huella {d.get('huella') or '?'}"
+
+
 def copy_text(settings=None, max_chars: int = COPY_MAX) -> str:
     """El reporte en texto, para copiarlo y pegarlo en el chat."""
     from rawflow import __version__
     d = data_dir()
     head = [f"REPORTE DE RAWFLOW {__version__} · {'Mac' if sys.platform == 'darwin' else 'Windows'} · "
-            f"{time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')}"]
+    pc = _try(lambda: _equipo(), "")                     # (21-dic-2026) qué PC es (sin IP ni números de serie)
+    head += ([pc] if pc else []) + [""]
     now = problems_now()
     head += ["== Lo que falla ahora"] + ([f"- {x}" for x in now] or ["(nada detectado)"]) + [""]
     summ = _try(lambda: summary(settings), "(no pude armar el resumen)")
@@ -551,14 +560,14 @@ def copy_text(settings=None, max_chars: int = COPY_MAX) -> str:
                 ("== Registro de DxO PureRAW (el final)", dxo, True),
                 ("== fallos.log (el final)", crashes, True), ("== problemas.log (el final)", probs, True),
                 ("== Registro (el final, avance resumido)", tail, True)]
-    out: List[str] = []
+    out: list[str] = []
     budget = max_chars
     for title, body, keep_end in sections:
         if not body:
             continue
         text = "\n".join(([title] if title else []) + body + [""])
         if len(text) > budget:                         # no cabe entera: un trozo, y se dice
-            keep: List[str] = []
+            keep: list[str] = []
             used = len(title) + 80
             for ln in (reversed(body) if keep_end else body):
                 if used + len(ln) + 1 > budget:
@@ -578,7 +587,7 @@ def copy_text(settings=None, max_chars: int = COPY_MAX) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def build(dest: Optional[Path] = None, settings=None) -> Path:
+def build(dest: Path | None = None, settings=None) -> Path:
     """Crea el .zip y devuelve su ruta."""
     from rawflow import __version__
     d = data_dir()

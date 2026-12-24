@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QRegion, QTransform
@@ -59,7 +59,7 @@ TILE_FADE = 0.35                  # (mejora 92) fundido de cada foto al llegar d
 GLASS_TAU = 0.055                 # (14-dic-2026) el cristal sigue al contenido en ≈0,2 s (antes cambiaba de golpe)
 
 
-def photo_dir() -> Optional[Path]:
+def photo_dir() -> Path | None:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     for d in (base / "rawflow" / "fondo", RAIZ / "fondo"):
         if d.is_dir() and any(d.glob("*.jpg")):
@@ -67,12 +67,12 @@ def photo_dir() -> Optional[Path]:
     return None
 
 
-def _files() -> List[Path]:
+def _files() -> list[Path]:
     d = photo_dir()
     return sorted(d.glob("*.jpg")) if d else []
 
 
-_CACHE: Dict[Path, QImage] = {}
+_CACHE: dict[Path, QImage] = {}
 _LOCK = threading.Lock()          # (las lee el hilo de las fotos y, en las pruebas, también el de la pantalla)
 
 
@@ -88,7 +88,7 @@ def _load(f: Path) -> QImage:
         return img
 
 
-def _picture(files: List[Path], i: int) -> Optional[QImage]:
+def _picture(files: list[Path], i: int) -> QImage | None:
     """La foto número i (si esa no se puede leer, la siguiente que sí)."""
     for j in range(len(files)):
         img = _load(files[(i + j) % len(files)])
@@ -97,7 +97,7 @@ def _picture(files: List[Path], i: int) -> Optional[QImage]:
     return None
 
 
-def pictures() -> List[QImage]:
+def pictures() -> list[QImage]:
     return [img for img in (_load(f) for f in _files()) if not img.isNull()]
 
 
@@ -171,17 +171,17 @@ class Muro(QWidget):
     contenido del lobby (para el cristal); `busy` dice si hay un evento en marcha (entonces se queda quieto).
     `calm(True/False)`: más despacio y más oscuro mientras se escribe el nombre del evento."""
 
-    def __init__(self, parent: QWidget, content: Callable[[], Optional[QRect]] = lambda: None,
+    def __init__(self, parent: QWidget, content: Callable[[], QRect | None] = lambda: None,
                  busy: Callable[[], bool] = lambda: False):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.content, self.busy = content, busy
-        self.cols: List[Column] = []
-        self.vig: Optional[QImage] = None
-        self.buf: Optional[QImage] = None
-        self.sbuf: Optional[QImage] = None    # el muro en pequeño (1/SMALL), para el cristal
-        self.svig: Optional[QImage] = None
+        self.cols: list[Column] = []
+        self.vig: QImage | None = None
+        self.buf: QImage | None = None
+        self.sbuf: QImage | None = None    # el muro en pequeño (1/SMALL), para el cristal
+        self.svig: QImage | None = None
         self._vigc = None                 # (10) las dos viñetas «en calma» (ver _calm_vig)
         self.moved = 0.0                 # segundos que lleva moviéndose a velocidad entera (quieto no cuenta)
         self._last = 0.0
@@ -207,8 +207,8 @@ class Muro(QWidget):
         # (14-dic-2026) el cristal: el que se ve (_gl) va hacia el del contenido (_gl_to) suave. Antes se leía solo al
         # pintar el muro: con el muro quieto (RawFlow detrás, «Reducir movimiento») el cristal se quedaba con el tamaño
         # de antes mientras el contenido crecía, y moviéndose cambiaba de golpe en un fotograma.
-        self._gl: Optional[QRectF] = None
-        self._gl_to: Optional[QRectF] = None
+        self._gl: QRectF | None = None
+        self._gl_to: QRectF | None = None
         gen = self._gen
         self.destroyed.connect(lambda *_: gen.__setitem__(0, gen[0] + 1))     # (el hilo lo deja si se cierra)
         self.budget = anim.FrameBudget(9.0)   # (4.65) si pintar sale caro (Mac Retina) o va con batería: menos fps
@@ -375,7 +375,7 @@ class Muro(QWidget):
         if self.timer.isActive() and self.timer.interval() > FRAME_MS:
             self.timer.setInterval(FRAME_MS)
 
-    def _glass_target(self) -> Optional[QRectF]:
+    def _glass_target(self) -> QRectF | None:
         try:
             g = self.content()
         except RuntimeError:              # (la ventana se está cerrando)

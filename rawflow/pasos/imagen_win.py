@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 
 from rawflow import core, live
 from rawflow import winscreen as ws
@@ -53,7 +53,7 @@ _UP_LEFT: dict = {}                # (14-dic-2026) el «quedan» de cada subida 
 DXO_POPUP = "aviso cerrado: "      # lo que devuelve dxo_modules_dialog cuando lo que había era otro aviso
 
 
-def dxo_modules_dialog(should_stop=lambda: False) -> Optional[str]:
+def dxo_modules_dialog(should_stop=lambda: False) -> str | None:
     """(7-dic-2026, prueba general con 5 fotos: «DxO no empezó (0 de 5)», 3 intentos y el evento parado) En Windows
     PureRAW por lotes va MINIMIZADO; con un equipo nuevo (cámara + objetivo: Canon EOS 600D + EF-S 18-55) abre dentro
     el aviso «Módulos ópticos DxO» y no procesa nada hasta que alguien elige. Como en el Mac (imagen_ui), se acepta lo
@@ -73,6 +73,11 @@ def dxo_modules_dialog(should_stop=lambda: False) -> Optional[str]:
         boxes = ws.ocr(r) if r and r[2] > 50 and r[3] > 50 else []
         title = [b for b in boxes if "modulos opticos" in norm(b["t"]) or "optics modules" in norm(b["t"])]
         if not title:
+            # (21-dic-2026, «para todos los programas») ¿lo que lo para es su pantalla de iniciar sesión o activar?
+            # Con la cuenta guardada en ⚙ › Programas › DxO PureRAW, RawFlow entra (pasos/sesion.py). Una vez.
+            from rawflow import sesion
+            if sesion.asks(boxes):
+                return _dxo_login(w, should_stop)
             # (20-dic-2026) ¿y si lo que lo para es su aviso de «nueva versión disponible» o las novedades? Se deja
             # para luego con su botón («Más tarde», «Omitir esta versión»…), nunca «Descargar» ni «Actualizar».
             no = _popup_no(boxes)
@@ -98,6 +103,27 @@ def dxo_modules_dialog(should_stop=lambda: False) -> Optional[str]:
         ws.end_action()
 
 
+DXO_LOGIN = "sesión: "          # (lo que devuelve dxo_modules_dialog si DxO pedía iniciar sesión)
+_DXO_LOGIN_AT = [0.0]
+
+
+def _dxo_login(w: dict, should_stop=lambda: False) -> str:
+    """DxO pide iniciar sesión: «sesión: ok» si entró con la cuenta guardada; si no, «sesión: <qué hacer>». Una vez
+    cada 10 min (si no entró, no se reintenta en bucle con la misma contraseña)."""
+    from rawflow import sesion
+    if time.time() - _DXO_LOGIN_AT[0] < 600:
+        return DXO_LOGIN + sesion.aviso("no_entro", "DxO PureRAW", "DxO PureRAW")
+    _DXO_LOGIN_AT[0] = time.time()
+    s = Screen(lambda m: None, should_stop, exe=w["exe"])
+    r = sesion.entrar(s, "dxo", "DxO PureRAW")
+    if r == sesion.HECHO:
+        try:
+            ws.user32.ShowWindow(w["hwnd"], 7)      # como estaba: minimizada (PureRAW por lotes trabaja así)
+        except Exception:  # noqa: BLE001
+            pass
+    return DXO_LOGIN + ("ok" if r == sesion.HECHO else sesion.aviso(r, "DxO PureRAW", "DxO PureRAW"))
+
+
 def _prog(f: float) -> None:
     try:
         PROG[0](max(0.0, min(1.0, f)))
@@ -110,7 +136,7 @@ def _mmss(sec: float) -> str:
     return left_str(sec)
 
 
-def app_path() -> Optional[Path]:
+def app_path() -> Path | None:
     from rawflow import programas
     return programas.imagen()
 
@@ -141,7 +167,7 @@ _PLAN_RE = re.compile(r'^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^\]]*\] \w+: (?:expo
 _plan_cache: dict = {}
 
 
-def _imagen_logs() -> Optional[Path]:
+def _imagen_logs() -> Path | None:
     base = os.environ.get("APPDATA")
     return Path(base) / "imagenai" / "logs" if base else None
 
@@ -150,7 +176,7 @@ _UID_RE = re.compile(r'"user_id":"(\d+)"')
 _NEW_PROJECT_RE = re.compile(r'createProjectInServerFn .*?\\"name\\":\\"((?:[^"\\]|\\\\.)*?)\\"')
 
 
-def _line_uid(text: str, pos: int) -> Optional[str]:
+def _line_uid(text: str, pos: int) -> str | None:
     """El "user_id" de la línea del registro de Imagen que pasa por `pos` (lo lleva al final), o None."""
     end = text.find("\n", pos)
     m = _UID_RE.search(text, pos, len(text) if end < 0 else end)
@@ -174,19 +200,33 @@ def _log_texts(limit: int = 15):
         yield raw.decode("utf-8", "replace")
 
 
-def account() -> Optional[str]:
+_acc_cache: dict = {}
+
+
+def account() -> str | None:
     """La cuenta de Imagen con la sesión iniciada: el "user_id" de lo último que escribió su registro. None si no se
-    sabe (o en pruebas)."""
+    sabe (o en pruebas). Mientras el registro no cambie, no se vuelve a leer (tras un evento pesa 3 MB: 70 ms cada vez, y
+    el «Chequeo» la pregunta varias veces)."""
     if no_apps():
         return None
+    try:
+        key = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size)
+                    for p in sorted(_imagen_logs().glob("renderer.*"), reverse=True)[:4])
+    except (OSError, AttributeError):
+        key = ()
+    if key and _acc_cache.get("key") == key:
+        return _acc_cache["uid"]
+    uid = None
     for text in _log_texts(4):
         ids = _UID_RE.findall(text)
         if ids:
-            return ids[-1]
-    return None
+            uid = ids[-1]
+            break
+    _acc_cache.update(key=key, uid=uid)
+    return uid
 
 
-def project_account(name: str) -> Optional[str]:
+def project_account(name: str) -> str | None:
     """La cuenta de Imagen con la que se creó el proyecto `name` (la última vez que se creó uno con ese nombre), según
     su registro. None si no consta."""
     if no_apps() or not name:
@@ -202,7 +242,7 @@ def project_account(name: str) -> Optional[str]:
     return None
 
 
-def plan() -> Optional[dict]:
+def plan() -> dict | None:
     """Lo último que anotó la app de Imagen sobre la cuenta: {"prueba": bool, "quedan": fotos de prueba que quedan o
     None, "total": fotos de la prueba o None, "cuando": datetime local} o None si nunca preparó una descarga (o no hay
     registro). Solo lee sus registros, del más nuevo al más viejo (también los .gz)."""
@@ -259,7 +299,7 @@ def plan() -> Optional[dict]:
     return found
 
 
-def plan_text(p: Optional[dict]) -> Tuple[str, str, bool]:
+def plan_text(p: dict | None) -> tuple[str, str, bool]:
     """(texto corto para el botón, frase para el aviso, ¿mal?) del plan de `plan()`."""
     if not p:
         return "", ("Plan de Imagen: aún no lo sé (Imagen lo dice al preparar una descarga; todavía no ha preparado "
@@ -269,7 +309,7 @@ def plan_text(p: Optional[dict]) -> Tuple[str, str, bool]:
         return "plan de pago", (f"Plan de Imagen: de pago, sin límite de prueba (lo dijo Imagen el {cuando}, al "
                                 "preparar una descarga)."), False
     q, tot = p.get("quedan"), p.get("total")
-    mil = lambda n: f"{n:,}".replace(",", ".")        # 2.000, como se escribe aquí
+    mil = lambda n: f"{n:,}"                          # noqa: E731  (2,000: como lo escribe Windows en Guatemala)
     de = f" de {mil(tot)}" if tot else ""
     if q is None:
         return "plan de prueba", f"Plan de Imagen: de prueba (lo dijo Imagen el {cuando}).", False
@@ -300,18 +340,19 @@ class Screen:
         self._last = ("", [])
         self._fcheck = 0.0
         self._blind = False           # True: la última vez Windows no dejó la ventana delante (no se pulsa a ciegas)
+        self._block_t = self._block_told = 0.0     # (22-dic-2026) cuándo se miró y se dijo que algo suyo la bloquea
         try:
             ws.APP_EXES.add(exe.lower())  # modo tranquilo: sus ventanas van al monitor de trabajo y no son «de la persona»
         except Exception:  # noqa: BLE001
             pass
 
     # ---- ventana
-    def window(self) -> Optional[dict]:
+    def window(self) -> dict | None:
         """La ventana del programa que está más delante (su diálogo, si tiene uno abierto; si no, la principal)."""
         wins = [w for w in ws.windows(exe=self.exe) if w["rect"][2] > 300 and w["rect"][3] > 200 and not w["min"]]
         return wins[0] if wins else None
 
-    def main_window(self) -> Optional[dict]:
+    def main_window(self) -> dict | None:
         allw = ws.windows(exe=self.exe)
         wins = [w for w in allw if w["rect"][2] > 300 and w["rect"][3] > 200]
         if not wins:
@@ -323,7 +364,7 @@ class Screen:
     _SYSTEM = ("explorer.exe", "rawflow.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
                "searchhost.exe", "searchapp.exe", "textinputhost.exe", "applicationframehost.exe", "dwm.exe")
 
-    def _covering(self) -> List[dict]:
+    def _covering(self) -> list[dict]:
         """Ventanas de OTROS programas que tapan (más del 3 %) la del programa."""
         w = self.window()
         if not w:
@@ -521,7 +562,7 @@ class Screen:
             time.sleep(2)
         time.sleep(2)                               # (que se redibujen las ventanas)
 
-    def ocr(self, scale: int = 1, region=None) -> List[dict]:
+    def ocr(self, scale: int = 1, region=None) -> list[dict]:
         """Texto de la ventana del programa. `region` (fracciones, como en find): (4.65) se lee SOLO ese trozo (con
         un margen), no la ventana entera: el OCR tarda según lo que lee."""
         self._wait_unlocked()
@@ -551,7 +592,7 @@ class Screen:
 
     REGION_MARGIN = 0.04                            # (de la ventana) que un rótulo en el borde del trozo salga entero
 
-    def sub_rect(self, region) -> Tuple[int, int, int, int]:
+    def sub_rect(self, region) -> tuple[int, int, int, int]:
         """El trozo `region` (fracciones 0..1) de la ventana, en píxeles del escritorio, con un margen."""
         x, y, ww, hh = self.rect
         m = self.REGION_MARGIN
@@ -559,7 +600,7 @@ class Screen:
         x1, y1 = min(1.0, region[2] + m), min(1.0, region[3] + m)
         return (int(x + x0 * ww), int(y + y0 * hh), max(1, int((x1 - x0) * ww)), max(1, int((y1 - y0) * hh)))
 
-    def ocr_tiles(self, scale: int = 3, cols: int = 3, rows: int = 2) -> List[dict]:
+    def ocr_tiles(self, scale: int = 3, cols: int = 3, rows: int = 2) -> list[dict]:
         """La ventana leída en trozos (con algo de solape) ampliados `scale` veces: para la letra muy pequeña (en un
         monitor de 1080p al 100 % los rótulos de Imagen miden ~9 px). Mismo formato que ocr()."""
         self.ocr(scale=1)                           # (pone self.rect y, en modo normal, la ventana delante)
@@ -584,7 +625,7 @@ class Screen:
                     continue
         return out
 
-    def find(self, text: str, exact: bool = False, boxes=None, region=None) -> List[dict]:
+    def find(self, text: str, exact: bool = False, boxes=None, region=None) -> list[dict]:
         """`region` = (x0, y0, x1, y1) en fracciones de la ventana (0..1): vale para cualquier tamaño de pantalla."""
         t = norm(text)
         res = []
@@ -650,9 +691,34 @@ class Screen:
         if ws.QUIET[0]:
             if not self._is_front():
                 self.front(force=True)
+            self._unblock()
             ws.wait_user_idle(1.0, self.should_stop)
         else:
             self._sure_front()
+            self._unblock()
+
+    def _unblock(self) -> None:
+        """(22-dic-2026, prueba real de 5 fotos con Luminar) ¿La ventana a la que se va a pulsar está DESHABILITADA porque
+        una ventana suya sin título la bloquea? RawFlow no ve las ventanas sin título: la app parecía normal, los clics no
+        hacían nada y salía «No encuentro…». Se mira antes de cada clic o tecla (microsegundos). Si es un aviso de versión
+        nueva, novedades o encuesta, se cierra (ver close_modal); si es otra cosa, el registro dice cuál, con su texto.
+        Con un diálogo suyo a la vista (guardar, exportar) no entra aquí: window() es ese diálogo, y está habilitado."""
+        if os.environ.get("RAWFLOW_SIN_APPS") == "1" or time.time() - self._block_t < 1.0:
+            return
+        try:
+            w = self.window()
+            if not w or ws.user32.IsWindowEnabled(w["hwnd"]):
+                return
+            self._block_t = time.time()
+            if close_modal(self) or time.time() - self._block_told < 60:
+                return
+            for m in ws.modal_over(w["hwnd"])[:1]:
+                self._block_told = time.time()
+                txt = " · ".join(b["t"].strip() for b in ws.ocr(m["rect"], scale=2) if len(b["t"].strip()) > 3)
+                self.log(f"   ⚠ {self.exe[:-4]} está bloqueado por una ventana suya"
+                         + (f" («{_redact(txt)[:140]}»)" if txt else "") + ": no hará caso hasta que se cierre")
+        except Exception:  # noqa: BLE001  (nunca impide el clic)
+            pass
 
     def _guard(self):
         """Modo tranquilo: mientras se escribe, la app sigue delante (si la persona pulsa en su ventana, se para)."""
@@ -719,6 +785,16 @@ class Screen:
             ws.keys("esc")
 
 
+def _blocked_line(w) -> str:
+    """(22-dic-2026) Para el diagnóstico: si la ventana está deshabilitada, quién la bloquea (también sin título)."""
+    try:
+        if not w or ws.user32.IsWindowEnabled(w["hwnd"]):
+            return ""
+        return f"BLOQUEADA (deshabilitada) por: {[(m['title'], m['rect']) for m in ws.modal_over(w['hwnd'])]}\n"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def diag(s: Screen, label: str, boxes=None) -> None:
     """Guarda lo que ve RawFlow cuando algo no aparece (captura + ventana de delante + textos leídos) en
     %APPDATA%/RawFlow/diagnostico (los 40 últimos), para entender el fallo sin tener que repetirlo. El registro dice
@@ -752,7 +828,7 @@ def diag(s: Screen, label: str, boxes=None) -> None:
             f"delante: {fg.get('title')} ({fg.get('exe')}) {fg.get('rect')}"
             f" · hwnd {fg.get('hwnd') or 0} · clase {fg.get('class') or '-'} · pid {fg.get('pid') or 0}\nventana leída: {w and w['title']} "
             f"{w and w['rect']}\nventanas del programa: {[(q['title'], q['rect'], q['min']) for q in ws.windows(exe=s.exe)]}\n"
-            + "\n".join(txt), encoding="utf-8")
+            + _blocked_line(w) + "\n".join(txt), encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass
 
@@ -783,7 +859,7 @@ def _launch(s: Screen, wait: float = 90) -> None:
     s.activate()
 
 
-def _sidebar(s: Screen, boxes) -> Optional[dict]:
+def _sidebar(s: Screen, boxes) -> dict | None:
     side = [b for b in boxes if norm(b["t"]).replace(" ", "") == "proyectos" and s.inside(b, (0, 0.12, 0.06, 0.6))]
     if side:
         return side[0]
@@ -857,7 +933,7 @@ def _tap_next(s: Screen, timeout: float = 12) -> None:
     raise UIError("No encuentro «Siguiente» en el asistente de Imagen.")
 
 
-def red_button(shot, gx: float, gy: float) -> Optional[Tuple[float, float]]:
+def red_button(shot, gx: float, gy: float) -> tuple[float, float] | None:
     """Centro del botón ROJO de Imagen («Siguiente», «crear proyecto»…) más cercano a (gx, gy), mirando los píxeles de
     la captura `shot` (x, y, ancho, alto, BGRA). None si no hay ninguno. (20-dic-2026, evento de prueba de 2 fotos:
     paso 4 parado 4 intentos, dos veces) Con el asistente más alto (su título en dos líneas) el OCR de Windows daba la
@@ -949,7 +1025,7 @@ def _grow_window(s: Screen) -> bool:
     return True
 
 
-def _find_sidebar(s: Screen, boxes=None) -> Optional[dict]:
+def _find_sidebar(s: Screen, boxes=None) -> dict | None:
     """«Proyectos» en la barra lateral; si a tamaño real no se lee, otra lectura ×2. (26-nov-2026, prueba de 5 fotos en
     el monitor izquierdo, 1920×1080 al 100 %: la letra pequeña de la barra no salía a tamaño real y el paso 4 se
     paraba con «Imagen no muestra su pantalla principal».)"""
@@ -994,7 +1070,7 @@ POPUP_NO = ("recordarmelo", "recordar mas tarde", "remind me later", "en otro mo
 POPUP_NO_EXACT = ("omitir", "saltar", "skip", "later", "luego", "despues", "entendido", "got it", "cerrar", "close")
 
 
-def _popup_no(boxes) -> Optional[dict]:
+def _popup_no(boxes) -> dict | None:
     """Si en lo leído hay un aviso emergente (actualización, novedades, recorrido, encuesta) Y su botón de dejarlo para
     luego: ese botón. Sin las dos cosas, None (no se toca nada)."""
     if not any(k in norm(" ".join(b["t"] for b in boxes)) for k in POPUP):
@@ -1016,12 +1092,50 @@ def _close_popup(s, boxes, who: str = "") -> bool:
     return True
 
 
+def close_modal(s, who: str = "", es=lambda boxes: None) -> int:
+    """(22-dic-2026) Cierra los avisos que tienen BLOQUEADA la ventana principal del programa desde otra ventana suya, sin
+    título (winscreen.modal_over). Se pone encima sin activarla, se lee y, SOLO si es un aviso de los que se dejan para
+    luego (_popup_no) o lo dice `es(boxes)`, se cierra con el mensaje de cerrar de Windows: sin ratón ni teclado, y sin
+    pasar cerca de «Instalar». Otra cosa (guardar, licencia, un error) no se toca. Devuelve cuántas cerró."""
+    n, who = 0, who or s.exe[:-4]
+    for _ in range(3):
+        try:
+            w = s.main_window()
+            mods = ws.modal_over(w["hwnd"]) if w else []
+        except Exception:  # noqa: BLE001  (Windows simulado, o la ventana se acaba de cerrar)
+            return n
+        hecho = False
+        for m in mods:
+            if s.should_stop():
+                return n
+            try:
+                ws.raise_quiet(m["hwnd"])
+                time.sleep(0.4)
+                boxes = ws.ocr(m["rect"], scale=2)
+                if _popup_no(boxes) is None and es(boxes) is None:
+                    continue
+                s.log(f"   ({who}: cierro un aviso suyo que lo tenía bloqueado («"
+                      + next((b["t"].strip() for b in boxes if len(b["t"].strip()) > 8), "aviso")[:46] + "»))")
+                ws.close_window(m["hwnd"])
+                n, hecho = n + 1, True
+                t0 = time.time()
+                while time.time() - t0 < 4 and any(x["hwnd"] == m["hwnd"] for x in ws.modal_over(w["hwnd"])):
+                    time.sleep(0.2)
+            except Exception as e:  # noqa: BLE001  (22-dic-2026, revisión: el aviso se cerró solo mientras se leía)
+                s.log(f"   ({who}: no pude leer una ventana suya que lo bloquea: {str(e)[:80]})")
+                continue
+            break
+        if not hecho:
+            break
+    return n
+
+
 _FORCE_RE = re.compile(r'update-manager status change \{"0":\{"status":"(\w+)","version":"([\d.]+)",'
                        r'"is_force_update":(true|false),"is_dead_version":(true|false)')
 FORCE_ERR = "Imagen pide actualizarse"
 
 
-def forced_update() -> Optional[str]:
+def forced_update() -> str | None:
     """Si lo último que dijo el actualizador de Imagen es que esta versión ya no vale (actualización obligatoria): el
     aviso para el evento; si no, None. Con eso Imagen no deja hacer nada y el paso gastaba sus reintentos a ciegas."""
     if no_apps():
@@ -1070,12 +1184,13 @@ def _redact(text: str) -> str:
     """El correo de la cuenta guardada, tapado (para los textos que se guardan en «diagnostico»)."""
     try:
         from rawflow import cuentas
-        mail = cuentas.email("imagen")
+        mails = {m for m in (cuentas.email(k) for k in cuentas.NAMES) if m}   # (21-dic-2026) las de los 7
     except Exception:  # noqa: BLE001
-        mail = ""
-    if mail and mail.lower() in text.lower():
-        import re as _re
-        text = _re.sub(_re.escape(mail), cuentas.masked(mail), text, flags=_re.I)
+        mails = set()
+    import re as _re
+    for mail in mails:
+        if mail.lower() in text.lower():
+            text = _re.sub(_re.escape(mail), cuentas.masked(mail), text, flags=_re.I)
     return text
 
 
@@ -1123,8 +1238,9 @@ def _login(s: Screen, boxes) -> bool:
     return True
 
 
-def _clear(s: Screen, timeout: float = 90) -> None:
-    """Deja Imagen en una pantalla normal (con su barra lateral): cierra con Esc / «Cancelar» lo que quedara abierto."""
+def _clear(s: Screen, timeout: float = 90) -> list[dict]:
+    """Deja Imagen en una pantalla normal (con su barra lateral): cierra con Esc / «Cancelar» lo que quedara abierto.
+    Devuelve lo leído en esa pantalla (para saber si es la bienvenida de una cuenta nueva: _welcome)."""
     t0 = time.time()
     tried_login = False
     while True:
@@ -1133,12 +1249,12 @@ def _clear(s: Screen, timeout: float = 90) -> None:
         boxes = s.ocr()
         w = s.window()
         dialog = bool(w) and w["rect"][2] < 0.7 * (s.main_window() or w)["rect"][2]      # un selector de archivos
-        modal = s.find("actualizar ajustes", boxes=boxes) or any(k in norm(b["t"]) for b in boxes for k in WIZARD)
+        modal = s.find("actualizar ajustes", boxes=boxes) or _in_wizard(boxes)
         if not modal and not dialog and _find_sidebar(s, boxes):
             # (un anuncio a la vista NO impide seguir: el de la columna derecha no tapa nada; si hay uno, se intenta
             # cerrar y se sigue. Prueba de 5 fotos, 26-nov-2026: exigir «sin anuncio» dejaba el paso esperando)
             _close_promo(s, boxes)
-            return
+            return boxes
         if any(k in norm(" ".join(b["t"] for b in boxes)) for k in LOGIN_WORDS) and not _sidebar(s, boxes):
             if not tried_login and _login(s, boxes):
                 tried_login = True
@@ -1187,11 +1303,31 @@ WIZARD = ("elige origen", "donde estan tus fotos", "nombra tu proyecto", "fotos 
           "donde quieres revisar")    # (20-dic-2026) la pregunta de después de descargar, si quedó abierta    # (asistente de nov-2026)
 
 
+def _in_wizard(boxes) -> bool:
+    """¿Hay un asistente o diálogo de Imagen abierto? (22-dic-2026, evento «Boda - 12 dic 2026» parado en el paso 4, 4
+    intentos) La bienvenida de una cuenta nueva dice «Acelera tu flujo de trabajo y concéntrate en lo que amas»: se
+    tomaba por el paso «Tu flujo de trabajo» del asistente y RawFlow pasaba 90 s intentando cerrar lo que no había."""
+    for b in boxes:
+        t = norm(b["t"])
+        if any(k in t for k in WIZARD) and not ("tu flujo de trabajo" in t and ("acelera" in t or "concentra" in t)):
+            return True
+    return False
+
+
+def _welcome(boxes) -> bool:
+    """La bienvenida de Imagen («¡Bienvenido, X! · Para empezar, sigue los pasos a continuación · Añadir perfil»). Sale
+    solo si la cuenta no tiene NI proyectos NI perfiles (visto en su código, 27.10.9): es nueva y le falta el perfil."""
+    t = norm(" ".join(b["t"] for b in boxes))
+    return (("bienvenid" in t or "welcome," in t) and any(k in t for k in (
+        "para empezar", "pasos a continuacion", "anade un perfil", "anadir perfil", "to get started", "add a profile"))
+        and not _in_wizard(boxes))
+
+
 def _close_wizard(s: Screen, boxes=None) -> bool:
     """Si quedó abierto un diálogo de Imagen (el asistente de «Nuevo proyecto», la vista previa de «Revisar Ediciones»
     o el de descarga: Esc no los cierra), se cierra con su ✕. Nunca se pulsa «Descargar». True si había alguno."""
     boxes = boxes if boxes is not None else s.ocr()
-    if not any(k in norm(b["t"]) for b in boxes for k in WIZARD):
+    if not _in_wizard(boxes):
         return False
     if any("proyecto aun no creado" in norm(b["t"]) for b in boxes):     # la pregunta ya está abierta: no otra ✕
         if _leave_wizard(s, boxes):
@@ -1269,10 +1405,36 @@ def _close_uploads(s: Screen) -> None:
         time.sleep(0.6)
 
 
+def _lit(log: Log):
+    """Pantallas encendidas mientras RawFlow maneja Imagen. (22-dic-2026, «Boda - 12 dic 2026», con «Apagar monitores»
+    puesto desde las 18:27) Imagen también es Chromium, como Luminar: con las pantallas apagadas deja de dibujar. Su
+    registro dice que abrió «Proyectos» a las 19:30:00 y la captura de las 19:30:44 seguía siendo, píxel a píxel, la de
+    las 19:22: RawFlow leía una foto vieja y el paso 4 no podía avanzar. Al acabar Imagen se apagan otra vez."""
+    if ws.MON_MODE[0]:
+        log("   (enciendo las pantallas mientras trabaja Imagen: apagadas, su ventana no se actualiza; al acabar se "
+            "apagan otra vez)")
+    return ws.displays_on()
+
+
+def _first_profile(s: Screen) -> bool:
+    """Cuenta nueva (la bienvenida a la vista): se le añade el perfil de siempre ANTES de crear el proyecto. Si no se
+    pudo, no pasa nada: _check_profile lo intenta otra vez dentro del proyecto y, si tampoco, dice cómo hacerlo."""
+    want = expected_profile()
+    tag = (account() or "?", want)
+    if tag in _PROFILE_ADDED:
+        return True
+    s.log("Imagen: esta cuenta es nueva (aún sin perfiles ni proyectos).")
+    if not _add_profile(s, want):
+        return False
+    _PROFILE_ADDED.add(tag)
+    return True
+
+
 def _open_projects(s: Screen) -> None:
-    """Imagen delante, sin ventanas a medias, en la lista de proyectos."""
+    """Imagen delante, sin ventanas a medias, en la lista de proyectos (y, en una cuenta nueva, con su perfil)."""
     _launch(s)
-    _clear(s)
+    if _welcome(_clear(s) or []):
+        _first_profile(s)
     side = _find_sidebar(s)
     if not side:
         raise UIError("No encuentro «Proyectos» en la barra lateral de Imagen.")
@@ -1339,12 +1501,13 @@ def warm_up(log: Log, should_stop=lambda: False) -> None:
     proyectos (anuncios y ventanas sueltas cerradas). No crea ni sube nada. El paso 4 la encuentra lista."""
     if no_apps():
         return
-    _open_projects(Screen(log, should_stop))
+    with _lit(log):
+        _open_projects(Screen(log, should_stop))
 
 
 def _columns(s: Screen, boxes) -> dict:
     """Dónde empieza cada columna de la lista (por sus títulos): así no depende del tamaño de la ventana."""
-    def col(name: str) -> Optional[float]:
+    def col(name: str) -> float | None:
         f = [b for b in boxes if norm(b["t"]).strip() == norm(name) and s.inside(b, (0.03, 0.08, 0.95, 0.2))]
         return f[0]["x"] if f else None
     x, _y, w, _h = s.rect
@@ -1371,7 +1534,7 @@ def _xv(k: str) -> str:
     return k.replace("xv", "w").replace("vv", "w")
 
 
-def _row(s: Screen, project: str, boxes) -> Optional[dict]:
+def _row(s: Screen, project: str, boxes) -> dict | None:
     """Caja del nombre EXACTO del proyecto en la lista (sin parecidos: «20 nov 2026» nunca vale por
     «20 nov 2026 #2»). Solo si Imagen recorta un nombre largo con «…», vale el principio."""
     c = _columns(s, boxes)
@@ -1382,7 +1545,7 @@ def _row(s: Screen, project: str, boxes) -> Optional[dict]:
         t, k = t.strip(), _ocr_key(t)
         return k == want or (t.endswith(("…", "...")) and len(k) >= 8 and want.startswith(k))
     hits = [b for b in cand if match(b["t"])]
-    rows: List[List[dict]] = []                       # un nombre largo puede salir partido en dos cajas de la fila
+    rows: list[list[dict]] = []                       # un nombre largo puede salir partido en dos cajas de la fila
     for b in sorted(cand, key=lambda q: (q["y"], q["x"])):
         for r in rows:
             if abs(r[0]["y"] - b["y"]) < 0.7 * b["h"]:
@@ -1415,7 +1578,7 @@ def _row_parts(s: Screen, row: dict, boxes):
 
 
 def _find_row(s: Screen, project: str, tries: int = 4):
-    boxes: List[dict] = []
+    boxes: list[dict] = []
     for k in range(tries):
         boxes = s.ocr(scale=2 if k % 2 else 1)            # (ampliada una vuelta sí y otra no: ver Screen.wait)
         r = _row(s, project, boxes)
@@ -1425,7 +1588,7 @@ def _find_row(s: Screen, project: str, tries: int = 4):
     return None, boxes
 
 
-def free_name(base: str, visible: List[str]) -> str:
+def free_name(base: str, visible: list[str]) -> str:
     """Primer nombre libre: base, «base n2», «base n3»… (los que se ven en Imagen y los que RawFlow ya creó).
     25-nov-2026: antes «base #2», pero el OCR de Windows NO lee «#2» en Imagen («25 nov 2026 #2» → «25 nov 2026», a
     cualquier tamaño y con el cursor donde sea): el nombre quedaba bien escrito y RawFlow creía que no (paso 4 parado
@@ -1473,14 +1636,14 @@ def _is_folder_label(t: str) -> bool:
     return t.rstrip(":") in ("carpeta", "folder") or t.startswith(("carpeta:", "folder:"))
 
 
-def _field_point(b: dict) -> Tuple[float, float]:
+def _field_point(b: dict) -> tuple[float, float]:
     """Dónde pulsar el campo de la ruta: a la derecha del rótulo; si la caja trae la ruta pegada, en medio de ella."""
     if len(norm(b["t"]).strip()) > len("carpeta:"):
         return b["x"] + b["w"] * 0.6, b["y"] + b["h"] / 2
     return b["x"] + b["w"] + 6 * b["h"], b["y"] + b["h"] / 2
 
 
-def _picker_parts(boxes, rect) -> Tuple[list, list]:
+def _picker_parts(boxes, rect) -> tuple[list, list]:
     """(rótulos «Carpeta:», botones «Elegir/Seleccionar carpeta») en la parte de abajo de la ventana `rect`."""
     if not rect:
         return [], []
@@ -1513,7 +1676,7 @@ def _picker_edit(s: Screen):
     return None
 
 
-def _same_path(a: Optional[str], b) -> bool:
+def _same_path(a: str | None, b) -> bool:
     return a is not None and a.strip().rstrip("\\/").lower() == str(b).strip().rstrip("\\/").lower()
 
 
@@ -1731,7 +1894,7 @@ def expected_profile() -> str:
         return PROFILE
 
 
-def _profile_seen(boxes: List[dict], want: str) -> Optional[str]:
+def _profile_seen(boxes: list[dict], want: str) -> str | None:
     """En el paso «Flujo de trabajo», la línea del perfil (la de «Cambiar perfil», dentro del diálogo: detrás está la
     lista de proyectos, que también dice «CLEAN & CRISP» en su columna Perfil). «ok» si en esa línea está `want`; si
     no, lo que se lee en ella; "" si no se ve ese bloque."""
@@ -1797,12 +1960,74 @@ def _library_card(s: Screen, boxes, want: str):
     return None
 
 
-def _add_profile(s: Screen, want: str) -> bool:
+def _profile_uid(want: str) -> str:
+    uid = account()
+    return f"{uid}|{want}" if uid else ""
+
+
+def profile_seen(want: str = "") -> str:
+    """El día en que RawFlow vio (o puso) el perfil en la cuenta de Imagen de ahora («2026-12-22»); "" si no consta.
+    Con otra cuenta no vale: cada una tiene los suyos."""
+    try:
+        got = json.loads(str(core.user_settings().value("imagen_perfil_visto", "") or "{}"))
+        return str(got.get(_profile_uid(want or expected_profile()), "")) if isinstance(got, dict) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _note_profile(want: str) -> None:
+    """Apunta que la cuenta de ahora tiene ese perfil (para que «Chequeo» no tenga que abrir Imagen cada vez)."""
+    try:
+        uid, st = _profile_uid(want), core.user_settings()
+        if not uid:
+            return
+        got = json.loads(str(st.value("imagen_perfil_visto", "") or "{}"))
+        got = got if isinstance(got, dict) else {}
+        got.pop(uid, None)
+        got[uid] = time.strftime("%Y-%m-%d")
+        st.setValue("imagen_perfil_visto", json.dumps(dict(list(got.items())[-20:]), ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def ensure_profile(log: Log, should_stop=lambda: False) -> tuple[bool, str]:
+    """«Chequeo» (⚙ › Programas, 22-dic-2026): abre Imagen, mira que la cuenta tenga su perfil y lo añade si falta. No
+    crea proyectos ni sube ni compra nada. «Usar para editar» vale para las dos cosas: si el perfil ya estaba, Imagen no
+    añade nada (visto en su código) y se sabe seguro que está. Si Imagen estaba cerrada, se cierra al acabar."""
+    want = expected_profile()
+    if no_apps():
+        return False, "en pruebas no se abre la app de Imagen"
+    if not available():
+        return False, "no encuentro la app de Imagen AI"
+    mine = not _running(EXE)
+    s = Screen(log, should_stop)
+    try:
+        with _lit(log):
+            _launch(s)
+            new = _welcome(_clear(s) or [])
+            if new:
+                log("Imagen: esta cuenta es nueva (aún sin perfiles ni proyectos).")
+            if not _add_profile(s, want, check=not new):
+                return False, (f"no pude poner el perfil «{want}»: añádelo a mano en Imagen (Perfiles de IA → Biblioteca "
+                               "de perfiles → «Usar para editar»)")
+            _PROFILE_ADDED.add((account() or "?", want))
+            log(f"Imagen: el perfil no trae herramientas; RawFlow marca en cada proyecto {tools_names()}.")
+            return True, f"«{want}» " + ("añadido" if new else "listo") + f" · {tools_text()}"
+    except UIError as e:
+        return False, str(e).rstrip(".")
+    finally:
+        if mine:
+            close_app(EXE)
+
+
+def _add_profile(s: Screen, want: str, check: bool = False) -> bool:
     """Añade a la cuenta un perfil de Talento con «Usar para editar» de la Biblioteca de perfiles (lo mismo que hace el
     usuario a mano; no cuesta nada: Imagen cobra por foto exportada, no por perfil). Nunca entra en la «Tienda de
-    perfiles» (esos se compran). True si lo pulsó y Imagen abrió su proyecto nuevo con ese perfil."""
+    perfiles» (esos se compran). True si lo pulsó y Imagen abrió su proyecto nuevo con ese perfil. `check`: no se sabe
+    si falta (el «Chequeo»); solo cambia lo que dice el registro."""
     try:
-        s.log(f"Imagen: el perfil «{want}» no está en esta cuenta; lo busco en la Biblioteca de perfiles…")
+        s.log(f"Imagen: compruebo el perfil «{want}» en la Biblioteca de perfiles…" if check else
+              f"Imagen: el perfil «{want}» no está en esta cuenta; lo busco en la Biblioteca de perfiles…")
         _clear(s)
         side = _find_sidebar(s)
         x0, y0, w, h = s.rect
@@ -1825,8 +2050,17 @@ def _add_profile(s: Screen, want: str) -> bool:
                     break
             if card:
                 s.click_box(card[1], after=2.0)
-                s.wait("Elige origen", "Dónde están tus fotos", "Origen de las fotos", "Nuevo proyecto", timeout=15)
-                s.log(f"Imagen: perfil «{want}» añadido a la cuenta.")
+                opened = ("Elige origen", "Dónde están tus fotos", "Origen de las fotos", "Nuevo proyecto")
+                got = s.wait(*opened, "Echa un vistazo antes", timeout=15)
+                if "echa un vistazo" in norm(got["t"]):
+                    # (22-dic-2026, visto en el código de Imagen 27.10.9) la primera vez que una cuenta usa un perfil puede
+                    # salir «Echa un vistazo antes de editar · Continuar · Comparar estilos», y hasta que no se pulsa
+                    # «Continuar» el perfil NO se añade
+                    s.log("   (Imagen propone ver una muestra antes: «Continuar»)")
+                    s.tap("Continuar", exact=True, timeout=8, after=2.0)
+                    s.wait(*opened, timeout=15)
+                s.log(f"Imagen: perfil «{want}» " + ("comprobado: está en la cuenta." if check else "añadido a la cuenta."))
+                _note_profile(want)
                 return True
             ws.scroll(x0 + 0.5 * w, y0 + 0.6 * h, -5)
             time.sleep(1.0)
@@ -1859,6 +2093,7 @@ def _check_profile(s: Screen) -> bool:
         seen = _profile_seen(boxes, want)
         if seen == "ok":
             s.log(f"Imagen: perfil {want}.")
+            _note_profile(want)
             return True
         if seen:
             break
@@ -1868,6 +2103,7 @@ def _check_profile(s: Screen) -> bool:
         if any("elegir perfil" in norm(b["t"]) for b in boxes):
             if _pick_profile(s, "Elegir perfil", want):
                 s.log(f"Imagen: no había perfil elegido; elijo {want}.")
+                _note_profile(want)
                 return True
             diag(s, "imagen-sin-perfil")
             # (20-dic-2026, «verifica que los perfiles siempre estén y si no están los creas») No está en la cuenta:
@@ -1905,13 +2141,20 @@ TOOLS_ON = {"recortar": "Composición", "enderezar": "Composición", "sujeto": "
 TOOLS_OFF = ("piel",)
 TOOL_NAMES = {"recortar": "Recortar", "enderezar": "Enderezar", "sujeto": "Máscara de sujeto",
               "piel": "Suavizar la piel", "dientes": "Blanquear los dientes", "fondo": "Máscara de fondo"}
+TOOL_API = {"recortar": "crop", "enderezar": "straighten", "sujeto": "subject_mask", "piel": "smooth_skin",
+            "dientes": "whiten_teeth", "fondo": "background_mask"}       # (como las llama Imagen en su registro)
+TOOL_SECTIONS = ("composicion", "limpieza", "retoque", "enmascaramiento")
+# Pantallas de pago que Imagen abre al marcar una herramienta que el plan no incluye (textos de su código, 27.10.9)
+TOOL_PAY = ("herramientas ia a tu plan", "costo por herramienta", "saca mas provecho de imagen", "planes de precios")
+_PLAN_FULL_RE = re.compile(r"tu plan incluye \d+ herramientas")       # (sale en ese paso al llegar al máximo)
+_TOOLS_PAID: set = set()          # {(cuenta, herramienta)} que el plan no deja: no se vuelve a pulsar en esta sesión
 _TOOL_KEYS = {"recortar": ("recort",), "enderezar": ("endere",), "sujeto": ("sujeto",), "piel": ("suaviz", "lapiel"),
               "dientes": ("dientes", "blanque"), "fondo": ("fondo",)}
 TOOL_ICON_PITCH = 0.88      # el círculo de marcar de cada fila: 0,88 filas a la izquierda de «Vista previa»…
 TOOL_ICON_FROM_TEXT = 5.8   # …o 5,8 filas a la derecha del nombre (medido en la captura del usuario: filas cada 52 px)
 
 
-def _tool_key(t: str) -> Optional[str]:
+def _tool_key(t: str) -> str | None:
     n = norm(t).replace(" ", "")
     for k, keys in _TOOL_KEYS.items():
         if any(x in n for x in keys):
@@ -1924,7 +2167,7 @@ def _chip_x(b: dict) -> bool:
     return norm(b["t"]).rstrip()[-1:] in ("x", "×")
 
 
-def _tool_layout(boxes: List[dict]):
+def _tool_layout(boxes: list[dict]):
     """Del paso «Herramientas de IA» leído: (elegidas {clave: su etiqueta de arriba}, filas {clave: caja del nombre en
     la lista}, x del círculo de marcar, cuántas dice el contador o None, cuántas «×» de etiqueta se leyeron). None si
     no se ve el paso."""
@@ -1937,6 +2180,9 @@ def _tool_layout(boxes: List[dict]):
         # «Herramientas seleccionadas» ni etiquetas: solo la lista («Recomendadas para Bodas») con sus ⊕. Esto se
         # tomaba por «no se ve el paso» y el proyecto se creó sin ninguna herramienta. Es «0 elegidas».
         head = [b for b in boxes if norm(b["t"]).replace(" ", "").startswith("recomendadaspara")]
+        if not head and vista:                     # (22-dic-2026) …o el título de la sección abierta, a su altura
+            head = [b for b in boxes if norm(b["t"]).strip() in TOOL_SECTIONS and b["x"] < vista[0]["x"]
+                    and abs(b["y"] - vista[0]["y"]) < 1.5 * vista[0]["h"]]
         if not head or not vista:
             return None
         lab = dict(head[0], t="", y=head[0]["y"] - 3 * head[0]["h"])      # (la lista empieza en ese título)
@@ -1969,7 +2215,170 @@ def _tool_layout(boxes: List[dict]):
     return chosen, rows, icon_x, (int(m.group(1)) if m else None), n_x
 
 
-def _set_tools(s: Screen, tries: int = 7) -> bool:
+def tools_names(keys=None) -> str:
+    """«Recortar, Enderezar, Máscara de sujeto…» (las que RawFlow marca, o las de `keys`)."""
+    return ", ".join(TOOL_NAMES[k] for k in (TOOLS_ON if keys is None else keys))
+
+
+def _tools_overlay(s: Screen, boxes: list[dict]) -> str:
+    """(22-dic-2026, leído en el código de Imagen 27.10.9) Lo que Imagen pone encima del paso «Herramientas de IA», sobre
+    todo recién instalada. → «quitado» (se cerró un aviso: leer otra vez) · «pago» (pide pagar por esa herramienta: Esc y
+    no se insiste) · «lleno» (el plan no deja más por proyecto) · "" (nada)."""
+    text = norm(" ".join(b["t"] for b in boxes))
+    if any(k in text for k in TOOL_PAY):
+        s.esc()                                    # (nunca se pulsa nada de esa ventana)
+        time.sleep(1.0)
+        return "pago"
+    side = lambda name: min((b for b in boxes if norm(b["t"]).strip(" @/").startswith(name)       # noqa: E731
+                             and "para" not in norm(b["t"])), key=lambda b: b["x"], default=None)
+    if "muestramelo" in text or "eliminar reflejos de gafas" in text:
+        # globo de novedad junto a «Retoque», encima de la lista: se va solo al abrir esa sección. («Muéstramelo» no:
+        # señala una herramienta que no se usa.)
+        tab, rec = side("retoque"), side("recomendadas")
+        if tab and rec and tab["x"] < rec["x"] + rec["w"]:
+            s.click_box(tab, after=0.8)
+            s.click_box(rec, after=0.8)
+            return "quitado"
+    ok = [b for b in boxes if norm(b["t"]).strip(" .·•") in ("entendido", "got it")]
+    if ok and ("no te convence" in text or _tool_layout(boxes) is None):
+        s.click_box(ok[0], after=0.8)              # «¿No te convence?» (al quitar una) y las presentaciones
+        return "quitado"
+    return "lleno" if _PLAN_FULL_RE.search(text) else ""
+
+
+def _put_tools(s: Screen) -> bool:
+    """_set_tools y, si no quedan a la primera, otra vez desde «Recomendadas» (22-dic-2026, «no pusiste las herramientas
+    que usa Clean & Crisp»): antes un aviso encima o una lectura mala bastaba para crear el proyecto sin ellas."""
+    if _set_tools(s, warn=False):
+        return True
+    s.log("   (las herramientas no quedaron a la primera: lo intento otra vez)")
+    try:
+        tab = [b for b in s.ocr(scale=2) if norm(b["t"]).strip(" @/") == "recomendadas"]
+    except UIError as e:
+        if "Cancelado" in str(e):
+            raise
+        tab = []
+    if tab:
+        s.click_box(min(tab, key=lambda b: b["x"]), after=1.0)
+    return _set_tools(s)
+
+
+_TOOLS_LOG_RE = re.compile(r'(?:writeAdvancedOptionsToStore[^\n]*?advancedOptions|createProjectInServerFn[^\n]*?ai_tools)'
+                           r'\\*":\{([^{}\n]*)\}')
+
+
+def tools_logged(text: str) -> list[str] | None:
+    """Las herramientas con las que Imagen creó el último proyecto, según su registro. None si no lo dice."""
+    got = _TOOLS_LOG_RE.findall(text)
+    if not got:
+        return None
+    return [k for k, name in TOOL_API.items() if re.search(r'"' + name + r'\\*":\s*true', got[-1])]
+
+
+def tools_noted() -> dict:
+    """Lo que quedó del último proyecto de RawFlow en la cuenta de ahora: {"dia": "2026-12-22", "estan": [claves]} y, ya
+    bajadas sus ediciones, "fotos" y "vistas" ({clave: en cuántas fotos se ve})."""
+    try:
+        got = json.loads(str(core.user_settings().value("imagen_herramientas", "") or "{}")).get(account() or "", {})
+        return got if isinstance(got, dict) and (isinstance(got.get("estan"), list) or "vistas" in got) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def tools_now() -> list[str] | None:
+    """(23-dic-2026) Las herramientas que Imagen tiene marcadas AHORA MISMO para el tipo de foto de los eventos, según lo que
+    ella guarda en este equipo (imagen_datos; no se abre la app). None si no consta: cuenta sin estrenar aquí."""
+    if no_apps():
+        return None
+    try:
+        from rawflow import imagen, imagen_datos
+        kind = str(core.user_settings().value("imagen_type", "") or imagen.DEFAULT_TYPE)
+        got = imagen_datos.tools(account() or "", imagen.PHOTO_TYPES.get(kind, "WEDDING"))
+    except Exception:  # noqa: BLE001
+        return None
+    return None if got is None else [k for k, name in TOOL_API.items() if got.get(name)]
+
+
+def tools_text() -> str:
+    """Para «Chequeo» (corto: su línea tiene unas 50 letras). No viven en el perfil ni en la cuenta: Imagen las guarda en el
+    equipo al crear cada proyecto. Primero, lo que tiene marcado ahora; si no consta, lo del último evento."""
+    n, now, got = len(TOOLS_ON), tools_now(), tools_noted()
+    have = now if now is not None else got.get("estan")
+    if have is None:
+        return f"{n} herramientas por evento"
+    lost = [k for k in TOOLS_ON if k not in have]
+    if lost:
+        return f"{'ahora' if now is not None else 'último evento'} sin {tools_names(lost)}"
+    return f"con sus {n} herramientas"
+
+
+TOOLS_FEW = {"dientes": 150}          # con menos fotos que estas, que no salga en ninguna no dice nada (dientes: han de verse)
+TOOLS_FEW_REST = 20
+
+
+def _tools_in_photos(log: Log, dngs: list[Path]) -> dict[str, int]:
+    """(23-dic-2026) Lo que de verdad cuenta: en cuántas fotos dejó Imagen cada herramienta, leído en los DNG ya bajados. Se
+    dice en el registro, se guarda para el «Chequeo» y, si una que debía estar no sale en ninguna, se avisa."""
+    try:
+        n, got = len(dngs), core.imagen_tools_in(dngs)
+    except Exception:  # noqa: BLE001              (contar no para un evento)
+        return {}
+    log("Imagen: herramientas vistas en las fotos: "
+        + " · ".join(f"{TOOL_NAMES[k]} {got[k]:,}" for k in TOOLS_ON) + f" (de {n:,}).")
+    lost = [k for k in TOOLS_ON if not got[k] and n >= TOOLS_FEW.get(k, TOOLS_FEW_REST)]
+    extra = [k for k in TOOLS_OFF if got.get(k)]
+    if lost:
+        log(f"⚠ Imagen no aplicó {tools_names(lost)} en ninguna de las {n:,} fotos: en su app, «Editar de nuevo» deja "
+            "elegir las herramientas.")
+    if extra:
+        log(f"⚠ Imagen aplicó también {tools_names(extra)} en {got[extra[0]]:,} fotos (de la piel ya se encarga Retouch4me).")
+    try:
+        uid, st = account(), core.user_settings()
+        if uid:
+            old = json.loads(str(st.value("imagen_herramientas", "") or "{}"))
+            old = old if isinstance(old, dict) else {}
+            mine = old.pop(uid, None)
+            mine = mine if isinstance(mine, dict) else {}
+            old[uid] = dict(mine, dia=time.strftime("%Y-%m-%d"), fotos=n, vistas={k: v for k, v in got.items() if v})
+            st.setValue("imagen_herramientas", json.dumps(dict(list(old.items())[-20:]), ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
+    return got
+
+
+def _confirm_tools(s: Screen, mark, wait: float = 8.0) -> bool | None:
+    """Tras «Crear proyecto»: lo que Imagen apuntó en su registro, que no depende de leer la pantalla. True si lleva las que
+    debe; False (y se avisa) si no; None si su registro no lo dice."""
+    if no_apps():
+        return None
+    got, t0 = None, time.time()
+    while got is None and time.time() - t0 < wait and not s.should_stop():
+        got = tools_logged(_log_since(mark))
+        if got is None:
+            time.sleep(0.5)
+    if got is None:
+        return None
+    try:
+        uid, st = account(), core.user_settings()
+        if uid:
+            old = json.loads(str(st.value("imagen_herramientas", "") or "{}"))
+            old = old if isinstance(old, dict) else {}
+            old.pop(uid, None)
+            old[uid] = {"dia": time.strftime("%Y-%m-%d"), "estan": got}
+            st.setValue("imagen_herramientas", json.dumps(dict(list(old.items())[-20:]), ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
+    lost, extra = [k for k in TOOLS_ON if k not in got], [k for k in TOOLS_OFF if k in got]
+    if not lost and not extra:
+        s.log(f"Imagen: su registro confirma el proyecto con {tools_names()}.")
+        return True
+    s.log("⚠ Imagen creó el proyecto" + (f" sin {tools_names(lost)}" if lost else "")
+          + (f" con {tools_names(extra)}" if extra else "") + " (lo dice su registro): en Imagen puedes cambiarlo con "
+          "«Editar de nuevo».")
+    return False
+
+
+def _set_tools(s: Screen, tries: int = 7, warn: bool = True) -> bool:
     """Deja marcadas TOOLS_ON y quitada TOOLS_OFF antes de «crear proyecto». Quitar: la «×» de su etiqueta (o su
     círculo); poner: el círculo de su fila (si no está en la lista, su sección de la izquierda). Se comprueba leyendo
     otra vez las etiquetas. Si no se logra, se avisa y el proyecto se crea igual (el evento no se para por esto)."""
@@ -1979,13 +2388,24 @@ def _set_tools(s: Screen, tries: int = 7) -> bool:
     # y otra por trozos) den las mismas etiquetas, todas con su «×»; y cada herramienta que se marca se comprueba al
     # momento: si su etiqueta no aparece, se deshace el clic (por si estaba puesta y era el OCR el que no la leía).
     log = s.log
-    boxes: List[dict] = []
-    prev, failed = None, set()
+    boxes: list[dict] = []
+    uid = account() or "?"
+    prev, failed, plan_full = None, {k for k in TOOLS_ON if (uid, k) in _TOOLS_PAID}, False
+    last_add = ""
     read = lambda j: s.ocr(scale=2) if j % 2 == 0 else s.ocr_tiles(3)    # noqa: E731
     for i in range(tries):
         if s.should_stop():
             raise UIError("Cancelado.")
         boxes = read(i)
+        over = _tools_overlay(s, boxes)
+        if over == "pago" and last_add:
+            log(f"⚠ Imagen: tu plan no incluye «{TOOL_NAMES[last_add]}» y pide pagar por ella: no la pongo.")
+            _TOOLS_PAID.add((uid, last_add))
+            failed.add(last_add)
+        if over in ("pago", "quitado"):
+            prev = None
+            continue
+        plan_full = over == "lleno"
         lay = _tool_layout(boxes)
         if lay is None:
             prev = None
@@ -2006,7 +2426,7 @@ def _set_tools(s: Screen, tries: int = 7) -> bool:
                 continue
             prev = None                            # tras tocar algo, otras dos lecturas iguales
         missing = [k for k in TOOLS_ON if k not in chosen]
-        add = [k for k in missing if k not in failed]
+        add = [k for k in missing if k not in failed and not plan_full]      # (con el plan lleno, pulsar abre la de pago)
         drop = [k for k in TOOLS_OFF if k in chosen]
         if not add and not drop:
             if missing:                            # no se pudo comprobar alguna: se avisa
@@ -2025,9 +2445,14 @@ def _set_tools(s: Screen, tries: int = 7) -> bool:
         for k in add:
             if k in rows and icon_x is not None:
                 s.click(icon_x, rows[k]["y"] + rows[k]["h"] / 2)
+                last_add = k
                 time.sleep(0.6)
+                boxes2 = read(i)
+                text2 = norm(" ".join(b["t"] for b in boxes2))
+                if any(x in text2 for x in TOOL_PAY) or _PLAN_FULL_RE.search(text2):
+                    break                          # (22-dic-2026) el plan no deja más: lo resuelve la vuelta siguiente
                 if not sure:                       # sin contador: ¿salió su etiqueta? Si no, se deja como estaba
-                    lay2 = _tool_layout(read(i))
+                    lay2 = _tool_layout(boxes2)
                     if lay2 is None or k not in lay2[0]:
                         r2 = (lay2[1].get(k) if lay2 else None) or rows[k]
                         x2 = lay2[2] if lay2 and lay2[2] is not None else icon_x
@@ -2056,6 +2481,10 @@ def _set_tools(s: Screen, tries: int = 7) -> bool:
             log("Imagen: herramientas " + ", ".join(TOOL_NAMES[k] for k in TOOLS_ON)
                 + " (sin " + ", ".join(TOOL_NAMES[k] for k in TOOLS_OFF) + ").")
             return True
+    if not warn:
+        return False
+    if plan_full:
+        log("⚠ Imagen: tu plan no deja poner más herramientas en un proyecto.")
     diag(s, "imagen-herramientas", boxes)
     log("⚠ Imagen: no pude dejar las herramientas de IA como deben ("
         + ", ".join(TOOL_NAMES[k] for k in TOOLS_ON) + "; sin " + ", ".join(TOOL_NAMES[k] for k in TOOLS_OFF)
@@ -2115,7 +2544,8 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
         # («Herramientas» / «IA»): con los textos viejos el paso 4 se paraba siempre aquí. «Herramientas de IA» no
         # sirve de señal (sale en la barra de pasos desde el principio); «Recomendadas» solo está en este paso.
         s.wait("Herramientas seleccionadas", "Herramientas IA", "Recomendadas", timeout=30)
-        _set_tools(s)                                         # (15-dic-2026) las herramientas que quiere el usuario
+        _put_tools(s)                                         # (15-dic-2026) las herramientas que quiere el usuario
+        mark = _log_mark()
         # el botón a veces se lee partido («crear» · «royecto»): si no sale entero, vale «crear» (el de más abajo)
         s.tap("crear proyecto", "crear", timeout=10, pick=-1, after=2.5)
     except UIError:
@@ -2125,6 +2555,7 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
         _forget(project)
         raise
     pfile.write_text(project, encoding="utf-8")
+    _confirm_tools(s, mark)                                   # (22-dic-2026) ¿con qué herramientas se creó de verdad?
     log(f"Imagen: subiendo y editando «{project}»…")
     return project
 
@@ -2141,7 +2572,7 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
     total = sum(p.stat().st_size for p in dngs) or 1
     up0 = edit_t0 = None
     t0, last, lost, said = time.time(), "", 0, ""
-    scale = 1
+    scale, cards, mute = 1, 0, 0
     while True:
         if s.should_stop():
             raise UIError("Cancelado.")
@@ -2149,6 +2580,13 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
             raise UIError("Imagen tardó demasiado en editar. Revisa el proyecto en la app.")
         _close_uploads(s)
         boxes = s.ocr(scale=scale)
+        # (23-dic-2026, «Boda - 12 dic 2026»: terminó de editar a las 00:33 y RawFlow siguió esperando hasta la 01:46) El
+        # PRIMER proyecto de una cuenta nueva sale en TARJETAS: _open_projects miró la vista cuando aún no había ninguno.
+        # En una tarjeta el estado va debajo del nombre, no en su columna, y no se leía nunca: se pasa a la lista aquí.
+        if cards < 3 and _is_grid(s, boxes):
+            cards += 1
+            _list_view(s, boxes)
+            continue
         row = _row(s, project, boxes)
         if row is None:
             # 9-dic-2026 (evento real, 2 veces): a tamaño normal el OCR lee «XV años» como «W años»; ampliada ×2, bien.
@@ -2173,6 +2611,14 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
         st, got, buttons = _row_parts(s, row, boxes)
         nst = norm(st)
         btn = norm(" ".join(b["t"] for b in buttons))
+        # El proyecto se ve pero no dice nada (otra vista, algo encima…): se vuelve a abrir la lista al minuto, y luego
+        # cada vez más espaciado. Antes se esperaba callado hasta los 90 minutos.
+        mute = 0 if nst.strip() or btn.strip() else mute + 1
+        if mute in (15, 60, 240):
+            log("   (Imagen: el proyecto sale pero su estado no se lee: vuelvo a abrir la lista)")
+            diag(s, "proyecto-sin-estado", boxes)
+            _open_projects(s)
+            continue
         m = re.search(r"(\d{1,3})\s*%", st)
         if "subiendo" in nst and m:
             pct = min(100, int(m.group(1))) / 100
@@ -2187,9 +2633,10 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
                 from rawflow.timing import Countdown
                 left = _UP_LEFT.setdefault(up0[0], Countdown()).update(left, now) or left
             _prog(0.02 + 0.30 * pct)
-            log(f"Subiendo a Imagen: {int(pct * 100)}%  ·  {speed / 1e6:.1f} MB/s"
-                + (f"  ·  quedan {_mmss(left)}" if left else ""))
-            live.set("subida", f"{speed / 1e6:.1f} MB/s  ·  {int(pct * 100)} %" + (f"  ·  quedan {_mmss(left)}" if left else ""))
+            # (23-dic-2026) la velocidad, solo cuando ya se ha medido (con pocas fotos decía «100%  ·  0.0 MB/s»)
+            vel, queda = f"{speed / 1e6:.1f} MB/s  ·  " if speed else "", f"  ·  quedan {_mmss(left)}" if left else ""
+            log(f"Subiendo a Imagen: {int(pct * 100)}%" + ("  ·  " + vel[:-5] if vel else "") + queda)
+            live.set("subida", f"{vel}{int(pct * 100)} %{queda}")
         elif any(k in nst for k in ("edicion", "editando", "procesando")) and "ediciones" not in btn:
             if up0 and not edit_t0 and up0[1] < 0.9:      # subida vista de principio a fin: su velocidad real
                 from rawflow.timing import record
@@ -2231,7 +2678,7 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
 
 
 # ------------------------------------------------------------------ descargar las ediciones (COBRA)
-def _log_file() -> Optional[Path]:
+def _log_file() -> Path | None:
     try:
         logs = sorted(LOGS.glob("renderer*.log"), key=lambda p: p.stat().st_mtime)
     except OSError:
@@ -2312,7 +2759,7 @@ TRIAL_CHECK = 4.0                                      # s que se espera el prec
 TRIAL_ERR = "Imagen no deja descargar las ediciones"
 
 
-def trial_block(mark) -> Optional[str]:
+def trial_block(mark) -> str | None:
     """Si Imagen bloqueó (o va a bloquear) la descarga por la prueba agotada después de `mark`: el aviso para el
     evento; si no, None."""
     for line in reversed(_log_since(mark).splitlines()):
@@ -2320,7 +2767,7 @@ def trial_block(mark) -> Optional[str]:
             q = re.search(r'"photos_left_before_export":(-?\d+)', line)
             t = re.search(r'"photos_for_trial":(\d+)', line)
             n = re.search(r'"(?:images|deliverable|billable)":(\d+)', line)
-            mil = lambda v: f"{int(v):,}".replace(",", ".")    # noqa: E731
+            mil = lambda v: f"{int(v):,}"                      # noqa: E731
             quedan = (f"quedan {mil(max(0, int(q.group(1))))}" + (f" de {mil(t.group(1))}" if t else "")
                       + " fotos de prueba") if q else "la prueba se agotó"
             pide = f" y este proyecto tiene {mil(n.group(1))}" if n else ""
@@ -2340,7 +2787,7 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
     row, boxes = _find_row(s, project)
     if not row:
         raise UIError(f"No encuentro el proyecto «{project}» en Imagen.")
-    rev: List[dict] = []
+    rev: list[dict] = []
     # (20-dic-2026: en los tres eventos del día las 6 lecturas fallaron y se acabó pulsando por su sitio: 5 s perdidos
     # cada vez. Con dos basta: si la fila dice que está lista, el botón está en su columna.)
     for k in range(2):          # el botón es blanco sobre rojo: a tamaño real el OCR a veces no lo lee (25-nov-2026)
@@ -2409,7 +2856,7 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
         raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{ev.name}».")
 
 
-def _tap_download_all(s: Screen, seen: Optional[dict]) -> None:
+def _tap_download_all(s: Screen, seen: dict | None) -> None:
     """En la vista previa («Esto es lo que te espera»): pulsa «Descargar todas las ediciones». Abre el diálogo de
     descarga (no descarga ni cobra todavía)."""
     boxes = s.ocr(scale=2)
@@ -2435,7 +2882,7 @@ def _tap_download_all(s: Screen, seen: Optional[dict]) -> None:
     time.sleep(1.2)
 
 
-def _download_button(s: Screen, boxes) -> Optional[dict]:
+def _download_button(s: Screen, boxes) -> dict | None:
     """El BOTÓN rojo «Descargar ediciones» del diálogo de descarga (None si el diálogo no está abierto).
     25-nov-2026 (visto en vivo, descarga que nunca arrancaba): el OCR lee el botón (blanco sobre rojo) a trozos,
     «Desca» + «ar ediciones»; lo único que leía entero era el TÍTULO del diálogo, que se llama igual, y el clic iba
@@ -2460,7 +2907,7 @@ def _download_button(s: Screen, boxes) -> Optional[dict]:
     return {"t": "Descargar ediciones", "x": cx - 2 * e["h"], "y": cy - e["h"] / 2, "w": 4 * e["h"], "h": e["h"]}
 
 
-def _report_real(dngs: List[Path], since: float = 0.0, base: int = 0) -> int:
+def _report_real(dngs: list[Path], since: float = 0.0, base: int = 0) -> int:
     """(9-dic-2026, evento real «XV años»: la pantalla decía «145 / 233» con 0 DNG editados) Cuántos DNG llevan YA la
     edición de Imagen, contados uno a uno (233 DNG: 0,01 s). La pantalla de proceso enseña esta cuenta, no una sacada
     del % del paso; y lo que queda, del RITMO real (`base` editados al pulsar, a la hora `since`)."""
@@ -2475,7 +2922,7 @@ def _report_real(dngs: List[Path], since: float = 0.0, base: int = 0) -> int:
     return done
 
 
-def _await_download(s: Screen, dng_dir: Path, mark, dngs: List[Path]):
+def _await_download(s: Screen, dng_dir: Path, mark, dngs: list[Path]):
     """Espera a que Imagen termine de bajar las ediciones (su registro dice al momento si fue bien o mal). Si
     pregunta dónde revisar, se elige «Bridge (Adobe Camera Raw)»."""
     t0, t_ok, asked = time.time(), None, False
@@ -2562,7 +3009,7 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
     DNG, comprobadas una a una."""
     log = s.log
     dngs = sorted(dng_dir.glob("*.dng"))
-    falta: List[Path] = list(dngs)
+    falta: list[Path] = list(dngs)
     # 9-dic-2026: lo que falla ANTES de que Imagen empiece a bajar (el diálogo no sale, el botón no se lee, el clic no
     # entra) no ha descargado ni cobrado nada: se reabre al momento, hasta NOSTART_EXTRA veces, sin gastar intentos
     # ni esperar. Antes, «No encuentro el botón» paraba el paso entero y un clic perdido costaba ~8 min.
@@ -2631,6 +3078,7 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
             if base == 0:                                   # descarga entera de principio a fin: lo que tardó de verdad
                 from rawflow.timing import record
                 record("descarga", len(dngs), 0, took)
+            _tools_in_photos(log, dngs)
             return
         why = " ".join(x for x in (res or ("sin respuesta de Imagen",)) if isinstance(x, str) and x).strip()
         log(f"⚠ Imagen: la descarga de ediciones falló ({why}): {len(dngs) - len(falta)} de {len(dngs)} DNG "
@@ -2668,38 +3116,39 @@ def edit(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: Fals
     if no_apps():
         raise UIError("RAWFLOW_SIN_APPS=1: en pruebas no se maneja la app de Imagen.")
     s = Screen(log, should_stop)
-    _open_projects(s)
-    row = None
-    if prev:
-        row, boxes = _find_row(s, prev)
-        if row is None:
-            # (20-dic-2026) Tras agotarse la prueba el usuario entró con OTRA cuenta de Imagen: el proyecto de este
-            # evento está en la de antes y aquí no saldrá nunca («Reintentar» fallaba siempre). Si el registro de
-            # Imagen dice que se creó con otra cuenta, se crea de nuevo en esta.
-            was, cur = project_account(prev), account()
-            if not (was and cur and was != cur):
-                # ya se creó (y se subió) ese proyecto: NUNCA se crea otro igual, que se cobraría dos veces
-                raise UIError(f"No encuentro el proyecto «{prev}» en la lista de Imagen.")
-            log(f"Imagen: «{prev}» se creó con otra cuenta de Imagen; en la de ahora no está: lo creo de nuevo aquí.")
-            pfile.unlink(missing_ok=True)
-            _forget(prev)
-            prev = ""
-    if prev:
-        got = _row_parts(s, row, boxes)[1]
-        if got is not None and got < len(dngs):
-            pfile.unlink(missing_ok=True)
-            raise UIError(f"Imagen solo tiene {got} de {len(dngs)} fotos en «{prev}»: se crea un proyecto nuevo con todas.")
-        project = prev
-        log(f"Imagen: retomo el proyecto «{project}» (no se crea otro).")
-    else:
-        project = free_name(project or Path(event_dir).name, [b["t"] for b in s.ocr()])
-        project = _create_project(s, dng_dir, project, photo_type, pfile)
-    if warm_bridge:
-        _warm_bridge(s, dngs)                        # mientras Imagen edita en la nube (~2 min sin hacer nada)
-    _wait_ready(s, dng_dir, project, wait_minutes)
-    if not charge_ok:
-        raise UIError("Imagen terminó de editar; falta descargar las ediciones (cobra).")
-    _download_edits(s, dng_dir, project)
+    with _lit(log):
+        _open_projects(s)
+        row = None
+        if prev:
+            row, boxes = _find_row(s, prev)
+            if row is None:
+                # (20-dic-2026) Tras agotarse la prueba el usuario entró con OTRA cuenta de Imagen: el proyecto de este
+                # evento está en la de antes y aquí no saldrá nunca («Reintentar» fallaba siempre). Si el registro de
+                # Imagen dice que se creó con otra cuenta, se crea de nuevo en esta.
+                was, cur = project_account(prev), account()
+                if not (was and cur and was != cur):
+                    # ya se creó (y se subió) ese proyecto: NUNCA se crea otro igual, que se cobraría dos veces
+                    raise UIError(f"No encuentro el proyecto «{prev}» en la lista de Imagen.")
+                log(f"Imagen: «{prev}» se creó con otra cuenta de Imagen; en la de ahora no está: lo creo de nuevo aquí.")
+                pfile.unlink(missing_ok=True)
+                _forget(prev)
+                prev = ""
+        if prev:
+            got = _row_parts(s, row, boxes)[1]
+            if got is not None and got < len(dngs):
+                pfile.unlink(missing_ok=True)
+                raise UIError(f"Imagen solo tiene {got} de {len(dngs)} fotos en «{prev}»: se crea un proyecto nuevo con todas.")
+            project = prev
+            log(f"Imagen: retomo el proyecto «{project}» (no se crea otro).")
+        else:
+            project = free_name(project or Path(event_dir).name, [b["t"] for b in s.ocr()])
+            project = _create_project(s, dng_dir, project, photo_type, pfile)
+        if warm_bridge:
+            _warm_bridge(s, dngs)                        # mientras Imagen edita en la nube (~2 min sin hacer nada)
+        _wait_ready(s, dng_dir, project, wait_minutes)
+        if not charge_ok:
+            raise UIError("Imagen terminó de editar; falta descargar las ediciones (cobra).")
+        _download_edits(s, dng_dir, project)
     falta = core.without_imagen(dngs)
     if falta:
         raise UIError(f"Imagen no puso sus ediciones en {len(falta)} de {len(dngs)} DNG ({falta[0].name}…).")
@@ -2711,7 +3160,7 @@ def edit(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: Fals
 BRIDGE_EXE = "Adobe Bridge.exe"
 
 
-def bridge_path() -> Optional[Path]:
+def bridge_path() -> Path | None:
     if no_apps():
         return None
     from rawflow import programas
@@ -2723,7 +3172,7 @@ def clean_exports(out_dir: Path) -> int:
     la sustituye (nunca quedan fotos repetidas). Devuelve cuántas fotos hay."""
     for p in sorted(out_dir.glob("*.jpg")):
         if "-DxO" in p.stem:
-            os.replace(p, out_dir / (p.stem.split("-DxO")[0] + ".jpg"))
+            core.replace_retry(p, out_dir / (p.stem.split("-DxO")[0] + ".jpg"))   # (abierta un instante: insiste)
     return len([p for p in out_dir.glob("*.jpg") if "-DxO" not in p.stem])
 
 
@@ -2752,7 +3201,7 @@ def _hold_on_work(exe: str, should_stop, seconds: float = 240.0) -> None:
     threading.Thread(target=loop, daemon=True, name=f"{exe}-en-el-monitor-de-trabajo").start()
 
 
-def _warm_bridge(s: Screen, dngs: List[Path]) -> None:
+def _warm_bridge(s: Screen, dngs: list[Path]) -> None:
     """27-nov-2026 (más rápido): Bridge se abre ANTES, mientras Imagen edita en la nube, en una carpeta aparte con UNA
     copia de un DNG: arranca y calienta su motor de Camera Raw (en frío, las primeras ~11 fotos salían a 5,5 s en vez
     de 1,8). Nunca abre la carpeta de los DNG de verdad (Imagen va a escribir en ellos sus ediciones). Sin clics: si
@@ -2780,7 +3229,7 @@ BRIDGE_QUEUE_STALL = 180.0     # s sin que baje la cola de exportación de otro 
 BRIDGE_QUEUE_MAX = 20 * 60.0   # s como mucho esperando a que Bridge acabe lo suyo
 
 
-def _bridge_queue(boxes) -> Optional[int]:
+def _bridge_queue(boxes) -> int | None:
     """«Ajuste preestablecido · 1 trabajo, 437 archivos» (panel Exportar de Bridge) → 437. None si no hay cola."""
     for b in boxes:
         m = re.search(r"trabajos?\s*,?\s*(\d[\d.]*)\s*archivos?", norm(b["t"]))
@@ -2905,7 +3354,7 @@ def _ocr_fold(t: str) -> str:
     return _xv(_key(t)).translate(_OCR_FOLD)
 
 
-def _bridge_here(boxes, folder: str) -> List[dict]:
+def _bridge_here(boxes, folder: str) -> list[dict]:
     """Rótulos que dicen el nombre de la carpeta que Bridge debe mostrar (barra de ruta, título de la ventana).
     9-dic-2026 (boda de 299 fotos, monitor de 1080p): el OCR leía «RawFIow faltan en Bridge» (I mayúscula por l) y la
     reexportación de la foto que faltaba fallaba 4 veces con «Bridge no muestra los DNG», con Bridge mostrándola."""
@@ -2918,7 +3367,7 @@ def _shot_key(stem: str) -> str:
     return _ocr_fold(stem.split("-")[0])
 
 
-def _thumbs(s: Screen, boxes, stems: List[str]) -> List[dict]:
+def _thumbs(s: Screen, boxes, stems: list[str]) -> list[dict]:
     """Rótulos de las miniaturas de los DNG en el panel de contenido (por el principio de su nombre).
     15-dic-2026 («XV años - 5 dic 2026», 544 tomas «_MG_» de Canon: el evento se paró con «Bridge no muestra los DNG»
     con los 699 DNG en pantalla): se comparaban los 7 primeros caracteres, que en «_MG_0755-DxO» ya llegan a la «D» de
@@ -2936,7 +3385,7 @@ def _thumbs(s: Screen, boxes, stems: List[str]) -> List[dict]:
     return [b for b in boxes if ok(b["t"]) and s.inside(b, (0.12, 0.2, 0.9, 0.95))]
 
 
-def _bridge_export_button(s: Screen, tries: int = 4) -> Optional[dict]:
+def _bridge_export_button(s: Screen, tries: int = 4) -> dict | None:
     """El botón azul «Exportar» del diálogo de exportación de Bridge (arriba a la derecha, sobre «Cancelar»).
     25-nov-2026 (visto en vivo, evento parado con las ediciones ya bajadas): el OCR lee ese botón (blanco sobre azul)
     como «capono» o «Expottor», nunca «Exportar» exacto. Vale un parecido; y si ni eso, está justo ENCIMA de
@@ -2987,7 +3436,7 @@ MISSING_DIR = "RawFlow faltan en Bridge"     # (dentro de «2 DNGs») enlaces a 
 _HIDDEN = 0x2                                # FILE_ATTRIBUTE_HIDDEN
 
 
-def _attrs(p: Path) -> Optional[int]:
+def _attrs(p: Path) -> int | None:
     if os.name != "nt":
         return None
     import ctypes
@@ -3002,7 +3451,7 @@ def _set_attrs(p: Path, a: int) -> bool:
     return bool(ctypes.windll.kernel32.SetFileAttributesW(str(p), ctypes.c_uint32(a)))
 
 
-def _hide_markers(folder: Path) -> List[Path]:
+def _hide_markers(folder: Path) -> list[Path]:
     """Oculta (atributo «oculto» de Windows) las marcas internas «.rawflow_*» de la carpeta que Bridge va a exportar.
     10-dic-2026 («Boda - 5 dic 2026»): Ctrl+A en Bridge las seleccionaba junto a los DNG y se mandaban a exportar
     (1113 archivos para 1111 fotos; «.rawflow_imagen_ok» y «.rawflow_imagen_proyecto» fallaban). Bridge no muestra
@@ -3018,7 +3467,7 @@ def _hide_markers(folder: Path) -> List[Path]:
     return done
 
 
-def _show_markers(folder: Path, only: Optional[List[Path]] = None) -> None:
+def _show_markers(folder: Path, only: list[Path] | None = None) -> None:
     """Quita el «oculto» a las marcas «.rawflow_*» (las de `only`, o todas las de `folder`: las que dejó ocultas un
     RawFlow cerrado a la fuerza en plena exportación)."""
     for p in (only if only is not None else folder.glob(".rawflow*")):
@@ -3041,7 +3490,7 @@ def _jpeg_complete(p: Path) -> bool:
         return False
 
 
-def _missing_dngs(dng_dir: Path, out_dir: Path) -> List[Path]:
+def _missing_dngs(dng_dir: Path, out_dir: Path) -> list[Path]:
     """DNG de `dng_dir` sin su JPEG completo en `out_dir` (los JPEG cortados a medias se borran: no valen)."""
     clean_exports(out_dir) if out_dir.is_dir() else None
     want = {core.dng_base(q): q for q in dng_dir.glob("*.dng")}
@@ -3052,11 +3501,11 @@ def _missing_dngs(dng_dir: Path, out_dir: Path) -> List[Path]:
         if _jpeg_complete(p):
             have.add(p.stem.lower())
         else:
-            p.unlink(missing_ok=True)
+            core.unlink_retry(p)
     return sorted(q for k, q in want.items() if k not in have)
 
 
-def _link_missing(dng_dir: Path, missing: List[Path]) -> Optional[Path]:
+def _link_missing(dng_dir: Path, missing: list[Path]) -> Path | None:
     """«2 DNGs/RawFlow faltan en Bridge» con enlaces (instantáneos, sin ocupar disco) a esos DNG y sus .xmp.
     None si el disco no deja hacer enlaces (entonces se exporta todo, como antes)."""
     import shutil
@@ -3095,8 +3544,8 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progre
     if sub is None:
         s.log("   (no puedo hacer enlaces en este disco: Bridge exporta todas otra vez)")
         return _bridge_export_dir(s, dng_dir, out_dir, expected, progress)
-    s.log(f"Bridge: ya había {len(dngs) - len(missing)} de {len(dngs)} JPEG (se quedan); exporto los {len(missing)} "
-          "que faltan.")
+    s.log(f"Bridge: ya había {len(dngs) - len(missing)} de {len(dngs)} JPEG (se quedan); exporto "
+          + (f"los {len(missing)} que faltan." if len(missing) != 1 else "el que falta."))
     try:
         _bridge_export_dir(s, sub, out_dir, len(missing), progress)
     finally:
@@ -3105,7 +3554,7 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progre
     return clean_exports(out_dir)
 
 
-def _bridge_items(boxes) -> Optional[int]:
+def _bridge_items(boxes) -> int | None:
     """«262 elementos, 262 seleccionados» → 262 (cuántas lista Bridge en la carpeta). None si no se lee."""
     for b in boxes:
         m = re.search(r"(\d[\d.]*)\s*(?:elementos?|items?)\b", norm(b["t"]))
@@ -3134,7 +3583,7 @@ def _bridge_wait_listed(s: Screen, want: int) -> None:
         time.sleep(1.0)
 
 
-def _bridge_selected(boxes) -> Optional[int]:
+def _bridge_selected(boxes) -> int | None:
     """«120 elementos, 120 seleccionados - 2,81 GB» (barra de estado de Bridge) → 120. None si no se lee.
     (7-dic-2026, prueba completa) «7 elementos» a secas = NINGUNA seleccionada (antes None: se exportaba sin nada
     elegido, Bridge no abría la exportación y el paso fallaba 4 veces con «No se abrió Exportación personalizada»)."""
@@ -3249,6 +3698,51 @@ def _bridge_quality(s: Screen, reads: int = 4):
     return (box1 or box), False
 
 
+LOOK_AWAY_MIN = 30           # con menos fotos por exportar, lo que se gana no compensa
+_AWAY_BAD = [False]          # una exportación se paró tras sacar a Bridge de la carpeta: no se vuelve a hacer
+
+
+def _plain_folder(out_dir: Path) -> Path:
+    """Una carpeta del evento sin fotos sueltas (solo carpetas dentro): «Original» o la del evento. Si no, una vacía."""
+    for d in (out_dir.parent, out_dir.parent.parent) if out_dir.parent.name == core.RAW_SUBFOLDER else (out_dir.parent,):
+        try:
+            if d.is_dir() and sum(1 for p in d.iterdir() if p.is_file()) < 20:
+                return d
+        except OSError:
+            pass
+    for p in list(WARM_DIR.glob("*")) if WARM_DIR.is_dir() else []:
+        p.unlink(missing_ok=True)
+    WARM_DIR.mkdir(parents=True, exist_ok=True)
+    return WARM_DIR
+
+
+def _bridge_look_away(s: Screen, out_dir: Path) -> bool:
+    """(23-dic-2026, medido en el registro del propio Bridge, 24 exportaciones) Mientras exporta, Bridge prepara además
+    las vistas previas de 1.024 px de TODA la carpeta que enseña (≈0,3 s por foto), y con las dos cosas a la vez las
+    primeras 30-75 fotos salían a 4,5 s en vez de 1,7: de 1 a 4 min de más por evento (682 fotos, 1:46; 1.111, 3:44).
+    Con la exportación ya en marcha se le lleva a una carpeta sin fotos: deja de prepararlas y la exportación sigue (es
+    una cola aparte: el 16-dic cambió de carpeta en la foto 40 de 557 y salieron todas). Sin clics; si no hace caso,
+    todo sigue como antes."""
+    exe = bridge_path()
+    if not exe:
+        return False
+    try:
+        folder = _plain_folder(out_dir)
+        ws.begin_action(s.should_stop)       # (recuerda la ventana de la persona y espera a que no esté escribiendo)
+        try:
+            subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
+            time.sleep(1.5)
+        finally:
+            ws.end_action()
+        ws.give_back_now()                   # Bridge pudo ponerse delante al cambiar de carpeta: el teclado, a la persona
+        s.log("   (Bridge exporta sin preparar a la vez las vistas previas de la carpeta: más rápido)")
+        return True
+    except Exception as e:  # noqa: BLE001
+        s.log(f"   (no pude quitar a Bridge de la carpeta de los DNG: {core.error_text(e, 120)}; exporta igual)")
+        return False
+
+
 def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progress=lambda f: None) -> int:
     """_bridge_export_dir_ con las marcas «.rawflow_*» ocultas mientras Bridge exporta (ver _hide_markers)."""
     hidden = _hide_markers(dng_dir)
@@ -3264,7 +3758,7 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
     log = s.log
     out_dir.mkdir(parents=True, exist_ok=True)
     for p in out_dir.glob("*-DxO*.jpg"):              # restos de un intento anterior a medias
-        p.unlink()
+        core.unlink_retry(p)
     before = {p.name for p in out_dir.glob("*.jpg")}
     stems = [p.stem for p in dng_dir.glob("*.dng")]
     _open_bridge(s, dng_dir)
@@ -3424,6 +3918,7 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
     pace = Pace(40)                              # (11-dic-2026) ritmo real de las últimas 40, sin el arranque de Bridge
     cuenta = Countdown()                         # (14-dic-2026) el «quedan» baja parejo, sin bailar con cada foto
     checked = 0.0
+    away, moved = expected < LOOK_AWAY_MIN or _AWAY_BAD[0], False
     while True:                                  # vigilante: sin JPEG nuevo mucho más de lo normal → reintento
         new = [p for p in out_dir.glob("*.jpg") if p.name not in before]
         if len(new) >= expected and core.files_settled(new, 0.5):
@@ -3441,11 +3936,16 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
             if last_n:
                 live.set("bridge", f"{last_n:,} de {expected:,} JPEG  ·  {per:.1f} s/foto  ·  calidad 12")
                 live.set_eta(core.STEP_IMG, falta if falta is not None else per * (expected - last_n))
+            if last_n and not away:              # ya está exportando: que no prepare a la vez la carpeta entera
+                away = True
+                moved = _bridge_look_away(s, out_dir)
         per = (last_t - t0) / last_n if last_n else 0
         if time.time() - last_t > 5 and time.time() - checked > 5:   # (sin JPEG nuevo hace rato: ¿se colgó?)
             checked = time.time()
             _bridge_alive(s)
         if time.time() - last_t > (max(120, per * 8) if last_n else 5 * 60):
+            if moved:                            # (por si fue eso: el intento siguiente, sin cambiarlo de carpeta)
+                _AWAY_BAD[0] = True
             raise UIError(f"Bridge dejó de exportar ({last_n} de {expected}).")
         time.sleep(0.5)
     n = clean_exports(out_dir)
@@ -3500,13 +4000,13 @@ def _running(exe: str) -> bool:
 REPAIR_ROUNDS = 2      # vueltas de «rehacer en el momento» los JPEG que Bridge sacó sin Imagen
 
 
-def _jpgs_without_imagen(out: Path, dngs: List[Path]) -> List[Path]:
+def _jpgs_without_imagen(out: Path, dngs: list[Path]) -> list[Path]:
     """JPEG de `out` de ESTOS DNG que no llevan las ediciones de Imagen."""
     want = {core.dng_base(q) for q in dngs}
     return core.without_imagen(p for p in (out.glob("*.jpg") if out.is_dir() else []) if p.stem.lower() in want)
 
 
-def _repair_without_imagen(s: Screen, dng_dir: Path, out: Path, dngs: List[Path], progress=lambda f: None) -> None:
+def _repair_without_imagen(s: Screen, dng_dir: Path, out: Path, dngs: list[Path], progress=lambda f: None) -> None:
     """(9-dic-2026, «XV años»: Bridge sacó IMG_1408.jpg sin las ediciones de Imagen) Antes, el paso entero se
     repetía (cerrar Bridge, error, reabrir Imagen y el proyecto, Bridge en frío): 1,5 min y un «reintento» en la
     pantalla por UNA foto. Ahora, con Bridge aún abierto, se mira cada JPEG al momento; el malo va a «diagnostico»
@@ -3525,7 +4025,7 @@ def _repair_without_imagen(s: Screen, dng_dir: Path, out: Path, dngs: List[Path]
 
 
 def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False, photo_type: str = "Bodas",
-        out_dir: Optional[Path] = None, progress=lambda f: None, charge_ok: bool = True) -> Path:
+        out_dir: Path | None = None, progress=lambda f: None, charge_ok: bool = True) -> Path:
     """Todo el paso en Windows con la app: Imagen edita y descarga las ediciones a los DNG, y Bridge exporta los
     JPEG a `out_dir`. Lo que ya estaba hecho no se repite (ni se vuelve a pagar)."""
     event_dir = Path(event_dir)
@@ -3558,7 +4058,7 @@ def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False
 
 
 def bridge_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False,
-                out_dir: Optional[Path] = None, progress=lambda f: None) -> Path:
+                out_dir: Path | None = None, progress=lambda f: None) -> Path:
     """Imagen AI DESACTIVADO: Bridge exporta los DNG tal cual (sin Imagen) a `out_dir`."""
     event_dir = Path(event_dir)
     dng_dir = event_dir / dng_subfolder

@@ -2,10 +2,11 @@
 clasificación, todo más detallado» → «Etiquetas en las fotos»). Corre con el Python de la IA local (rawflow/ia_mac.py)
 y CLIP L/14: dice en qué momento del evento está cada foto. Lo arranca rawflow/etiquetas.py.
 
-    python etiquetas_run.py --modelo <carpeta de CLIP L/14> --entrada <lista.txt> --salida <salida.json> [--cpu]
+    python etiquetas_run.py --modelo <carpeta de CLIP L/14> --entrada <lista.txt> --salida <salida.json> [--lugar <pesos.json>] [--cpu]
 
 Entrada: un .txt (UTF-8) con una ruta de JPEG por línea. Salida: JSON {"momentos": [...], "p": [[…], …]} con la
 probabilidad de cada momento por foto (en el orden de la lista; null si no se pudo leer). Lee las fotos, no las cambia.
+Con --lugar (modelos/lugar_clip.json, ver partes.py), además "lugar": la probabilidad de cada sitio del evento por foto.
 
 Cada momento son varias frases; su nota es la media de las suyas (CLIP, ×100) y luego softmax entre momentos. La foto
 va ENTERA (rellena a cuadrado con gris, sin recortar): en las finales lo importante puede estar en un borde.
@@ -77,6 +78,7 @@ def main():
     ap.add_argument("--modelo", required=True)
     ap.add_argument("--entrada", required=True)
     ap.add_argument("--salida", required=True)
+    ap.add_argument("--lugar", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
     import numpy as np
@@ -109,7 +111,15 @@ def main():
     for j, i in enumerate(de):
         grupo[i, j] = 1.0
     grupo /= grupo.sum(dim=1, keepdim=True)                      # media de las frases de cada momento
+    pesos = None
+    if a.lugar:
+        try:
+            d = json.load(open(a.lugar, encoding="utf-8"))
+            pesos = (torch.tensor(d["w"], dtype=torch.float32, device=disp), torch.tensor(d["b"], dtype=torch.float32, device=disp))
+        except (OSError, ValueError, KeyError):
+            pesos = None                                          # (sin los pesos: las etiquetas salen igual)
     rutas = [ln.rstrip("\r\n") for ln in open(a.entrada, encoding="utf-8") if ln.strip()]
+    lugar = [None] * len(rutas)
     out = [None] * len(rutas)
     pareja = [None] * len(rutas)
     for i0 in range(0, len(rutas), LOTE):
@@ -122,11 +132,15 @@ def main():
             e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
             p = ((100 * e @ txt.T) @ grupo.T).softmax(dim=-1).cpu().numpy()
             s = (100 * e @ txt_pq.T).cpu().numpy()
+            if pesos is not None:
+                q = (e @ pesos[0].T + pesos[1]).softmax(dim=-1).cpu().numpy()
+                for (i, _), fila in zip(trozo, q):
+                    lugar[i] = [round(float(v), 4) for v in fila]
         for (i, _), fila, sp in zip(trozo, p, s):
             out[i] = [round(float(v), 4) for v in fila]
             pareja[i] = round(float(sp[:n_p].max() - sp[n_p:].max()), 3)
     with open(a.salida, "w", encoding="utf-8") as f:
-        json.dump({"momentos": nombres, "p": out, "pareja": pareja}, f, ensure_ascii=False)
+        json.dump({"momentos": nombres, "p": out, "pareja": pareja, "lugar": lugar if pesos is not None else None}, f, ensure_ascii=False)
     sys.stdout.write("OK %d %s\n" % (sum(v is not None for v in out), disp))
 
 
