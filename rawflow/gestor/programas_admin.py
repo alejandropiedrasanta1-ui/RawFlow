@@ -1740,6 +1740,9 @@ def _own_installers() -> Path:
 
 
 def download_dir() -> Path:
+    """Los instaladores de los programas que baja RawFlow: en su carpeta (24-dic-2026; antes, en el TEMP de Windows)."""
+    if core.carpeta.nueva():
+        return core.carpeta.datos() / "instaladores"
     import tempfile
     return Path(tempfile.gettempdir()) / "RawFlow-instaladores"
 
@@ -1958,9 +1961,7 @@ LAST_REPORT: dict[str, Path] = {}
 
 
 def reports_dir() -> Path:
-    if _testing():
-        return core.TEST_DIR / "diagnostico" / "programas"
-    return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "diagnostico" / "programas"
+    return core.TEST_DIR / "diagnostico" / "programas" if _testing() else core.diag_dir() / "programas"
 
 
 def _report(p: Prog, kind: str, ok: bool, msg: str, lines: list[str]) -> Path | None:

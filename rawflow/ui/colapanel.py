@@ -8,8 +8,9 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from rawflow import cola
+from rawflow import anim, cola
 from rawflow import theme as T
+from rawflow.ui.dibujos import Dibujo
 from rawflow.widgets import ElidedLabel, font, set_button_icon
 
 QSS = f"""
@@ -44,15 +45,7 @@ class QueuePanel(QFrame):
         lay.setSpacing(6)
         top = QHBoxLayout()
         top.setSpacing(8)
-        self.icon = QLabel()
-        self.icon.setFixedSize(18, 18)
-        try:
-            from rawflow.widgets import icon_pixmap_named
-            pm = icon_pixmap_named("ph.moon-stars", T.ACCENT, 16)
-            if pm is not None:
-                self.icon.setPixmap(pm)
-        except Exception:  # noqa: BLE001
-            pass
+        self.icon = Dibujo("luna", 24, caja=False)        # (25-dic-2026) se mece al llegar un evento y al pasar el ratón
         top.addWidget(self.icon)
         self.title = QLabel("COLA NOCTURNA", objectName="queueTitle")
         top.addWidget(self.title)
@@ -81,6 +74,7 @@ class QueuePanel(QFrame):
     def set_jobs(self, jobs: list[cola.Trabajo], running: bool = False, extra: str = "") -> None:
         """Enseña los eventos que esperan. `running`: la cola va (sin ✕ ni «Vaciar»: el que está en marcha se para
         con Cancelar). `extra`: una línea abajo («En pausa: …»)."""
+        nuevo = 0 < len(self._rows) < len(jobs) and self.isVisible()      # se acaba de añadir otro: entra creciendo
         for w in self._rows:
             w.hide()
             w.setParent(None)
@@ -91,11 +85,21 @@ class QueuePanel(QFrame):
         for i, j in enumerate(jobs):
             self._rows.append(self._row(i, j, running))
             self.rows_box.addWidget(self._rows[-1])
-        tip = extra or ("" if running else "Pulsa «Empezar cola» y vete a dormir: se hacen uno detrás de otro y por la "
-                                           "mañana tienes el resumen de cada uno.")
-        self.foot.setText(tip)
-        self.foot.setVisible(bool(tip) and bool(jobs))
+        self.foot.setText(extra)
+        self.foot.setVisible(bool(extra) and bool(jobs))
         self.setVisible(bool(jobs))
+        if nuevo:
+            anim.slide_in(self._rows[-1])
+        if jobs:
+            self.icon.vueltas.toca()
+
+    def enterEvent(self, e):  # noqa: N802
+        self.icon.vueltas.mira(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self.icon.vueltas.mira(False)
+        super().leaveEvent(e)
 
     def _row(self, i: int, j: cola.Trabajo, running: bool) -> QWidget:
         w = QWidget()

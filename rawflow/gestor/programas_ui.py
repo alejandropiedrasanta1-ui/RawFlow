@@ -6,20 +6,22 @@ se desinstala, la fila enseña una barra y en qué va. La lógica está en progr
 (21-dic-2026, «sigue puliendo más la interfaz de programas»)"""
 from __future__ import annotations
 
+import math
 import os
 import sys
 import threading
 from pathlib import Path
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from rawflow import programas_admin as pa
 from rawflow import theme as T
-from rawflow.widgets import ElidedLabel, hide_from_capture
+from rawflow import dibujos as dib
+from rawflow.widgets import ElidedLabel, hide_from_capture, set_button_icon
 
 TILE_QSS = f"""
 QFrame#progRow {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; border-radius:14px; }}
@@ -32,29 +34,23 @@ QLabel#progName {{ color:{T.TEXT}; font-size:15px; font-weight:700; }}
 QLabel#progName[off="true"] {{ color:{T.MUTED}; }}
 QLabel#progStep {{ background:{T.BG}; border:1px solid {T.BORDER}; border-radius:7px; color:{T.MUTED}; font-size:11px;
     font-weight:700; padding:1px 7px; }}
-QLabel#progWhat {{ color:{T.MUTED}; font-size:12px; }}
 QLabel#progMeta {{ color:{T.FAINT}; font-size:11px; }}
 QLabel#progPill {{ border-radius:10px; font-size:11px; font-weight:700; padding:3px 10px; }}
-QLabel#progPill[kind="ok"] {{ background:rgba(91,228,155,0.12); color:{T.OK}; border:1px solid rgba(91,228,155,0.35); }}
+QLabel#progPill[kind="ok"] {{ background:rgba({T.OK_RGB},0.12); color:{T.OK}; border:1px solid rgba({T.OK_RGB},0.35); }}
 QLabel#progPill[kind="warn"] {{ background:rgba(255,181,71,0.12); color:{T.WARN}; border:1px solid rgba(255,181,71,0.35); }}
 QLabel#progPill[kind="off"] {{ background:transparent; color:{T.FAINT}; border:1px solid {T.BORDER}; }}
-QLabel#progPill[kind="busy"] {{ background:rgba(215,255,79,0.10); color:{T.ACCENT}; border:1px solid {T.ACCENT_DIM}; }}
+QLabel#progPill[kind="busy"] {{ background:rgba({T.ACCENT_RGB},0.10); color:{T.ACCENT}; border:1px solid {T.ACCENT_DIM}; }}
 QLabel#progPill[kind="error"] {{ background:rgba(255,107,107,0.12); color:{T.DANGER}; border:1px solid rgba(255,107,107,0.4); }}
 QPushButton#progAct {{ background:transparent; border:1px solid {T.BORDER_HI}; border-radius:9px; color:{T.TEXT};
     font-size:12px; font-weight:600; padding:6px 14px; }}
 QPushButton#progAct:hover {{ background:{T.SURFACE_HOVER}; border-color:{T.MUTED}; }}
 QPushButton#progAct:disabled {{ color:{T.FAINT}; border-color:{T.BORDER}; }}
-QPushButton#progDanger {{ background:transparent; border:1px solid {T.BORDER}; border-radius:9px; color:{T.DANGER};
-    font-size:12px; font-weight:600; padding:6px 14px; }}
-QPushButton#progDanger:hover {{ border-color:{T.DANGER}; background:rgba(255,107,107,0.08); }}
-QPushButton#progDanger:disabled {{ color:{T.FAINT}; border-color:{T.BORDER}; }}
 QPushButton#progMore {{ background:transparent; border:none; border-radius:8px; }}
 QPushButton#progMore:hover {{ background:{T.SURFACE_HOVER}; }}
 QFrame#progStat {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; border-radius:12px; }}
 QFrame#progStat QLabel {{ background:transparent; }}
 QLabel#progStatNum {{ color:{T.TEXT}; font-size:20px; font-weight:700; }}
 QLabel#progStatLbl {{ color:{T.MUTED}; font-size:11px; font-weight:600; }}
-QLabel#progGroup {{ color:{T.FAINT}; font-size:11px; font-weight:700; letter-spacing:1.4px; }}
 QLabel#progStart {{ background:rgba(255,181,71,0.10); border:1px solid rgba(255,181,71,0.35); border-radius:7px;
     color:{T.WARN}; font-size:11px; font-weight:700; padding:1px 7px; }}
 QFrame#progDetails {{ background:{T.BG}; border:1px solid {T.BORDER}; border-radius:10px; }}
@@ -63,7 +59,7 @@ QLabel#progKey {{ color:{T.FAINT}; font-size:11px; font-weight:700; letter-spaci
 QLabel#progVal {{ color:{T.TEXT}; font-size:12px; }}
 QLabel#progList {{ color:{T.MUTED}; font-size:11px; }}
 QFrame#progCheck {{ background:{T.SURFACE}; border:1px solid {T.BORDER_HI}; border-radius:14px; }}
-QFrame#progCheck[kind="ok"] {{ border-color:rgba(91,228,155,0.38); }}
+QFrame#progCheck[kind="ok"] {{ border-color:rgba({T.OK_RGB},0.38); }}
 QFrame#progCheck[kind="warn"] {{ border-color:rgba(255,181,71,0.42); }}
 QFrame#progCheck[kind="error"] {{ border-color:rgba(255,107,107,0.45); }}
 QFrame#progCheck QLabel {{ background:transparent; }}
@@ -77,6 +73,23 @@ QLabel#checkLine[kind="mal"] {{ color:{T.DANGER}; }}
 QProgressBar#progBar {{ background:{T.BG}; border:none; border-radius:2px; max-height:4px; }}
 QProgressBar#progBar::chunk {{ background:{T.ACCENT}; border-radius:2px; }}
 """
+if T.NUEVA:
+    TILE_QSS += f"""
+QFrame#progRow {{ border:none; border-radius:22px; }}
+QFrame#progRow:hover {{ background:{T.SURFACE_2}; }}
+QFrame#progRow[off="true"] {{ background:transparent; border:none; }}
+QLabel#progIconBox {{ border:none; border-radius:15px; }}
+QLabel#progName {{ font-weight:500; }}
+QLabel#progStep {{ background:{T.SURFACE_2}; border:none; border-radius:9px; font-weight:500; padding:2px 9px; }}
+QLabel#progStart {{ border:none; border-radius:9px; font-weight:500; padding:2px 9px; }}
+QPushButton#progAct {{ background:{T.SURFACE_2}; border:none; border-radius:15px; font-weight:500; padding:0 16px; min-height:32px; max-height:32px; }}
+QPushButton#progMore {{ border-radius:15px; }}
+QFrame#progStat, QFrame#progCheck {{ border:none; border-radius:22px; }}
+QLabel#progStatNum {{ font-size:21px; font-weight:500; }}
+QLabel#progStatLbl {{ font-weight:500; }}
+QFrame#progDetails {{ border:none; border-radius:18px; }}
+"""
+    TILE_QSS = T.fino(TILE_QSS)
 MENU_QSS = f"""
 QMenu {{ background:{T.SURFACE}; border:1px solid {T.BORDER_HI}; border-radius:12px; padding:6px; color:{T.TEXT}; }}
 QMenu::item {{ padding:8px 22px 8px 10px; border-radius:7px; font-size:13px; }}
@@ -89,7 +102,7 @@ QMenu::separator {{ height:1px; background:{T.BORDER}; margin:5px 8px; }}
 
 def _qta(name: str, color: str):
     try:
-        import qtawesome as qta
+        from rawflow.ui.iconos import qta
         return qta.icon(name, color=color)
     except Exception:  # noqa: BLE001
         return QIcon()
@@ -168,7 +181,7 @@ def program_icon(st: pa.Status, size: int = 44) -> QPixmap:
             pm = QPixmap()
     if pm.isNull():
         try:
-            import qtawesome as qta
+            from rawflow.ui.iconos import qta
             pm = qta.icon("ph.app-window", color=T.MUTED).pixmap(QSize(size * 2, size * 2))
         except Exception:  # noqa: BLE001
             return QPixmap()
@@ -191,7 +204,7 @@ class _Bridge(QObject):
 
 class CuentaDialog(QDialog):
     """(21-dic-2026) Correo y contraseña de un programa, para que RawFlow inicie sesión por ti. Se guardan cifrados en
-    la bóveda de Windows de este equipo (rawflow/cuentas.py): nunca en archivos de RawFlow, ni en su registro, ni en
+    este equipo (rawflow/cuentas.py: un archivo de la carpeta de RawFlow que solo abre tu usuario de Windows), nunca en su registro ni en
     internet. Modal, con el mismo aspecto que las tarjetas de RawFlow."""
 
     def __init__(self, parent, key: str, name: str, after_install: bool = False):
@@ -212,8 +225,13 @@ class CuentaDialog(QDialog):
             QLineEdit:focus {{ border-color:{T.ACCENT_DIM}; }}
             QLabel#cuKey {{ color:{T.MUTED}; font-size:12px; font-weight:700; }}
             QLabel#cuSafe {{ color:{T.FAINT}; font-size:12px; }}
-            QCheckBox {{ color:{T.MUTED}; font-size:12px; }}""")
+            QCheckBox {{ color:{T.MUTED}; font-size:12px; }}""" + ("" if not T.NUEVA else f"""
+            QLineEdit {{ background:{T.SURFACE_2}; border:1px solid transparent; border-radius:16px; padding:10px 14px; }}
+            QLineEdit:focus {{ border-color:{T.MUTED}; }}
+            QLabel#cuKey {{ font-size:13px; font-weight:500; }}"""))
         outer.addWidget(card)
+        from rawflow.ux_dialogos import _pieza
+        _pieza(self, outer, card)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(26, 22, 26, 20)
         lay.setSpacing(10)
@@ -226,36 +244,40 @@ class CuentaDialog(QDialog):
         head.addWidget(tl, 1)
         lay.addLayout(head)
         # (21-dic-2026, «para todos los programas») en los que RawFlow no puede escribirla, se dice por qué
-        sub = QLabel((f"Cuando {name} pida iniciar sesión, RawFlow escribe tu correo y tu contraseña y sigue solo "
-                      "(también después de reinstalarlo, como en un equipo nuevo).") if cuentas.auto(key) else
-                     (f"Se guarda aquí, a mano para cuando {name} la pida. RawFlow no la escribe por ti: "
-                      f"{cuentas.NOTA.get(key, 'no ve su pantalla de entrada')}."), objectName="rfText")
+        sub = QLabel("RawFlow inicia sesión por ti cuando la pida." if cuentas.auto(key) else
+                     f"A mano para cuando la pida. RawFlow no la escribe por ti: {cuentas.NOTA.get(key, 'no ve su pantalla de entrada')}.",
+                     objectName="rfText")
         sub.setWordWrap(True)
         sub.setMinimumWidth(420)
         lay.addWidget(sub)
         lay.addSpacing(4)
         have = cuentas.load(key)
-        lay.addWidget(QLabel("CORREO", objectName="cuKey"))
+        lay.addWidget(QLabel(T.rotulo("CORREO"), objectName="cuKey"))
         self.mail = QLineEdit(have[0] if have else "")
         self.mail.setPlaceholderText("tu@correo.com")
         self.mail.setAccessibleName("Correo")
         lay.addWidget(self.mail)
-        lay.addWidget(QLabel("CONTRASEÑA O CLAVE DE LICENCIA" if key == "jpegmini" else "CONTRASEÑA",
+        lay.addWidget(QLabel(T.rotulo("CONTRASEÑA O CLAVE DE LICENCIA" if key == "jpegmini" else "CONTRASEÑA"),
                              objectName="cuKey"))
         self.pw = QLineEdit()
         self.pw.setEchoMode(QLineEdit.EchoMode.Password)
         self.pw.setPlaceholderText("•••••••• (guardada)" if have else "tu contraseña")
         self.pw.setAccessibleName("Contraseña")
         lay.addWidget(self.pw)
-        self.show_pw = QCheckBox("Ver la contraseña")
+        self.show_pw = QCheckBox("Ver")
+        self.show_pw.setAccessibleName("Ver la contraseña")
         self.show_pw.toggled.connect(lambda on: self.pw.setEchoMode(
             QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
         lay.addWidget(self.show_pw)
-        safe = QLabel("🔒 Se guarda cifrada en la bóveda de Windows de este equipo (Administrador de credenciales), "
-                      "solo para tu usuario. Nunca sale a internet ni aparece en los registros o informes de RawFlow.",
-                      objectName="cuSafe")
-        safe.setWordWrap(True)
-        lay.addWidget(safe)
+        safe = QHBoxLayout()                               # el candado se cierra al abrir la ventana; la explicación entera, al mirarlo
+        safe.setSpacing(8)
+        self.candado = dib.Dibujo("permiso", 22, caja=False)
+        safe.addWidget(self.candado)
+        txt = QLabel("Cifrada, solo en este equipo", objectName="cuSafe")
+        txt.setToolTip(f"Se guarda en {cuentas.donde()}: solo la abre tu usuario de este equipo. No sale a internet ni aparece en los "
+                       "registros o informes de RawFlow.")
+        safe.addWidget(txt, 1)
+        lay.addLayout(safe)
         self.msg = QLabel("", objectName="cuSafe")
         self.msg.setStyleSheet(f"color:{T.DANGER};")
         lay.addWidget(self.msg)
@@ -273,7 +295,7 @@ class CuentaDialog(QDialog):
         no.clicked.connect(self.reject)
         row.addWidget(no)
         self.btn_ok = QPushButton("Guardar", objectName="primary")
-        self.btn_ok.setStyleSheet("padding:9px 22px; font-size:14px;")
+        self.btn_ok.setStyleSheet("" if T.NUEVA else "padding:9px 22px; font-size:14px;")
         self.btn_ok.setMinimumHeight(38)
         self.btn_ok.setDefault(True)
         self.btn_ok.clicked.connect(self._save)
@@ -297,7 +319,7 @@ class CuentaDialog(QDialog):
             self.msg.setText("Escribe la contraseña.")
             return
         if not cuentas.save(self.key, mail, pw):
-            self.msg.setText("Windows no dejó guardarla en su bóveda.")
+            self.msg.setText(f"No se pudo guardar en {cuentas.donde()}.")
             return
         self.pw.clear()
         self.result_text = "guardada"
@@ -316,22 +338,25 @@ class CuentaDialog(QDialog):
             g = p.window().frameGeometry()
             self.adjustSize()
             self.move(g.center().x() - self.width() // 2, g.center().y() - self.height() // 2)
+        self.candado.vueltas.toca(2)
 
 
 class ProgramTile(QFrame):
-    """Una fila: icono | nombre, paso, qué hace y su carpeta | estado | acción | ⋯"""
+    """Una fila: su icono con su insignia (cómo está) | nombre, paso, versión y tamaño | avisos | acción | ⋯
+    (25-dic-2026, «menos texto y más motions») «Instalado» lo dice la insignia; qué hace y su carpeta, el rincón de la barra al mirarla (y
+    su ficha); «Desinstalar» es solo su papelera hasta que te acercas."""
 
     def __init__(self, page: ProgramsPage, st: pa.Status):
         super().__init__(objectName="progRow")
         self.page, self.st = page, st
         self.size_text = ""
+        self.fuente = ("", "") if st.installed or st.rest else pa.install_source(st.prog)      # de dónde saldría «Instalar»
         self.setProperty("off", not st.installed)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(lambda pos: self.page.show_menu(self, self.mapToGlobal(pos)))
-        self.setToolTip("Clic: ver su ficha · Clic derecho: descargar, verificar actualizaciones o desinstalar")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 12, 10, 12)
+        outer.setContentsMargins(12, 8, 8, 8)
         outer.setSpacing(10)
         lay = QHBoxLayout()
         lay.setSpacing(14)
@@ -339,9 +364,11 @@ class ProgramTile(QFrame):
         self.details: QFrame | None = None             # su ficha (se arma al abrirla)
         self.startup = pa.startup_items(st.prog) if st.installed else []
         self.icon = QLabel(objectName="progIconBox")
-        self.icon.setFixedSize(54, 54)
+        self.icon.setFixedSize(46, 46)
         self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.icon.setPixmap(program_icon(st, 36))
+        self.icon.setPixmap(program_icon(st, 30))
+        self.insignia = dib.Insignia(self.icon)
+        self.insignia.move(27, 27)
         lay.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
         col = QVBoxLayout()
         col.setSpacing(3)
@@ -353,24 +380,27 @@ class ProgramTile(QFrame):
         step, _, what = st.prog.what.partition(" · ")
         self.step = QLabel(step, objectName="progStep")
         top.addWidget(self.step)
+        tags = QHBoxLayout()                               # sus avisos, delante de los botones
+        tags.setSpacing(6)
         self.preset_chip = None
         if st.installed:
             from rawflow import preajustes
             if preajustes.status(st.prog.key)[0] in ("falta", "sin_datos"):
-                self.preset_chip = QLabel("Falta preajuste", objectName="progStart")
+                self.preset_chip = QLabel("Sin preajuste", objectName="progStart")
                 self.preset_chip.setToolTip(f"Le falta el preajuste «{preajustes.NAME}»: ábrelo una vez o pulsa «Poner "
                                             "preajuste» en su ficha")
-                top.addWidget(self.preset_chip)
+                tags.addWidget(self.preset_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         self.start_chip = None
         if self.startup:                                   # se abre solo al encender el equipo
-            self.start_chip = QLabel("Arranca con Windows", objectName="progStart")
-            self.start_chip.setToolTip("\n".join(self.startup))
-            top.addWidget(self.start_chip)
+            self.start_chip = QLabel("Arranca solo", objectName="progStart")
+            self.start_chip.setToolTip("Arranca con Windows:\n" + "\n".join(self.startup))
+            tags.addWidget(self.start_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch(1)
         col.addLayout(top)
         what = what or st.prog.what
-        self.what = QLabel(what[:1].upper() + what[1:], objectName="progWhat")
-        col.addWidget(self.what)
+        self.what = QLabel(what[:1].upper() + what[1:], self)      # (no se ve en la fila: lo cuenta el rincón al mirarla)
+        self.what.hide()
+        self.titulo, self.dibujo, self._retrato = st.prog.name, None, None
         self.meta = ElidedLabel("", mode=Qt.TextElideMode.ElideMiddle)
         self.meta.setObjectName("progMeta")
         col.addWidget(self.meta)
@@ -389,24 +419,23 @@ class ProgramTile(QFrame):
         self.report_btn.hide()
         col.addWidget(self.report_btn, 0, Qt.AlignmentFlag.AlignLeft)
         lay.addLayout(col, 1)
+        if tags.count():
+            lay.addLayout(tags)
         self.state = QLabel(objectName="progPill")
         self.state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.state, 0, Qt.AlignmentFlag.AlignVCenter)
         if st.installed:
-            self.act = QPushButton("Desinstalar", objectName="progDanger")
-            self.act.setIcon(_qta("ph.trash", T.DANGER))
+            self.act = dib.BotonAbre("papelera", "Desinstalar", T.DANGER)
             self.act.clicked.connect(lambda: self.page.ask_uninstall(self.st))
         elif st.rest:                                      # ya quitado, pero dejó restos
-            self.act = QPushButton("Limpiar restos", objectName="progDanger")
-            self.act.setIcon(_qta("ph.trash", T.DANGER))
+            self.act = dib.BotonAbre("papelera", "Limpiar restos", T.DANGER, siempre=True)
             self.act.clicked.connect(lambda: self.page.ask_uninstall(self.st))
         else:
-            self.act = QPushButton("Instalar", objectName="progAct")
-            self.act.setIcon(_qta("ph.download-simple", T.TEXT))
+            self.act = dib.BotonAbre("bajar", "Instalar", T.ACCENT, siempre=True)
+            self.act.setToolTip({"guardado": f"Con su instalador guardado: {Path(self.fuente[1]).name}",
+                                 "bajar": "Baja su instalador oficial, comprueba su firma y lo instala",
+                                 "pagina": "Abre su página: pide iniciar sesión"}.get(self.fuente[0], ""))
             self.act.clicked.connect(lambda: self.page.ask_install(self.st))
-        self.act.setIconSize(QSize(15, 15))
-        self.act.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.act.setMinimumWidth(142)              # («Desinstalar» entero también con dos etiquetas en la fila)
         lay.addWidget(self.act, 0, Qt.AlignmentFlag.AlignVCenter)
         self.more = QPushButton("", objectName="progMore")
         self.more.setIcon(_qta("ph.dots-three-vertical-bold", T.MUTED))
@@ -419,8 +448,7 @@ class ProgramTile(QFrame):
             self, self.more.mapToGlobal(self.more.rect().bottomLeft())))
         lay.addWidget(self.more, 0, Qt.AlignmentFlag.AlignVCenter)
         self.caret = QPushButton("", objectName="progMore")
-        self.caret.setIcon(_qta("ph.caret-down-bold", T.MUTED))
-        self.caret.setIconSize(QSize(16, 16))
+        set_button_icon(self.caret, "ph.caret-down-bold", T.MUTED, 16)
         self.caret.setFixedSize(30, 30)
         self.caret.setCursor(Qt.CursorShape.PointingHandCursor)
         self.caret.setToolTip("Ver su ficha")
@@ -429,6 +457,33 @@ class ProgramTile(QFrame):
         lay.addWidget(self.caret, 0, Qt.AlignmentFlag.AlignVCenter)
         self.set_meta()
         self.set_state()
+
+    @property
+    def que(self) -> str:
+        """Lo que cuenta el rincón de la barra: qué hace y dónde está."""
+        d = install_dir(self.st) if self.st.installed else None
+        return self.what.text() + "." + (f"\n{d}" if d else "")
+
+    def escena(self, p, r, t) -> None:
+        """Su icono en grande, que respira."""
+        if self._retrato is None:
+            self._retrato = program_icon(self.st, 56)
+        k = 56 * (0.86 + 0.14 * min(1.0, t * 5 or 1.0)) + 1.5 * math.sin(t * 2.4)
+        c = r.center()
+        p.setRenderHint(p.RenderHint.SmoothPixmapTransform)
+        p.drawPixmap(QRectF(c.x() - k / 2, c.y() - k / 2, k, k), self._retrato, QRectF(self._retrato.rect()))
+
+    def enterEvent(self, e):  # noqa: N802
+        self.act.abre(True)
+        if self.page.explica is not None and not T.NUEVA:
+            self.page.explica.muestra(self)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):  # noqa: N802
+        self.act.abre(self.act.hasFocus())
+        if self.page.explica is not None:
+            self.page.explica.calla(self)
+        super().leaveEvent(e)
 
     def mouseReleaseEvent(self, e):  # noqa: N802
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
@@ -442,7 +497,7 @@ class ProgramTile(QFrame):
             self.layout().addWidget(self.details)
             self.details.hide()
         opening = self.details.isHidden() or anim.leaving(self.details)
-        self.caret.setIcon(_qta("ph.caret-up-bold" if opening else "ph.caret-down-bold", T.MUTED))
+        anim.spin_icon(self.caret, 180 if opening else 0)
         if opening:
             self.details.show()
             anim.reveal(self.details)
@@ -490,10 +545,8 @@ class ProgramTile(QFrame):
             if deep is not None:
                 pl = pa.merge(pl, deep)
                 lines = [x.lstrip("• ") for x in pl.lines()]
-            more = f"\n… y {len(lines) - 5} más (la lista entera sale al pulsar «Desinstalar»)" if len(lines) > 5 else ""
-            tail = ("" if deep is not None else
-                    "\nAdemás, al desinstalar busca a fondo en todo el registro y el disco (asociaciones de archivos, "
-                    "componentes, su instalador…). «Buscar a fondo» lo enseña ya.")
+            more = f"\n… y {len(lines) - 5} más" if len(lines) > 5 else ""
+            tail = "" if deep is not None else "\nY lo que encuentre a fondo en el registro y el disco"
             if pl.count() or st.installed:
                 rows.append(("AL DESINSTALAR" if st.installed else "RESTOS EN EL EQUIPO",
                              (f"Se borran {pl.count()}: {pl.summary()}\n" + "\n".join(lines[:5]) + more
@@ -503,11 +556,10 @@ class ProgramTile(QFrame):
         if st.prog.key in cuentas.NAMES:
             mail = cuentas.email(st.prog.key)
             if cuentas.auto(st.prog.key):
-                rows.append(("CUENTA", (f"{cuentas.masked(mail)} · guardada en la bóveda de Windows: RawFlow inicia "
-                                        "sesión solo") if mail else "Sin cuenta guardada: si pide iniciar sesión, "
-                                                                    "RawFlow se para y te avisa"))
+                rows.append(("CUENTA", f"{cuentas.masked(mail)} · RawFlow inicia sesión solo" if mail else
+                             "Sin guardar: si pide iniciar sesión, RawFlow te avisa"))
             else:                                  # (se guarda, pero RawFlow no la escribe: se dice por qué)
-                rows.append(("CUENTA", (f"{cuentas.masked(mail)} · guardada en la bóveda de Windows" if mail else
+                rows.append(("CUENTA", (f"{cuentas.masked(mail)} · guardada en {cuentas.donde()}" if mail else
                                         "Sin cuenta guardada") + f". RawFlow no la escribe: {cuentas.NOTA[st.prog.key]}"))
         found = self.page.deep.get(st.prog.key)
         if found is not None:
@@ -518,6 +570,9 @@ class ProgramTile(QFrame):
             rows.append(("NOTA", st.prog.note))
         self.detail_vals: dict[str, QLabel] = {}
         self.deep_btn = None
+        fila = QHBoxLayout()                               # sus botones, uno al lado del otro
+        fila.setSpacing(8)
+        g.addLayout(fila, len(rows), 1)
         if st.installed or (pl is not None and pl.count()):
             self.deep_btn = QPushButton("Buscar otra vez" if self.page.deep.get(st.prog.key) is not None
                                         else "Buscar a fondo", objectName="progAct")
@@ -529,7 +584,7 @@ class ProgramTile(QFrame):
             if self.page.deep_busy == st.prog.key:
                 self.deep_btn.setEnabled(False)
                 self.deep_btn.setText("Buscando a fondo…")
-            g.addWidget(self.deep_btn, len(rows), 1, Qt.AlignmentFlag.AlignLeft)
+            fila.addWidget(self.deep_btn)
         if st.prog.key in cuentas.NAMES:
             self.account_btn = QPushButton("Cambiar cuenta" if cuentas.email(st.prog.key) else "Guardar cuenta",
                                            objectName="progAct")
@@ -537,7 +592,7 @@ class ProgramTile(QFrame):
             self.account_btn.setIconSize(QSize(14, 14))
             self.account_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.account_btn.clicked.connect(lambda: self.page.edit_account(self.st))
-            g.addWidget(self.account_btn, len(rows) + 2, 1, Qt.AlignmentFlag.AlignLeft)
+            fila.addWidget(self.account_btn)
         self.preset_btn = None
         if pk in ("falta", "sin_datos"):                    # poner su preajuste «CINEMA» desde aquí
             self.preset_btn = QPushButton(f"Poner preajuste «{preajustes.NAME}»", objectName="progAct")
@@ -545,7 +600,8 @@ class ProgramTile(QFrame):
             self.preset_btn.setIconSize(QSize(14, 14))
             self.preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.preset_btn.clicked.connect(lambda: self.page.put_preset(self.st))
-            g.addWidget(self.preset_btn, len(rows) + 1, 1, Qt.AlignmentFlag.AlignLeft)
+            fila.addWidget(self.preset_btn)
+        fila.addStretch(1)
         for i, (k, v) in enumerate(rows):
             kl = QLabel(k, objectName="progKey")
             g.addWidget(kl, i, 0, Qt.AlignmentFlag.AlignTop)
@@ -560,23 +616,17 @@ class ProgramTile(QFrame):
     def set_meta(self):
         st = self.st
         if st.installed:
-            parts = [f"Versión {st.version}" if st.version else "Instalado"]
-            d = install_dir(st)
-            if d:
-                parts.append(str(d))
-            if self.size_text:
-                parts.append(self.size_text)
+            parts = [x for x in (st.version or "Instalado", self.size_text) if x]
         elif st.rest:
-            parts = [f"Ya no está instalado, pero dejó {st.rest} resto{'s' if st.rest > 1 else ''} en el equipo"]
+            parts = [f"Dejó {st.rest} resto{'s' if st.rest > 1 else ''}"]
         else:
-            kind, src = pa.install_source(st.prog)
-            parts = ["No está en este equipo · «Instalar» " + {
-                "guardado": f"usa el instalador guardado ({Path(src).name})",
-                "bajar": "baja su instalador oficial",
-                "pagina": "abre su página (pide iniciar sesión)"}.get(kind, "no tiene de dónde instalarlo")]
+            parts = [{"guardado": "Instalador guardado", "bajar": "Se baja solo", "pagina": "Pide iniciar sesión"}.get(
+                self.fuente[0], "Sin instalador")]
         self.meta.setText("  ·  ".join(parts))
 
     def set_state(self, text: str = "", kind: str = ""):
+        """`text` «» = lo de siempre (instalado, sin instalar o con restos): eso ya lo dice la insignia, sin pastilla."""
+        callado = not text and not (self.st.rest and not self.st.installed)
         if not text:
             if self.st.installed:
                 text, kind = "● Instalado", kind or "ok"
@@ -586,9 +636,14 @@ class ProgramTile(QFrame):
             else:
                 text, kind = "○ No instalado", kind or "off"
         self.state.setText(text)
+        self.state.setVisible(not callado)
+        if self.preset_chip is not None:
+            self.preset_chip.setVisible(callado)            # (el Chequeo ya dice cómo quedó su preajuste)
         self.state.setProperty("kind", kind)
         self.state.style().unpolish(self.state)
         self.state.style().polish(self.state)
+        self.insignia.pon("warn" if callado and self.preset_chip is not None else kind)
+        self.icon.setAccessibleName(text)
 
     def set_busy(self, on: bool, text: str = ""):
         self.bar.setRange(0, 0)
@@ -665,14 +720,14 @@ class _Stat(QFrame):
     def __init__(self, icon: str, label: str):
         super().__init__(objectName="progStat")
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setContentsMargins(14, 8, 14, 8)
         lay.setSpacing(12)
         ic = QLabel()
         ic.setPixmap(_qta(icon, T.ACCENT).pixmap(22, 22))
         lay.addWidget(ic)
         col = QVBoxLayout()
         col.setSpacing(0)
-        self.num = QLabel("—", objectName="progStatNum")
+        self.num = dib.Rodillo("—", objectName="progStatNum")
         col.addWidget(self.num)
         col.addWidget(QLabel(label, objectName="progStatLbl"))
         lay.addLayout(col, 1)
@@ -683,9 +738,9 @@ class ProgramsPage(QWidget):
     no se desinstala nada)."""
 
     def __init__(self, log: Callable[[str], None] = lambda s: None, busy: Callable[[], bool] = lambda: False,
-                 parent=None):
+                 parent=None, explica=None):
         super().__init__(parent)
-        self.log, self.busy = log, busy
+        self.log, self.busy, self.explica = log, busy, explica      # `explica`: el rincón de la barra de Ajustes (dibujos.Explica)
         self.setStyleSheet(TILE_QSS)
         self.tiles: dict[str, ProgramTile] = {}
         self._bridge = _Bridge()
@@ -708,41 +763,38 @@ class ProgramsPage(QWidget):
         self._chk_stop = self._chk_quiet = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
+        lay.setSpacing(10)
         stats = QHBoxLayout()
         stats.setSpacing(10)
-        self.stat_inst = _Stat("ph.check-circle", "INSTALADOS")
-        self.stat_upd = _Stat("ph.arrow-circle-up", "ACTUALIZACIONES")
-        self.stat_disk = _Stat("ph.hard-drives", "EN DISCO")
+        self.stat_inst = _Stat("ph.check-circle", "instalados")
+        self.stat_upd = _Stat("ph.arrow-circle-up", "actualizaciones")
+        self.stat_disk = _Stat("ph.hard-drives", "en disco")
         for s in (self.stat_inst, self.stat_upd, self.stat_disk):
             stats.addWidget(s, 1)
         lay.addLayout(stats)
         bar = QHBoxLayout()
         bar.setSpacing(8)
-        self.summary = QLabel("", objectName="progGroup")
-        bar.addWidget(self.summary, 1)
-        self.btn_check = QPushButton("Verificar actualizaciones", objectName="progAct")
+        self.btn_check = QPushButton("Actualizaciones", objectName="progAct")
+        self.btn_check.setToolTip("Mira si algún programa tiene una versión nueva")
         self.btn_check.setIcon(_qta("ph.arrows-clockwise", T.TEXT))
         self.btn_check.setIconSize(QSize(15, 15))
         self.btn_check.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_check.clicked.connect(self.check_all)
+        self.btn_check.clicked.connect(self._gira_y_mira)
         bar.addWidget(self.btn_check)
         # (22-dic-2026, el usuario: «crea un botón a la par de buscar actualización que diga Chequeo y revise que todos los
         # programas tengan su perfil hecho»)
         self.btn_profiles = QPushButton("Chequeo", objectName="progAct")
         self.btn_profiles.setIcon(_qta("ph.checks", T.TEXT))
         self.btn_profiles.setIconSize(QSize(15, 15))
-        self.btn_profiles.setToolTip("Abre el perfil de cada programa y mira que esté bien puesto: «CINEMA» en DxO, Retouch4me "
-                                     "(con sus módulos) y Luminar, «CLEAN & CRISP» y sus 5 herramientas en Imagen, y lo que "
-                                     "necesitan Bridge, CineSlide y JPEGmini. Lo que falte, lo pone")
+        self.btn_profiles.setToolTip("Mira que cada programa tenga su perfil y lo que necesita. Lo que falte, lo pone")
         self.btn_profiles.setAccessibleName("Chequeo de los perfiles")
         self.btn_profiles.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_profiles.clicked.connect(self.check_profiles)
         bar.addWidget(self.btn_profiles)
+        bar.addStretch(1)
         self.btn_refresh = QPushButton("", objectName="progAct")
-        self.btn_refresh.setIcon(_qta("ph.arrow-counter-clockwise", T.TEXT))
-        self.btn_refresh.setIconSize(QSize(15, 15))
-        self.btn_refresh.setToolTip("Actualizar lista (vuelve a buscar los programas)")
+        set_button_icon(self.btn_refresh, "ph.arrow-counter-clockwise", T.TEXT, 15)
+        self.btn_refresh.setToolTip("Volver a buscar los programas")
         self.btn_refresh.setAccessibleName("Actualizar lista")
         self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh.clicked.connect(self.refresh)
@@ -751,16 +803,21 @@ class ProgramsPage(QWidget):
         self.card_box = QVBoxLayout()
         lay.addLayout(self.card_box)
         self.list = QVBoxLayout()
-        self.list.setSpacing(8)
+        self.list.setSpacing(6)
         lay.addLayout(self.list)
-        tip = QLabel("Clic derecho (o los tres puntos) en un programa: descargarlo, verificar si tiene actualización, abrir su carpeta "
-                     "o desinstalarlo desde la raíz: programa, configuración, archivos ocultos, registro y rastros de "
-                     "Windows, como si nunca se hubiera instalado.")
-        tip.setWordWrap(True)
-        tip.setStyleSheet(f"color:{T.FAINT}; font-size:12px;")
-        lay.addWidget(tip)
         lay.addStretch(1)
         self.refresh()
+
+    def piezas(self) -> list:
+        """Lo que entra, una cosa tras otra, al llegar a la pestaña (dibujos.entra)."""
+        return [self.stat_inst, self.stat_upd, self.stat_disk, self.btn_profiles, self.btn_check, self.btn_refresh, self.card,
+                *self.tiles.values()]
+
+    def _gira_y_mira(self):
+        self.check_all()
+        for t in self.tiles.values():                      # cada insignia vuelve a saltar: se ha mirado
+            k, t.insignia.kind = t.insignia.kind, ""
+            t.insignia.pon(k)
 
     # ---------------------------------------------------------------- lista
     def refresh(self):
@@ -779,10 +836,9 @@ class ProgramsPage(QWidget):
                 anim.fade_in(t, anim.ENTER_MS, delay=35 * i)
         n = sum(1 for s in sts if s.installed)
         self.stat_inst.num.setText(f"{n} de {len(sts)}")
-        self.summary.setText("PROGRAMAS QUE USA RAWFLOW")
         busy = self.working or self.deep_busy               # (21-dic-2026, revisión) si se rehace la lista a mitad de
         if busy in self.tiles:                              # un trabajo, su fila sigue ocupada (barra, sin botones)
-            self.tiles[busy].set_busy(True, "Trabajando… (sigue en marcha)")
+            self.tiles[busy].set_busy(True, "Sigue en marcha…")
             self.tiles[busy].set_state("Trabajando…", "busy")
         self._update_count()
         if not self.checking:                               # (lista nueva: lo del «Chequeo» de antes ya no cuenta…
@@ -947,7 +1003,8 @@ class ProgramsPage(QWidget):
             return ""
         what = d.result_text
         if what in ("guardada", "borrada"):
-            self.log(f"Programas: cuenta de {st.prog.name} {what} (bóveda de Windows).")   # (nunca el correo ni la clave)
+            from rawflow import cuentas
+            self.log(f"Programas: cuenta de {st.prog.name} {what} ({cuentas.donde()}).")   # (nunca el correo ni la clave)
             self.refresh()
             tile = self.tiles.get(st.prog.key)
             if tile is not None:

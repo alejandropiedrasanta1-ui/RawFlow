@@ -37,16 +37,15 @@ if sys.platform == "win32":             # Windows: mismo Arams (1.10), mismo mot
     APP = BIN.parent
     _ROAM = Path(os.environ.get("APPDATA") or (Path.home() / "AppData/Roaming"))
     DB = _ROAM / "retouch4me-arams/data/db.sqlite"
-    WORK = _ROAM / "RawFlow"
     PLUGINS_DEFAULT = r"C:\Program Files\Common Files\Adobe\Plug-Ins\CC\Filters"
     PLUGIN_EXT = ".8bf"                 # en Windows cada plugin es un archivo .8bf (en Mac, una carpeta .plugin)
 else:
     APP = Path("/Applications/Retouch4me Arams.app")
     BIN = APP / "Contents/MacOS/Retouch4me Arams"
     DB = Path.home() / "Library/Application Support/retouch4me-arams/data/db.sqlite"
-    WORK = Path.home() / "Library/Application Support/RawFlow"
     PLUGINS_DEFAULT = "/Library/Application Support/Adobe/Plug-Ins/CC"
     PLUGIN_EXT = ".plugin"
+WORK = core.carpeta.datos()              # sus trabajos, avisos y registros
 PRESET = "CINEMA"
 TMP_PREFIX = ".rf-r4m-"
 

@@ -66,7 +66,7 @@ class _WinButton(QAbstractButton):
                 if down:
                     c = c.darker(115)
             else:
-                c = QColor(255, 255, 255, 26 if down else 18)
+                c = QColor(*T.VENTANA_SOBRE, 26 if down else 18)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(c)
@@ -78,9 +78,9 @@ class _WinButton(QAbstractButton):
         f.setFamilies(["Segoe Fluent Icons", "Segoe MDL2 Assets"])
         f.setPixelSize(10)
         p.setFont(f)
-        txt = QColor("white") if (self.kind == "close" and (hover or down)) else QColor(T.TEXT)
+        txt = QColor("white") if (self.kind == "close" and (hover or down)) else QColor(T.VENTANA)
         if not self.window().isActiveWindow() and not (hover or down):
-            txt = QColor(T.MUTED)
+            txt = QColor(T.VENTANA_2)
         p.setPen(txt)
         p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, GLYPHS[g])
 
@@ -218,6 +218,9 @@ def handle(win: QWidget, buttons: WindowButtons | None, drag_h: Callable[[], int
         if y < drag_h():
             cw = win.centralWidget()
             child = cw.childAt(cw.mapFrom(win, p)) if cw is not None else None
+            pulsa = getattr(child, "se_pulsa", None)       # (25-dic-2026) la interfaz nueva es una sola pieza: ella sabe dónde hay botones
+            if pulsa is not None:
+                return HTCLIENT if pulsa(child.mapFrom(win, p)) else HTCAPTION
             if child is None or _draggable(child, cw):
                 return HTCAPTION
         return HTCLIENT

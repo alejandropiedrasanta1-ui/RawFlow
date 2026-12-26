@@ -105,7 +105,7 @@ class PermissionsDialog(QDialog):
         relaunch.clicked.connect(lambda: (P.relaunch(), __import__("PySide6.QtWidgets").QtWidgets.QApplication.quit()))
         row.addWidget(relaunch)
         close = QPushButton("Cerrar")
-        close.clicked.connect(self.accept)
+        close.clicked.connect(lambda: self.accept())
         row.addWidget(close)
         self.go = QPushButton("Pedir todos", objectName="primary")
         self.go.setCursor(Qt.CursorShape.PointingHandCursor)

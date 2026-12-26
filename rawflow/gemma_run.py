@@ -1,6 +1,6 @@
 """Ayudante de la Selección IA en Windows: Gemma 4 E4B (Google, Apache 2.0) mira cada foto ENTERA y dice qué le pasa,
 como un fotógrafo que revisa antes de entregar. Corre en la GPU con el Python y la Gemma 4 E4B de la IA local de
-RawFlow (rawflow/ia_mac.py; modelos en %LOCALAPPDATA%/RawFlow/modelos). Hasta el 11-dic-2026 usaba el Python y la
+RawFlow (rawflow/ia_mac.py; modelos en la carpeta de RawFlow). Hasta el 11-dic-2026 usaba el Python y la
 cache de Hugging Face de CineCaptions / Tráiler automático; ya no. No va dentro de RawFlow.exe. Lo arranca
 rawflow/gemma_win.py.
 
@@ -20,6 +20,10 @@ encuentra fotos movidas o con el foco en otra cosa que lo de antes dejaba pasar 
 planta y no en la cara…), mirándolas a tamaño real. Las demás letras se equivocan demasiado (el vestido colgado como
 «pared», los ojos cerrados del maquillaje): se guardan pero no deciden nada. Con unas instrucciones más largas
 («los detalles son buenos»…) separaba PEOR: no cambiar PREGUNTA sin volver a medir (seleccion.GEMMA_*).
+
+(24-dic-2026, el usuario: «mejora todas las IAs y su rendimiento») Los pesos van del disco a la tarjeta sin pasar por la
+RAM y mientras se cargan las librerías (Pesos), y cada lote se prepara con la tarjeta ocupada en el anterior. Las
+respuestas, idénticas en 160 fotos (24 y 25-dic-2026).
 """
 import argparse
 import json
@@ -80,25 +84,8 @@ def entradas(tok, texto, imgs, np):
     return e, np.stack(pv), np.stack(pos)
 
 
-def cargar(ruta):
-    """Modelo y tokenizador. La tabla «per-layer» (2,8 GB) y el audio se quedan en la RAM, como en Tráiler automático;
-    lo demás va a la GPU (≈9 GB)."""
-    import os
-    import torch
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(ruta)
-    plantilla = tok.chat_template
-    jinja = os.path.join(ruta, "chat_template.jinja")
-    if not plantilla and os.path.exists(jinja):
-        with open(jinja, encoding="utf-8") as f:
-            plantilla = f.read()
-    tok.padding_side = "left"
-    texto = tok.apply_chat_template([{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PREGUNTA}]}],
-                                    tokenize=False, add_generation_prompt=True, chat_template=plantilla)
-    if isinstance(texto, list):
-        texto = texto[0]
-    if texto.count(tok.image_token) != 1:
-        raise RuntimeError("la plantilla de Gemma no trae el sitio de la imagen")
+def tarjeta(torch) -> tuple:
+    """(dispositivo, tipo de número) donde cabe Gemma. SinMemoria si no cabe."""
     mps = getattr(torch.backends, "mps", None)
     if CPU[0]:                                   # (pruebas) sin GPU
         disp, dtype = "cpu", torch.bfloat16
@@ -127,7 +114,104 @@ def cargar(ruta):
             dtype = torch.float16
     else:
         raise RuntimeError("sin GPU")
-    m = AutoModelForImageTextToText.from_pretrained(ruta, dtype=dtype, device_map="cpu").eval()
+    return disp, dtype
+
+
+def abre_pesos(f: str) -> tuple:
+    """({nombre: (tipo, forma, principio, fin)}, bytes) de un .safetensors, con el archivo mapeado en SOLO LECTURA: nada pasa a la RAM hasta que se
+    toca y Windows no aparta nada por él. (25-dic-2026) safetensors lo abre «por si se escribe», y Windows le reservaba sus 15 GB mientras
+    alguna tabla siguiera en el archivo, o sea, todo el rato: 31,5 GB comprometidos en vez de los 20 de antes, con DxO trabajando al lado."""
+    import numpy as np
+    with open(f, "rb") as h:
+        n = int.from_bytes(h.read(8), "little")
+        ficha = json.loads(h.read(n))
+    ficha.pop("__metadata__", None)
+    return ({k: (d["dtype"], tuple(d["shape"]), 8 + n + d["data_offsets"][0], 8 + n + d["data_offsets"][1]) for k, d in ficha.items()},
+            np.asarray(np.memmap(f, np.uint8, "r")))
+
+
+class Pesos(threading.Thread):
+    """Lee los pesos en otro hilo, directos a la tarjeta. La tabla «per-layer» (5,3 GB: cada foto usa unas pocas filas) y
+    el audio (no se usa) se quedan en el archivo: Windows solo trae a la RAM lo que se toque."""
+
+    TIPOS = {"BF16": ("<u2", "bfloat16"), "F16": ("<f2", "float16"), "F32": ("<f4", "float32"), "I64": ("<i8", "int64"), "I32": ("<i4", "int32"),
+             "U8": ("u1", "uint8"), "BOOL": ("?", "bool")}
+
+    def __init__(self, ruta, disp):
+        super().__init__(daemon=True)
+        self.ruta, self.disp, self.sd, self.error = ruta, disp, {}, None
+        self.start()
+
+    def run(self):
+        import os
+        import warnings
+        try:
+            import torch
+            warnings.filterwarnings("ignore", message="The given NumPy array is not writ")     # (nadie escribe en ellos)
+            ficha, m = abre_pesos(os.path.join(self.ruta, "model.safetensors"))
+            for k, (tipo, forma, a, b) in sorted(ficha.items(), key=lambda x: x[1][2]):         # (en el orden del archivo: el disco, del tirón)
+                np_t, t = self.TIPOS[tipo]
+                x = torch.from_numpy(m[a:b].view(np_t)).view(getattr(torch, t)).reshape(forma)
+                self.sd[k] = x if "embed_tokens_per_layer" in k or "audio" in k else x.to(self.disp)
+        except Exception as e:  # noqa: BLE001  (lo decide montar())
+            self.error, self.sd = e, {}
+
+
+def montar(ruta, dtype, pesos):
+    """El modelo con los pesos ya leídos, o None si algo no cuadra (otra versión con otros nombres): se carga como siempre."""
+    import torch
+    m = None
+    try:
+        from accelerate import init_empty_weights
+        from transformers import AutoConfig, AutoModelForImageTextToText
+        with init_empty_weights(include_buffers=False):          # (los buffers no vienen en el archivo: se calculan)
+            m = AutoModelForImageTextToText.from_config(AutoConfig.from_pretrained(ruta), dtype=dtype)
+    except Exception:  # noqa: BLE001
+        pass
+    pesos.join()
+    if isinstance(pesos.error, torch.OutOfMemoryError):
+        raise SinMemoria("se llenó al cargar")
+    sd, pesos.sd = pesos.sd, {}
+    try:
+        if m is None or not sd or any(v.is_floating_point() and v.dtype != dtype for v in sd.values()):
+            return None
+        faltan = set(m.load_state_dict(sd, strict=False, assign=True).missing_keys)
+        m.tie_weights()                                          # (lm_head es la misma tabla que embed_tokens)
+        if (faltan - {"lm_head.weight"} or m.lm_head.weight is not m.model.language_model.embed_tokens.weight
+                or any(x.is_meta for x in m.parameters())):
+            return None
+        return m.eval()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def cargar(ruta):
+    """Modelo y tokenizador. La tabla «per-layer» y el audio se quedan fuera de la GPU, como en Tráiler automático; lo
+    demás va a la GPU (≈9 GB)."""
+    import os
+    import torch
+    disp, dtype = tarjeta(torch)
+    # (los pesos vienen en bfloat16: con otro tipo, o sin tarjeta NVIDIA, como siempre)
+    pesos = Pesos(ruta, disp) if disp.startswith("cuda") and dtype == torch.bfloat16 else None
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(ruta)
+    plantilla = tok.chat_template
+    jinja = os.path.join(ruta, "chat_template.jinja")
+    if not plantilla and os.path.exists(jinja):
+        with open(jinja, encoding="utf-8") as f:
+            plantilla = f.read()
+    tok.padding_side = "left"
+    texto = tok.apply_chat_template([{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PREGUNTA}]}],
+                                    tokenize=False, add_generation_prompt=True, chat_template=plantilla)
+    if isinstance(texto, list):
+        texto = texto[0]
+    if texto.count(tok.image_token) != 1:
+        raise RuntimeError("la plantilla de Gemma no trae el sitio de la imagen")
+    m = montar(ruta, dtype, pesos) if pesos is not None else None
+    if m is None:
+        if pesos is not None:
+            torch.cuda.empty_cache()
+        m = AutoModelForImageTextToText.from_pretrained(ruta, dtype=dtype, device_map="cpu").eval()
     lm = m.model.language_model
     tabla = lm.embed_tokens_per_layer
 
@@ -162,6 +246,7 @@ def main():
     CPU[0] = a.cpu
     import os
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    os.environ["USE_HUB_KERNELS"] = "0"               # (ver clip_run.py)
     import numpy as np
     try:
         torch, m, tok, texto, disp, dtype = cargar(a.modelo)
@@ -194,8 +279,8 @@ def main():
             q.put(None)
     threading.Thread(target=leer, daemon=True).start()
 
-    def lote(trozo):
-        t, pv, pos = entradas(tok, texto, [im for _, im in trozo], np)
+    def lote(trozo, listas=None):
+        t, pv, pos = listas or entradas(tok, texto, [im for _, im in trozo], np)
         e = {"input_ids": t["input_ids"].to(disp), "attention_mask": t["attention_mask"].to(disp),
              "mm_token_type_ids": (t["input_ids"] == tok.image_token_id).long().to(disp),
              "pixel_values": torch.from_numpy(pv).to(disp, dtype), "image_position_ids": torch.from_numpy(pos).to(disp)}
@@ -205,24 +290,38 @@ def main():
             out.write(json.dumps({"i": i, "p": [round(float(v), 4) for v in fila]}) + "\n")
         out.flush()
 
-    fin = False
-    pico: list = []
-    while not fin:
-        x = q.get()
-        if x is None:
-            break
-        trozo = [x]
-        while len(trozo) < LOTE:                 # lo que ya esté esperando va en el mismo lote
-            try:
-                x = q.get(timeout=0.05)
-            except queue.Empty:
-                break
-            if x is None:
-                fin = True
-                break
-            trozo.append(x)
+    listos: queue.Queue = queue.Queue(maxsize=2)
+
+    def preparar():                              # en otro hilo: el lote siguiente se prepara mientras la GPU trabaja
+        fin = False
         try:
-            lote(trozo)
+            while not fin:
+                x = q.get()
+                if x is None:
+                    break
+                trozo = [x]
+                while len(trozo) < LOTE:         # lo que ya esté esperando va en el mismo lote
+                    try:
+                        x = q.get(timeout=0.05)
+                    except queue.Empty:
+                        break
+                    if x is None:
+                        fin = True
+                        break
+                    trozo.append(x)
+                try:
+                    listas = entradas(tok, texto, [im for _, im in trozo], np)
+                except Exception:  # noqa: BLE001  (una foto rara: lote() lo intenta otra vez y, si no, de una en una)
+                    listas = None
+                listos.put((trozo, listas))
+        finally:
+            listos.put(None)
+    threading.Thread(target=preparar, daemon=True).start()
+    pico: list = []
+    while (x := listos.get()) is not None:
+        trozo, listas = x
+        try:
+            lote(trozo, listas)
             if not pico and disp.startswith("cuda"):
                 pico.append(torch.cuda.max_memory_allocated() / 2**30)
                 sys.stderr.write("memoria de video: %.1f GB de pico con %d fotos\n" % (pico[0], len(trozo)))

@@ -20,17 +20,23 @@ from collections.abc import Callable, Iterable
 
 import psutil
 
+from rawflow import carpeta
+
 SYSTEM = platform.system()  # "Darwin", "Windows", "Linux"
 
 # Pruebas (RAWFLOW_SIN_APPS=1): registro y ajustes en una carpeta temporal propia de esa ejecución, nunca en los de
 # verdad (26-nov-2026: al compilar, las pruebas escribían en registro.log y cambiaban la pantalla donde se abre).
-TEST_DIR = Path(__import__("tempfile").gettempdir()) / f"RawFlow-pruebas-{os.getpid()}"
+TEST_DIR = carpeta.PRUEBAS
 
 
 def user_settings():
-    """Los ajustes de RawFlow (registro de Windows / preferencias del Mac); en pruebas, un .ini temporal. Los mismos
-    para la ventana y para el pipeline (4-dic-2026: el pipeline leía los de verdad también en las pruebas)."""
+    """Los ajustes de RawFlow (Windows: ajustes.ini en su carpeta, 24-dic-2026, antes el registro; Mac: sus preferencias); en
+    pruebas, un .ini temporal. Los mismos para la ventana y para el pipeline (4-dic-2026: el pipeline leía los de verdad
+    también en las pruebas)."""
     from PySide6.QtCore import QSettings
+    if carpeta.nueva():
+        carpeta.datos().mkdir(parents=True, exist_ok=True)
+        return QSettings(str(carpeta.datos() / "ajustes.ini"), QSettings.Format.IniFormat)
     if os.environ.get("RAWFLOW_SIN_APPS") == "1":
         TEST_DIR.mkdir(parents=True, exist_ok=True)
         return QSettings(str(TEST_DIR / "ajustes.ini"), QSettings.Format.IniFormat)
@@ -1961,9 +1967,7 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
     wanted.update({k: v for k, v in DXO_MUST.items() if v or k in match})     # (los «no» solo si esa versión los tiene)
     changed = data[0] is not match or any(match.get(k) != v for k, v in wanted.items())
     if changed:
-        backup = path.with_name("ProcessingPresets.backup-antes-de-RawFlow.json")
-        if not backup.exists():
-            shutil.copy2(path, backup)
+        keep_original(path, "dxo_antes_de_RawFlow.json")
         match.update(wanted)
         data.remove(match)
         data.insert(0, match)
@@ -1973,18 +1977,31 @@ def ensure_preset_first(app_path: str, preset: str = DEFAULT_PRESET,
     return match["name"]
 
 
-def _batch_dir() -> Path:
-    # PureRAW (y su plugin) usan /private/tmp en Mac; en Windows el TEMP normal.
+def keep_original(path: Path, name: str) -> None:
+    """Copia de un archivo de ajustes de OTRO programa (DxO, JPEGmini) tal como estaba antes de que RawFlow lo tocara: la
+    primera vez y nunca más. (24-dic-2026) En la carpeta de RawFlow; antes se quedaba dentro de la del programa."""
+    dest = carpeta.datos() / "preajustes_respaldo" / name
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dest)
+
+
+def _batch_dirs() -> list[Path]:
+    """Dónde deja RawFlow la lista de fotos para PureRAW: [la de siempre, la de repuesto]. Mac: /private/tmp, como su plugin.
+    Windows (24-dic-2026): en la carpeta de RawFlow; PureRAW recibe la ruta entera. De repuesto, el TEMP de Windows."""
     if SYSTEM == "Darwin":
-        return Path("/private/tmp")
+        return [Path("/private/tmp")] * 2
     import tempfile
-    return Path(tempfile.gettempdir())
+    return [carpeta.temporal(), Path(os.environ.get("TEMP") or tempfile.gettempdir())]
+
+
+BATCH_ALT = [False]        # DxO ya falló una vez en este evento: la lista, donde iba siempre (por si fuera por la carpeta)
 
 
 def start_pureraw_batch(app_path: str, raw_paths: list[str]) -> Path:
     """Manda los RAW a PureRAW para que los procese solo. Devuelve el batch file."""
     import uuid
-    batch = _batch_dir() / f"DxO-BatchFile-RawFlow-{uuid.uuid4().hex[:12]}.txt"
+    batch = _batch_dirs()[BATCH_ALT[0]] / f"DxO-BatchFile-RawFlow-{uuid.uuid4().hex[:12]}.txt"
     batch.write_text("\n".join(raw_paths), encoding="utf-8")
     args = ["--as-lightroom-last-settings-plugin", "--lr-version=14.0", f"--batch-file={batch}"]
     if SYSTEM == "Darwin":
@@ -2401,13 +2418,8 @@ def failing_drives(timeout: float = 15.0) -> list[tuple[str, str, str]]:
 
 
 def diag_dir() -> Path:
-    """%APPDATA%\\RawFlow\\diagnostico (Windows) o ~/Library/Application Support/RawFlow/diagnostico (Mac); en
-    pruebas, la carpeta temporal de esa ejecución."""
-    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
-        return TEST_DIR / "diagnostico"
-    if SYSTEM == "Windows":
-        return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "diagnostico"
-    return Path.home() / "Library/Application Support/RawFlow/diagnostico"
+    """«diagnostico», en la carpeta de datos (carpeta.py); en pruebas, la temporal de esa ejecución."""
+    return carpeta.datos() / "diagnostico"
 
 
 # (5.25) 16-dic-2026, «Boda - 12 dic 2026»: a las 02:37:23 se abrió el Tráiler automático y, como hace al abrirse,
@@ -2419,11 +2431,7 @@ EVENT_APPS = ["PureRAWv6.exe", "PureRAWv6_saver.exe", "ImagenAI.exe", "Adobe Bri
 
 
 def event_mark_path() -> Path:
-    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
-        return TEST_DIR / "evento_en_marcha.json"
-    if SYSTEM == "Windows":
-        return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "evento_en_marcha.json"
-    return Path.home() / "Library/Application Support/RawFlow/evento_en_marcha.json"
+    return carpeta.datos() / "evento_en_marcha.json"
 
 
 def event_mark(event) -> None:
@@ -3045,7 +3053,7 @@ def raw_name_in(p) -> str:
 _RAW_NAME: dict[tuple, str] = {}     # (la ventana «Fotos malas» lo pregunta de todos los DNG por cada foto que miras)
 
 
-def _raw_name_in(p, struct) -> str:
+def _raw_name_in(p, struct, etiqueta: int = 50827) -> str:
     try:
         with open(p, "rb") as f:
             h = f.read(8)
@@ -3053,12 +3061,55 @@ def _raw_name_in(p, struct) -> str:
             f.seek(struct.unpack(e + "I", h[4:8])[0])
             for _ in range(struct.unpack(e + "H", f.read(2))[0]):
                 tag, _typ, n, val = struct.unpack(e + "HHII", f.read(12))
-                if tag == 50827 and 4 < n < 1024:
+                if tag == etiqueta and 4 < n < 1024:
                     f.seek(val)
                     return f.read(n).split(b"\0")[0].decode("utf-8", "replace")
     except (OSError, struct.error):
         pass
     return ""
+
+
+def made_by_dxo(p) -> bool:
+    """¿Este DNG lo hizo DxO? Lo dice él mismo (Software: «DxO PureRAW 6»), se llame como se llame."""
+    import struct
+    return Path(p).suffix.lower() == ".dng" and _raw_name_in(p, struct, 305).startswith("DxO")
+
+
+def adopt_dxo_dngs(event_dir: Path, llegaron=None) -> int:
+    """(26-dic-2026, un «Boda - 12 dic 2026 -5.dng» arrastrado al inicio: «No hay DNG en …/DNGs», cuatro veces) DNG que ya hizo DxO y
+    llegan como fotos de un evento nuevo: sueltos en «Original» nadie los veía (con el nombre de otro evento parecen ya entregados) o
+    se revelaban dos veces. Pasan a «DNGs», con el nombre de su RAW, y el evento sigue desde ahí: DxO no los repite y, si ya llevan
+    las ediciones de Imagen, tampoco se vuelven a subir ni a cobrar. `llegaron`: los nombres que acaba de traer el paso 1; sin
+    ellos (al retomar un evento), solo si de ese evento aún no ha salido nada: los de uno terminado no se tocan. Devuelve cuántos."""
+    ev = Path(event_dir)
+    raw, dngs = raw_dir(ev), ev / OUTPUT_SUBFOLDER
+    if not raw.is_dir():
+        return 0
+    if llegaron is None:
+        if not dngs.is_dir() or (ev / DONE_MARK).exists() or (raw / DONE_MARK).exists() or any(
+                d.is_dir() and d != raw and not d.name.startswith(".") for d in ev.iterdir()):
+            return 0
+    else:
+        llegaron = {str(n).lower() for n in llegaron}
+    n = 0
+    for p in sorted(raw.iterdir()):
+        if (not p.is_file() or p.name.startswith(".") or p.suffix.lower() != ".dng" or llegaron is not None and p.name.lower() not in llegaron
+                or not made_by_dxo(p) or not dng_complete(p)):
+            continue
+        # uno que DxO acaba de dejar junto a su RAW es de este evento: de ese se encarga collect_dxo_dngs
+        hay = {q.stem.lower() for q in originals(ev) if q != p} | (processed_stems(dngs) if dngs.is_dir() else set())
+        if "-DxO" in p.stem and dng_base(p) in hay:
+            continue
+        base = p.stem.split("-DxO")[0] if "-DxO" in p.stem else Path(raw_name_in(p)).stem or p.stem.replace(" -", "_")
+        cola = p.stem[len(base):] if "-DxO" in p.stem else "-DxO"
+        k = next(i for i in range(10_000) if (f"{base}_{i}" if i else base).lower() not in hay)
+        dngs.mkdir(parents=True, exist_ok=True)
+        try:
+            _rename_retry(p, dngs / f"{base}{f'_{k}' if k else ''}{cola}.dng")
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 def adopt_delivered(event_dir: Path, final: Path) -> int:

@@ -52,7 +52,8 @@ class ImagenError(Exception):
 # Clave API en el Llavero
 # --------------------------------------------------------------------------
 def _key_dir() -> Path:
-    return Path(os.environ.get("APPDATA", Path.home())) / "RawFlow"
+    from rawflow import carpeta
+    return carpeta.datos()
 
 
 def _dpapi(data: bytes, protect: bool) -> bytes:

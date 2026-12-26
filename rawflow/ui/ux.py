@@ -92,12 +92,14 @@ def _veil_for(b) -> _HoverVeil | None:
 class AppPolish(QObject):
     """Filtro de eventos de TODA la app (QApplication.installEventFilter). Solo mira 6 tipos de evento: barato."""
     _TYPES = {QEvent.Type.Polish, QEvent.Type.FocusIn, QEvent.Type.FocusOut, QEvent.Type.Enter, QEvent.Type.Leave,
-              QEvent.Type.Resize}
+              QEvent.Type.Resize, QEvent.Type.ToolTip}
 
     def eventFilter(self, obj, ev):  # noqa: N802
         t = ev.type()
         if t not in self._TYPES:
             return False
+        if t == QEvent.Type.ToolTip:               # (25-dic-2026) la interfaz nueva no suelta información al pasar el ratón
+            return T.NUEVA
         try:
             if t == QEvent.Type.Polish:
                 if isinstance(obj, QAbstractButton) and obj.cursor().shape() == Qt.CursorShape.ArrowCursor:
@@ -182,7 +184,7 @@ class Toast(QWidget):
         lay.setSpacing(10)
         ic = QLabel()
         try:
-            import qtawesome as qta
+            from rawflow.ui.iconos import qta
             ic.setPixmap(qta.icon(icon or self.ICONS.get(kind, "ph.info"), color=c).pixmap(18, 18))
             lay.addWidget(ic)
         except Exception:  # noqa: BLE001
@@ -204,6 +206,9 @@ class Toast(QWidget):
             b.clicked.connect(lambda: (action[1](), self.close_now()))
             lay.addWidget(b)
         self.adjustSize()
+        if T.NUEVA:                                # (con el radio mayor que medio alto, Qt deja las esquinas de caja)
+            self.setStyleSheet(f"#toast {{ background: #000000; border: none; border-radius: {min(21, self.height() // 2)}px; }}"
+                               " #toast QLabel { background: transparent; }")
         self.eff = QGraphicsOpacityEffect(self)
         self.eff.setOpacity(0.0)
         self.setGraphicsEffect(self.eff)
@@ -295,7 +300,7 @@ class Toast(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = QColor(self.COLORS.get(self.kind, T.TEXT))
         c.setAlpha(110 if self._paused else 70)
-        inset = T.R_CARD
+        inset = 24 if T.NUEVA else T.R_CARD
         w = (self.width() - 2 * inset) * k
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
@@ -311,6 +316,8 @@ class Toast(QWidget):
         return live.index(self) if self in live else 0
 
     def _target_y(self) -> int:
+        if T.NUEVA:
+            return 14 + self._slot() * (self.height() + 8)
         return self.host.height() - 70 - self.height() - self._slot() * (self.height() + 10)
 
     def _place(self):
@@ -318,7 +325,7 @@ class Toast(QWidget):
             h = self.host
             by = getattr(self, "_by", None)
             y0 = int(round(by)) if by is not None else self._target_y()
-            dy = int(16 * (1.0 - self.k))
+            dy = int((-30 if T.NUEVA else 16) * (1.0 - self.k))
             self.move(QPoint((h.width() - self.width()) // 2, y0 + dy))
         except RuntimeError:
             pass
@@ -327,7 +334,7 @@ class Toast(QWidget):
         """(14-dic-2026) Se fue el aviso de debajo: este baja a su sitio deslizándose (antes, de golpe)."""
         try:
             to = self._target_y()
-            fr = self.y() - int(16 * (1.0 - self.k))
+            fr = self.y() - int((-30 if T.NUEVA else 16) * (1.0 - self.k))
         except RuntimeError:
             return
         old = getattr(self, "_glide_a", None)
@@ -683,7 +690,19 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
-    # (20-dic-2026) lo de MEJORAS-400, para la próxima versión (aún sin publicar)
+    "5.45": ["Interfaz nueva, en blanco y negro: tu foto en grande y una pieza negra que cambia de forma. La de siempre sigue en ⚙ › General.",
+             "Instalador nuevo: eliges el disco o la carpeta, y ahí va todo RawFlow, también la IA y los ajustes. Nada queda fuera.",
+             "Cada paso enseña en tu foto lo que está haciendo: la lupa de DxO, el encuadre de Imagen, la luz de Luminar…",
+             "Al terminar, tus fotos finales salen como copias en papel, y el resultado trae sus cifras: fotos, tiempo y apartadas.",
+             "El inicio dice con movimiento lo que espera y lo que lee, y en qué paso se va el tiempo.",
+             "Ajustes casi sin letra: cada opción es un dibujo que se mueve; al pasar por ella, te dice qué hace. Todo cabe sin bajar.",
+             "Los pasos, unidos por una línea: apagas uno y lo rodea, y ves qué parte de la noche se lleva cada uno.",
+             "La pantalla de proceso dibuja la CPU, la tarjeta gráfica y la memoria; el inicio, el sitio del disco.",
+             "Historial nuevo: cuándo fue cada evento, cuánto tardó y, si se paró, por qué.",
+             "La Selección, centrada y sin saltos entre fotos verticales y horizontales.",
+             "La IA de la Selección usa menos tarjeta gráfica y la suelta en cuanto acaba.",
+             "Arreglado: un DNG que ya venía revelado paraba el evento en Imagen. Ahora sigue desde ahí, sin repetir ni cobrar.",
+             "Arreglado: si Bridge seguía abierto, actualizar RawFlow podía dejarla sin arrancar."],
     "5.44": ["Bridge abre la exportación aunque estés usando el PC: RawFlow se la pide directamente, sin ratón.",
              "Si Bridge pierde la selección, RawFlow vuelve a elegir todas las fotos antes de exportar."],
     "5.43": ["Lo ya entregado no vuelve a pasar por Luminar al recuperar una foto mala, aunque tengas algo tuyo en «Fotos finales».",

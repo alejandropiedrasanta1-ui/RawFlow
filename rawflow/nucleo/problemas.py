@@ -609,7 +609,7 @@ class ProblemsDialog(QDialog):
         tl.addWidget(self.head)
         top.addLayout(tl, 1)
         self.search = QLineEdit(objectName="search")
-        self.search.setPlaceholderText("Buscar evento, paso o texto…")
+        self.search.setPlaceholderText("Buscar")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
         top.addWidget(self.search, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -631,9 +631,6 @@ class ProblemsDialog(QDialog):
             chips.addWidget(b)
         self.chips["all"][0].setChecked(True)
         chips.addStretch(1)
-        hint = QLabel("Lo más nuevo arriba")
-        hint.setStyleSheet(f"color: {T.FAINT}; font-size: 12px;")
-        chips.addWidget(hint)
         lay.addLayout(chips)
 
         self.list = QListWidget()
@@ -659,17 +656,15 @@ class ProblemsDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(8)
         # (4-dic-2026) un .zip con todo lo necesario para arreglar un fallo sin estar delante (ver informe.py)
-        self.report_btn = QPushButton("Crear informe para soporte", objectName="primary")
-        self.report_btn.setToolTip("Deja en el Escritorio un .zip con los registros, las capturas de los fallos y los "
-                                   "datos del equipo (sin fotos ni claves). Mándalo a quien te ayuda con RawFlow.")
+        self.report_btn = QPushButton("Informe .zip", objectName="primary")
+        self.report_btn.setToolTip("Un .zip en el Escritorio con todo lo necesario para arreglarlo (sin fotos ni claves)")
         self.report_btn.clicked.connect(self._report)
         row.addWidget(self.report_btn)
         self.copy_btn = QPushButton("Copiar todo")
         self.copy_btn.clicked.connect(self._copy)
         row.addWidget(self.copy_btn)
         self.copy_rep_btn = QPushButton("Copiar reporte")       # (5.00) texto listo para pegar en el chat
-        self.copy_rep_btn.setToolTip("Copia un reporte en texto (equipo, programas, lo que falla, errores, diagnósticos "
-                                     "y el final del registro; sin fotos ni claves) para pegarlo en el chat.")
+        self.copy_rep_btn.setToolTip("En texto, para pegarlo en el chat con quien te ayuda (sin fotos ni claves)")
         self.copy_rep_btn.clicked.connect(self._copy_report)
         row.addWidget(self.copy_rep_btn)
         # (16-dic-2026) sin «Abrir capturas» ni «Abrir registro completo»: el usuario los pidió fuera
@@ -677,7 +672,7 @@ class ProblemsDialog(QDialog):
         self.copied.setStyleSheet(f"color: {T.OK}; padding-left: 6px;")
         row.addWidget(self.copied)
         row.addStretch(1)
-        self.clear_btn = QPushButton("Limpiar registro…", objectName="danger")
+        self.clear_btn = QPushButton("Limpiar…", objectName="danger")
         self.clear_btn.setToolTip("Vacía la lista de problemas y el registro completo (pide confirmación)")
         self.clear_btn.clicked.connect(self._clear)
         row.addWidget(self.clear_btn)
@@ -782,7 +777,7 @@ class ProblemsDialog(QDialog):
         has = total > 0
         self.list.setVisible(has)
         self.empty.setVisible(not has)
-        self.empty.setText("✓  Todo en orden\n\nNo hay reintentos, fallos ni avisos registrados." if not self.lines
+        self.empty.setText("✓  Todo en orden" if not self.lines
                            else "Nada coincide con el filtro.")
         filtered = self.kind != "all" or bool(q)
         self.copy_btn.setText(f"Copiar {total} visible{'s' if total != 1 else ''}" if filtered else "Copiar todo")

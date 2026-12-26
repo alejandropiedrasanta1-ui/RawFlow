@@ -2,11 +2,16 @@
 clasificación, todo más detallado» → «Etiquetas en las fotos»). Corre con el Python de la IA local (rawflow/ia_mac.py)
 y CLIP L/14: dice en qué momento del evento está cada foto. Lo arranca rawflow/etiquetas.py.
 
-    python etiquetas_run.py --modelo <carpeta de CLIP L/14> --entrada <lista.txt> --salida <salida.json> [--lugar <pesos.json>] [--cpu]
+    python etiquetas_run.py --modelo <carpeta de CLIP L/14> --entrada <lista.txt> --salida <salida.json> [--lugar <pesos.json>]
+                            [--textos <archivo.npz>] [--cpu]
 
 Entrada: un .txt (UTF-8) con una ruta de JPEG por línea. Salida: JSON {"momentos": [...], "p": [[…], …]} con la
 probabilidad de cada momento por foto (en el orden de la lista; null si no se pudo leer). Lee las fotos, no las cambia.
 Con --lugar (modelos/lugar_clip.json, ver partes.py), además "lugar": la probabilidad de cada sitio del evento por foto.
+Con --textos guarda ahí las huellas de las frases, que son siempre las mismas (ver clip_run.py).
+
+(24-dic-2026) Las fotos se abren HILOS a la vez, con un par de lotes por delante de la tarjeta: antes, de una en una, la
+tarjeta se pasaba casi todo el rato esperando a que se abriera el JPEG.
 
 Cada momento son varias frases; su nota es la media de las suyas (CLIP, ×100) y luego softmax entre momentos. La foto
 va ENTERA (rellena a cuadrado con gris, sin recortar): en las finales lo importante puede estar en un borde.
@@ -54,13 +59,14 @@ QUINCE = ["a teenage girl in a ball gown posing alone", "a young girl wearing a 
           "a teenage girl with her friends at her party", "a girl in a princess dress with her parents"]
 LADO = 224
 LOTE = 32
+HILOS = 8            # fotos que se abren a la vez (como mucho, los núcleos del equipo)
 
 
 def preparar(ruta, np, cv2):
     """La foto entera a 224 × 224 (relleno gris), RGB; None si no se puede leer."""
     try:
         im = cv2.imdecode(np.fromfile(ruta, np.uint8), cv2.IMREAD_REDUCED_COLOR_4)   # (fromfile: rutas con acentos)
-    except (OSError, ValueError):
+    except (OSError, ValueError, cv2.error):
         return None
     if im is None:
         return None
@@ -73,24 +79,42 @@ def preparar(ruta, np, cv2):
     return cv2.cvtColor(c, cv2.COLOR_BGR2RGB)
 
 
+def lotes(rutas, np, cv2):
+    """[(número, foto preparada o None)] de LOTE en LOTE y en orden, abriendo HILOS fotos a la vez, hasta dos lotes por delante."""
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    with ThreadPoolExecutor(max(1, min(HILOS, os.cpu_count() or 1))) as ex:
+        cola = deque()
+        for i0 in range(0, len(rutas), LOTE):
+            cola.append([(i, ex.submit(preparar, r, np, cv2)) for i, r in enumerate(rutas[i0:i0 + LOTE], i0)])
+            if len(cola) > 2:
+                yield [(i, f.result()) for i, f in cola.popleft()]
+        while cola:
+            yield [(i, f.result()) for i, f in cola.popleft()]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--modelo", required=True)
     ap.add_argument("--entrada", required=True)
     ap.add_argument("--salida", required=True)
     ap.add_argument("--lugar", default="")
+    ap.add_argument("--textos", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
+    import os
+    os.environ["USE_HUB_KERNELS"] = "0"               # (ver clip_run.py)
     import numpy as np
     import cv2
     import torch
-    from transformers import CLIPModel, CLIPTokenizer
+    import transformers
+    from transformers import CLIPModel, CLIPTokenizer, CLIPVisionModelWithProjection
+    from clip_run import clave_textos, guardar_textos, leer_textos, solo_vision       # (el de al lado: siempre van juntos)
     mps = getattr(torch.backends, "mps", None)
     disp = ("cpu" if a.cpu else "cuda" if torch.cuda.is_available()
             else "mps" if mps is not None and mps.is_available() else "cpu")
     tipo = torch.float16 if disp in ("cuda", "mps") else torch.float32
-    m = CLIPModel.from_pretrained(a.modelo, dtype=tipo).to(disp).eval()
-    tok = CLIPTokenizer.from_pretrained(a.modelo)
     media = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=disp).view(1, 3, 1, 1)
     desv = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=disp).view(1, 3, 1, 1)
     nombres = list(MOMENTOS)
@@ -101,11 +125,27 @@ def main():
         x = getattr(x, "pooler_output", x).float()
         return x / x.norm(dim=-1, keepdim=True)
 
-    with torch.no_grad():
-        t = tok(frases, padding=True, return_tensors="pt").to(disp)
-        txt = norm(m.get_text_features(**t))
-        t = tok(PAREJA + QUINCE, padding=True, return_tensors="pt").to(disp)
-        txt_pq = norm(m.get_text_features(**t))
+    clave = clave_textos((a.modelo,), disp, [torch.__version__, transformers.__version__], frases, PAREJA + QUINCE)
+    hechas = leer_textos(a.textos, clave, {"momentos": len(frases), "pareja": len(PAREJA + QUINCE)}, np) if a.textos else {}
+    m = solo_vision(CLIPVisionModelWithProjection, a.modelo, tipo, disp) if len(hechas) == 2 else None
+    if m is not None:
+        txt, txt_pq = (torch.from_numpy(hechas[k]).to(disp) for k in ("momentos", "pareja"))
+
+        def mira(x):
+            return m(pixel_values=x).image_embeds
+    else:
+        m = CLIPModel.from_pretrained(a.modelo, dtype=tipo).to(disp).eval()
+        tok = CLIPTokenizer.from_pretrained(a.modelo)
+        with torch.no_grad():
+            t = tok(frases, padding=True, return_tensors="pt").to(disp)
+            txt = norm(m.get_text_features(**t))
+            t = tok(PAREJA + QUINCE, padding=True, return_tensors="pt").to(disp)
+            txt_pq = norm(m.get_text_features(**t))
+        if a.textos:
+            guardar_textos(a.textos, clave, {"momentos": txt.cpu().numpy(), "pareja": txt_pq.cpu().numpy()}, np)
+
+        def mira(x):
+            return m.get_image_features(pixel_values=x)
     n_p = len(PAREJA)
     grupo = torch.zeros(len(nombres), len(frases), device=disp)
     for j, i in enumerate(de):
@@ -122,14 +162,13 @@ def main():
     lugar = [None] * len(rutas)
     out = [None] * len(rutas)
     pareja = [None] * len(rutas)
-    for i0 in range(0, len(rutas), LOTE):
-        trozo = [(i, preparar(r, np, cv2)) for i, r in enumerate(rutas[i0:i0 + LOTE], i0)]
+    for trozo in lotes(rutas, np, cv2):
         trozo = [(i, im) for i, im in trozo if im is not None]
         if not trozo:
             continue
         x = torch.from_numpy(np.stack([im for _, im in trozo])).to(disp).permute(0, 3, 1, 2).float() / 255
         with torch.no_grad():
-            e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
+            e = norm(mira(((x - media) / desv).to(tipo)))
             p = ((100 * e @ txt.T) @ grupo.T).softmax(dim=-1).cpu().numpy()
             s = (100 * e @ txt_pq.T).cpu().numpy()
             if pesos is not None:

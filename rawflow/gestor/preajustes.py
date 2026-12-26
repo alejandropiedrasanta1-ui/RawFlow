@@ -42,10 +42,8 @@ def base_dir() -> Path | None:
 def backup_dir() -> Path:
     """(21-dic-2026) Copia de TUS preajustes, guardada por RawFlow antes de desinstalar un programa (no se borra con él):
     al reinstalarlo se pone esta antes que la de fábrica."""
-    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
-        from rawflow import core
-        return core.TEST_DIR / "preajustes_respaldo"
-    return Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow" / "preajustes_respaldo"
+    from rawflow import carpeta
+    return carpeta.datos() / "preajustes_respaldo"
 
 
 def _base(name: str) -> Path | None:
@@ -69,9 +67,8 @@ def _running(exe: str) -> bool:
 # ------------------------------------------------------------------ DxO PureRAW
 def _save_dxo(path: Path, data: list) -> None:
     """Escribe la lista de preajustes de PureRAW de una vez (nunca a medias), con copia de la primera que hubo."""
-    backup = path.with_name("ProcessingPresets.backup-antes-de-RawFlow.json")
-    if not backup.exists():
-        shutil.copy2(path, backup)
+    from rawflow import core
+    core.keep_original(path, "dxo_antes_de_RawFlow.json")
     tmp = path.with_suffix(".rawflow.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)

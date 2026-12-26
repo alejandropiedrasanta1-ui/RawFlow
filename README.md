@@ -37,6 +37,18 @@ Si un paso falla, **Reintentar desde el paso N** sigue desde ahí con la misma c
 aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
 El paso 4 maneja Imagen y Bridge con la pantalla: deja el equipo desbloqueado y no toques nada.
 
+## Dónde vive RawFlow en Windows (24-dic-2026)
+El instalador pregunta la carpeta o el disco, y **ahí va todo**:
+
+    D:\RawFlow\                    ← la que elijas
+        RawFlow.exe, _internal\    el programa
+        Datos\                     ajustes.ini, registros, historial, diagnóstico, cuentas (cifradas), IA local y modelos (25 GB)
+        Datos\temporal\            lo de usar y tirar
+
+Se elige en una ventana que lo enseña todo (`windows/ventana/`): un tanque por disco, lleno hasta donde está ocupado, y «+» para otra
+carpeta. Para cambiar de disco, se vuelve a pasar el instalador y se elige otra: RawFlow se muda entero. También se puede mover la
+carpeta a mano. Fuera solo queda lo que Windows necesita para saber que existe: el acceso directo y su ficha en «Aplicaciones».
+
 ## Abrir
 **Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con el instalador más nuevo
 (`RawFlow X para Windows (Instalador).exe`; `windows\build_windows.bat` lo deja ahí y manda los viejos a la Papelera;
@@ -157,6 +169,153 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.45 (26-dic-2026): interfaz nueva en blanco y negro, instalador nuevo, todo en la carpeta que elijas y las IA más ligeras (solo Windows)
+
+**La interfaz nueva** («me gusta la 1 y la 8, combínalas» → «Constrúyela» → «pero deja en ajustes para escoger la antigua»; 25-dic por la noche,
+instalada en el PC a las 22:52)
+- Fondo claro y liso, una foto tuya en grande y una pieza negra con el nombre, boda o XV y «Empezar», que cambia de forma en cada pantalla. En Pasos
+  la foto se abre en sus ocho estados, con lo que tarda cada uno y su interruptor; en Programas esas ocho tiras son ocho botones redondos; al
+  empezar, la pieza abraza la foto y el botón se estira hasta ser el avance. Entra en gris y acaba en color, con seis fotos finales a los lados.
+- Las fotos son las del evento: las de la memoria (su vista previa, enderezada con lo que dice el RAW) y, en cuanto las hay, las terminadas. La línea
+  que cruza la foto es el avance real del paso. Las malas caen en una gota que dice cuántas se apartaron.
+- `ui/isla.py` es una capa opaca encima del inicio de siempre: lee de él qué hay (`Isla.lee`, 9 veces por segundo, 0,03 ms) y pulsa sus mismos botones.
+  Todo lo que RawFlow sabía hacer (cola, dos eventos, Modo selección, cuenta atrás, reintentar, fotos malas…) pasa por donde pasaba.
+  `ui/isla_proceso.py` hereda de `RunScreen` y solo cambia el dibujo. `ui/isla_piezas.py`: formas, iconos, curvas y fotos.
+- La nueva sale por defecto; la antigua se elige en ⚙ › General › Interfaz (guarda `interfaz` y vuelve a abrir RawFlow, porque los colores entran al
+  arrancar: `theme.NUEVA`). Con la nueva, Ajustes y los avisos van también en blanco y negro. Con la antigua, el inicio sale idéntico al de antes
+  (0,00 % de píxeles distintos). `RAWFLOW_INTERFAZ=nueva|antigua` manda sobre lo guardado.
+- Medido (sin pantalla, 1920 × 1080): 62 cuadros por segundo al cambiar de pantalla, el peor en 16,5 ms; con el Windows de verdad al 150 %, el hueco
+  más largo 24 ms. Quieta no se repinta (la antigua movía el muro): 0,8 % de un núcleo durante el proceso.
+- **Un motion para cada paso** («mejora sus animaciones y agrega más motions graphics», 26-dic-2026 por la tarde), en `ui/isla_motion.py`: lo que ese
+  programa hace de verdad, dibujado sobre las caras de la foto (YuNet). Mover la arma por piezas; DxO la mira con una lupa que quita el ruido; en la Selección un
+  visor enfoca cada cara; Imagen la endereza y la encuadra; Retouch4me repasa la piel; Luminar le pasa la luz; CineSlide las amontona, como su tema; JPEGmini la
+  aprieta. Una luz da la vuelta al marco al empezar cada paso; al llegar la memoria, una onda; al terminar, destello, onda y confeti en blanco y negro. De 2 a 8 ms
+  por cuadro; salen al empezar y luego cada 5 s, 12 s o 28 s según lo que lleve el paso (de media, del 2 al 8 % de un núcleo).
+  Y fuera del proceso: en Pasos, cada tira hace en pequeño lo de su programa (en ola al abrir, y al encenderlo); el 3, 2, 1 de «Empezar sola», en grande sobre la foto;
+  al arrastrar, las fotos caen en la carpeta; un ✓ cierra cada paso y la barra late con cada foto; las tarjetas de Ajustes entran una tras otra. Prueba 401.
+- **Prueba real con 2 fotos y los 8 pasos** (26-dic-2026, `arnes\corre_real8.ps1 … -Ya`): 8:51, sin reintentos. Lo que se vio en vivo y se arregló: la pantalla tiraba
+  fotos a la gota aunque la IA no apartara ninguna (ahora caen las de «Fotos malas», y solo si las hay); la barra de DxO clavada en 0 los 34 s que tardó (avanza
+  también entre foto y foto, sin dar por hecha la que falta); el texto de abajo cortado; unos 20 s con el título en blanco tras el último paso («Terminando»); al
+  cerrarse asomaba el inicio de antes; y con 2 finales, una sola foto a un lado. «2 eventos», fuera de la nueva (lo pidió; en la antigua sigue).
+- **Un DNG ya hecho por DxO, como foto de un evento nuevo** (su «Boda - 12 dic 2026 -5.dng», arrastrado: «No hay DNG en …/DNGs» cuatro veces): se quedaba suelto en
+  «Original», donde por su nombre parecía ya entregado. Pasa a «DNGs» con el nombre de su RAW (`core.adopt_dxo_dngs`): DxO no lo repite y, si ya lleva las
+  ediciones de Imagen, tampoco se sube ni se cobra otra vez. Uno que se paró así sigue al retomarlo. Pruebas 398-400.
+- El medidor de CPU y GPU: nunca dos a la vez, y parado a media lectura ya no la apunta en el evento siguiente (pruebas 347 y 386).
+- **Todo en la misma pieza** («sigue puliendo», 26-dic-2026; instalada a las 11:24). Ajustes ya no es otra ventana encima: la pieza negra crece hasta su
+  sitio, al píxel, y al cerrarlo vuelve a ser la barra con su foto (`Isla.abre_panel`, `cierra_panel`; `MainWindow._menu_en_la_pieza`). Una letra para
+  todo, sin negritas ni rótulos en mayúsculas (`T.fino`, `T.rotulo`), sin rayas alrededor. Los avisos, el recorrido, las cuentas, Imagen, Historial,
+  Registro, Fotos malas, los desplegables, el panel flotante y el calendario (`isla_piezas.Mes`), de la misma familia; detrás de una pregunta la ventana
+  se aclara (`Isla.vela`) y los avisos cortos salen arriba. Arreglado: los botones blancos se ponían verde lima al pasar el ratón; «Guardar» y
+  «Siguiente» eran más altos que su vecino; al cambiar de pestaña el fondo era gris y tapaba la esquina redonda; la página Pasos entraba con las barras
+  llenas y se vaciaban (también en la antigua); y al acabar un evento la raya de la foto y los tiempos se quitaban de golpe. Ajustes responde en
+  4-10 ms y su primer cuadro sale antes de 30 ms. Pruebas 395-397.
+- **Pulida** («sigue puliendo la interfaz nueva y sus animaciones», 25-dic-2026; instalada a las 23:25). Se grabó cuadro a cuadro con un reloj propio
+  (`arnes\pantallas\isla_video.py`) y se buscó cada salto. Salieron dos fallos: entre un paso y el siguiente la foto se ponía gris un instante, y al ir
+  y volver deprisa de Pasos podía cortarse. Ahora la foto de cada paso sale fundida de la anterior; el proceso empieza con la misma imagen del inicio.
+  Nuevo: las fotos entran una a una al copiar; las cifras ruedan; una luz recorre el tramo en marcha (que se vea vivo en un paso de horas); cada tramo
+  acabado se hincha; el recorte deja las caras dentro (YuNet, 10 ms por foto) y el pincel de Retouch4me pasa por ellas; la foto del inicio cambia sola cada
+  8 s, o al pulsarla, y descansa si nadie mira en 2 min; los iconos de Programas se dibujan solos; en Pasos, una barra dice en qué se va la noche;
+  «Empieza en 3» se va vaciando; al arrastrar algo, la pieza se abre. La cola, el evento a medias y la parada, rehechos.
+  Con la nueva nada suelta información al pasar el ratón: en Ajustes, el rincón lo cuenta al pulsar la fila.
+- Pruebas 387 a 394; las demás corren con la antigua. Con la nueva puesta pasan todas menos cinco, que buscan el lima o el sitio de antes.
+
+**El instalador, como el de Comprobantes** («hazlo así el instalador», con su captura)
+- Cinco pantallas animadas y casi sin texto: «¿Dónde?» (los discos), la carpeta, el número que cruza la ventana, «Listo.» (las fotos salen de la
+  carpeta en RAW y se revelan; al lado, tus eventos y tus fotos) y «No se pudo.», que dice por qué y deja elegir otro disco.
+- Es la ventana de Comprobantes (C# + WPF: el .NET que ya trae Windows, un .exe de 700 KB sin nada que instalar) con las piezas de RawFlow:
+  `windows/ventana/Ventana.cs` dibuja, `Equipo.cs` mira los discos y lanza la instalación, `compila.ps1` la compila.
+- Quien instala sigue siendo Inno Setup. Abierto a mano, `RawFlow.iss` saca la ventana y espera (`InitializeSetup`); ella vuelve a lanzar el
+  mismo instalador en silencio con la carpeta elegida, igual que las actualizaciones, y va leyendo por dónde va. En silencio nada cambia: las
+  RawFlow ya instaladas se actualizan como siempre. Si la ventana no se puede enseñar, o con `/CLASICO=1`, sale el asistente de Inno.
+- Con un evento en marcha no deja empezar, y sigue sola cuando termina. Tampoco acepta una carpeta de OneDrive (subiría la IA a internet) ni una
+  dentro de la que ya tiene RawFlow.
+- La letra grande es Montserrat (libre): la de Comprobantes, Clash Display, no se puede publicar, y este código es público.
+- Los registros que Inno deja en `%TEMP%` («Setup Log…»): RawFlow guarda el de su última instalación en `Datos\instalacion.log` y borra los demás suyos.
+- Probado con el instalador completo, en su versión de prueba y en un escritorio oculto: con doble clic la ventana sale en 2,5 s, instala con su
+  porcentaje de verdad y no abre RawFlow por su cuenta; en silencio, 12 s trayendo la IA, los ajustes y el historial de antes; y al desinstalar
+  respeta un archivo ajeno que había en la carpeta. Falta verlo en un equipo limpio.
+- Para verla sin instalar nada: `compila.ps1 -Salida x.exe -Pruebas` y `x.exe --cuadros <carpeta> --demo mudar|nuevo|actualizar|lleno|evento|error|queda`.
+  Pruebas 373 y 374.
+
+**Una sola carpeta** («que el instalador seleccione dónde se va a instalar todo, sin excepción, que no salga nada»)
+- Estaba en seis sitios: `%LOCALAPPDATA%\Programs`, `%APPDATA%\RawFlow`, `%LOCALAPPDATA%\RawFlow` (25 GB), `Library` del usuario, el registro de
+  Windows y el almacén de credenciales; más `%TEMP%`. Ahora, `carpeta.datos()` (`rawflow/carpeta.py`), al lado de RawFlow.exe.
+- El instalador lista los discos con su espacio libre y no acepta USB, discos que no sean NTFS, sin sitio o sin permiso, ni rutas de más de
+  80 letras (dentro de la IA las hay de 157 y Windows admite 260). Si la carpeta ya tiene otras cosas, RawFlow va en la suya, dentro.
+- Lo de antes lo trae `RawFlow.exe --mudar`, con barra. En el mismo disco es instantáneo; a otro copia, vuelve a leer cada archivo, lo compara y
+  solo entonces borra el original. Si se corta o falla, no se pierde nada: la IA se usa desde donde estaba y la vez siguiente sigue.
+- El Python de la IA lleva su ruta escrita por dentro (el lanzador de uv): al mudarse se cambia por el del propio Python, que la lee de
+  `pyvenv.cfg` (`carpeta.arregla_ia`). Con la IA de verdad copiada de C: a E: (3,6 GB en 10 s): carga PyTorch, ve la tarjeta y no abre ni un
+  archivo del sitio viejo.
+- **Desinstalar borraba la carpeta entera** (`filesandordirs {app}`): con carpeta libre se habría llevado lo que tuvieras dentro. Ahora solo lo
+  suyo, por su nombre, y pregunta si borrar también los datos (por defecto, no).
+- QtAwesome copiaba 24 archivos de letra a la carpeta de fuentes de Windows: ahora los lee del programa (`rawflow/ui/iconos.py`). Los que ya hay
+  se quedan: los comparten CineCaptions y Tráiler automático.
+- Cómo se comprobó que no se sale nada: la tanda entera de pruebas con `AppData` y la carpeta del usuario apuntando a carpetas trampa
+  (`RAWFLOW_DATOS=<carpeta>`), y lo vigila la prueba 372. Pruebas 371-373.
+
+**Menos texto, más movimiento** (25-dic-2026, «sigue puliendo más y mejora todas secciones y pestañas, menos texto y más motions»; instalada en el PC ese día)
+- En diez pantallas (el inicio, las cuatro pestañas de Ajustes y cuatro ventanas) se leían 2,033 palabras; ahora, 422. Lo cuenta
+  `.claude\arnes\pantallas\palabras.py`.
+- `rawflow/ui/dibujos.py`, nuevo: 37 dibujos (solo QPainter), uno por opción. Todos empiezan y acaban en la misma postura, así que se tocan una vez, se
+  repiten mientras se miran y paran sin saltar; apagada la opción, en gris. Qué hace cada fila se lee solo al mirarla (ratón o tabulador), en el rincón
+  de la barra de pestañas, con la escena en grande (`Explica`). Si la ventana es tan baja que no cabe, en su globo de ayuda.
+- Pasos: una línea une los ocho; un paso apagado se rodea y la luz que baja al abrir despierta solo a los encendidos (`Camino`). Los tiempos bajan en
+  escalera: cada barra empieza donde acabó la anterior (`Tiempo`). General: las 18 opciones en dos columnas, sin bajar. Programas: los siete a la vista;
+  cómo está cada uno lo dice la insignia de su icono, y «Desinstalar» es solo su papelera hasta que te acercas. Soporte: ocho losetas en vez de ocho filas
+  con párrafo; los 45 datos del equipo, plegados (el buscador los abre si lo que buscas está dentro).
+- Al cambiar de pestaña la página llega pieza a pieza desde donde fue la marca (`Entrada`: una foto de la página, no recoloca nada) y el engranaje gira.
+  De 9 a 11 ms por clic. Con el Windows de verdad (escritorio oculto), la vuelta más larga fue de 21 ms en el monitor al 100 % y de 32 en el
+  del 150 %. En el simulado, el 95 % de las vueltas baja de 11 ms, igual que antes.
+- El inicio: el disco de destino es una barra (lo ocupado, lo que ocupará el evento y lo libre) y las cuentas van en su ayuda. Fuera lo que se repetía.
+- La pantalla de proceso: CPU, GPU y memoria con la curva de sus últimas 48 mediciones (`live.history`). Avanza con cada medición: ni un fotograma de más.
+- El recorrido, en tres escenas. «Antes y después» barre la foto al abrirse. Los avisos traen su icono dibujado, y «Fotos malas», sus teclas.
+- De paso: «Restablecer» pintaba encendida «Adelantar Retouch4me», que viene apagada (en los ajustes quedaba bien).
+- Pruebas 382-386. Se ha comprobado con `mutar_interfaz.py` que cada una se entera si se rompe lo suyo.
+
+**La interfaz, más pulida** («sigue puliendo más la interfaz del programa y sus animaciones»)
+- «Empezar» se abre como una mancha lima desde donde lo pulsas y deja detrás la pantalla de proceso, ya montada (`RunScreen._pinta_ola`; con
+  «Reducir movimiento» y en el Mac, el fundido de siempre). Al acabar, tres fotos finales salen como copias en papel (`_fin_prints`). Cada cuadro de la
+  mancha son 3,6 ms de procesador a 1080p y 7,5 a 3440×1440 (el primer intento, 11-17 y 20). Vista con el Windows de verdad en un escritorio oculto:
+  no enseña nada hasta tener su primer cuadro (a los 0,13 s del clic), y solo entonces se esconde la ventana de RawFlow: sin fogonazo negro ni un
+  instante de escritorio. Ahí salió también que, en un monitor al 150 %, la última columna de píxeles se quedaba en lima todo el evento (`_px`).
+- El inicio (`rawflow/ui/piezas.py`): sin memoria, una tarjeta asoma en el botón; mientras se lee, una luz lo recorre (la rayita de antes salía
+  suelta, por fuera del panel); el número sube contando sin bailar; las teclas Boda / XV se hunden de verdad (con hoja de estilo salía una media
+  luna negra); y una barra dice en qué paso se va el tiempo. Sin texto de espera, como pediste el 9-dic.
+- El resultado: la tira de fotos sin hueco y tres cifras que suben contando. El historial, de tabla con todo cortado a una lista que se lee.
+- Ajustes: el buscador redondo de verdad (con el radio mayor que medio alto, Qt lo pintaba cuadrado), la marca de la pestaña se desliza, y en
+  «Programas» el ⋯ y la flecha ya no quedan fuera de la vista cuando un programa tiene dos avisos (la fila pedía 880 px y caben 763).
+- La tarjeta de la memoria montaba el tiempo encima de «ARW». Pruebas 376 y 377.
+- La Selección en su sitio (`cullview.py`): iba pegada a la izquierda y el panel se salía de la ventana; el contador y la fila de fotos daban saltos
+  de más de 100 px al pasar de una horizontal a una vertical, y las viejas se pintaban encima de la nueva. Ahora nada salta, va a 60 cuadros por
+  segundo (pintar uno son 2 ms) y usa siempre la letra de RawFlow. En una ventana baja ya no se sube a la cabecera.
+- Los desplegables son una pieza propia (`piezas.Combo`): a la derecha, Qt les tapaba las esquinas con la casilla de Windows, y la rueda del ratón
+  los cambiaba sin querer al bajar por Ajustes. «Configurar Imagen», alineada, y con «RawFlow» elegido quita lo que no se usa. Prueba 379.
+
+**Fallos raros que salieron al probar**
+- RawFlow se cerraba de golpe al salir si aún se leía una memoria que habías quitado (Qt no perdona destruir un hilo trabajando): 13 de 30 veces en
+  la prueba, ahora 0 (`MainWindow._hilos`, `_cerrada`). Era también lo que cortaba la tanda de pruebas tras la 357.
+- La Selección IA podía fallar al empezar («Unsupported operator type PRELU»): OpenCV apunta sin candado lo que sabe leer (`_lee_tflite`).
+- Los programas que abre RawFlow heredaban su carpeta de DLL: por eso Bridge bloqueaba el instalador (`carpeta._suelta_dll`).
+- «✓ Listo» se quedaba en blanco si el aviso de «quitaron la memoria» llegaba a mitad, y «Pon la memoria…» duraba un instante. Prueba 375.
+- Si habías abierto «Configurar Imagen», RawFlow podía caerse al cerrarse: PySide 6.12.1 cae cuando una señal va tal cual a un método que tapa a uno
+  de Qt («Cancelar» → `reject`). Reproducido en 20 líneas sin RawFlow; con una lambda por medio, no. Prueba 378, que lo vigila en todo el programa.
+- Las pruebas no recogían sus carpetas temporales: 4.851 en diez días, casi 5 GB. Ahora se las llevan al acabar (`recoge`). Prueba 381.
+
+**Las IA de la Selección, con las mismas respuestas** (CLIP, etiquetas, DINO y Gemma, idénticas en 160 fotos con el código definitivo, 25-dic)
+- CLIP y los dos SigLIP2 cargan solo la mitad que mira la foto: las huellas de sus frases, que son siempre las mismas, se guardan. La tarjeta pasa
+  de 4,0 a 1,8 GB, y Gemma cabe a su lado más veces.
+- Gemma lee sus pesos directos a la tarjeta (antes, 15 GB por la RAM) y prepara cada lote con la tarjeta ocupada en el anterior. Los lee en
+  SOLO LECTURA (`abre_pesos`): Windows le aparta 14,5 GB como mucho, y antes 20 (abiertos con safetensors, «por si se escribe», eran 31,5 durante
+  toda la Selección, con DxO al lado). Prueba 380. Con 160 fotos pasó de 67 a 36 s, medido antes de ese último cambio; con él, solo hay una medida, con
+  el PC al 100 % (84 s): falta medirlo en reposo.
+- Al terminar la copia, CLIP y Gemma acaban y **sueltan la tarjeta**: antes seguían cargadas todo el paso de DxO. Si Gemma no cupo, lo intenta
+  otra vez en el paso 3.
+- Arreglado: con DxO apagado, a las fotos que aún se medían al empezar el paso 3 se les quitaba la imagen para Gemma, que no las miraba nunca.
+- Medir una foto vertical buscaba las caras tres veces; ahora dos (11 % menos de procesador, medidas idénticas en 27 fotos).
+- Las etiquetas del final abren las fotos de 8 en 8. Los ayudantes ya no dependen de los «kernels» que transformers busca en internet.
+- Librerías: todas al día. `tokenizers` 1.0.1 (24-dic) no se puede poner: transformers 5.27.1 pide menos de 0.24. Pruebas 368-370.
+
 ## 5.44 (24-dic-2026): Bridge exporta aunque estés usando el PC (Windows)
 
 - «No se abrió Exportación personalizada» (23-dic, «Boda - 12 dic 2026»: 3 intentos perdidos). El video del fallo lo enseña: con el menú «Archivo»
@@ -165,7 +324,7 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   teclado y sin tenerlo delante. Con Bridge de verdad: 6 de 6, y la ventana sale en 0,9 s.
 - Si eso no se pudiera, sigue el ratón, pero cada clic mira justo antes que el menú siga abierto (`Screen.in_menu`); si no, no pulsa.
 - En cada repetición se vuelven a elegir todas y se comprueba (antes podía exportar una sola). Si la ventana se abre tarde, se usa. Prueba 367.
-- Para probar Bridge sin molestar (escritorio de Windows oculto): `RAWFLOW\PRUEBA 5 FOTOS\arnes\bridge`.
+- Para probar Bridge sin molestar (escritorio de Windows oculto): `PROGRAMA\.claude\arnes\bridge`.
 
 ## 5.43 (24-dic-2026): lo entregado no se edita otra vez (Windows)
 
@@ -177,7 +336,7 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
 - Dos DNG de la misma foto, uno cortado: cuenta el entero (`core._dng_index`). Un .xmp abierto o un `motivos.txt` ilegible ya no cortan el
   cierre del evento. Un historial de tiempos o una cola estropeados por un corte de luz: se usa lo que se lea.
 - Medido con eventos inventados al azar (cortes, reintentos, fotos abiertas, cambios a mano): antes, 23 con fallo de 808; después, 0 de 1,926.
-  Prueba 366. El guion: `RAWFLOW\PRUEBA 5 FOTOS\arnes\azar`.
+  Prueba 366. El guion: `PROGRAMA\.claude\arnes\azar`.
 
 ## 5.42 (21-dic-2026): «Este equipo» en Soporte y las novedades en su tarjeta (Windows)
 
@@ -598,7 +757,7 @@ Los nombres de siempre siguen valiendo (`from rawflow import pipeline`, `rawflow
 
 ## 5.38 (20-dic-2026, instalada en el PC sin publicar): MEJORAS-400 (Windows)
 
-- **Pedido**: «aplicar todo» de `MEJORAS-400.md` (400 propuestas). El estado de cada una va en ese mismo archivo;
+- **Pedido**: «aplicar todo» de `PROPUESTAS/MEJORAS-400.md` (400 propuestas). El estado de cada una va en ese mismo archivo;
   cada mejora hecha tiene su prueba `m400_*` en `tests/pruebas_rawflow.py`.
 - **Pantalla de proceso** (`runscreen.py`): el renglón de estado se funde al cambiar (nº 1) y el nombre grande se
   desliza de «Imagen AI» a «Adobe Bridge» (nº 2), con icono propio de Bridge (`stepicons.BRIDGE`, nº 3). La pastilla
@@ -650,7 +809,7 @@ Los nombres de siempre siguen valiendo (`from rawflow import pipeline`, `rawflow
   engranaje que gira 60° al abrir el menú (`anim.spin_icon`, nº 52); contador de problemas que salta al sumar uno
   (nº 66); palomita que se dibuja en «Todo listo» (`anim.draw_check`, nº 50).
 - **Las 400 revisadas** contra el código (cuatro revisiones de solo lectura, los «ya estaba» con su archivo:línea):
-  el estado de cada una va en `MEJORAS-400.md`.
+  el estado de cada una va en `PROPUESTAS/MEJORAS-400.md`.
 
 ## 5.37 (20-dic-2026): Imagen con otra cuenta, actualizaciones de los programas y avisos emergentes (Windows)
 

@@ -19,7 +19,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QImageReader, QP
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from rawflow import seleccion
+from rawflow import dibujos, seleccion
 from rawflow import theme as T
 
 THUMB = 220
@@ -32,8 +32,7 @@ GRID_MARGIN = 12
 FADE = 0.22              # s que tarda en aparecer cada miniatura
 R_NAME, R_WHY, R_IA, R_DOUBT, R_PIX, R_T = (Qt.ItemDataRole.UserRole + k for k in range(6))
 
-HOW = ("Clic: elige o quita (puedes elegir varias)  ·  Mayús+clic: todas las de en medio  ·  Doble clic: grande, junto "
-       "a la que se quedó  ·  Espacio elige, R recupera, Esc suelta lo elegido")
+HOW = (("Clic", "elige"), ("Mayús+clic", "varias"), ("Doble clic", "grande"), ("R", "recupera"), ("Esc", "suelta"))
 
 QSS = f"""
 QDialog {{ background: {T.BG}; }}
@@ -41,6 +40,11 @@ QListWidget {{ background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.BO
                padding: 6px; outline: none; }}
 QListWidget::item, QListWidget::item:selected, QListWidget::item:hover {{ background: transparent; border: none; }}
 #primary {{ padding: 9px 22px; font-size: 14px; border-radius: 10px; }}
+"""
+if T.NUEVA:
+    QSS += f"""
+QListWidget {{ background: transparent; border: none; padding: 0; }}
+#primary {{ border-radius: 17px; }}
 """
 
 
@@ -354,12 +358,13 @@ class _Card(QStyledItemDelegate):
         chip = QRectF(r.center().x() - cw / 2, y + 22, cw, 20)
         bg = QColor(col)
         bg.setAlphaF(0.16)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(bg)
-        p.drawRoundedRect(chip, 10, 10)
-        p.setFont(self.f_chip)
-        p.setPen(col)
-        p.drawText(chip, Qt.AlignmentFlag.AlignCenter, fm.elidedText(label, Qt.TextElideMode.ElideRight, int(cw - 12)))
+        if label:                                         # (sin motivo apuntado salía un óvalo rojo vacío)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(chip, 10, 10)
+            p.setFont(self.f_chip)
+            p.setPen(col)
+            p.drawText(chip, Qt.AlignmentFlag.AlignCenter, fm.elidedText(label, Qt.TextElideMode.ElideRight, int(cw - 12)))
         extra = _kept_of(why) if k == "repetida" else str(index.data(R_IA) or "")
         if extra:
             p.setFont(self.f_ia)
@@ -481,12 +486,12 @@ class MalasDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(26, 24, 26, 22)
         lay.setSpacing(12)
-        lay.addWidget(QLabel("SELECCIÓN IA  ·  " + ("DESCARTADAS" if self.sitio else "FOTOS MALAS"), objectName="sectionTitle"))
+        lay.addWidget(QLabel(("Descartadas" if self.sitio else "Fotos malas") if T.NUEVA else
+                             "SELECCIÓN IA  ·  " + ("DESCARTADAS" if self.sitio else "FOTOS MALAS"), objectName="sectionTitle"))
         self.intro = QLabel("", objectName="muted")
         self.intro.setWordWrap(True)
         lay.addWidget(self.intro)
-        self.hint = QLabel(HOW, objectName="faint")      # (15-dic-2026) cómo se elige, aparte y en gris
-        self.hint.setWordWrap(True)
+        self.hint = dibujos.Teclas(HOW)                  # (15-dic-2026) cómo se elige, aparte. (25-dic-2026) teclas, no un párrafo
         lay.addWidget(self.hint)
 
         self.grid = QListWidget()
@@ -723,16 +728,10 @@ class MalasDialog(QDialog):
         self._fill_kinds(fotos)
         if self.sitio:
             self.intro.setText(
-                (f"{n} foto{'s' if n != 1 else ''} en «{self.raw.name}/{self.bad_name}» (ninguna se borró). Elige las "
-                 "que sí valen y pulsa «Recuperar»: vuelven a su carpeta y no se vuelven a apartar."
-                 + self._doubt_text(dudosas)) if n else
-                f"No queda ninguna foto en «{self.bad_name}».")
+                f"{n} foto{'s' if n != 1 else ''} · ninguna se borró" + self._doubt_text(dudosas) if n else "No queda ninguna")
         else:
             self.intro.setText(
-                (f"{n} foto{'s' if n != 1 else ''} apartada{'s' if n != 1 else ''} en «Original/Fotos malas» (ninguna se "
-                 "borró). Elige las que sí valen y pulsa «Recuperar»: vuelven con las buenas, RawFlow las procesa y no "
-                 "las vuelve a apartar." + self._doubt_text(dudosas)) if n else
-                "No queda ninguna foto en «Fotos malas».")
+                f"{n} foto{'s' if n != 1 else ''} · ninguna se borró" + self._doubt_text(dudosas) if n else "No queda ninguna")
         self._sel_changed()
 
     @staticmethod
@@ -741,8 +740,7 @@ class MalasDialog(QDialog):
         if not k:
             return ""
         s = "s" if k != 1 else ""
-        return (f" Primero, en ámbar, {k} dudosa{s}: apartada{s} por un defecto, pero la IA que mira la foto entera "
-                f"(Gemma) la{s} ve buena{s}. Míralas antes.")
+        return f" · primero, en ámbar, {k} dudosa{s}: la IA que mira la foto entera la{s} ve buena{s}"
 
     def _fill_kinds(self, fotos):
         while self.kinds.count():
@@ -754,10 +752,10 @@ class MalasDialog(QDialog):
         names = {k: many for k, _one, many in seleccion.KINDS}
         if len(fotos) < 2:
             return
-        lab = QLabel("Elegir todas:", objectName="faint")
+        lab = QLabel("Todas las", objectName="faint")
         self.kinds.addWidget(lab)
         for k, v in c.most_common():
-            b = QPushButton(f"{names.get(k, 'otras').capitalize()} ({v})")
+            b = QPushButton(f"{names.get(k, 'otras')} ({v})")
             b.clicked.connect(lambda _=False, k=k: self._pick_kind(k))
             self.kinds.addWidget(b)
         self.kinds.addStretch(1)

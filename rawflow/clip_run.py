@@ -3,7 +3,11 @@ RawFlow (PyTorch + transformers; rawflow/ia_mac.py) y sus modelos. Hasta el 11-d
 CineCaptions / Tráiler automático; ya no. Lo arranca rawflow/clip_win.py.
 
     python clip_run.py --modelo <carpeta de CLIP L/14> [--siglip <SigLIP2 base 224>] [--siglip_l <SigLIP2 large 384>]
-                       [--dino <DINOv2 small>]
+                       [--dino <DINOv2 small>] [--textos <archivo.npz>]
+(24-dic-2026) «--textos»: dónde se guardan las huellas de las frases de abajo, que son siempre las mismas. Con ellas ya
+hechas solo se carga la mitad de cada modelo que mira la foto: la tarjeta pasa de 3,7 a 1,7 GB (las torres de texto de
+CLIP y los dos SigLIP2 eran más de la mitad) y así Gemma cabe a su lado más veces. Las respuestas, idénticas en 160
+fotos (medido con la versión de prueba). Si cambian las frases, los pesos o las librerías, se calculan otra vez.
 (15-dic-2026) Con bit 4 en el byte de marcas, detrás viene además la foto ENTERA a 224 × 336 (bit 8: vertical, 336 de
 alto) y la salida trae «dino»: la huella de DINOv2 (384 float16 en base64) para las repetidas (seleccion.DINO_DUP).
 
@@ -33,7 +37,9 @@ foto (0,520), Gemma 4 E4B (0,769) y E2B (0,798). Ganan CLIP en la foto + SigLIP2
 """
 import argparse
 import base64
+import hashlib
 import json
+import os
 import struct
 import sys
 
@@ -77,25 +83,90 @@ OJOS_NITIDOS = ["a photo where the eyes are in sharp focus", "crisp eyelashes an
 OJOS_BORROSOS = ["a photo where the eyes are blurry", "out of focus, soft eyes"]
 
 
+# ---- (24-dic-2026) las huellas de las frases, guardadas (también las usa etiquetas_run.py)
+def clave_textos(rutas, disp, versiones, *frases) -> str:
+    """De qué dependen las huellas de unas frases: los pesos, las frases, la tarjeta y las librerías."""
+    pesos = []
+    for r in rutas:
+        f = os.path.join(r, "model.safetensors") if r else ""
+        pesos.append([os.path.basename(r), os.path.getsize(f) if f and os.path.exists(f) else 0])
+    return hashlib.sha256(json.dumps([pesos, disp, versiones, frases]).encode("utf-8")).hexdigest()
+
+
+def leer_textos(ruta, clave, largos, np) -> dict:
+    """{nombre: huellas} de lo guardado, o {} si no hay, es de otra cosa o está a medias. `largos`: {nombre: nº de frases}."""
+    try:
+        with np.load(ruta, allow_pickle=False) as z:
+            if str(z["clave"]) != clave:
+                return {}
+            d = {k: z[k] for k in z.files if k != "clave"}
+        bien = all(v.ndim == 2 and len(v) == largos.get(k) and np.isfinite(v).all() for k, v in d.items())
+        return d if bien else {}
+    except Exception:  # noqa: BLE001  (sin archivo todavía, o roto: se calculan)
+        return {}
+
+
+def guardar_textos(ruta, clave, d, np) -> None:
+    """Entero o nada (otro ayudante puede estar leyéndolo); si no se puede, la próxima vez se calculan otra vez."""
+    tmp = "%s.%d.tmp" % (ruta, os.getpid())
+    try:
+        with open(tmp, "wb") as f:
+            np.savez(f, clave=np.array(clave), **d)
+        os.replace(tmp, ruta)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def solo_vision(clase, ruta, tipo, disp):
+    """La mitad de un modelo que mira la foto, o None si a sus pesos les falta algo (entonces se carga entero)."""
+    try:
+        m, info = clase.from_pretrained(ruta, dtype=tipo, output_loading_info=True)
+        if info.get("missing_keys") or info.get("mismatched_keys"):
+            return None
+        return m.to(disp).eval()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--modelo", required=True)
     ap.add_argument("--siglip", default="")
     ap.add_argument("--siglip_l", default="")
     ap.add_argument("--dino", default="")
+    ap.add_argument("--textos", default="")
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
-    import os
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    # (24-dic-2026) transformers 5.27 busca por su cuenta código suelto en internet («kernels») al cargar un modelo y, si su
+    # versión no encaja, la IA no carga (pasó ese día en CineCaptions). Aquí no hace falta: apagado
+    os.environ["USE_HUB_KERNELS"] = "0"
     import numpy as np
     import torch
-    from transformers import CLIPModel, CLIPTokenizer
+    import transformers
+    from transformers import CLIPModel, CLIPTokenizer, CLIPVisionModelWithProjection, SiglipVisionModel
     mps = getattr(torch.backends, "mps", None)
     disp = ("cpu" if a.cpu else "cuda" if torch.cuda.is_available()      # (5.01) «mps»: la GPU del Mac (ia_mac.py)
             else "mps" if mps is not None and mps.is_available() else "cpu")
     tipo = torch.float16 if disp in ("cuda", "mps") else torch.float32
-    m = CLIPModel.from_pretrained(a.modelo, dtype=tipo).to(disp).eval()
-    tok = CLIPTokenizer.from_pretrained(a.modelo)
+    f_cara, f_ojos = CARA_NITIDA + CARA_BORROSA, OJOS_NITIDOS + OJOS_BORROSOS
+    clave = clave_textos((a.modelo, a.siglip, a.siglip_l), disp, [torch.__version__, transformers.__version__],
+                         FRASES, MOMENTOS, f_cara, f_ojos)
+    hechas = leer_textos(a.textos, clave, {"clip": len(FRASES), "momentos": len(MOMENTOS), "cara": len(f_cara),
+                                           "ojos": len(f_ojos)}, np) if a.textos else {}
+    nuevas = {}
+    m = solo_vision(CLIPVisionModelWithProjection, a.modelo, tipo, disp) if {"clip", "momentos"} <= set(hechas) else None
+    if m is not None:
+        def mira(x, v=m):
+            return v(pixel_values=x).image_embeds
+    else:
+        m = CLIPModel.from_pretrained(a.modelo, dtype=tipo).to(disp).eval()
+
+        def mira(x, v=m):
+            return v.get_image_features(pixel_values=x)
     media = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=disp).view(1, 3, 1, 1)
     desv = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=disp).view(1, 3, 1, 1)
 
@@ -103,31 +174,42 @@ def main():
         x = getattr(x, "pooler_output", x).float()
         return x / x.norm(dim=-1, keepdim=True)
 
-    with torch.no_grad():
-        t = tok(FRASES, padding=True, return_tensors="pt").to(disp)
-        txt = norm(m.get_text_features(**t))
-        t = tok(MOMENTOS, padding=True, return_tensors="pt").to(disp)
-        txtm = norm(m.get_text_features(**t))
+    if isinstance(m, CLIPModel):
+        tok = CLIPTokenizer.from_pretrained(a.modelo)
+        with torch.no_grad():
+            t = tok(FRASES, padding=True, return_tensors="pt").to(disp)
+            txt = norm(m.get_text_features(**t))
+            t = tok(MOMENTOS, padding=True, return_tensors="pt").to(disp)
+            txtm = norm(m.get_text_features(**t))
+        nuevas["clip"], nuevas["momentos"] = txt.cpu().numpy(), txtm.cpu().numpy()
+        m.text_model = None                              # ya no hace falta: su sitio en la tarjeta es para Gemma
+    else:
+        txt, txtm = (torch.from_numpy(hechas[k]).to(disp) for k in ("clip", "momentos"))
+
+    def siglip(ruta, frases, nombre):
+        """(lo que mira la foto, las huellas de sus frases) de un SigLIP2."""
+        v = solo_vision(SiglipVisionModel, ruta, tipo, disp) if nombre in hechas else None
+        if v is not None:
+            return (lambda x: v(pixel_values=x)), torch.from_numpy(hechas[nombre]).to(disp)
+        from transformers import AutoModel, AutoTokenizer
+        g = AutoModel.from_pretrained(ruta, dtype=tipo).to(disp).eval()
+        with torch.no_grad():
+            t = AutoTokenizer.from_pretrained(ruta)(frases, padding="max_length", max_length=64, return_tensors="pt").to(disp)
+            e = norm(g.get_text_features(**t))
+        nuevas[nombre] = e.cpu().numpy()
+        g.text_model = None
+        return (lambda x: g.get_image_features(pixel_values=x)), e
+
     sg = None
     if a.siglip:
         try:
-            from transformers import AutoModel, AutoTokenizer
-            sg = AutoModel.from_pretrained(a.siglip, dtype=tipo).to(disp).eval()
-            stok = AutoTokenizer.from_pretrained(a.siglip)
-            with torch.no_grad():
-                t = stok(CARA_NITIDA + CARA_BORROSA, padding="max_length", max_length=64, return_tensors="pt").to(disp)
-                stxt = norm(sg.get_text_features(**t))
+            sg, stxt = siglip(a.siglip, f_cara, "cara")
         except Exception:  # noqa: BLE001  (sin SigLIP: solo CLIP, como antes)
             sg = None
     sl = None
     if a.siglip_l:
         try:
-            from transformers import AutoModel, AutoTokenizer
-            sl = AutoModel.from_pretrained(a.siglip_l, dtype=tipo).to(disp).eval()
-            ltok = AutoTokenizer.from_pretrained(a.siglip_l)
-            with torch.no_grad():
-                t = ltok(OJOS_NITIDOS + OJOS_BORROSOS, padding="max_length", max_length=64, return_tensors="pt").to(disp)
-                ltxt = norm(sl.get_text_features(**t))
+            sl, ltxt = siglip(a.siglip_l, f_ojos, "ojos")
         except Exception:  # noqa: BLE001  (sin el large: sin «ojos», como antes)
             sl = None
     dn = None
@@ -139,6 +221,8 @@ def main():
             ddesv = torch.tensor(DINO_DESV, device=disp).view(1, 3, 1, 1)
         except Exception:  # noqa: BLE001  (sin DINOv2: las repetidas con CLIP, como antes)
             dn = None
+    if a.textos and nuevas:
+        guardar_textos(a.textos, clave, {**hechas, **nuevas}, np)
     if disp == "cuda":
         torch.cuda.empty_cache()
     out = sys.stdout
@@ -149,7 +233,7 @@ def main():
     def lote(ids, imgs, caras, ojos, enteras):
         with torch.no_grad():
             x = torch.from_numpy(np.stack(imgs)).to(disp).permute(0, 3, 1, 2).float() / 255
-            e = norm(m.get_image_features(pixel_values=((x - media) / desv).to(tipo)))
+            e = norm(mira(((x - media) / desv).to(tipo)))
             p = (100 * e @ txt.T).softmax(dim=-1).cpu()
             pm = (100 * e @ txtm.T).softmax(dim=-1)[:, :JUNTOS].sum(dim=-1).cpu()
             hue = [base64.b64encode(v.astype(np.float16).tobytes()).decode("ascii") for v in e.cpu().numpy()]
@@ -157,7 +241,7 @@ def main():
             hay = [k for k, c in enumerate(caras) if c is not None]
             if sg is not None and hay:                   # SigLIP2: la cara a tamaño real, (x - 0,5) / 0,5
                 x = torch.from_numpy(np.stack([caras[k] for k in hay])).to(disp).permute(0, 3, 1, 2).float() / 255
-                e = norm(sg.get_image_features(pixel_values=((x - 0.5) / 0.5).to(tipo)))
+                e = norm(sg(((x - 0.5) / 0.5).to(tipo)))
                 sc = 100 * e @ stxt.T
                 n = len(CARA_NITIDA)
                 v = torch.sigmoid(sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()
@@ -166,7 +250,7 @@ def main():
             hay = [k for k, c in enumerate(ojos) if c is not None]
             if sl is not None and hay:                   # SigLIP2 large: los ojos (nota «borrosos» − «nítidos»)
                 x = torch.from_numpy(np.stack([ojos[k] for k in hay])).to(disp).permute(0, 3, 1, 2).float() / 255
-                e = norm(sl.get_image_features(pixel_values=((x - 0.5) / 0.5).to(tipo)))
+                e = norm(sl(((x - 0.5) / 0.5).to(tipo)))
                 sc = 100 * e @ ltxt.T
                 n = len(OJOS_NITIDOS)
                 v = (sc[:, n:].mean(dim=1) - sc[:, :n].mean(dim=1)).cpu()

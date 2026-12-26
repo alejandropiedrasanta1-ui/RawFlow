@@ -118,7 +118,7 @@ def setup_problem() -> str:
 def fix_setup() -> str:
     """(5.03, reporte del Mac del 10-dic-2026: «JPEGmini tiene elegido Copies») si JPEGmini está CERRADO y tiene el
     preajuste «Reemplazar originales» (a tamaño completo), lo deja elegido en vez de parar el evento. Devuelve el
-    nombre del preajuste elegido ('' si no cambió nada). Guarda una copia del archivo antes (presets.json.rawflow)."""
+    nombre del preajuste elegido ('' si no cambió nada). Guarda una copia del archivo antes (core.keep_original)."""
     d = _appdata()
     f = d / "presets.json"
     try:
@@ -137,8 +137,8 @@ def fix_setup() -> str:
     if not good or _running():                          # abierto, JPEGmini volvería a escribir su archivo
         return ""
     try:
-        raw = f.read_bytes()
-        (d / "presets.json.rawflow").write_bytes(raw)
+        from rawflow import core
+        core.keep_original(f, "jpegmini_antes_de_RawFlow.json")
         pre["selectedId"] = good[0]["id"]
         tmp = d / "presets.json.rawflow-tmp"
         tmp.write_text(json.dumps(pre, ensure_ascii=False, indent=2), encoding="utf-8")

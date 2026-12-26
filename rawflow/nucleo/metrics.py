@@ -149,6 +149,8 @@ class Sampler(threading.Thread):
                     self._procs.pop(pid, None)
                     self._label.pop(pid, None)
                 procs = sorted(((k, v) for k, v in per.items() if v >= 1.0), key=lambda kv: -kv[1])
+                if self._stop.is_set():                # (26-dic-2026: parado a media lectura, la apuntaba en el evento siguiente)
+                    break
                 live.set_metrics({"cpu": cpu, "gpu": gpu.get("gpu"), "vram_used": gpu.get("vram_used"),
                                   "vram_total": gpu.get("vram_total"), "gpu_temp": gpu.get("gpu_temp"),
                                   "mem_used": vm.used / 1e9, "mem_total": vm.total / 1e9, "mem_pct": vm.percent,

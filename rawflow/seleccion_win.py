@@ -24,6 +24,7 @@ import math
 import mmap
 import os
 import struct
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -331,11 +332,27 @@ def read_raw(path) -> tuple[object | None, dict]:
 
 
 # ------------------------------------------------------------------------------------------- medidas (como rfui)
-def _gray_resized(img, w: int):
+def _resized(img, w: int):
     import cv2
     h = max(1, int(img.shape[0] * w / img.shape[1]))
-    small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA if w < img.shape[1] else cv2.INTER_LINEAR)
-    return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+    return cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA if w < img.shape[1] else cv2.INTER_LINEAR)
+
+
+def _preview(big):
+    """La foto a PREVIEW px de lado largo: donde se buscan las caras y se mide casi todo."""
+    import cv2
+    H, W = big.shape[:2]
+    k = PREVIEW / max(H, W)
+    return cv2.resize(big, (max(1, int(W * k)), max(1, int(H * k))), interpolation=cv2.INTER_AREA) if k < 1 else big
+
+
+def _gray(img):
+    import cv2
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+
+
+def _gray_resized(img, w: int):
+    return _gray(_resized(img, w))
 
 
 def region_stats(gray) -> dict[str, float]:
@@ -350,15 +367,15 @@ def region_stats(gray) -> dict[str, float]:
             "desv": float(c.std()), "nit": float(lap.var())}
 
 
-def burn_channels(img, w: int = 768) -> dict[str, float]:
+def burn_channels(img, w: int = 768, small=None) -> dict[str, float]:
     """(20-dic-2026, MEJORAS-400 nº 302) Lo quemado por canales: «quemado3» = % de la foto con los TRES colores al
     tope (blanco sin detalle: no se recupera) y «quemado1» = % con alguno al tope pero no los tres (un cielo o un
-    vestido con color: se recupera al revelar). Medido en la vista previa a `w` px de ancho (como lo demás)."""
-    import cv2
+    vestido con color: se recupera al revelar). Medido en la vista previa a `w` px de ancho (como lo demás); `small`: esa
+    misma, si ya está hecha."""
     if img is None or img.ndim != 3 or img.shape[2] < 3:
         return {}
-    h = max(1, int(img.shape[0] * w / img.shape[1]))
-    small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA if w < img.shape[1] else cv2.INTER_LINEAR)
+    if small is None:
+        small = _resized(img, w)
     top = small[:, :, :3] > 250
     n3 = top.all(axis=2)
     n1 = top.any(axis=2) & ~n3
@@ -503,6 +520,21 @@ def _struct_dist(a, b, s: int = 3) -> float:
     return 1.0 - best
 
 
+_TFLITE, _tflite_listo = threading.Lock(), [False]
+
+
+def _lee_tflite(cv2, datos):
+    """(24-dic-2026) OpenCV apunta, la primera vez, qué operaciones sabe leer de un .tflite, y lo hace sin candado: con varios hilos a la
+    vez, uno podía ver la lista a medias y tumbar la Selección («Unsupported operator type PRELU»; 1 de 136 arranques, con el PC
+    cargado). La primera lectura va sola; las demás, a la vez."""
+    if _tflite_listo[0]:
+        return cv2.dnn.readNetFromTFLite(datos)
+    with _TFLITE:
+        red = cv2.dnn.readNetFromTFLite(datos)
+        _tflite_listo[0] = True
+        return red
+
+
 class Engine:
     """Los tres modelos cargados una vez. No es seguro usar un mismo Engine desde dos hilos a la vez."""
 
@@ -522,13 +554,13 @@ class Engine:
         self.det = cv2.FaceDetectorYN.create("onnx", buf(YUNET), np.empty(0, np.uint8), (320, 320), DET_SCORE, 0.3, 5000)
         with zipfile.ZipFile(d / TASK) as z:                     # el .tflite va dentro del .task de Google
             mesh = z.read(MESH)
-        self.mesh = cv2.dnn.readNetFromTFLite(np.frombuffer(mesh, dtype=np.uint8))
+        self.mesh = _lee_tflite(cv2, np.frombuffer(mesh, dtype=np.uint8))
         self.mesh_out = self.mesh.getUnconnectedOutLayersNames()
-        self.emb = cv2.dnn.readNetFromTFLite(buf(EMBED))
+        self.emb = _lee_tflite(cv2, buf(EMBED))
         self.bs = self.rec = None                       # expresión y quién es: si fallan, se mide lo de antes
         try:
             with zipfile.ZipFile(d / TASK) as z:
-                self.bs = cv2.dnn.readNetFromTFLite(np.frombuffer(z.read(BLEND), dtype=np.uint8))
+                self.bs = _lee_tflite(cv2, np.frombuffer(z.read(BLEND), dtype=np.uint8))
         except Exception:  # noqa: BLE001
             self.bs = None
         try:
@@ -666,25 +698,21 @@ class Engine:
         link(o, cur, prev, raw_metrics)
         return o
 
-    def _lying(self, path, big) -> bool:
+    def _lying(self, path, big, caras=None) -> bool:
         """(15-dic-2026, «XV años - 5 dic 2026») ¿La cámara la marcó vertical sin serlo? En la pista, apuntando hacia
         abajo o inclinada, el sensor de giro se equivoca: 19 fotos «_MG_» marcadas «giro 6» eran apaisadas y, giradas,
         se encontraban 40 caras en vez de 61. Se cuentan las caras SEGURAS (≥ GIRO_CONF) girada y sin girar: sin girar
-        gana en 16 de esas 19 y en 0 de las 68 verticales de verdad («giro 8» de la otra cámara). Empate: la cámara."""
+        gana en 16 de esas 19 y en 0 de las 68 verticales de verdad («giro 8» de la otra cámara). Empate: la cámara.
+        `caras`: las de «big», que measure_file ya buscó (24-dic-2026: antes se buscaban aquí otra vez)."""
         o = _orient(path)
         if o not in (6, 8):
             return False
         cv2 = self.cv2
-        alt = cv2.rotate(big, cv2.ROTATE_90_COUNTERCLOCKWISE if o == 6 else cv2.ROTATE_90_CLOCKWISE)
-
-        def sure(im) -> float:
-            k = PREVIEW / max(im.shape[:2])
-            if k < 1:
-                im = cv2.resize(im, (max(1, int(im.shape[1] * k)), max(1, int(im.shape[0] * k))),
-                                interpolation=cv2.INTER_AREA)
-            return sum(d[6] for d in self.detect(im) if d[6] >= GIRO_CONF)
         try:
-            return sure(alt) > sure(big)
+            alt = cv2.rotate(big, cv2.ROTATE_90_COUNTERCLOCKWISE if o == 6 else cv2.ROTATE_90_CLOCKWISE)
+            caras = self.detect(_preview(big)) if caras is None else caras
+            return (sum(d[6] for d in self.detect(_preview(alt)) if d[6] >= GIRO_CONF)
+                    > sum(d[6] for d in caras if d[6] >= GIRO_CONF))
         except Exception:  # noqa: BLE001  (si algo falla, como dice la cámara)
             return False
 
@@ -698,26 +726,29 @@ class Engine:
             o["error"] = "sin vista previa"
             return o, None
         o.update(info)
-        if big.shape[0] > big.shape[1] and self._lying(path, big):
+        raw: list = []
+        img = _preview(big)
+        halladas = self.detect(img, raw=raw)
+        if big.shape[0] > big.shape[1] and self._lying(path, big, halladas):
             o["sin_girar"] = True                         # (ver _lying: la cámara la marcó vertical y no lo es)
-            big = self.cv2.rotate(big, self.cv2.ROTATE_90_COUNTERCLOCKWISE if _orient(path) == 6
-                                  else self.cv2.ROTATE_90_CLOCKWISE)
+            big = cv2.rotate(big, cv2.ROTATE_90_COUNTERCLOCKWISE if _orient(path) == 6 else cv2.ROTATE_90_CLOCKWISE)
+            raw = []
+            img = _preview(big)
+            halladas = self.detect(img, raw=raw)
         H, W = big.shape[:2]
         o["ori"] = "v" if H > W else "h"                    # (11-dic-2026) vertical u horizontal: ver seleccion.CLIP_DUP
-        k = PREVIEW / max(H, W)
-        img = cv2.resize(big, (max(1, int(W * k)), max(1, int(H * k))), interpolation=cv2.INTER_AREA) if k < 1 else big
-        g = region_stats(_gray_resized(img, 768))
+        small = _resized(img, 768)
+        g = region_stats(_gray(small))
         for key in ("lum", "negro", "quemado", "desv", "nit"):
             o[key] = g.get(key, -1.0)
-        o.update(burn_channels(img))                       # (20-dic-2026, nº 302) quemado sin detalle / recuperable
+        o.update(burn_channels(img, small=small))          # (20-dic-2026, nº 302) quemado sin detalle / recuperable
         o.update(ground_stats(img))
         o["nitz"] = zone_sharpness(big)                     # la zona más nítida (para las fotos sin caras)
         sx, sy = W / img.shape[1], H / img.shape[0]
         caras = []
-        raw: list = []
         # (Probado el 24-nov-2026: buscar también con la foto girada 90° cuando no sale ninguna cara encuentra a alguien
         # tumbado, pero de 6 «caras» aceptadas en 3 eventos 5 eran flores, andamios o manos: no se usa.)
-        for (x, y, w, h, er, el, sc), row in zip(self.detect(img, raw=raw), raw):
+        for (x, y, w, h, er, el, sc), row in zip(halladas, raw):
             box = (x * sx, y * sy, w * sx, h * sy)
             d = self.measure(big, box, ((er[0] * sx, er[1] * sy), (el[0] * sx, el[1] * sy)))
             d.update({"x": box[0] / W, "y": box[1] / H, "w": box[2] / W, "h": box[3] / H, "conf": round(sc, 3)})
@@ -799,6 +830,46 @@ def _quality(f: dict) -> float:
 
 
 # ------------------------------------------------------------------- (4.65) medir mientras el paso 1 copia la memoria
+class _Relevo:
+    """(24-dic-2026) CLIP (o Gemma) ya contestó lo de la copia y soltó la tarjeta (Prefetch.no_more). Se usa como si siguiera
+    ahí: si en el paso 3 sale una foto que no se miró entonces, arranca OTRO solo para ella y al final se juntan."""
+
+    def __init__(self, hecho, otra_vez: Callable):
+        self.hecho, self.otra_vez = hecho, otra_vez
+        self.otro = None
+        self.probado = False
+
+    def _los(self) -> list:
+        return [x for x in (self.hecho, self.otro) if x is not None]
+
+    def add(self, i: int, dato) -> None:
+        if not self.probado:
+            self.probado = True
+            try:
+                self.otro = self.otra_vez()
+            except Exception:  # noqa: BLE001  (nunca para la selección)
+                self.otro = None
+        if self.otro is not None:
+            self.otro.add(i, dato)
+
+    def hechas(self) -> int:
+        return sum(x.hechas() for x in self._los())
+
+    def clip_cerrado(self) -> None:
+        for x in self._los():
+            x.clip_cerrado()
+
+    def finish(self, *a) -> dict[int, dict]:
+        res: dict[int, dict] = {}
+        for x in self._los():
+            res.update(x.finish(*a))
+        return res
+
+    def cancel(self) -> None:
+        for x in self._los():
+            x.cancel()
+
+
 class Prefetch:
     """5-dic-2026 (4.65, mejora 12): mientras el paso 1 copia la memoria (lo que manda es la tarjeta, ≈40 MB/s), cada
     foto que llega a «1 Original» se mide ya (measure_file: lo de UNA foto, que no depende de las demás). El paso 2
@@ -820,14 +891,19 @@ class Prefetch:
         self.gemma = None                            # (7-dic-2026) Gemma también, igual que CLIP
         self._clip_tried = False
         self._clip_n = 0
+        self.entregado = False                       # (24-dic-2026) el paso 3 ya se los llevó: lo que falte lo manda él
 
-    CLIP_BASE = 1_000_000
+    CLIP_BASE = 1_000_000                            # (los números de las fotos medidas al copiar empiezan aquí)
 
     def _clip_add(self, row: dict) -> None:
         rgb, gim = row.get("_clip"), row.get("_gemma")
         if rgb is None and gim is None:
             return
         with self.lock:
+            # (24-dic-2026) Con el paso 3 ya empezado (DxO apagado: va justo tras la copia), a las que aún se medían se les
+            # quitaba la foto para Gemma, como si no hubiera Gemma en el equipo: no las miraba nunca, y sin avisar
+            if self.entregado:
+                return
             if not self._clip_tried and not self.closed:
                 self._clip_tried = True
                 try:
@@ -841,6 +917,8 @@ class Prefetch:
                 except Exception:  # noqa: BLE001
                     self.gemma = None
             c, g = self.clip, self.gemma
+            if getattr(c, "cerrado", False) or getattr(g, "cerrado", False):
+                return                               # (ya no admiten fotos: el paso 3 mandará esta con su número)
             if g is None:                            # sin Gemma aquí: la foto para ella no se guarda
                 row.pop("_gemma", None)
                 gim = None
@@ -857,18 +935,43 @@ class Prefetch:
             row.pop("_gemma", None)
         row["_clip_id"] = cid
 
+    def no_more(self) -> None:
+        """(24-dic-2026) Terminó la copia y ya no llegan más fotos: en cuanto estén todas medidas, CLIP contesta lo suyo y
+        suelta la tarjeta, entra Gemma si no cabía a su lado, y al acabar la suelta también. Antes los dos seguían
+        cargados todo el paso de DxO, sin nada que hacer (con Gemma, unos 12 GB de los 16 de la tarjeta)."""
+        import threading
+        threading.Thread(target=self._soltar, daemon=True, name="seleccion-suelta").start()
+
+    def _soltar(self) -> None:
+        with self.lock:
+            futs = [fut for _, fut in self.jobs.values()]
+        for f in futs:
+            try:
+                f.result()
+            except BaseException:  # noqa: BLE001  (una foto que falló, o close())
+                pass
+        with self.lock:                              # (si el paso 3 ya los tiene, son suyos: él los cierra)
+            c, g = (None, None) if self.closed else (self.clip, self.gemma)
+            for x in (c, g):
+                if x is not None:
+                    x.no_more()
+        if c is not None:
+            c.wait_closed(CLIP_CLOSE_S)
+        if g is not None:
+            g.clip_cerrado(ultimo=False)
+
     def handoff_clip(self):
         """El CLIP ya cargado pasa al paso 2 (y deja de ser de la Prefetch: close() ya no lo cierra)."""
         with self.lock:
             c, self.clip = self.clip, None
-            self._clip_tried = True
+            self._clip_tried = self.entregado = True
         return c
 
     def handoff_gemma(self):
         """(7-dic-2026) Igual con Gemma (llamar después de handoff_clip)."""
         with self.lock:
             g, self.gemma = self.gemma, None
-            self._clip_tried = True
+            self._clip_tried = self.entregado = True
         return g
 
     @staticmethod
@@ -938,13 +1041,14 @@ class Prefetch:
 
 
 _PREFETCH: list[Prefetch | None] = [None]
+CLIP_CLOSE_S = 600.0             # s como mucho para que CLIP acabe con lo de la copia (cargarlo en frío y ≈20 ms por foto)
 
 
 # ------------------------------------------------------------------ (4.75) recordar lo ya analizado
 class Cache:
     """7-dic-2026 (el usuario: «aplica todo», mejora 3: si vuelves a pasar la misma carpeta, que no la analice otra
     vez). Lo medido de cada foto (su fila sin lo que depende de las vecinas, su huella y lo que dijeron CLIP y Gemma)
-    se guarda en %LOCALAPPDATA%\\RawFlow\\seleccion_cache.sqlite. La clave es la FOTO, no la carpeta: nombre, tamaño
+    se guarda en seleccion_cache.sqlite, en la carpeta de datos (carpeta.py). La clave es la FOTO, no la carpeta: nombre, tamaño
     y fecha del archivo (moverla a «Descartadas» y devolverla no cambia ninguno de los tres; editarla, sí). Cada versión
     de RawFlow empieza de cero (puede medir distinto) y lo de más de 90 días se borra. RAWFLOW_CACHE=0: sin caché.
     Nada de esto escribe en las carpetas de fotos. Si algo falla, se analiza como siempre."""
@@ -973,7 +1077,9 @@ class Cache:
                 # usan su carpeta temporal, como registro.log, el diagnóstico y las memorias
                 from . import core
                 d = str(core.TEST_DIR)
-            d = d or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "RawFlow")
+            if not d:
+                from . import carpeta
+                d = str(carpeta.grande("seleccion_cache.sqlite").parent)
             os.makedirs(d, exist_ok=True)
             return cls(os.path.join(d, "seleccion_cache.sqlite"))
         except Exception:  # noqa: BLE001
@@ -1174,6 +1280,9 @@ def analyze(paths: list[str], log: Callable[[str], None] = lambda m: None,
         clip = pre.handoff_clip() if pre is not None else None    # (4.65) el que ya se cargó mientras se copiaba
         if clip is not None:
             clip.log = log
+            if getattr(clip, "cerrado", False):      # (24-dic-2026) acabó con lo de la copia y ya soltó la tarjeta
+                from . import clip_win
+                clip = _Relevo(clip, lambda: clip_win.Clip.start(log))
         elif todo:
             from . import clip_win
             clip = clip_win.Clip.start(log)
@@ -1184,6 +1293,9 @@ def analyze(paths: list[str], log: Callable[[str], None] = lambda m: None,
         gemma = pre.handoff_gemma() if pre is not None else None
         if gemma is not None:
             gemma.log = log
+            if getattr(gemma, "cerrado", False):
+                from . import gemma_win
+                gemma = _Relevo(gemma, lambda: gemma_win.Gemma.start(log, getattr(clip, "otro", None)))
         elif todo:
             from . import gemma_win
             gemma = gemma_win.Gemma.start(log, clip)

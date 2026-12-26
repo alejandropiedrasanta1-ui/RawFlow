@@ -14,7 +14,9 @@ import csv
 import time
 from pathlib import Path
 
-HIST = Path.home() / "Library/Application Support/RawFlow/tiempos.csv"
+from rawflow import carpeta
+
+HIST = carpeta.tiempos()
 
 # Medido en las pruebas (MacBook Air M5, 2 fotos Sony ARW de 24 MP / 50 MB) — punto de partida.
 SEED: dict[str, tuple[float, float]] = {        # fase: (segundos fijos, segundos por foto)

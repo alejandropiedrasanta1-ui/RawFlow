@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 
 _lock = threading.Lock()
 _lanes: dict[str, tuple[str, float]] = {}
@@ -23,6 +24,7 @@ _checks: dict[int, tuple[str, str, float]] = {}
 ORDER = ("mover", "dxo", "ia", "subida", "imagen", "bridge", "ret", "lum", "pres", "mini")
 NAMES = {"mover": "Memoria", "ia": "Selección IA", "dxo": "DxO PureRAW", "subida": "Subida a Imagen", "imagen": "Imagen AI",
          "bridge": "Adobe Bridge", "ret": "Retouch4me", "lum": "Luminar Neo", "pres": "CineSlide", "mini": "JPEGmini"}
+_hist: deque = deque(maxlen=48)      # lo medido, para las curvas del panel
 _ver = [0]          # sube cada vez que cambia algo de lo que se VE en «EN MARCHA» (carriles o mediciones)
 
 
@@ -79,7 +81,15 @@ def set_metrics(m: dict):
     with _lock:
         _metrics.clear()
         _metrics.update(m)
+        _hist.append((m.get("cpu"), m.get("gpu"), m.get("mem_pct")))
         _ver[0] += 1
+
+
+def history() -> tuple:
+    """(25-dic-2026) Las últimas mediciones, (cpu, gpu, memoria) en %, de la más vieja a la última: la curva de cada una en la pantalla de
+    proceso avanza un paso con cada medición (sin pintar ni un fotograma de más)."""
+    with _lock:
+        return tuple(_hist)
 
 
 def metrics() -> dict:
@@ -92,6 +102,7 @@ def reset():
         _lanes.clear()
         _eta.clear()
         _metrics.clear()
+        _hist.clear()
         _ver[0] += 1
 
 

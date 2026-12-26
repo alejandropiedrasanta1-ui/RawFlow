@@ -105,7 +105,11 @@ def dino_disponible() -> bool:
 def hub_propio() -> str:
     """(11-dic-2026) La cache de modelos de RawFlow, aparte de la de Hugging Face: el 11-dic-2026 a la 1:31 PM algo
     vació ~/.cache/huggingface y RawFlow se quedó sin SigLIP2 (caras y ojos) ni Gemma, sin avisar. Aquí no la toca
-    ningún otro programa. Misma forma que la de Hugging Face (models--x--y/snapshots/...)."""
+    ningún otro programa. Misma forma que la de Hugging Face (models--x--y/snapshots/...). (24-dic-2026) En Windows, en la
+    carpeta elegida al instalar (carpeta.py)."""
+    if sys.platform == "win32":
+        from . import carpeta
+        return str(carpeta.grande("modelos"))
     return os.path.join(os.environ.get("LOCALAPPDATA", "") or os.path.expanduser("~"), "RawFlow", "modelos")
 
 
@@ -145,6 +149,17 @@ def faltan() -> list:
     except Exception:  # noqa: BLE001
         pass
     return out
+
+
+def textos(nombre: str) -> str | None:
+    """(24-dic-2026) Dónde guardan los ayudantes las huellas de sus frases (clip_run.py, etiquetas_run.py): junto al motor
+    de la IA local, y se van con él si se quita. None: sin guardarlas (se calculan cada vez, como antes)."""
+    try:
+        from . import core, ia_mac
+        d = Path(core.TEST_DIR) if os.environ.get("RAWFLOW_SIN_APPS") == "1" else ia_mac.base()
+        return str(d / nombre) if d.is_dir() else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _script() -> Path | None:
@@ -203,6 +218,13 @@ def crop_cara(big_bgr, caras, lado: int = LADO):
     return cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
 
 
+def tardo(t0: float, listo: float | None, fin: float | None) -> str:
+    """(24-dic-2026) «12 s (y 19 s en cargar)»: contaba desde que arrancaba hasta que se le preguntaba (en una boda copiada de
+    la memoria, «1044 fotos en 3438 s»: todo el paso de DxO, esperando)."""
+    fin = fin or time.monotonic()
+    return f"{fin - listo:.0f} s (y {listo - t0:.0f} s en cargar)" if listo and listo <= fin else f"{fin - t0:.0f} s"
+
+
 def _err_tail(f) -> str:
     """(21-dic-2026) La última línea con texto de lo que CLIP escribió al fallar (su error de Python), o ""."""
     try:
@@ -214,6 +236,9 @@ def _err_tail(f) -> str:
 
 class Clip:
     errp: str | None = None      # (21-dic-2026) archivo con lo que CLIP escribe al fallar (antes se tiraba)
+    cerrado = False              # (24-dic-2026) no_more(): ya no admite fotos
+    t_listo: float | None = None     # cuándo terminó de cargar…
+    t_fin: float | None = None       # …y cuándo contestó la última
 
     def __init__(self, proc: subprocess.Popen, log: Callable[[str], None]):
         self.p, self.log = proc, log
@@ -232,9 +257,12 @@ class Clip:
             return None
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-            env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
+            from . import carpeta
+            env = dict(carpeta.entorno(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
             sig, sigl, dino = _siglip(), _siglip_l(), _dino()
+            tx = textos("textos_clip.npz")
             args = ([_python(), "-u", str(_script()), "--modelo", _modelo()] + (["--siglip", sig] if sig else [])
+                    + (["--textos", tx] if tx else [])
                     + (["--siglip_l", sigl] if sigl else []) + (["--dino", dino] if dino else [])
                     + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []))
             import tempfile
@@ -302,6 +330,7 @@ class Clip:
             for line in self.p.stdout:
                 s = line.decode("utf-8", "replace").strip()
                 if s.startswith("LISTO"):
+                    self.t_listo = time.monotonic()
                     self.listo.set()
                     self.disp = s[6:]
                 elif s.startswith("{"):
@@ -312,10 +341,26 @@ class Clip:
                         pass
         finally:
             self.ok = False
+            self.t_fin = time.monotonic()
             self.listo.set()
+
+    def no_more(self) -> None:
+        """(24-dic-2026) Ya no llegan más fotos: contesta las que le quedan, se cierra solo y suelta la GPU. Lo que dijo
+        espera aquí a finish()."""
+        self.cerrado = True
+        self.q.put(None)
+
+    def wait_closed(self, timeout: float) -> None:
+        """Tras no_more(): espera a que se haya cerrado de verdad (la memoria de la tarjeta, libre)."""
+        try:
+            self.lector.join(timeout)
+            self.p.wait(10)
+        except Exception:  # noqa: BLE001
+            pass
 
     def finish(self) -> dict[int, dict]:
         """Espera a que CLIP conteste todas las fotos enviadas y lo cierra (suelta la GPU)."""
+        self.cerrado = True
         self.q.put(None)
         if not self.listo.wait(ESPERA_LISTO):
             self.log("Selección IA: CLIP tardó demasiado en cargar; sigo sin él")
@@ -329,7 +374,7 @@ class Clip:
             pass
         if self.res:
             self.log(f"Selección IA: CLIP ({getattr(self, 'disp', '?')}) miró {len(self.res)} fotos "
-                     f"en {time.monotonic() - self.t0:.0f} s"
+                     f"en {tardo(self.t0, self.t_listo, self.t_fin)}"
                      + (f"; se cayó antes de terminar{self._why()}" if crashed else ""))
         else:
             self.log(f"Selección IA: CLIP no contestó{self._why()}; sigo sin él")

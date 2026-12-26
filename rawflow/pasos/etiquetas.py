@@ -359,11 +359,15 @@ def momentos(fotos: list[Path], should_stop: Callable[[], bool] = lambda: False)
         errf = open(tmp / "error.txt", "wb")       # (21-dic-2026) su error, para el registro (antes se tiraba)
         ent.write_text("\n".join(str(p) for p in fotos) + "\n", encoding="utf-8")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-        env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
+        from rawflow import carpeta
+        env = dict(carpeta.entorno(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
         pesos = _PKG / "modelos" / "lugar_clip.json"      # (un ayudante de una versión de antes, en el Mac, no conoce «--lugar» y fallaba todo)
-        con_lugar = pesos.is_file() and "--lugar" in Path(script).read_text(encoding="utf-8", errors="replace")
+        fuente = Path(script).read_text(encoding="utf-8", errors="replace")
+        con_lugar = pesos.is_file() and "--lugar" in fuente
+        from rawflow import clip_win
+        tx = clip_win.textos("textos_etiquetas.npz") if "--textos" in fuente else None    # (24-dic-2026)
         p = subprocess.Popen([py, "-u", str(script), "--modelo", mod, "--entrada", str(ent), "--salida", str(sal)]
-                             + (["--lugar", str(pesos)] if con_lugar else [])
+                             + (["--lugar", str(pesos)] if con_lugar else []) + (["--textos", tx] if tx else [])
                              + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf, env=env,
                              creationflags=flags)

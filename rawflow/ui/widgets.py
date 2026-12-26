@@ -42,6 +42,8 @@ def _family(mono: bool) -> str:
         have = set(QFontDatabase.families())            # lento con muchas fuentes instaladas: solo una vez
         if not mono:
             pref = ["Inter 18pt", "Inter"]          # la incluida («Inter 18pt» por dentro) tiene todos los pesos
+            if T.NUEVA:                             # (26-dic-2026) la misma que la pieza: Ajustes y los avisos iban en otra
+                pref = ["Helvetica Neue", *pref]
         else:                                           # en Windows la fija del sistema es Courier New: mejor una moderna
             pref = ["Cascadia Mono", "Cascadia Code", "Consolas"] if sys.platform == "win32" else []
         _FAMILY[mono] = next((f for f in pref if f in have), "")
@@ -51,6 +53,8 @@ def _family(mono: bool) -> str:
 def font(size: float, weight=QFont.Weight.Normal, mono=False, tnum=False) -> QFont:
     """`tnum`: cifras de igual ancho (tiempos, contadores): los números no «bailan» al cambiar y las columnas
     cuadran, con la misma letra que el resto (antes los tiempos iban en una fuente de terminal)."""
+    if T.NUEVA and int(weight) > 500:       # (26-dic-2026) la nueva no usa negritas
+        weight = QFont.Weight.Medium
     key = (round(size), weight, bool(mono), bool(tnum))
     f = _FONTS.get(key)
     if f is None:
@@ -308,6 +312,8 @@ class SwitchButton(QPushButton):
 
     def sizeHint(self):  # noqa: N802
         from PySide6.QtCore import QSize
+        if not self.text():                           # (24-dic-2026) sin texto (Ajustes): solo la palanca, más grande y sin otra pastilla alrededor
+            return QSize(46, 28)
         return QSize(12 + 28 + 9 + QFontMetrics(self.font()).horizontalAdvance(self.text()) + 14, 28)
 
     def minimumSizeHint(self):  # noqa: N802
@@ -337,13 +343,25 @@ class SwitchButton(QPushButton):
         on_bg.setAlpha(22)
         on_border = QColor(lime)
         on_border.setAlpha(115)
-        p.setPen(QPen(mix(mix(QColor(T.BORDER), QColor(T.BORDER_HI), h), on_border, k), 1))
-        p.setBrush(mix(off_bg, on_bg, k))
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        tw, th = 28.0, 16.0                                           # la palanca
-        tr = QRectF(r.left() + 11, r.center().y() - th / 2, tw, th)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(mix(QColor(T.BORDER_HI), QColor(lime), k))
+        sola = not self.text()
+        if sola:
+            tw, th = 40.0, 22.0
+            tr = QRectF(r.right() - tw - 2, r.center().y() - th / 2, tw, th)
+            p.setPen(Qt.PenStyle.NoPen)
+            if self.property("kbfocus") is True or self.property("kbfocus") == "true":
+                p.setPen(QPen(QColor(T.ACCENT), 2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(tr.adjusted(-3, -3, 3, 3), th / 2 + 3, th / 2 + 3)
+                p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(mix(mix(QColor("#2E2E33" if T.NUEVA else "#2E323D"), QColor("#3E3E45" if T.NUEVA else "#3C4250"), h), mix(QColor(lime), QColor(T.ACCENT), 0.35 * h), k))
+        else:
+            p.setPen(QPen(mix(mix(QColor(T.BORDER), QColor(T.BORDER_HI), h), on_border, k), 1))
+            p.setBrush(mix(off_bg, on_bg, k))
+            p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            tw, th = 28.0, 16.0                                       # la palanca
+            tr = QRectF(r.left() + 11, r.center().y() - th / 2, tw, th)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(mix(QColor(T.BORDER_HI), QColor(lime), k))
         p.drawRoundedRect(tr, th / 2, th / 2)
         d = th - 4
         dw = d + 5.0 * self._p                           # pulsado: la bola se estira (hasta 5 px) hacia su destino
@@ -352,6 +370,8 @@ class SwitchButton(QPushButton):
         x = tr.left() + 2 + (tw - d - 4) * kp - (dw - d) * k     # (sin límites: el rebote de la palanca se ve)
         p.setBrush(mix(mix(QColor(T.MUTED), QColor(T.TEXT), h), QColor(T.ACCENT_INK), k))
         p.drawRoundedRect(QRectF(x, tr.top() + 2, dw, d), d / 2, d / 2)
+        if sola:
+            return
         p.setPen(mix(mix(QColor(T.MUTED), QColor(T.TEXT), h), QColor(lime), k))
         p.setFont(self.font())
         p.drawText(QRectF(tr.right() + 9, r.top(), r.right() - tr.right() - 9, r.height()),
@@ -518,7 +538,7 @@ def icon_pixmap_named(name: str, color: str, size: int = 16, dpr: float = 2.0):
         try:
             import os
             os.environ.setdefault("QT_API", "pyside6")
-            import qtawesome as qta
+            from rawflow.ui.iconos import qta
             pm = qta.icon(name, color=QColor(color)).pixmap(int(size * dpr), int(size * dpr))
             pm.setDevicePixelRatio(dpr)
         except Exception:  # noqa: BLE001
@@ -657,10 +677,43 @@ class RippleButton(QPushButton):
         self._fill = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=380,
                                        easingCurve=QEasingCurve.Type.OutCubic)
         self._fill.valueChanged.connect(lambda _v: self.update())
+        # (24-dic-2026) mientras lo pulsas se hunde un pelo (2 %) y al soltarlo vuelve: el dedo lo nota antes de que pase nada
+        self._hund = 0.0
+        self._ha = QVariantAnimation(self)
+        self._ha.valueChanged.connect(self._hunde)
+        self.pressed.connect(lambda: self._pulsa(1.0, 90, QEasingCurve.Type.OutCubic))
+        self.released.connect(lambda: self._pulsa(0.0, 240, QEasingCurve.Type.OutBack))
+
+    def _hunde(self, v) -> None:
+        self._hund = float(v)
+        self.update()
+
+    def _pulsa(self, a: float, ms: int, curva) -> None:
+        self._ha.stop()
+        if T.reduce_motion() or not self.isVisible():
+            self._hunde(0.0)
+            return
+        self._ha.setDuration(ms)
+        self._ha.setEasingCurve(curva)
+        self._ha.setStartValue(self._hund)
+        self._ha.setEndValue(a)
+        self._ha.start()
 
     def _step(self, v) -> None:
         self._k = float(v)
         self.update()
+
+    def _rotulo(self) -> str:
+        """(24-dic-2026) Lo que se enseña: mientras entra el color, el número sube contando hasta el suyo, siempre con las mismas cifras
+        (de 1,000 a 1,044): así el texto, que va centrado, no baila. `text()` es siempre el de verdad."""
+        import re
+        t, k = self.text(), self.fill_k()
+        m = re.search(r"\d[\d,]*", t) if k < 1.0 else None
+        n = int(m.group(0).replace(",", "")) if m else 0
+        if n < 100:
+            return t
+        desde = 10 ** (len(str(n)) - 1)
+        return t[:m.start()] + f"{round(desde + (n - desde) * k):,}" + t[m.end():]
 
     def changeEvent(self, e):  # noqa: N802
         super().changeEvent(e)
@@ -693,7 +746,19 @@ class RippleButton(QPushButton):
         super().keyPressEvent(e)
 
     def paintEvent(self, e):  # noqa: N802
-        super().paintEvent(e)
+        from PySide6.QtWidgets import QStyle, QStyleOptionButton
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        opt.text = self._rotulo()
+        p = QPainter(self)
+        if abs(self._hund) > 0.001:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            c, k = QRectF(self.rect()).center(), 1.0 - 0.02 * self._hund
+            p.translate(c)
+            p.scale(k, k)
+            p.translate(-c)
+        self.style().drawControl(QStyle.ControlElement.CE_PushButton, opt, p, self)
+        p.end()
         fk = self.fill_k()
         if fk < 1.0:                                  # (nº 41) lo que aún no se llenó, tapado con el fondo apagado
             p = QPainter(self)
@@ -1135,7 +1200,7 @@ class DriveCard(QFrame):
             sub = "Fotos arrastradas"
         else:
             kind = "Memoria" if self.drive.removable else "Disco externo"
-            sub = f"{kind} · {human_size(self.drive.total)} · {self.drive.fstype or '—'}"
+            sub = f"{kind} · {human_size(self.drive.total)}"
         fm = QFontMetrics(p.font())
         sub_w = int(r.right() - 18 - tx)
         if self.unread:
@@ -1260,16 +1325,24 @@ class DriveCard(QFrame):
             p.setPen(col)
             shown = self.found if cnt >= 1.0 else int(round(
                 self.found * QEasingCurve(QEasingCurve.Type.OutCubic).valueForProgress(cnt)))
-            txt = f"{shown:,} RAW  ·  {human_size(self.found_bytes)}"
-            if self.events:
-                txt += f"  ·  {self.events} evento{'s' if self.events != 1 else ''}"
-            if self.est and self.selected:               # (4.81, mejora 18) cuánto tardará
-                txt += f"  ·  {self.est}"
-            p.drawText(QPointF(bar.left(), ty), txt)
             fm = QFontMetrics(p.font())
-            p.setPen(QColor(T.MUTED))
             fmt = "  ".join(self.formats[:4])
+            txt, fmt = self._pie(f"{shown:,} RAW", fmt, fm, bar.width())
+            p.drawText(QPointF(bar.left(), ty), txt)
+            p.setPen(QColor(T.MUTED))
             p.drawText(QPointF(bar.right() - fm.horizontalAdvance(fmt), ty), fmt)
+
+    def _pie(self, cuantas: str, fmt: str, fm: QFontMetrics, ancho: float) -> tuple[str, str]:
+        """(24-dic-2026) Lo que cabe en el renglón de abajo, de más a menos importante: cuántas, cuánto tardará, cuánto ocupan, cuántos
+        eventos y el formato. (Con 1,044 fotos el tiempo se montaba encima de «ARW»: «≈ 7 h 16 minARW»)."""
+        peso = human_size(self.found_bytes)
+        ev = f"{self.events} evento{'s' if self.events != 1 else ''}" if self.events else ""
+        est = self.est if self.est and self.selected else ""        # (4.81, mejora 18) cuánto tardará
+        for bits, f in (((cuantas, peso, ev, est), fmt), ((cuantas, peso, ev, est), ""), ((cuantas, peso, est), ""), ((cuantas, est), "")):
+            t = "  ·  ".join(b for b in bits if b)
+            if fm.horizontalAdvance(t) + (fm.horizontalAdvance(f) + 14 if f else 0) <= ancho:
+                return t, f
+        return fm.elidedText(t, Qt.TextElideMode.ElideRight, int(ancho)), ""
 
 
 # --------------------------------------------------------------------------

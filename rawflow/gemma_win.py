@@ -104,6 +104,9 @@ class Gemma:
         self.cerrado = False             # finish(): ya no llegan más fotos
         self.parado = False              # cancel()
         self.turno = threading.Event()   # CLIP terminó: si Gemma no cabía a su lado, ahora sí
+        self.esperan = threading.Event()     # (24-dic-2026) la Selección (paso 3) ya espera por ella: último intento
+        self.t_listo: float | None = None    # cuándo terminó de cargar…
+        self.t_fin: float | None = None      # …y cuándo acabó
         self.fin = threading.Event()     # el trabajo de Gemma acabó (bien o no)
         self.p: subprocess.Popen | None = None
         self.disp = "?"
@@ -144,15 +147,23 @@ class Gemma:
     def hechas(self) -> int:
         return len(self.res)
 
-    def clip_cerrado(self) -> None:
-        """CLIP ya soltó la tarjeta (si Gemma esperaba su turno, entra)."""
+    def clip_cerrado(self, ultimo: bool = True) -> None:
+        """CLIP ya soltó la tarjeta (si Gemma esperaba su turno, entra). `ultimo`=False: aún es el paso de DxO; si ahora
+        tampoco cabe, lo intenta otra vez cuando la Selección espere por ella."""
+        if ultimo:
+            self.esperan.set()
         self.turno.set()
 
-    def finish(self, avance: Callable[[int], None] = lambda n: None) -> dict[int, dict]:
-        """Espera a que Gemma conteste todas las fotos (mientras sigan llegando respuestas) y la cierra."""
+    def no_more(self) -> None:
+        """(24-dic-2026) Ya no llegan más fotos: contesta las que le quedan y suelta la tarjeta sin esperar a finish()."""
         with self.cv:
             self.cerrado = True
             self.cv.notify()
+
+    def finish(self, avance: Callable[[int], None] = lambda n: None) -> dict[int, dict]:
+        """Espera a que Gemma conteste todas las fotos (mientras sigan llegando respuestas) y la cierra."""
+        self.no_more()
+        self.esperan.set()
         self.turno.set()
         visto, t_visto = -1, time.monotonic()
         while not self.fin.wait(1.0):
@@ -168,7 +179,7 @@ class Gemma:
                 self.cancel()
         if self.res:
             self.log(f"Selección IA: Gemma ({self.disp}) revisó {len(self.res)} fotos "
-                     f"en {time.monotonic() - self.t0:.0f} s")
+                     f"en {clip_win.tardo(self.t0, self.t_listo, self.t_fin)}")
         elif self.aviso:
             self.log(f"Selección IA: Gemma {self.aviso}; sigo sin ella")
         elif not self.parado:
@@ -180,6 +191,7 @@ class Gemma:
         with self.cv:
             self.cola.clear()
             self.cv.notify()
+        self.esperan.set()
         self.turno.set()
         p = self.p
         if p is not None:
@@ -193,7 +205,8 @@ class Gemma:
         """Arranca gemma_run y espera a que cargue: el proceso, o None (no cabe en la GPU, no arrancó…)."""
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-            env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
+            from . import carpeta
+            env = dict(carpeta.entorno(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
             err = subprocess.DEVNULL
             try:                                     # lo que diga si falla, para revisarlo
                 import tempfile
@@ -216,6 +229,7 @@ class Gemma:
                 for line in p.stdout:
                     s = line.decode("utf-8", "replace").strip()
                     if s.startswith("LISTO"):
+                        self.t_listo = time.monotonic()
                         self.disp = s[6:] or "?"
                         cargada.append(1)
                         listo.set()
@@ -255,7 +269,12 @@ class Gemma:
                 self.turno.wait()                    # no cabe al lado de CLIP: cuando CLIP termine
                 if not self.parado:
                     self.log("Selección IA: Gemma entra ahora que CLIP terminó (a la vez no cabían)")
+                    ultimo = self.esperan.is_set()
                     p = self._lanzar()
+                    if p is None and not ultimo and not self.parado and "no cabe" in self.aviso:
+                        self.esperan.wait()          # (24-dic-2026) DxO tiene la tarjeta: en el paso 3 ya la soltó
+                        if not self.parado:
+                            p = self._lanzar()
             if p is None or self.parado:
                 return
             while True:
@@ -287,6 +306,7 @@ class Gemma:
         except Exception:  # noqa: BLE001  (Gemma se cayó: se sigue con lo que contestó)
             pass
         finally:
+            self.t_fin = time.monotonic()
             if self.tmp:
                 import shutil
                 shutil.rmtree(self.tmp, ignore_errors=True)

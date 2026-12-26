@@ -60,7 +60,8 @@ def retouch(src: Path, project: str, log, should_stop=lambda: False, preset: str
     dest = Path(dest) if dest else src
     # Carpeta de trabajo con SOLO los JPEG a retocar (así Retouch4me nunca importa DNG ni subcarpetas)
     import shutil
-    stage_root = Path.home() / "Library/Application Support/RawFlow/retouch"
+    from rawflow import carpeta
+    stage_root = carpeta.datos() / "retouch"
     shutil.rmtree(stage_root, ignore_errors=True)
     finals = stage_root / "".join(c for c in project if c not in '/:\\') or stage_root / "fotos"
     finals.mkdir(parents=True, exist_ok=True)

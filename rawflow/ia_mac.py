@@ -18,8 +18,8 @@ de seleccion.py, calibradas en Windows con esas medidas, valen igual. Si algo fa
 Este módulo no importa nada que no venga con Python: también lo usa la app del Mac, que no lleva numpy ni OpenCV.
 
 (11-dic-2026, el usuario: «NO PUEDES USAR CINEMA TRAILER, LAS IAS DE ELLOS») En Windows también: RawFlow instala su
-propio Python (PyTorch con CUDA, para la NVIDIA) en %LOCALAPPDATA%/RawFlow/IA local y sus modelos en
-%LOCALAPPDATA%/RawFlow/modelos (clip_win.hub_propio). Ya no usa el Python ni los modelos de Tráiler automático ni de
+propio Python (PyTorch con CUDA, para la NVIDIA) en «IA local» y sus modelos en «modelos» (clip_win.hub_propio), las dos en
+la carpeta de RawFlow (carpeta.py; hasta la 5.44, en %LOCALAPPDATA%/RawFlow). Ya no usa el Python ni los modelos de Tráiler automático ni de
 CineCaptions: ese día la cache de Hugging Face que compartían se vació y la Selección se quedó sin SigLIP2 ni Gemma.
 """
 from __future__ import annotations
@@ -82,7 +82,8 @@ SIN_NOTICIAS_S = 600.0        # en la selección: tanto sin ninguna respuesta de
 # ---------------------------------------------------------------------------------------------------- dónde
 def base() -> Path:
     if WIN:
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "RawFlow" / "IA local"
+        from . import carpeta
+        return carpeta.grande("IA local")        # (24-dic-2026) en la carpeta elegida al instalar
     return Path.home() / "Library/Application Support/RawFlow/IA local"
 
 
@@ -320,7 +321,8 @@ def _motor(b: Path, actualizar: bool, log, should_stop) -> None:
     """Instala el Python de la IA local con PyTorch y lo demás. Al actualizar (Windows), lo hace en «python-nuevo» y
     solo si quedó bien (ve la GPU) cambia el viejo por él: si algo falla, la IA local sigue con el de antes."""
     uv = _get_uv(log, should_stop)
-    env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(b / "pythons"), UV_CACHE_DIR=str(b / "cache"),
+    from . import carpeta
+    env = dict(carpeta.entorno(), UV_PYTHON_INSTALL_DIR=str(b / "pythons"), UV_CACHE_DIR=str(b / "cache"),
                UV_NO_PROGRESS="1", UV_PYTHON_INSTALL_BIN="0", UV_PYTHON_INSTALL_REGISTRY="0")
     ver = PY_VER_WIN if WIN else PY_VER
     dest = "python-nuevo" if actualizar else "python"
@@ -348,6 +350,8 @@ def _motor(b: Path, actualizar: bool, log, should_stop) -> None:
                                          encoding="utf-8")
         if actualizar:
             _cambiar_motor(b, log)
+        if carpeta.nueva():                      # (que siga arrancando si un día se mueve la carpeta o cambia la letra del disco)
+            carpeta.arregla_ia(b)
     except BaseException:
         if actualizar:                           # lo a medias, fuera; el motor de antes no se ha tocado
             shutil.rmtree(b / dest, ignore_errors=True)
@@ -424,7 +428,8 @@ def install(gemma: bool, log: Callable[[str], None], progress: Callable[[float],
         antes = _dir_bytes(d) if d.exists() else 0
         code = ("import sys; from huggingface_hub import snapshot_download; "
                 "snapshot_download(sys.argv[1], allow_patterns=sys.argv[2:])")
-        env_m = dict(os.environ, HF_HUB_CACHE=str(_hub()), HF_HUB_DISABLE_TELEMETRY="1")
+        from . import carpeta
+        env_m = dict(carpeta.entorno(), HF_HUB_CACHE=str(_hub()), HF_HUB_DISABLE_TELEMETRY="1")
         fin = threading.Event()
         err: list[BaseException] = []
 

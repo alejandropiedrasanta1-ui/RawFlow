@@ -262,6 +262,7 @@ def resume_step(ev: Path, off=()):
     None = la carpeta no tiene fotos en «1 Original»."""
     off = set(off)
     core.migrate_event_layout(ev)                      # evento de antes de 4.15: carpetas 1-5
+    core.adopt_dxo_dngs(ev)                            # (26-dic-2026) empezado con DNG ya hechos: antes de darlos por entregados
     core.adopt_delivered(ev, deliver_dir(ev, off))     # (23-dic-2026) uno terminado antes, con sus RAW devueltos a mano
     if core.delivered_finals(ev) and not new_finals(ev / FINAL_DIR, core.delivered_finals(ev)):      # (24-dic-2026: entregó en «Original/
         core.bring_finals(ev, deliver_dir(ev, off))                                                  # Retouch4me»: a «Fotos finales»)
@@ -722,9 +723,7 @@ STUCK_RETRY = 5           # (21-dic-2026) y cada 5 eventos se le da otra oportun
 
 
 def _stuck_path() -> Path:
-    d = core.TEST_DIR if os.environ.get("RAWFLOW_SIN_APPS") == "1" else \
-        Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow"
-    return d / STUCK_FILE
+    return core.carpeta.datos() / STUCK_FILE
 
 
 def _stuck() -> dict:
@@ -1566,6 +1565,8 @@ class Pipeline(QThread):
             movidas = core.migrate_event_layout(self.ev_dir)       # evento de antes de 4.15: carpetas 1-5
             if movidas:
                 self.detail.emit("Carpetas en el orden de los pasos: " + ", ".join(movidas))
+            if core.adopt_dxo_dngs(self.ev_dir):                   # (26-dic-2026) se paró con DNG ya hechos en «Original»
+                self.detail.emit(f"DNG que ya venían revelados por DxO: pasan a «{DNG_DIR}».")
             core.adopt_delivered(self.ev_dir, deliver_dir(self.ev_dir, getattr(self, "off", ())))
             self._had = core.delivered_finals(self.ev_dir)      # (las que ya entregó antes de este pase)
             if self._had and not new_finals(self.ev_dir / FINAL_DIR, self._had):      # (las entregó en «Original/Retouch4me»: a su sitio)
@@ -2993,7 +2994,9 @@ class Pipeline(QThread):
             p.unlink(missing_ok=True)
         shutil.rmtree(Path.home() / "Library/Application Support/RawFlow/retouch", ignore_errors=True)
         try:
-            core._batch_dir().exists() and [p.unlink() for p in core._batch_dir().glob("DxO-BatchFile-RawFlow-*")]
+            for d in dict.fromkeys(core._batch_dirs()):
+                for p in d.glob("DxO-BatchFile-RawFlow-*") if d.exists() else []:
+                    p.unlink()
         except Exception:  # noqa: BLE001
             pass
 
@@ -3045,6 +3048,7 @@ class Pipeline(QThread):
             self.summary["moved"] = n
             self.no_learn.add(STEP_MOVE)               # (no tardó nada: no es el tiempo de copiar)
             core.move_job_done(self.ev_dir)
+            self._ya_reveladas({q.name for q in raw.glob("*.dng")})
             self._eject_now(f"{n:,} fotos ya en «{RAW_DIR}» (copiadas mientras se procesaba el evento anterior)")
             return "done"
         if not self.files:
@@ -3192,7 +3196,18 @@ class Pipeline(QThread):
             self.detail.emit(hint)
             self.summary["lector"] = hint
         core.move_job_done(self.ev_dir)
+        self._ya_reveladas({os.path.basename(f.path) for f in self.files})
+        if pre is not None:                       # (24-dic-2026) ya están todas: la IA acaba con ellas y suelta la tarjeta
+            pre.no_more()
         self._eject_now(f"{hechas:,} fotos en «{RAW_DIR}»", {f.path for f in mal})
+
+    def _ya_reveladas(self, nombres) -> None:
+        """(26-dic-2026) Los DNG que ya hizo DxO (los de otro evento, para retocarlos otra vez): a «DNGs», que es donde los busca Imagen."""
+        n = core.adopt_dxo_dngs(self.ev_dir, nombres)
+        if n:
+            con = n - len(core.without_imagen((self.ev_dir / DNG_DIR).glob("*.dng")))
+            self.detail.emit(core.segun(n, "{n} foto[s] ya venía[|n] revelada[s] por DxO") + f": en «{DNG_DIR}», sin repetirla{'s' if n > 1 else ''}"
+                             + (f" · {con:,} ya con las ediciones de Imagen" if con > 0 else "") + ".")
 
     def _card_back(self, eject, roots, vols):
         """(23-dic-2026) Las que no se leyeron: (las que se ven, para otra pasada; las que no; de estas, las de una memoria
@@ -3441,6 +3456,7 @@ class Pipeline(QThread):
         self.work[STEP_DXO] = (len(stems), _bytes(raws))   # al reanudar, DxO solo hace las que faltan
         tsize = self._tanda_plan(dngs, raws)          # evento grande: Imagen sube por tandas mientras DxO trabaja
         self.status.emit(f"DxO procesando {len(stems):,} fotos con {preset}…")
+        core.BATCH_ALT[0] = STEP_DXO in getattr(self, "retried", ())
         batch = core.start_pureraw_batch(self.dxo_path, raws)
         if not tsize:                     # (por tandas, Imagen se abre al crear el primer proyecto)
             extra = [] if (_engine_ok() or STEP_RET in self.off) else _bridge_and_arams()[1:]

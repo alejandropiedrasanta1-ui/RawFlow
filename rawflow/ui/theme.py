@@ -1,5 +1,24 @@
 """Tema visual: grafito oscuro con acento lima (estilo pantalla de cámara)."""
 
+import os as _os
+
+
+def _interfaz() -> str:
+    """«nueva» (25-dic-2026: blanco y negro, una foto y una pieza negra que cambia de forma) o «antigua» (la lima, tal como estaba).
+    Se elige en ⚙ › General y vale para toda la sesión: los colores entran en los estilos al cargarse cada módulo."""
+    v = _os.environ.get("RAWFLOW_INTERFAZ", "").strip().lower()
+    if v not in ("nueva", "antigua"):
+        try:
+            from rawflow import core
+            v = str(core.user_settings().value("interfaz", "") or "").strip().lower()
+        except Exception:  # noqa: BLE001  (sin ajustes que leer: la de siempre no, la nueva)
+            v = ""
+    return v if v == "antigua" else "nueva"
+
+
+INTERFAZ = _interfaz()
+NUEVA = INTERFAZ == "nueva"
+
 BG = "#0D0E11"
 SURFACE = "#15171C"
 SURFACE_2 = "#1C1F26"
@@ -17,9 +36,25 @@ WARN = "#FFB547"           # (4.65) ámbar: un paso que tardó bastante más de 
 # (4.81, mejora 72) los grises de «pasar el ratón» y «pulsado» estaban escritos a mano en varios sitios
 SURFACE_HOVER = "#222631"
 SURFACE_PRESSED = "#1A1D24"
+ACCENT_RGB, OK_RGB = "215,255,79", "91,228,155"      # los mismos, para «rgba(…)»
+VENTANA, VENTANA_2, VENTANA_SOBRE = TEXT, MUTED, (255, 255, 255)      # — ▢ ✕: el trazo, el trazo sin foco y el velo al pasar
+
+
+def rgb(c: str) -> tuple[int, int, int]:
+    """«#D7FF4F» → (215, 255, 79)."""
+    return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+
+
+if NUEVA:                  # (25-dic-2026) la interfaz nueva: negro, blanco y grises; el ámbar y el rojo, solo para avisar
+    BG, SURFACE, SURFACE_2, BORDER, BORDER_HI = "#000000", "#131315", "#1E1E21", "#1C1C1F", "#2C2C30"
+    TEXT, MUTED, FAINT = "#FFFFFF", "#9A9AA1", "#8A8A92"
+    ACCENT, ACCENT_DIM, ACCENT_INK, OK = "#FFFFFF", "#B9B9C0", "#000000", "#FFFFFF"
+    SURFACE_HOVER, SURFACE_PRESSED = "#242428", "#161618"
+    ACCENT_RGB = OK_RGB = "255,255,255"
+    VENTANA, VENTANA_2, VENTANA_SOBRE = "#2A2A2E", "#9A9AA1", (0, 0, 0)      # (van sobre el fondo claro)
 # (4.81, mejoras 71 y 74) UNA escala de letra y de esquinas para toda la app (antes 9 tamaños sueltos de 11 a 34 px)
 FS = {"xs": 11, "sm": 12, "base": 13, "md": 15, "lg": 17, "xl": 22, "xxl": 28, "hero": 38}
-R_CARD, R_BTN, R_CHIP, R_INPUT = 14, 10, 16, 10
+R_CARD, R_BTN, R_CHIP, R_INPUT = (14, 10, 16, 10) if not NUEVA else (22, 15, 16, 15)
 CHIP_H = 32                # (4.81, mejora 87) chips y botones pequeños: 32 px de alto (antes 28), más fáciles de pulsar
 
 FONT_FAMILIES = ["Inter", "SF Pro Display", ".AppleSystemUIFont",
@@ -50,7 +85,7 @@ QMainWindow, #root {{ background: {BG}; }}
     border-radius: 14px; padding: 3px 12px; color: {MUTED}; font-size: 12px; font-weight: 600;
 }}
 #chipOk {{
-    background: rgba(91,228,155,0.10); border: 1px solid rgba(91,228,155,0.35);
+    background: rgba({OK_RGB},0.10); border: 1px solid rgba({OK_RGB},0.35);
     border-radius: 14px; padding: 3px 12px; color: {OK}; font-size: 12px; font-weight: 600;
 }}
 #chipWarn {{
@@ -58,7 +93,7 @@ QMainWindow, #root {{ background: {BG}; }}
     border-radius: 14px; padding: 3px 12px; color: {DANGER}; font-size: 12px; font-weight: 600;
 }}
 #formatChip {{
-    background: rgba(215,255,79,0.08); border: 1px solid rgba(215,255,79,0.30);
+    background: rgba({ACCENT_RGB},0.08); border: 1px solid rgba({ACCENT_RGB},0.30);
     border-radius: 9px; padding: 2px 8px; color: {ACCENT}; font-size: 11px; font-weight: 600;
 }}
 
@@ -94,9 +129,9 @@ QPushButton:disabled {{ color: {FAINT}; }}
     background: {ACCENT}; color: {ACCENT_INK}; border: none; border-radius: 14px;
     padding: 16px 22px; font-size: 16px; font-weight: 700;
 }}
-#primary:hover {{ background: #E3FF7A; }}
+#primary:hover {{ background: {"#E8E8EC" if NUEVA else "#E3FF7A"}; }}
 #primary:pressed {{ background: {ACCENT_DIM}; }}
-#primary:disabled {{ background: #2A2E36; color: {FAINT}; border: 1px solid rgba(215,255,79,0.16); }}
+#primary:disabled {{ background: {"#2A2A2E" if NUEVA else "#2A2E36"}; color: {FAINT}; border: 1px solid rgba({ACCENT_RGB},0.16); }}
 
 #ghost {{ background: transparent; border: none; color: {MUTED}; padding: 4px 6px; }}
 #ghost:hover {{ color: {TEXT}; }}
@@ -108,10 +143,10 @@ QPushButton:disabled {{ color: {FAINT}; }}
 }}
 #chipButton:hover {{ border-color: {BORDER_HI}; color: {TEXT}; }}
 #chipButton:pressed {{ background: {SURFACE_PRESSED}; }}
-#chipButton:checked {{ color: {ACCENT}; border-color: rgba(215,255,79,0.55); background: rgba(215,255,79,0.10); }}
+#chipButton:checked {{ color: {ACCENT}; border-color: rgba({ACCENT_RGB},0.55); background: rgba({ACCENT_RGB},0.10); }}
 #chipButton[tone="bad"] {{ color: {DANGER}; border-color: rgba(255,107,107,0.45); background: rgba(255,107,107,0.08); }}
 #chipButton[tone="bad"]:hover {{ border-color: rgba(255,107,107,0.7); }}
-#chipButton[tone="accent"] {{ color: {ACCENT}; border-color: rgba(215,255,79,0.45); background: rgba(215,255,79,0.08); }}
+#chipButton[tone="accent"] {{ color: {ACCENT}; border-color: rgba({ACCENT_RGB},0.45); background: rgba({ACCENT_RGB},0.08); }}
 #chipButton[tone="accent"]:hover {{ border-color: {ACCENT}; }}
 #danger {{ background: transparent; border: 1px solid rgba(255,107,107,0.4); color: {DANGER}; }}
 
@@ -144,6 +179,32 @@ QToolTip {{
 }}
 """
 
+if NUEVA:                  # (26-dic-2026) todas las ventanas, como la pieza: sin rayas alrededor, y los botones, pastillas
+    QSS += f"""
+#sectionTitle {{ color: {TEXT}; font-size: 24px; font-weight: 500; }}
+QPushButton {{ border: none; border-radius: 15px; padding: 8px 16px; }}
+QLineEdit, QDateEdit {{ border: 1px solid transparent; border-radius: 15px; padding: 9px 14px; }}
+QLineEdit:focus, QDateEdit:focus {{ border: 1px solid {MUTED}; }}
+#primary {{ border-radius: 17px; }}
+#chipButton {{ border: none; border-radius: 14px; padding: 0 14px; font-weight: 500; }}
+#chipButton:checked {{ background: {ACCENT}; color: {ACCENT_INK}; }}
+QCheckBox::indicator {{ border: none; border-radius: 7px; }}
+QToolTip {{ border: none; border-radius: 10px; padding: 8px 12px; }}
+"""
+
+
+def rotulo(s: str) -> str:
+    """«CORREO»: con la interfaz nueva, sin gritar («Correo»)."""
+    return s if not NUEVA else s[:1] + s[1:].lower()
+
+
+def fino(qss: str) -> str:
+    """Con la interfaz nueva no hay negritas ni letras separadas (Qt no hace caso de «letter-spacing: 0»: hay que quitarlo)."""
+    import re
+    return qss if not NUEVA else re.sub(r"letter-spacing: ?[\d.]+(px)?;?", "", re.sub(r"font-weight: ?[67]00", "font-weight:500", qss))
+
+
+QSS = fino(QSS)
 
 _REDUCE_MOTION: list = []
 MOTION_LEVELS = ("completas", "suaves", "ninguna")

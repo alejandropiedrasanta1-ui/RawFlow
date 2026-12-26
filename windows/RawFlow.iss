@@ -7,15 +7,38 @@
 ; (9-dic-2026) Pulido: todo el asistente con el fondo de RawFlow (también la barra de título y el desinstalador),
 ; imágenes nítidas en cada escala de Windows, al actualizar dice de qué versión a cuál y no pregunta lo que ya sabe,
 ; y si RawFlow está abierto (quizá con un evento) pregunta antes de cerrarlo.
+; (24-dic-2026, el usuario: «necesito que el instalador seleccione dónde se va a instalar todo, sin excepción, que no salga
+; nada de esa carpeta que escoja, o disco diferente») Pregunta la carpeta (o el disco) y ahí va TODO: el programa y, en
+; «Datos», los ajustes, los registros, las cuentas y la IA local con sus modelos. Lo que una RawFlow de antes tenía repartido
+; lo trae al acabar «RawFlow.exe --mudar» (rawflow/carpeta.py). Se puede volver a pasar para cambiar de disco.
+; Al desinstalar SOLO se borra lo de RawFlow, por su nombre: nunca la carpeta entera (podría haber algo tuyo dentro).
+; (24-dic-2026, el usuario: «hazlo así el instalador», con la captura del de Comprobantes) Abierto a mano, sale la ventana de
+; windows\ventana: ella pregunta, vuelve a lanzar este mismo instalador en silencio con lo elegido y enseña por dónde va (InitializeSetup).
+; En silencio (las actualizaciones de la propia RawFlow) todo sigue como siempre. Si esa ventana no se puede enseñar, o con /CLASICO=1,
+; sale el asistente de Inno.
+;
+; /DPRUEBA: para probarlo sin tocar la RawFlow de verdad (otra ficha, otro nombre, sin accesos directos y sin abrirse).
 
 #ifndef AppVer
   #define AppVer "0.0"
 #endif
-#define AppName "RawFlow"
+#ifdef PRUEBA
+  #define AppName "RawFlow PRUEBA"
+  #define AppGuid "8E0B6D0C-6C1B-4E7B-9B55-5A1F0C7APRUEBA"
+#else
+  #define AppName "RawFlow"
+  #define AppGuid "8E0B6D0C-6C1B-4E7B-9B55-5A1F0C7A4D18"
+#endif
+#ifndef Origen
+  #define Origen "..\dist\windows\RawFlow"
+#endif
+#ifndef Ventana
+  #define Ventana "..\build\windows\Instalar RawFlow.exe"
+#endif
 #define AppYear GetDateTimeString('yyyy', '', '')
 
 [Setup]
-AppId={{8E0B6D0C-6C1B-4E7B-9B55-5A1F0C7A4D18}
+AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVer}
 AppVerName={#AppName} {#AppVer}
@@ -32,7 +55,16 @@ VersionInfoCompany=Cinema Productions
 VersionInfoCopyright=© {#AppYear} Cinema Productions
 VersionInfoDescription=Instalador de {#AppName} {#AppVer}
 DefaultDirName={localappdata}\Programs\{#AppName}
-DisableDirPage=yes
+; La carpeta se pregunta SIEMPRE, también al actualizar (sale la que ya tienes): así se cambia de disco. Las comprobaciones
+; (USB, disco lleno, carpeta con otras cosas…) están en NextButtonClick; en silencio también se hacen.
+DisableDirPage=no
+AppendDefaultDirName=yes
+DirExistsWarning=no
+AllowRootDirectory=no
+AllowNetworkDrive=no
+AllowUNCPath=no
+; «overwrite»: la ficha de desinstalar de la 5.44 y anteriores mandaba borrar la carpeta entera; se queda solo la de ahora
+UninstallLogMode=overwrite
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 DisableReadyPage=yes
@@ -76,11 +108,17 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Messages]
 SetupWindowTitle=Instalar %1
 WelcomeLabel1=Bienvenido a [name/ver]
-WelcomeLabel2=RawFlow lleva tus fotos de la memoria a la entrega: copia, revela, aparta las malas, edita, retoca, da el ajuste final, hace la presentación y aligera las fotos.%n%nSe instala solo para tu usuario, sin permisos de administrador y sin internet.%n%nSi ya tienes RawFlow, se actualiza: tus eventos, tus fotos y tus ajustes se quedan como están.
+WelcomeLabel2=RawFlow lleva tus fotos de la memoria a la entrega: copia, revela, aparta las malas, edita, retoca, da el ajuste final, hace la presentación y aligera las fotos.%n%nTú eliges la carpeta o el disco, y ahí va todo: el programa, la IA, los ajustes y los registros. Nada queda fuera.%n%nSe instala solo para tu usuario, sin permisos de administrador y sin internet. Tus eventos y tus fotos no se tocan.
 FinishedHeadingLabel=RawFlow está listo
 FinishedLabelNoIcons=[name/ver] quedó instalado.%n%nLos programas que usa (DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar, CineSlide y JPEGmini) se instalan aparte, cada uno con su licencia; RawFlow los encuentra solo.
 FinishedLabel=[name/ver] quedó instalado. Lo abres desde el menú Inicio o el Escritorio.%n%nLos programas que usa (DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar, CineSlide y JPEGmini) se instalan aparte, cada uno con su licencia; RawFlow los encuentra solo.
-ConfirmUninstall=¿Quitar RawFlow de este equipo?%n%nTus eventos, tus fotos y tus ajustes NO se borran.
+ConfirmUninstall=¿Quitar RawFlow de este equipo?%n%nTus eventos y tus fotos NO se borran.
+WizardSelectDir=¿Dónde quieres RawFlow?
+SelectDirDesc=Todo va en esta carpeta. Nada queda fuera.
+SelectDirLabel3=Aquí van el programa, la IA con sus modelos, los ajustes, el historial y los registros.
+SelectDirBrowseLabel=Elige un disco de la lista, o pulsa Examinar para otra carpeta.
+DiskSpaceGBLabel=El programa ocupa [gb] GB; la IA local, si la tienes, 25 GB más.
+DiskSpaceMBLabel=El programa ocupa [mb] MB; la IA local, si la tienes, 25 GB más.
 ClickNext=Pulsa Siguiente para continuar o Cancelar para salir.
 WizardSelectTasks=Accesos directos
 SelectTasksDesc=¿Dónde quieres tener RawFlow a mano?
@@ -90,7 +128,7 @@ InstallingLabel=Espera un momento mientras se instala [name] en tu equipo.
 ClickFinish=Pulsa Finalizar para salir.
 ExitSetupTitle=Salir de la instalación
 ExitSetupMessage=La instalación no ha terminado. Si sales ahora, RawFlow no quedará instalado.%n%n¿Salir de todas formas?
-UninstalledAll=RawFlow se quitó de este equipo. Tus eventos, fotos y ajustes siguen donde estaban.
+UninstalledAll=RawFlow se quitó de este equipo. Tus eventos y tus fotos siguen donde estaban.
 ; (9-dic-2026) Las que quedaban con el texto de Inno («en su sistema», «Por favor, presione…»)
 WizardPreparing=Preparando la instalación
 PreparingDesc=Comprobando que RawFlow no esté abierto antes de copiar los archivos.
@@ -103,25 +141,36 @@ UninstallAppFullTitle=Quitar %1
 WizardUninstalling=Quitando RawFlow
 UninstallStatusLabel=Espera un momento mientras se quita %1 de este equipo.
 StatusUninstalling=Quitando %1...
-UninstalledMost=RawFlow se quitó de este equipo, pero algunos archivos no se pudieron borrar: puedes borrarlos a mano.%n%nTus eventos, fotos y ajustes siguen donde estaban.
+UninstalledMost=RawFlow se quitó de este equipo, pero algunos archivos no se pudieron borrar: puedes borrarlos a mano.%n%nTus eventos y tus fotos siguen donde estaban.
 
 [Tasks]
+#ifndef PRUEBA
 Name: "desktopicon"; Description: "Crear un icono de RawFlow en el Escritorio"
+#endif
+
+[Dirs]
+; Con esta carpeta RawFlow sabe que todo lo suyo va aquí (carpeta.raiz). Al desinstalar se pregunta si borrarla.
+Name: "{app}\Datos"; Flags: uninsneveruninstall
 
 [InstallDelete]
-; Restos de la instalación antigua (Python + .venv) y de la versión anterior: se instala siempre en limpio.
-Type: filesandordirs; Name: "{app}\.venv"
-Type: filesandordirs; Name: "{app}\rawflow"
-Type: filesandordirs; Name: "{app}\tests"
-Type: filesandordirs; Name: "{app}\tools"
-Type: filesandordirs; Name: "{app}\_internal"
-Type: files; Name: "{app}\RawFlow.py"
-Type: files; Name: "{app}\requirements.txt"
-Type: files; Name: "{app}\README.md"
+; La versión anterior: se instala siempre en limpio.
+Type: filesandordirs; Name: "{app}\_internal"; Check: EsDeRawFlow
+; Restos de la instalación antigua (Python + .venv), solo en su carpeta de siempre: en otra, «tools» o «README.md» serían tuyos.
+Type: filesandordirs; Name: "{app}\.venv"; Check: EsLaDeSiempre
+Type: filesandordirs; Name: "{app}\rawflow"; Check: EsLaDeSiempre
+Type: filesandordirs; Name: "{app}\tests"; Check: EsLaDeSiempre
+Type: filesandordirs; Name: "{app}\tools"; Check: EsLaDeSiempre
+Type: files; Name: "{app}\RawFlow.py"; Check: EsLaDeSiempre
+Type: files; Name: "{app}\requirements.txt"; Check: EsLaDeSiempre
+Type: files; Name: "{app}\README.md"; Check: EsLaDeSiempre
 
 [Files]
-Source: "..\dist\windows\RawFlow\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; La ventana, la primera: sale sola antes de instalar nada, y en un paquete comprimido de una pieza lo de delante es lo que sale deprisa
+Source: "{#Ventana}"; Flags: dontcopy noencryption
+; (sin «Datos»: si alguien abre el RawFlow.exe recién compilado, lo que deje ahí no es para nadie)
+Source: "{#Origen}\*"; DestDir: "{app}"; Excludes: "\Datos"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+#ifndef PRUEBA
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\RawFlow.exe"; WorkingDir: "{app}"; Comment: "Del RAW a la entrega"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\RawFlow.exe"; WorkingDir: "{app}"; Comment: "Del RAW a la entrega"; Tasks: desktopicon
@@ -133,32 +182,376 @@ Filename: "{app}\RawFlow.exe"; Description: "Abrir RawFlow ahora"; Flags: nowait
 ; Actualización desde la propia RawFlow (instalador en silencio): al terminar se vuelve a abrir sola. (23-dic-2026) Con /ABRIR=0, no:
 ; al abrirse cierra Retouch4me, Bridge o Imagen, y podía haber fotos procesándose fuera de ella.
 Filename: "{app}\RawFlow.exe"; Flags: nowait; Check: AbrirAlAcabar
+#endif
 
 [UninstallDelete]
-; Solo el programa: las fotos, los eventos y los ajustes (AppData\Roaming\RawFlow) no se tocan.
-Type: filesandordirs; Name: "{app}"
+; SOLO lo de RawFlow, por su nombre. Nunca «{app}» entera: la carpeta la elige la persona y puede tener dentro cosas suyas.
+; «Datos» (ajustes, IA…) solo si dice que sí: CurUninstallStepChanged.
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\Datos\temporal"
 
 [Code]
 const
-  // Donde Windows guarda la RawFlow instalada (AppId + «_is1»): de ahí sale la versión que ya había
-  ClaveDesinstalar = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E0B6D0C-6C1B-4E7B-9B55-5A1F0C7A4D18}_is1';
+  // Donde Windows guarda la RawFlow instalada (AppId + «_is1»): de ahí salen la versión y la carpeta que ya había
+  ClaveDesinstalar = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1';
   NL2 = #13#10#13#10;
+  // Dentro de la IA local hay rutas de hasta 157 letras y Windows admite 260: más larga, PyTorch no arrancaría
+  MaxRuta = 80;
+  GB = 1000000000;
 
 var
   VersionPrevia: String;   // la RawFlow que ya estaba instalada ('' = instalación nueva)
+  CarpetaPrevia: String;   // y su carpeta
+  Discos: TNewComboBox;
+  Raices: TStringList;     // la carpeta que propone cada disco de la lista
+  Nota: TNewStaticText;
+  Barra: TOutputProgressWizardPage;
+  Fuera: Int64;            // lo que RawFlow tiene hoy fuera de su carpeta (-1 = aún sin medir: son miles de archivos, se mide una vez)
+  EnPrevia: Int64;         // y lo que hay en «Datos» de la carpeta que ya tiene
+  QuitarDatos: Boolean;
+  Dicho: Integer;          // por dónde va la copia (0 a 1000), lo último que se le contó a la ventana
 
-// Mira o cierra la RawFlow INSTALADA (el .exe y la versión antigua, que corría con pythonw): nunca una que se esté
-// probando desde el código en otra carpeta. 'contar' devuelve cuántos procesos hay; 'cerrar' los cierra.
+function TipoDeDisco(Raiz: String): Cardinal;
+external 'GetDriveTypeW@kernel32.dll stdcall';
+function LetrasDeDisco(): Cardinal;
+external 'GetLogicalDrives@kernel32.dll stdcall setuponly';
+function DatosDelDisco(Raiz, Nombre: String; NNombre: Cardinal; var Serie, Largo, Marcas: Cardinal; Sistema: String; NSistema: Cardinal): Boolean;
+external 'GetVolumeInformationW@kernel32.dll stdcall setuponly';
+
+// Dónde le deja notas a la ventana que lo lanzó: copia.txt, mudanza.txt y motivo.txt ('' = nadie las espera).
+function Notas(): String;
+begin
+  Result := ExpandConstant('{param:AVANCE|}');
+end;
+
+// Por qué no se puede seguir. Se insiste: la ventana lee estos archivos a cada momento.
+procedure Motivo(const S: String);
+var
+  I: Integer;
+  L: TArrayOfString;
+begin
+  Log('No se puede seguir: ' + S);
+  if Notas = '' then
+    Exit;
+  SetArrayLength(L, 1);
+  L[0] := S;
+  for I := 1 to 20 do
+    if SaveStringsToUTF8File(Notas + '\motivo.txt', L, False) then
+      Break
+    else
+      Sleep(50);
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  N: Integer;
+begin
+  if (Notas = '') or (MaxProgress <= 0) then
+    Exit;
+  N := (Int64(CurProgress) * 1000) div MaxProgress;
+  if (N >= Dicho + 5) or (N < Dicho) then
+    if SaveStringToFile(Notas + '\copia.txt', IntToStr(N), False) then
+      Dicho := N;
+end;
+
+// Abierto a mano: la ventana nueva (windows\ventana) lo hace todo, lanzando otra vez este instalador en silencio, y este solo espera.
+// Termina con 0 si se enseñó: ya no hay nada más que hacer aquí. Con cualquier otra cosa sale el asistente de siempre.
+function InitializeSetup(): Boolean;
+var
+  R: Integer;
+begin
+  Result := True;
+  if WizardSilent or (ExpandConstant('{param:CLASICO|0}') <> '0') then
+    Exit;
+  try
+    ExtractTemporaryFile(ExtractFileName('{#Ventana}'));
+    if Exec(ExpandConstant('{tmp}\') + ExtractFileName('{#Ventana}'), '--instalador "' + ExpandConstant('{srcexe}') + '" --version {#AppVer} --nombre "{#AppName}" --ficha "' + ClaveDesinstalar + '"',
+        ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, R) then
+      Result := R <> 0;
+    Log('La ventana terminó con ' + IntToStr(R));
+  except
+    Log('La ventana no se pudo enseñar: ' + GetExceptionMessage);
+  end;
+end;
+
+function HastaCero(const S: String): String;
+var
+  I: Integer;
+begin
+  I := Pos(#0, S);
+  if I > 0 then
+    Result := Copy(S, 1, I - 1)
+  else
+    Result := S;
+end;
+
+// Nombre («CLIENTES») y sistema de archivos («NTFS») de un disco; False si no se puede leer.
+function LeeDisco(const Raiz: String; var Nombre, Sistema: String): Boolean;
+var
+  Serie, Largo, Marcas: Cardinal;
+begin
+  SetLength(Nombre, 261);
+  SetLength(Sistema, 261);
+  Result := DatosDelDisco(Raiz, Nombre, 261, Serie, Largo, Marcas, Sistema, 261);
+  Nombre := HastaCero(Nombre);
+  Sistema := HastaCero(Sistema);
+end;
+
+function EnGB(const N: Int64): String;
+begin
+  Result := IntToStr((N + GB div 2) div GB) + ' GB';
+end;
+
+function LaDeSiempre(): String;
+begin
+  Result := ExpandConstant('{localappdata}\Programs\{#AppName}');
+end;
+
+function EsLaDeSiempre(): Boolean;
+begin
+  Result := CompareText(ExpandConstant('{app}'), LaDeSiempre) = 0;
+end;
+
+// ¿Esa carpeta ya es de RawFlow? (su programa, o sus datos si se desinstaló sin borrarlos)
+function TieneRawFlow(const Dir: String): Boolean;
+begin
+  Result := (FileExists(Dir + '\RawFlow.exe') and DirExists(Dir + '\_internal')) or
+    FileExists(Dir + '\Datos\ajustes.ini') or
+    ((CarpetaPrevia <> '') and (CompareText(Dir, CarpetaPrevia) = 0));
+end;
+
+function EsDeRawFlow(): Boolean;
+begin
+  Result := TieneRawFlow(ExpandConstant('{app}')) or EsLaDeSiempre;
+end;
+
+function Vacia(const Dir: String): Boolean;
+var
+  F: TFindRec;
+begin
+  Result := True;
+  if FindFirst(Dir + '\*', F) then
+  try
+    repeat
+      if (F.Name <> '.') and (F.Name <> '..') then
+        Result := False;
+    until not Result or not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+end;
+
+function Pesa(const Dir: String): Int64;
+var
+  F: TFindRec;
+begin
+  Result := 0;
+  if FindFirst(Dir + '\*', F) then
+  try
+    repeat
+      if (F.Name <> '.') and (F.Name <> '..') and (F.Attributes and $400 = 0) then   // ($400: un enlace a otra carpeta)
+        if F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+          Result := Result + Pesa(Dir + '\' + F.Name)
+        else
+          Result := Result + (Int64(F.SizeHigh) shl 32) + F.SizeLow;
+    until not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+end;
+
+// Lo que habría que copiar si se elige el disco de Dir: lo de RawFlow que ahora está en OTRO disco (en el mismo, se mueve de golpe).
+function PorTraer(const Dir: String): Int64;
+var
+  Aqui: String;
+begin
+  Aqui := ExtractFileDrive(Dir);
+  if Fuera < 0 then
+#ifdef PRUEBA
+    Fuera := Pesa(GetEnv('LOCALAPPDATA') + '\RawFlow') + Pesa(GetEnv('APPDATA') + '\RawFlow');
+#else
+    Fuera := Pesa(ExpandConstant('{localappdata}\RawFlow')) + Pesa(ExpandConstant('{userappdata}\RawFlow'));
+#endif
+  Result := 0;
+  if CompareText(ExtractFileDrive(ExpandConstant('{localappdata}')), Aqui) <> 0 then
+    Result := Fuera;
+  if (CarpetaPrevia <> '') and (CompareText(ExtractFileDrive(CarpetaPrevia), Aqui) <> 0) then begin
+    if EnPrevia < 0 then
+      EnPrevia := Pesa(CarpetaPrevia + '\Datos');
+    Result := Result + EnPrevia;
+  end;
+end;
+
+// ¿Dir está dentro de Base?
+function Dentro(const Dir, Base: String): Boolean;
+begin
+  Result := (Base <> '') and (CompareText(Copy(Dir, 1, Length(RemoveBackslash(Base)) + 1), RemoveBackslash(Base) + '\') = 0);
+end;
+
+// Por qué no vale una carpeta ('' = vale). La ventana mira lo mismo antes (PorQueNo, en windows\ventana\Equipo.cs): un cambio aquí, también allí.
+function PorQueNo(const Dir: String): String;
+var
+  Raiz, Nombre, Sistema, F: String;
+  Tipo: Cardinal;
+  Libre, Total, Falta: Int64;
+  Habia: Boolean;
+begin
+  Result := '';
+  Raiz := AddBackslash(ExtractFileDrive(Dir));
+  if Dentro(Dir, CarpetaPrevia) then
+    Result := 'Esa carpeta está dentro de la que ya tiene RawFlow. Elige otra.'
+  else if (CompareText(Dir, CarpetaPrevia) <> 0) and (Dentro(Dir, GetEnv('OneDrive')) or Dentro(Dir, GetEnv('OneDriveConsumer')) or Dentro(Dir, GetEnv('OneDriveCommercial'))) then
+    Result := 'Ahí OneDrive lo subiría todo a internet. Elige otra carpeta.';
+  if Result <> '' then
+    Exit;
+  if Length(Dir) > MaxRuta then begin
+    Result := 'Esa ruta es demasiado larga (' + IntToStr(Length(Dir)) + ' letras; el máximo son ' + IntToStr(MaxRuta) + '). Elige una más corta, como «' +
+      Raiz + '{#AppName}».';
+    Exit;
+  end;
+  Tipo := TipoDeDisco(Raiz);
+  if Tipo = 2 then
+    Result := 'El disco ' + Raiz + ' es un USB o una tarjeta. RawFlow los trata como memorias de la cámara y los expulsa: elige un disco del equipo.'
+  else if Tipo <> 3 then
+    Result := 'El disco ' + Raiz + ' no es un disco del equipo. Elige otro.'
+  else if not LeeDisco(Raiz, Nombre, Sistema) then
+    Result := 'El disco ' + Raiz + ' no se deja leer. Elige otro.'
+  else if (CompareText(Sistema, 'NTFS') <> 0) and (CompareText(Sistema, 'ReFS') <> 0) then
+    Result := 'El disco ' + Raiz + ' está en formato ' + Sistema + ' y la IA de RawFlow necesita NTFS. Elige otro disco.';
+  if Result <> '' then
+    Exit;
+  if GetSpaceOnDisk64(Raiz, Libre, Total) then begin
+    Falta := PorTraer(Dir) + GB;
+    if Libre < Falta then begin
+      Result := 'En ' + Raiz + ' hay ' + EnGB(Libre) + ' libres y hacen falta ' + EnGB(Falta) + ' (lo que RawFlow ya tiene en este equipo se trae a esa carpeta).';
+      Exit;
+    end;
+  end;
+  // ¿se puede escribir? (Archivos de programa pide administrador)
+  Habia := DirExists(Dir);
+  F := Dir + '\prueba de RawFlow.tmp';
+  if not ForceDirectories(Dir) or not SaveStringToFile(F, 'x', False) then
+    Result := 'Windows no deja escribir en «' + Dir + '». Elige otra carpeta, como «' + Raiz + '{#AppName}».';
+  DeleteFile(F);
+  if not Habia then
+    RemoveDir(Dir);
+end;
+
+procedure DiceNota();
+var
+  Dir: String;
+  N: Int64;
+begin
+  Dir := WizardForm.DirEdit.Text;
+  Nota.Caption := '';
+  if (VersionPrevia = '') and (Fuera = 0) then
+    Exit;
+  if (CarpetaPrevia <> '') and (CompareText(RemoveBackslashUnlessRoot(Dir), CarpetaPrevia) <> 0) then
+    Nota.Caption := 'RawFlow se muda a esta carpeta y se quita de «' + CarpetaPrevia + '».'
+  else if VersionPrevia <> '' then
+    Nota.Caption := 'Es donde ya lo tienes. Si eliges otra, RawFlow se muda entero.';
+  N := PorTraer(Dir);
+  if N > GB then
+    Nota.Caption := Nota.Caption + ' Hay que traer ' + EnGB(N) + ' (la IA y sus modelos): tarda unos minutos.';
+end;
+
+procedure EligeDisco(Sender: TObject);
+begin
+  if Discos.ItemIndex >= 0 then
+    WizardForm.DirEdit.Text := Raices[Discos.ItemIndex];
+  DiceNota;
+end;
+
+procedure CambiaCarpeta(Sender: TObject);
+var
+  I, Va: Integer;
+begin
+  Va := -1;
+  for I := 0 to Raices.Count - 1 do
+    if CompareText(ExtractFileDrive(Raices[I]), ExtractFileDrive(WizardForm.DirEdit.Text)) = 0 then
+      Va := I;
+  Discos.ItemIndex := Va;
+  DiceNota;
+end;
+
+// La lista de discos del equipo, encima de la carpeta: «D:  CLIENTES · 549 GB libres de 931 GB».
+procedure PonDiscos();
+var
+  I: Integer;
+  Letras, Bit: Cardinal;
+  Raiz, Nombre, Sistema, Propone: String;
+  Libre, Total: Int64;
+begin
+  Raices := TStringList.Create;
+  Discos := TNewComboBox.Create(WizardForm);
+  Discos.Parent := WizardForm.SelectDirPage;
+  Discos.Style := csDropDownList;
+  Discos.Left := WizardForm.DirEdit.Left;
+  Discos.Top := WizardForm.DirEdit.Top;
+  Discos.Width := WizardForm.DirEdit.Width;
+  Letras := LetrasDeDisco;
+  Bit := 1;
+  for I := 0 to 25 do begin
+    Raiz := Chr(65 + I) + ':\';
+    if (Letras and Bit <> 0) and (TipoDeDisco(Raiz) = 3) and LeeDisco(Raiz, Nombre, Sistema) and
+       ((CompareText(Sistema, 'NTFS') = 0) or (CompareText(Sistema, 'ReFS') = 0)) and GetSpaceOnDisk64(Raiz, Libre, Total) then begin
+      if Nombre = '' then
+        Nombre := 'Disco local';
+      Propone := Raiz + '{#AppName}';
+      if CompareText(ExtractFileDrive(LaDeSiempre), Chr(65 + I) + ':') = 0 then
+        Propone := LaDeSiempre;
+      if (CarpetaPrevia <> '') and (CompareText(ExtractFileDrive(CarpetaPrevia), Chr(65 + I) + ':') = 0) then
+        Propone := CarpetaPrevia;
+      Raices.Add(Propone);
+      Discos.Items.Add(Chr(65 + I) + ':   ' + Nombre + '  ·  ' + EnGB(Libre) + ' libres de ' + EnGB(Total));
+    end;
+    Bit := Bit * 2;
+  end;
+  Discos.OnChange := @EligeDisco;
+  // la carpeta y «Examinar», debajo de la lista
+  WizardForm.DirEdit.Top := Discos.Top + Discos.Height + ScaleY(12);
+  WizardForm.DirBrowseButton.Top := WizardForm.DirEdit.Top - ScaleY(1);
+  Nota := TNewStaticText.Create(WizardForm);
+  Nota.Parent := WizardForm.SelectDirPage;
+  Nota.AutoSize := False;
+  Nota.WordWrap := True;
+  Nota.Left := WizardForm.DirEdit.Left;
+  Nota.Top := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(12);
+  Nota.Width := WizardForm.SelectDirPage.Width - Nota.Left;
+  Nota.Height := ScaleY(52);
+  WizardForm.DirEdit.OnChange := @CambiaCarpeta;
+end;
+
+// Un texto entre comillas simples para PowerShell (en una carpeta que elige la persona puede haber un apóstrofo).
+function Entre(const S: String): String;
+begin
+  Result := S;
+  StringChangeEx(Result, '''', '''''', True);
+  Result := '''' + Result + '''';
+end;
+
+// Mira o cierra la RawFlow INSTALADA (el .exe, la versión antigua, que corría con pythonw, y el Python de su IA): nunca una que se
+// esté probando desde el código en otra carpeta. 'contar' devuelve cuántos procesos hay; 'cerrar' los cierra.
 function RawFlowAbierta(const Accion: String): Integer;
 var
   R: Integer;
-  Cmd: String;
+  Cmd, Ia: String;
 begin
   // (el filtro de nombres va dentro de la consulta: 0,9 s en vez de 1,3 s, medido el 9-dic-2026)
-  Cmd := '$a = ''' + ExpandConstant('{app}') + '''; $p = @(Get-CimInstance Win32_Process ' +
-    '-Filter \"Name=''RawFlow.exe'' OR Name LIKE ''python%''\" | Where-Object { ' +
-    '($_.Name -eq ''RawFlow.exe'' -and $_.ExecutablePath -like ($a + ''\*'')) -or ' +
-    '($_.CommandLine -like (''*'' + $a + ''*RawFlow.py*'')) }); ';
+  Cmd := '$as = @(' + Entre(ExpandConstant('{app}'));
+  Ia := '$ia = @(' + Entre(ExpandConstant('{app}\Datos\IA local'));
+  if CarpetaPrevia <> '' then begin                                  // (24-dic-2026) si se muda, también la de la carpeta anterior
+    Cmd := Cmd + ', ' + Entre(CarpetaPrevia);
+    Ia := Ia + ', ' + Entre(CarpetaPrevia + '\Datos\IA local');
+  end;
+#ifndef PRUEBA
+  Ia := Ia + ', ' + Entre(ExpandConstant('{localappdata}\RawFlow\IA local'));
+#endif
+  Cmd := Cmd + '); ' + Ia + '); $o = [StringComparison]::OrdinalIgnoreCase; $p = @(Get-CimInstance Win32_Process ' +
+    '-Filter \"Name=''RawFlow.exe'' OR Name LIKE ''python%''\" | Where-Object { $e = [string]$_.ExecutablePath; $c = [string]$_.CommandLine; ' +
+    '$n = $_.Name; @($as | Where-Object { ($n -eq ''RawFlow.exe'' -and $e.StartsWith($_ + ''\'', $o)) -or ' +
+    '($c.IndexOf($_ + ''\'', $o) -ge 0 -and $c.IndexOf(''RawFlow.py'', $o) -ge 0) }).Count -or ' +
+    '(' + Entre(Accion) + ' -eq ''cerrar'' -and @($ia | Where-Object { $e.StartsWith($_ + ''\'', $o) }).Count) }); ';
   if Accion = 'cerrar' then
     Cmd := Cmd + '$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; exit 0'
   else
@@ -186,13 +579,22 @@ var
   Previa, Esta: Int64;
   Titulo, Texto: String;
 begin
+  Fuera := -1;
+  EnPrevia := -1;
   if not RegQueryStringValue(HKCU, ClaveDesinstalar, 'DisplayVersion', VersionPrevia) then
     VersionPrevia := '';
+  if not RegQueryStringValue(HKCU, ClaveDesinstalar, 'InstallLocation', CarpetaPrevia) then
+    CarpetaPrevia := '';
+  CarpetaPrevia := RemoveBackslashUnlessRoot(RemoveQuotes(CarpetaPrevia));
+  if (CarpetaPrevia <> '') and not DirExists(CarpetaPrevia) then       // (la borraron a mano)
+    CarpetaPrevia := '';
+  Barra := CreateOutputProgressPage('Trayendo lo que ya tienes', 'RawFlow junta aquí la IA, los ajustes y los registros que estaban repartidos por el equipo.');
+  PonDiscos;
   if VersionPrevia = '' then
     Exit;
   if VersionPrevia = '{#AppVer}' then begin
     Titulo := 'Reinstalar RawFlow {#AppVer}';
-    Texto := 'Ya tienes RawFlow {#AppVer}. Se vuelve a instalar igual: sirve si algo no va bien.';
+    Texto := 'Ya tienes RawFlow {#AppVer}. Se vuelve a instalar igual: sirve si algo no va bien, o para cambiarlo de disco.';
   end else if StrToVersion(VersionPrevia, Previa) and StrToVersion('{#AppVer}', Esta) and
               (ComparePackedVersion(Previa, Esta) > 0) then begin
     Titulo := 'Volver a RawFlow {#AppVer}';
@@ -203,7 +605,8 @@ begin
   end;
   WizardForm.WelcomeLabel1.Caption := Titulo;
   WizardForm.WelcomeLabel2.Caption := Texto + NL2 +
-    'Tus eventos, tus fotos y tus ajustes se quedan como están, y los accesos directos también.';
+    'Ahora eliges la carpeta o el disco donde va todo: el programa, la IA, los ajustes y los registros. Lo que ya tienes se trae ahí solo.' + NL2 +
+    'Tus eventos y tus fotos se quedan como están, y los accesos directos también.';
 end;
 
 // Al actualizar no se pregunta otra vez por los accesos directos: se quedan como el usuario los eligió.
@@ -212,16 +615,54 @@ begin
   Result := (PageID = wpSelectTasks) and (VersionPrevia <> '');
 end;
 
+// Antes de aceptar la carpeta. Una con otras cosas dentro no se mezcla: RawFlow va en su propia carpeta, dentro de esa.
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Dir, No: String;
+begin
+  Result := True;
+  if CurPageID <> wpSelectDir then
+    Exit;
+  Dir := RemoveBackslashUnlessRoot(ExpandFileName(WizardDirValue));
+  if DirExists(Dir) and not TieneRawFlow(Dir) and not Vacia(Dir) then begin
+    if CompareText(Dir, LaDeSiempre) <> 0 then begin
+      Dir := AddBackslash(Dir) + '{#AppName}';
+      WizardForm.DirEdit.Text := Dir;
+      if DirExists(Dir) and not TieneRawFlow(Dir) and not Vacia(Dir) then begin
+        Motivo('En «' + Dir + '» ya hay otras cosas. Elige otra carpeta.');
+        SuppressibleMsgBox('En «' + Dir + '» ya hay otras cosas. Elige otra carpeta.', mbError, MB_OK, IDOK);
+        Result := False;
+        Exit;
+      end;
+      if not WizardSilent then begin                                     // (se queda en la página: que se vea la ruta y se confirme)
+        MsgBox('En esa carpeta ya hay otras cosas. Para no mezclarlas, RawFlow irá en la suya:' + NL2 + Dir + NL2 + 'Si te parece bien, sigue.', mbInformation, MB_OK);
+        Result := False;
+        Exit;
+      end;
+    end;
+  end;
+  No := PorQueNo(Dir);
+  if No <> '' then begin
+    Motivo(No);
+    SuppressibleMsgBox(No, mbError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;
+
 // Sin página «Listo para instalar», el botón de la última página ya instala: que lo diga (antes decía «Siguiente»).
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpSelectTasks then
+  if CurPageID = wpSelectDir then begin
+    CambiaCarpeta(nil);
+    if VersionPrevia <> '' then
+      WizardForm.NextButton.Caption := '&Instalar';
+  end else if CurPageID = wpSelectTasks then
     WizardForm.NextButton.Caption := '&Instalar'
-  else if (CurPageID = wpWelcome) and (VersionPrevia <> '') then
-    if VersionPrevia = '{#AppVer}' then
-      WizardForm.NextButton.Caption := '&Reinstalar'
-    else
-      WizardForm.NextButton.Caption := '&Actualizar';
+  else if CurPageID = wpFinished then begin
+    WizardForm.FinishedLabel.Caption := 'Todo RawFlow está en «' + ExpandConstant('{app}') + '».' + NL2 + WizardForm.FinishedLabel.Caption;
+    WizardForm.FinishedLabel.AdjustHeight;
+    WizardForm.RunList.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(8);
+  end;
 end;
 
 // Antes de copiar: en silencio (la actualización que lanza la propia RawFlow, que ya esperó a estar libre) la cierra;
@@ -233,23 +674,106 @@ begin
     RawFlowAbierta('cerrar');
     Exit;
   end;
-  if RawFlowAbierta('contar') > 0 then begin
+  if RawFlowAbierta('contar') > 0 then
     if not SiCerrar('seguir con la instalación') then begin
       Result := 'RawFlow sigue abierto, así que no se cambió nada. Cuando termine lo que está haciendo, ciérralo y ' +
         'vuelve a abrir este instalador.';
       Exit;
     end;
-    RawFlowAbierta('cerrar');
+  RawFlowAbierta('cerrar');
+end;
+
+// Con el programa ya en su sitio, él mismo trae lo que tenía repartido (o lo de la carpeta anterior) y va diciendo por dónde va.
+procedure Mudar();
+var
+  Avance, Args, Antes, Texto, Va: String;
+  Lee: AnsiString;
+  R, I, Quieto: Integer;
+  Ve: Boolean;
+begin
+  Ve := Notas = '';                                                  // (con la ventana, la barra la pone ella)
+  if Ve then
+    Avance := ExpandConstant('{tmp}\avance.txt')
+  else
+    Avance := Notas + '\mudanza.txt';
+  Args := '--mudar --avance "' + Avance + '"';
+  if (CarpetaPrevia <> '') and (CompareText(CarpetaPrevia, ExpandConstant('{app}')) <> 0) then
+    Args := Args + ' --desde "' + CarpetaPrevia + '"';
+#ifdef PRUEBA
+  Args := Args + ' --prueba';
+#endif
+  Texto := '';
+  if Ve then begin
+    Barra.SetText('Preparando...', '');
+    Barra.SetProgress(0, 1000);
+    Barra.Show;
   end;
+  try
+    if not Exec(ExpandConstant('{app}\RawFlow.exe'), Args, '', SW_HIDE, ewNoWait, R) then
+      Texto := 'RawFlow no arrancó (' + SysErrorMessage(R) + ')'
+    else begin
+      Antes := '';
+      Quieto := 0;
+      repeat
+        Sleep(150);
+        Va := '';
+        if LoadStringFromFile(Avance, Lee) then
+          Va := String(Lee);
+        if Va = Antes then
+          Quieto := Quieto + 150
+        else
+          Quieto := 0;
+        Antes := Va;
+        I := Pos('|', Va);
+        if Ve then begin
+          if (I > 0) and (Copy(Va, 1, 4) <> 'fin|') then begin
+            Barra.SetText('Trayendo la IA, los ajustes y los registros...', Copy(Va, I + 1, 200));
+            Barra.SetProgress(StrToIntDef(Copy(Va, 1, I - 1), 0), 1000);
+          end else
+            Barra.SetProgress(Barra.ProgressBar.Position, 1000);       // (que la ventana siga viva)
+        end;
+        if (Quieto > 900000) or ((Va = '') and (Quieto > 120000)) then
+          Va := 'fin|RawFlow dejó de contestar mientras traía sus cosas';
+      until Copy(Va, 1, 4) = 'fin|';
+      Texto := Copy(Va, 5, 600);
+    end;
+  finally
+    if Ve then
+      Barra.Hide;
+  end;
+  Log('Mudanza: ' + Texto);
+  if Texto <> '' then
+    SuppressibleMsgBox('RawFlow quedó instalado, pero no se pudo traer todo:' + NL2 + Texto + NL2 +
+      'No se perdió nada: lo que falta sigue donde estaba y RawFlow lo usa desde ahí. Vuelve a pasar este instalador para traerlo.', mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Mudar;
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  D: String;
 begin
+  CarpetaPrevia := '';
   Result := UninstallSilent or (RawFlowAbierta('contar') = 0) or SiCerrar('quitarlo');
+  D := ExpandConstant('{app}\Datos');
+  QuitarDatos := Result and DirExists(D) and (UninstallSilent = False) and
+    (MsgBox('¿Borrar también los datos de RawFlow?' + NL2 + 'Son los ajustes, el historial, los registros, las cuentas y la IA local con sus modelos (' +
+      EnGB(Pesa(D)) + '). Si piensas volver a instalarlo, di que no: los encontrará en «' + ExpandConstant('{app}') + '».' + NL2 +
+      'Tus eventos y tus fotos no se tocan.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
-    RawFlowAbierta('cerrar');
+    RawFlowAbierta('cerrar')
+  else if CurUninstallStep = usPostUninstall then begin
+    if QuitarDatos then
+      DelTree(ExpandConstant('{app}\Datos'), True, True, True);
+    RemoveDir(ExpandConstant('{app}\Datos'));                          // (RemoveDir solo quita carpetas vacías)
+    RemoveDir(ExpandConstant('{app}'));
+  end;
 end;

@@ -1844,9 +1844,9 @@ def ia_missing(log: Callable[[str], None] = lambda m: None) -> list[str]:
     if falta:
         import sys
         # (20-dic-2026, auditoría) en Windows decía «vuelven al reinstalar CineCaptions / Tráiler automático»: desde el
-        # 11-dic RawFlow solo usa SU IA local (clip_win._snapshot mira solo %LOCALAPPDATA%\RawFlow\modelos)
+        # 11-dic RawFlow solo usa SU IA local (clip_win._snapshot mira solo en la carpeta de RawFlow)
         donde = ("hay que volver a instalarlas" if sys.platform == "darwin" else
-                 "vuelven al reinstalar la IA local de RawFlow (su motor y sus modelos van en %LOCALAPPDATA%\\RawFlow; "
+                 "vuelven al reinstalar la IA local de RawFlow (su motor y sus modelos van en su propia carpeta; "
                  "los de CineCaptions o del Tráiler no le sirven)")
         log(f"⚠ Selección IA sin {' ni '.join(falta)}: sus modelos ya no están en este equipo (antes sí). Aparta igual, "
             f"pero se le pueden colar más fotos movidas o desenfocadas; {donde}.")
@@ -1863,14 +1863,8 @@ def ia_forget() -> None:
 def _data_dir() -> Path:
     """7-dic-2026 (el usuario: «aplica todo», mejora 4: aprender de tus correcciones). Junto a registro.log; en las
     pruebas, en su carpeta temporal."""
-    import sys
-    from . import core
-    if os.environ.get("RAWFLOW_SIN_APPS") == "1":
-        d = core.TEST_DIR
-    elif sys.platform == "win32":
-        d = Path(os.environ.get("APPDATA") or Path.home()) / "RawFlow"
-    else:
-        d = Path.home() / "Library/Application Support/RawFlow"
+    from . import carpeta
+    d = carpeta.datos()
     d.mkdir(parents=True, exist_ok=True)
     return d
 

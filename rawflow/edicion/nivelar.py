@@ -433,7 +433,8 @@ def dino_prints(rgbs, should_stop: Callable[[], bool] = lambda: False):
         np.savez(ent, h=np.array(hs, np.uint8).reshape(-1, 224, 336, 3), v=np.array(vs, np.uint8).reshape(-1, 336, 224, 3),
                  ih=np.array(ih, np.int64), iv=np.array(iv, np.int64))
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-        env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
+        from rawflow import carpeta
+        env = dict(carpeta.entorno(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
         p = subprocess.Popen([py, "-u", str(script), "--dino", dino, "--entrada", str(ent), "--salida", str(sal)]
                              + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf, env=env,

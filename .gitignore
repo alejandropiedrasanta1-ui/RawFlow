@@ -5,6 +5,8 @@ build/
 .venv-win/
 __pycache__/
 *.pyc
+# Lo escribe PyInstaller en el Mac cada vez que compila (build_mac.sh no lo lee)
+RawFlow.spec
 
 # Ayudantes nativos del Mac (se compilan con build_mac.sh a partir de sus .swift)
 tools/rfui

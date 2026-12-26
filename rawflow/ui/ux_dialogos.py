@@ -13,13 +13,15 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, \
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, \
     QTextCursor
-from PySide6.QtWidgets import (QDialog, QSizePolicy, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QSizePolicy, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from rawflow import anim
+from rawflow import dibujos as dib
+from rawflow.piezas import _Vivo
 from rawflow import theme as T
 
 _CARD_QSS = f"""
@@ -28,14 +30,50 @@ _CARD_QSS = f"""
 #rfTitle {{ color: {T.TEXT}; font-size: {T.FS['lg'] + 1}px; font-weight: 700; }}
 #rfText {{ color: {T.MUTED}; font-size: {T.FS['base'] + 1}px; }}
 """
-_KIND = {"question": ("ph.question", T.ACCENT), "info": ("ph.info", T.TEXT), "ok": ("ph.check-circle", T.OK),
-         "warn": ("ph.warning", T.WARN), "error": ("ph.warning-circle", T.DANGER)}
+if T.NUEVA:                # (26-dic-2026) la misma pieza negra
+    _CARD_QSS += f"""
+#rfCard {{ background: {T.BG}; border: none; border-radius: 34px; }}
+#rfTitle {{ font-size: 21px; font-weight: 500; }}
+#rfText {{ font-size: 15px; }}
+#rfCard QPushButton {{ background: {T.SURFACE_2}; border: none; border-radius: 20px; min-height: 40px; max-height: 40px;
+    padding: 0 22px; font-size: 15px; font-weight: 500; }}
+#rfCard QPushButton#primary {{ background: {T.ACCENT}; color: {T.ACCENT_INK}; }}
+#rfCard QPushButton#primary:hover {{ background: #E8E8EC; }}
+#rfCard QPushButton#ghost {{ background: transparent; color: {T.MUTED}; }}
+#rfCard QPushButton#ghost:hover {{ color: {T.TEXT}; }}
+"""
+    _CARD_QSS = T.fino(_CARD_QSS)
+
+
+def _pieza(d: QDialog, outer, card) -> None:
+    """La tarjeta, con sombra blanda y sitio para ella (la ventana de detrás es clara)."""
+    if not T.NUEVA:
+        return
+    from PySide6.QtWidgets import QGraphicsDropShadowEffect
+    outer.setContentsMargins(46, 34, 46, 62)
+    s = QGraphicsDropShadowEffect(card)
+    s.setBlurRadius(64)
+    s.setOffset(0, 22)
+    s.setColor(QColor(20, 20, 30, 120))
+    card.setGraphicsEffect(s)
+
+
+def _vela(d: QDialog, on: bool) -> None:
+    """Con la interfaz nueva, lo de detrás se aclara mientras hay que contestar."""
+    p = d.parentWidget()
+    isla = getattr(p.window(), "isla", None) if p is not None else None
+    if isla is not None and d.isModal():
+        isla.vela(on)
+
+
+_KIND = {"question": ("pregunta", T.ACCENT), "info": ("informa", T.TEXT), "ok": ("bien", T.OK),
+         "warn": ("problemas", T.WARN), "error": ("problemas", T.DANGER)}      # (25-dic-2026: dibujos, que se mueven al salir)
 
 
 def _icon_label(name: str, color: str, size: int = 26) -> QLabel:
     lb = QLabel()
     try:
-        import qtawesome as qta
+        from rawflow.ui.iconos import qta
         lb.setPixmap(qta.icon(name, color=color).pixmap(size, size))
     except Exception:  # noqa: BLE001
         pass
@@ -57,13 +95,15 @@ class CardDialog(QDialog):
         card = QFrame(objectName="rfCard")
         card.setStyleSheet(_CARD_QSS)
         outer.addWidget(card)
+        _pieza(self, outer, card)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(26, 22, 26, 20)
+        lay.setContentsMargins(*((32, 28, 32, 26) if T.NUEVA else (26, 22, 26, 20)))
         lay.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(12)
         ic, col = _KIND.get(kind, _KIND["info"])
-        head.addWidget(_icon_label(ic, col), 0, Qt.AlignmentFlag.AlignTop)
+        self.dibujo = dib.Dibujo(ic, 32, caja=False, color=col)
+        head.addWidget(self.dibujo, 0, Qt.AlignmentFlag.AlignTop)
         tl = QLabel(title, objectName="rfTitle")
         tl.setWordWrap(True)
         head.addWidget(tl, 1)
@@ -97,8 +137,12 @@ class CardDialog(QDialog):
         self.yes_btn = QPushButton(yes, objectName="primary" if kind in ("question", "ok", "info") else "")
         if kind in ("warn", "error"):
             self.yes_btn.setObjectName("primary")
-        self.yes_btn.setStyleSheet("padding:9px 22px; font-size:14px;")
+        self.yes_btn.setStyleSheet("" if T.NUEVA else "padding:9px 22px; font-size:14px;")
         self.yes_btn.setMinimumHeight(38)
+        if T.NUEVA:
+            for b in (self.no_btn, self.extra_btn, self.yes_btn):
+                if b is not None:
+                    b.setFixedHeight(40)
         self.yes_btn.setDefault(True)
         self.yes_btn.clicked.connect(self.accept)
         row.addWidget(self.yes_btn)
@@ -113,6 +157,24 @@ class CardDialog(QDialog):
             self.adjustSize()
             self.move(g.center().x() - self.width() // 2, g.center().y() - self.height() // 2)
         anim.fade_in_window(self, 200)
+        if T.NUEVA:
+            _vela(self, True)
+            if T.decorative():                     # sube a su sitio con la curva de la pieza
+                from PySide6.QtCore import QPropertyAnimation
+                a = self._sube = QPropertyAnimation(self, b"pos", self)
+                a.setDuration(520)
+                a.setStartValue(self.pos() + QPoint(0, 34))
+                a.setEndValue(self.pos())
+                c = QEasingCurve(QEasingCurve.Type.BezierSpline)
+                c.addCubicBezierSegment(QPointF(.2, .9), QPointF(.24, 1), QPointF(1, 1))
+                a.setEasingCurve(c)
+                a.start()
+        self.dibujo.vueltas.toca(2)
+
+    def hideEvent(self, e):  # noqa: N802
+        if T.NUEVA:
+            _vela(self, False)
+        super().hideEvent(e)
 
 
 def ask(parent, title: str, text: str, yes: str = "Sí", no: str = "No", kind: str = "question",
@@ -143,14 +205,10 @@ def tell(parent, title: str, text: str, kind: str = "info", button: str = "Enten
 
 # ------------------------------------------------------------------ recorrido de la primera vez (mejora 90)
 class TourDialog(QDialog):
-    PAGES = [
-        ("ph.sim-card", "1 · Conecta la memoria", "RawFlow la ve sola. También puedes arrastrar una carpeta de fotos "
-                                                 "encima de la ventana."),
-        ("ph.gear-six", "2 · Elige los pasos", "En ⚙ enciendes o apagas DxO, la Selección IA, Imagen AI, Retouch4me, "
-                                               "Luminar, CineSlide y JPEGmini. Se recuerda para el próximo evento."),
-        ("ph.play", "3 · Empezar y listo", "Escribe el nombre del evento y pulsa Empezar (o Enter). La pantalla de "
-                                           "proceso dice qué hace y cuánto falta; al terminar suena un aviso."),
-    ]
+    """Cómo se usa, en tres escenas (25-dic-2026: antes, tres iconos quietos con su párrafo)."""
+    PAGES = [(dib.escena_memoria, "Conecta la memoria", "O arrastra una carpeta de fotos"),
+             (dib.escena_pasos, "Elige los pasos", "En ⚙. Se recuerdan para el próximo evento"),
+             (dib.escena_dibujo("solo", 92), "Pulsa Empezar", "La pantalla dice cuánto falta y suena al terminar")]
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -161,50 +219,48 @@ class TourDialog(QDialog):
         outer.setContentsMargins(14, 14, 14, 14)
         card = QFrame(objectName="rfCard")
         card.setStyleSheet(_CARD_QSS)
-        card.setFixedWidth(520)
+        card.setFixedWidth(540)
         outer.addWidget(card)
+        _pieza(self, outer, card)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(30, 28, 30, 22)
-        lay.setSpacing(12)
-        self.icon = QLabel()
-        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.icon)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(6)
+        self.escena = dib.Escenario([x[0] for x in self.PAGES])
+        lay.addWidget(self.escena)
         self.title = QLabel(objectName="rfTitle")
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.title)
         self.text = QLabel(objectName="rfText")
         self.text.setWordWrap(True)
         self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.text.setMinimumHeight(64)
         lay.addWidget(self.text)
-        self.dots = QLabel()
-        self.dots.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.dots)
+        lay.addSpacing(14)
         row = QHBoxLayout()
         self.skip = QPushButton("Saltar", objectName="ghost")
+        self.skip.setFixedWidth(116)
         self.skip.clicked.connect(self.reject)
         row.addWidget(self.skip)
         row.addStretch(1)
+        self.dots = dib.Puntos(len(self.PAGES))
+        row.addWidget(self.dots, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
         self.next = QPushButton("Siguiente", objectName="primary")
-        self.next.setStyleSheet("padding:9px 26px; font-size:14px;")
+        self.next.setStyleSheet("padding:0;" if T.NUEVA else "padding:9px 0; font-size:14px;")
+        self.next.setFixedWidth(116)
         self.next.clicked.connect(self._next)
         row.addWidget(self.next)
         lay.addLayout(row)
         self._show_page()
 
     def _show_page(self):
-        ic, title, text = self.PAGES[self.i]
-        try:
-            import qtawesome as qta
-            self.icon.setPixmap(qta.icon(ic, color=T.ACCENT).pixmap(48, 48))
-        except Exception:  # noqa: BLE001
-            pass
+        _, title, text = self.PAGES[self.i]
+        self.escena.ve(self.i)
         self.title.setText(title)
         self.text.setText(text)
-        self.dots.setText("  ".join("●" if k == self.i else "○" for k in range(len(self.PAGES))))
-        self.dots.setStyleSheet(f"color:{T.ACCENT}; font-size:11px;")
+        self.dots.ve(self.i)
         self.next.setText("Empezar" if self.i == len(self.PAGES) - 1 else "Siguiente")
-        anim.fade_in(self.text, 200)
+        anim.fade_in(self.title, 260)
+        anim.fade_in(self.text, 320)
 
     def _next(self):
         if self.i >= len(self.PAGES) - 1:
@@ -266,7 +322,7 @@ class LogDialog(QDialog):
             self.filters[key] = b
         top.addStretch(1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Buscar en el registro…")
+        self.search.setPlaceholderText("Buscar")
         self.search.setClearButtonEnabled(True)
         self.search.setFixedWidth(280)
         self.search.textChanged.connect(lambda _: self._render())
@@ -279,8 +335,8 @@ class LogDialog(QDialog):
         mono.setFamilies(T.MONO_FAMILIES)
         mono.setPointSizeF(9.5)
         self.view.setFont(mono)
-        self.view.setStyleSheet(f"QPlainTextEdit {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; "
-                                f"border-radius:{T.R_CARD}px; padding:8px; }}")
+        self.view.setStyleSheet(f"QPlainTextEdit {{ background:{T.SURFACE}; border:{'none' if T.NUEVA else f'1px solid {T.BORDER}'}; "
+                                f"border-radius:{T.R_CARD}px; padding:{14 if T.NUEVA else 8}px; }}")
         lay.addWidget(self.view, 1)
         self.count = QLabel()
         self.count.setStyleSheet(f"color:{T.FAINT}; font-size:{T.FS['sm']}px;")
@@ -330,49 +386,191 @@ def _dur(sec) -> str:
     return f"{h} h {m:02d} min" if h else f"{m} min"
 
 
+_DIAS, _MESES = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom"), ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def history_when(fecha: str) -> str:
+    """«2026-12-23T20:28» → «mié 23 dic · 8:28 PM» (el año, solo si no es este)."""
+    import datetime as dt
+    try:
+        d = dt.datetime.fromisoformat(str(fecha))
+    except ValueError:
+        return str(fecha)[:16].replace("T", " ")
+    ano = f" {d.year}" if d.year != dt.date.today().year else ""
+    return f"{_DIAS[d.weekday()]} {d.day} {_MESES[d.month - 1]}{ano} · {d.hour % 12 or 12}:{d.minute:02d} {'AM' if d.hour < 12 else 'PM'}"
+
+
+def history_totals(items: list) -> tuple[int, int, float]:
+    """(eventos terminados, fotos entregadas, segundos de trabajo). El mismo evento hecho dos veces cuenta una; lo añadido después (fotos
+    rescatadas), suma."""
+    enteras, sueltas, seg = {}, {}, 0.0
+    for it in items:
+        try:
+            seg += float(it.get("segundos") or 0)
+            if not it.get("ok"):
+                continue
+            k, n = str(it.get("carpeta") or it.get("nombre") or "").lower(), int(it.get("fotos") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        enteras.setdefault(k, 0)
+        if it.get("parcial"):
+            sueltas[k] = sueltas.get(k, 0) + n
+        else:
+            enteras[k] = max(enteras[k], n)
+    return len(enteras), sum(enteras.values()) + sum(sueltas.values()), seg
+
+
+class _EventRow(QStyledItemDelegate):
+    """Un evento del historial: si terminó, su nombre, cuándo (o por qué se paró), sus fotos y cuánto tardó, con una barra para comparar."""
+
+    ALTO, ENTRA, PASO = 66, 0.32, 0.035
+
+    def __init__(self, vista):
+        super().__init__(vista)
+        self.top = 1.0
+        self.t0 = 0.0
+
+    def sizeHint(self, _o, _i):  # noqa: N802
+        return QSize(200, self.ALTO)
+
+    def paint(self, p, o, i):
+        import time
+        it = i.data(Qt.ItemDataRole.UserRole) or {}
+        k = 1.0
+        if self.t0:
+            x = (time.monotonic() - self.t0 - min(i.row(), 12) * self.PASO) / self.ENTRA
+            x = 0.0 if x < 0 else 1.0 if x > 1 else x
+            k = 1 - (1 - x) ** 3
+        if k <= 0:
+            return
+        ok, encima = bool(it.get("ok")), bool(o.state & QStyle.StateFlag.State_MouseOver)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setOpacity(k)
+        r = QRectF(o.rect).adjusted(2, 3, -2, -3).translated(0, 10 * (1 - k))
+        p.setPen(QPen(QColor(T.BORDER_HI if encima else T.BORDER), 1) if not T.NUEVA else Qt.PenStyle.NoPen)
+        p.setBrush(QColor(T.SURFACE_2 if encima else T.SURFACE))
+        p.drawRoundedRect(r, 20 if T.NUEVA else 12, 20 if T.NUEVA else 12)
+        col = QColor(T.OK if ok else T.DANGER)
+        c = QPointF(r.left() + 28, r.center().y())                         # ✓ o ✗, en su círculo
+        fondo = QColor(col)
+        fondo.setAlpha(34)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fondo)
+        p.drawEllipse(c, 14, 14)
+        p.setPen(QPen(col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        if ok:
+            p.drawPolyline([QPointF(c.x() - 5, c.y() + 0.5), QPointF(c.x() - 1.5, c.y() + 4), QPointF(c.x() + 5.5, c.y() - 4)])
+        else:
+            p.drawLine(QPointF(c.x() - 4, c.y() - 4), QPointF(c.x() + 4, c.y() + 4))
+            p.drawLine(QPointF(c.x() + 4, c.y() - 4), QPointF(c.x() - 4, c.y() + 4))
+        from rawflow.widgets import font
+        der = r.right() - 18                                               # a la derecha: las fotos, el tiempo y su barra
+        seg = float(it.get("segundos") or 0)
+        p.setFont(font(14, QFont.Weight.DemiBold, tnum=True))
+        p.setPen(QColor(T.TEXT))
+        p.drawText(QRectF(der - 110, r.top() + 11, 110, 20), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), _dur(seg))
+        barra = QRectF(der - 90, r.bottom() - 18, 90, 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(T.BORDER))
+        p.drawRoundedRect(barra, 2, 2)
+        p.setBrush(QColor(T.ACCENT if ok else T.DANGER))
+        p.drawRoundedRect(QRectF(barra.left(), barra.top(), max(4.0, barra.width() * min(1.0, seg / self.top) * k), 4), 2, 2)
+        n = int(it.get("fotos") or 0)
+        if n:
+            p.setPen(QColor(T.TEXT))
+            p.drawText(QRectF(der - 230, r.top() + 11, 100, 20), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), f"{n:,}")
+            p.setFont(font(12))
+            p.setPen(QColor(T.MUTED))
+            que = ("añadida" if n == 1 else "añadidas") if it.get("parcial") else ("foto" if n == 1 else "fotos")
+            p.drawText(QRectF(der - 230, r.top() + 31, 100, 18), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), que)
+        x, w = r.left() + 56, der - 250 - (r.left() + 56)
+        f = font(15, QFont.Weight.DemiBold)
+        p.setFont(f)
+        p.setPen(QColor(T.TEXT))
+        p.drawText(QRectF(x, r.top() + 10, w, 22), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   QFontMetrics(f).elidedText(str(it.get("nombre", "")), Qt.TextElideMode.ElideRight, int(w)))
+        f = font(12.5)
+        p.setFont(f)
+        cuando = history_when(it.get("fecha", ""))
+        p.setPen(QColor(T.MUTED))
+        p.drawText(QRectF(x, r.top() + 32, w, 18), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), cuando)
+        if not ok:
+            dx = QFontMetrics(f).horizontalAdvance(cuando + "   ")
+            por = str(it.get("error") or "Con problemas").splitlines()[0]
+            p.setPen(QColor(T.DANGER))
+            p.drawText(QRectF(x + dx, r.top() + 32, w - dx, 18), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                       QFontMetrics(f).elidedText(por, Qt.TextElideMode.ElideRight, int(w - dx)))
+        p.restore()
+
+
 class HistoryDialog(QDialog):
+    """Los eventos hechos, el último arriba. (24-dic-2026: era una tabla con las fechas y los errores cortados)"""
+
     def __init__(self, parent, items: list):
         super().__init__(parent)
+        from rawflow.ui import piezas
         self.setWindowTitle("Historial de eventos")
-        self.resize(860, 520)
-        self.setStyleSheet(f"QDialog {{ background:{T.BG}; }} QTableWidget {{ background:{T.SURFACE}; "
-                           f"border:1px solid {T.BORDER}; border-radius:{T.R_CARD}px; gridline-color:{T.BORDER}; }}"
-                           f"QHeaderView::section {{ background:{T.SURFACE_2}; color:{T.MUTED}; border:none; "
-                           f"padding:6px; font-weight:600; }}")
+        self.resize(860, 620)
+        self.setStyleSheet(f"QDialog {{ background:{T.BG}; }} QListWidget {{ background:transparent; border:none; }}")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 16, 18, 16)
-        t = QLabel("Últimos eventos" if items else "Aún no hay eventos terminados con esta versión.")
-        t.setStyleSheet(f"font-size:{T.FS['lg']}px; font-weight:700;")
+        lay.setContentsMargins(24, 22, 24, 18)
+        lay.setSpacing(12)
+        t = QLabel("Historial" if items else "Aún no hay eventos")
+        t.setStyleSheet(T.fino(f"font-size:{24 if T.NUEVA else T.FS['xl']}px; font-weight:700;"))
         lay.addWidget(t)
         self.items = list(reversed(items))
-        tab = self.table = QTableWidget(len(self.items), 5)
-        tab.setHorizontalHeaderLabels(["Fecha", "Evento", "Fotos", "Duración", "Resultado"])
-        tab.verticalHeader().hide()
-        tab.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        tab.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        tab.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        for r, it in enumerate(self.items):
-            ok = bool(it.get("ok"))
-            vals = [str(it.get("fecha", ""))[:16].replace("T", " "), str(it.get("nombre", "")),
-                    f"{int(it.get('fotos', 0) or 0):,}", _dur(it.get("segundos")),
-                    "✓ Terminado" if ok else "✗ " + str(it.get("error", "Con problemas"))[:40]]
-            for c, v in enumerate(vals):
-                cell = QTableWidgetItem(v)
-                if c == 4:
-                    cell.setForeground(QColor(T.OK if ok else T.DANGER))
-                tab.setItem(r, c, cell)
-        tab.cellDoubleClicked.connect(self._open)
-        lay.addWidget(tab, 1)
-        hint = QLabel("Doble clic en un evento para abrir su carpeta.")
+        self.fichas = piezas.Fichas()
+        n, fotos, seg = history_totals(items)
+        if n:
+            self.fichas.pon([(f"{n:,}", "evento" if n == 1 else "eventos", True), (f"{fotos:,}", "fotos entregadas", False)]
+                            + ([(f"{round(seg / 3600):,} h", "trabajando", False)] if seg >= 3600 else []))
+            self.fichas.show()
+        lay.addWidget(self.fichas)
+        self.lista = QListWidget()
+        self.lista.setMouseTracking(True)
+        self.lista.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.lista.verticalScrollBar().setSingleStep(22)
+        self.lista.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.fila = _EventRow(self.lista)
+        self.fila.top = max([float(i.get("segundos") or 0) for i in self.items] or [1.0]) or 1.0
+        self.lista.setItemDelegate(self.fila)
+        for it in self.items:
+            q = QListWidgetItem()
+            q.setData(Qt.ItemDataRole.UserRole, it)
+            err = "" if it.get("ok") else f"\n{it.get('error') or 'Con problemas'}"
+            q.setToolTip(f"{it.get('carpeta', '')}{err}")
+            q.setData(Qt.ItemDataRole.AccessibleTextRole, f"{it.get('nombre', '')}, {history_when(it.get('fecha', ''))}, {it.get('fotos', 0)} fotos, "
+                                                          f"{_dur(it.get('segundos'))}, {'terminado' if it.get('ok') else 'se detuvo'}")
+            self.lista.addItem(q)
+        self.lista.itemActivated.connect(lambda q: self._open(self.lista.row(q), 0))      # (doble clic, o Intro)
+        lay.addWidget(self.lista, 1)
+        hint = QLabel("Doble clic abre su carpeta" if items else "")
         hint.setStyleSheet(f"color:{T.FAINT}; font-size:{T.FS['sm']}px;")
         row = QHBoxLayout()
         row.addWidget(hint, 1)
         self.csv_btn = QPushButton("Exportar CSV…", objectName="chipButton")     # (20-dic-2026, nº 171)
+        self.csv_btn.setFixedHeight(T.CHIP_H)
         self.csv_btn.setToolTip("Guardar el historial en un archivo que abre Excel")
         self.csv_btn.setEnabled(bool(self.items))
         self.csv_btn.clicked.connect(self._export_csv)
         row.addWidget(self.csv_btn)
         lay.addLayout(row)
+        self._reloj = anim.frame_timer(self, 16, self._tic)
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if self.items and T.decorative():
+            import time
+            self.fila.t0 = time.monotonic()
+            self._reloj.start()
+
+    def _tic(self):
+        import time
+        if time.monotonic() - self.fila.t0 > self.fila.ENTRA + 13 * self.fila.PASO + 0.05:
+            self.fila.t0 = 0.0
+            self._reloj.stop()
+        self.lista.viewport().update()
 
     def _export_csv(self):
         from PySide6.QtWidgets import QFileDialog
@@ -462,16 +660,36 @@ def find_pair(ev: Path, final_dir=None) -> tuple | None:
     return None
 
 
-class _Split(QWidget):
+class _Split(_Vivo, QWidget):
+    """Las dos fotos y su línea. (25-dic-2026) Al abrirse, la línea barre la foto de lado a lado y se queda en medio: se ve el cambio y que
+    se arrastra, sin escribirlo."""
+
     def __init__(self, before: QImage, after: QImage):
         super().__init__()
         self.b, self.a = QPixmap.fromImage(before), QPixmap.fromImage(after)
         self.k = 0.5
+        self._ido = False
         self.setMinimumSize(640, 420)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
         self.setMouseTracking(False)
 
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if not self._ido and T.decorative():
+            self._ido = True
+            self.k = 0.96
+            QTimer.singleShot(260, self, lambda: self._ido is True and self._va("k", 0.06, 720, QEasingCurve.Type.InOutCubic))
+            QTimer.singleShot(1040, self, lambda: self._ido is True and self._va("k", 0.5, 560, QEasingCurve.Type.InOutCubic))
+
+    def _mia(self) -> None:
+        """La persona ya la mueve: el barrido se para donde esté."""
+        self._ido = "ya"
+        v = self.__dict__.get("_vivos", {}).get("k")
+        if v is not None:
+            v.stop()
+
     def mousePressEvent(self, e):  # noqa: N802
+        self._mia()
         self._move(e.position().x())
 
     def mouseMoveEvent(self, e):  # noqa: N802
@@ -536,9 +754,7 @@ class BeforeAfterDialog(QDialog):
             return
         self.split = _Split(b, a)
         lay.addWidget(self.split, 1)
-        cap = QLabel(f"Arrastra la línea · antes: {Path(before).name} (DNG de DxO) · después: {Path(after).name}")
-        cap.setStyleSheet(f"color:{T.FAINT}; font-size:{T.FS['sm']}px;")
-        lay.addWidget(cap)
+        self.split.setToolTip(f"{Path(before).name} (DNG de DxO)  →  {Path(after).name}")
 
 
 # ------------------------------------------------------------------ al terminar: mosaico y pase (mejoras 41, 42)
@@ -548,7 +764,7 @@ class ResultStrip(QWidget):
     loaded = Signal(int, QImage)
     clicked_photo = Signal(str)
 
-    N = 12
+    N = 13               # (24-dic-2026) la grande y 12 en dos filas: con 12 en total quedaba un hueco abajo a la derecha
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -571,7 +787,7 @@ class ResultStrip(QWidget):
         return QSize(1040, 168)            # (centrada en su fila: sin esto la fila le daba 0 px de ancho)
 
     def set_folder(self, folder: Path | None):
-        """Las 12 primeras fotos finales de `folder` (None = se esconde). (14-dic-2026) Entra creciendo y se va
+        """Unas pocas fotos finales de `folder`, repartidas por todo el evento (None = se esconde). (14-dic-2026) Entra creciendo y se va
         encogiéndose (`anim.reveal` / `conceal`): antes sus 168 px aparecían y se iban de golpe y el lobby saltaba."""
         self._gen += 1
         if folder is None:                             # se va con sus fotos puestas (se encoge); las de antes se

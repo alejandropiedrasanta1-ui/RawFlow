@@ -168,7 +168,10 @@ def install(path: Path) -> None:
     path = Path(path)
     if sys.platform == "win32":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"], creationflags=flags,
+        from rawflow import carpeta
+        aqui = carpeta.raiz()                     # (24-dic-2026) donde está ESTA RawFlow, aunque movieras la carpeta a mano
+        subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
+                         + ([f"/DIR={aqui}"] if aqui else []), creationflags=flags,
                          close_fds=True)
         return
     if sys.platform == "darwin":

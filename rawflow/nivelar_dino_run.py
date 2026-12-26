@@ -19,6 +19,8 @@ def main() -> int:
     ap.add_argument("--salida", required=True)
     ap.add_argument("--cpu", action="store_true")
     a = ap.parse_args()
+    import os
+    os.environ["USE_HUB_KERNELS"] = "0"               # (ver clip_run.py)
     import torch
     from transformers import AutoModel
     disp = "cuda" if torch.cuda.is_available() and not a.cpu else "cpu"

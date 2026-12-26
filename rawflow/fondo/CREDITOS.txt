@@ -1,7 +1,8 @@
 Fotos del fondo del lobby de RawFlow (collage animado)
 
 Son fotos de Wikimedia Commons con licencia libre. Aquí van reducidas a 480 px de ancho,
-sin otro cambio. Autor, licencia y página original de cada una:
+sin otro cambio. Las 02, 14, 24, 26 y 44 salen también en la ventana del instalador, recortadas y con dos revelados
+hechos por RawFlow (uno apagado, como un RAW, y otro con más color). Autor, licencia y página original de cada una:
 
 01.jpg  A wedding couple at Paltaniemi beach, Kajaani.JPG
         Autor: Kajaanifoto

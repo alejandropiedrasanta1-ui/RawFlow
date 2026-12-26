@@ -196,7 +196,7 @@ def norm(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", s.lower()) if unicodedata.category(c) != "Mn")
 
 
-_ACT = Path.home() / "Library/Application Support/RawFlow/acciones.log"
+_ACT = core.carpeta.datos() / "acciones.log"
 _T0 = [time.monotonic()]
 
 
@@ -438,7 +438,7 @@ def dismiss_crash_dialogs():
         subprocess.run(["pkill", "-x", n], capture_output=True)
 
 
-_HIST = Path.home() / "Library/Application Support/RawFlow/imagen_proyectos.txt"
+_HIST = core.carpeta.datos() / "imagen_proyectos.txt"
 
 
 def _remember_project(name: str):

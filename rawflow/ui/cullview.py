@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from rawflow import anim
 from rawflow import theme as T
 
-FRAME_MS = 33
+FRAME_MS = 16             # (24-dic-2026: 33) pintar un cuadro son 2 ms
 SHOW_EVERY = 0.45        # s entre una foto y la siguiente en grande
 SLIDE = 0.35             # s que tarda en correrse la fila
 SCAN = 0.70              # s de la línea que recorre la foto
@@ -46,6 +46,9 @@ class CullView(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.timer = anim.frame_timer(self, FRAME_MS, self._tick)
         self.clear()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(1100, 400)                          # (centrada en su columna: sin esto salía pegada a la izquierda y el cristal, fuera de la ventana)
 
     # ------------------------------------------------------------------ lo que le manda la ventana
     def clear(self) -> None:
@@ -144,15 +147,13 @@ class CullView(QWidget):
     # ------------------------------------------------------------------ dibujo
     @staticmethod
     def _font(px: float, weight=QFont.Weight.Normal) -> QFont:
-        f = QFont(T.FONT_FAMILIES[0])
-        f.setFamilies(T.FONT_FAMILIES)
-        f.setPixelSize(max(8, int(px)))
-        f.setWeight(weight)
-        return f
+        from rawflow.widgets import font           # (24-dic-2026) la letra que RawFlow lleva dentro: pedida por su nombre, sin Inter instalada salía otra
+        return font(max(8, int(px)), weight, tnum=True)
 
     def _card(self, p: QPainter, img: QImage, c: QPointF, h: float, opacity: float = 1.0, name: str = "",
-              rot: float = 0.0) -> QRectF:
-        """Una foto como tarjeta (esquinas redondeadas y borde), centrada en c, de alto h."""
+              rot: float = 0.0, sombra: float = 0.0) -> QRectF:
+        """Una foto como tarjeta (esquinas redondeadas y borde), centrada en c, de alto h. `sombra`: oscurecida, pero opaca (en un montón, a
+        través de una transparente se veía la de detrás)."""
         ar = (img.width() / img.height()) if (not img.isNull() and img.height()) else 1.5
         w = h * ar
         r = QRectF(-w / 2, -h / 2, w, h)
@@ -172,6 +173,10 @@ class CullView(QWidget):
             p.setPen(QColor(T.MUTED))
             p.setFont(self._font(13))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, name)
+        if sombra > 0:
+            velo = QColor(T.BG)
+            velo.setAlphaF(min(1.0, sombra))
+            p.fillPath(path, velo)
         p.setPen(QPen(QColor(255, 255, 255, 40), 1))
         p.drawPath(path)
         p.restore()
@@ -215,33 +220,33 @@ class CullView(QWidget):
 
     def _paint_scan(self, p: QPainter, now: float) -> None:
         W, H = self.width(), self.height()
-        hc = H - 60                                      # la foto grande
+        HC, medio = H - 60, W * 0.21                     # el sitio de la foto grande: alto y medio ancho, los mismos sea vertical u horizontal
         cy = H / 2 - 10
         cur = self.shown[-1] if self.shown else None
         img = cur[1] if cur else QImage()
-        ar = (img.width() / img.height()) if (not img.isNull() and img.height()) else 1.5
-        wc = min(hc * ar, W * 0.42)
-        hc = wc / ar
+
+        def forma(im: QImage) -> float:
+            return (im.width() / im.height()) if (not im.isNull() and im.height()) else 1.5
+        hc = min(HC, 2 * medio / forma(img))
         cx = W * 0.46
         a = _ease((now - cur[3]) / SLIDE) if cur else 1.0
-        hs = hc * 0.42                                   # las anteriores, más pequeñas
-        # las anteriores, de la más vieja a la más nueva (la nueva tapa a la vieja)
+        # las anteriores, más pequeñas y en fila hacia la izquierda, de la más vieja a la más nueva (la nueva tapa a la vieja). (24-dic-2026) Su sitio
+        # no depende de la que esté en el centro: con una vertical tras una horizontal, la fila entera daba un salto de más de 100 px
+        hs, paso = HC * 0.4, HC * 0.4 * 1.5 * 0.42
         prev = self.shown[:-1][-HISTORY:]
-        for k_from_end, (name, im, _f, _t) in enumerate(reversed(prev), start=1):
-            pos = k_from_end - 2 + a                     # se corre un sitio a la izquierda al llegar la nueva (la 1.ª, del centro a su sitio)
-            arp = (im.width() / im.height()) if (not im.isNull() and im.height()) else 1.5
-            x = cx - wc / 2 - 18 - hs * arp * 0.5 - pos * hs * arp * 0.42   # en abanico, solapadas
-            op = max(0.0, 0.85 - 0.16 * pos)
+        for k_from_end in range(len(prev), 0, -1):
+            name, im, _f, _t = prev[-k_from_end]
+            pos = k_from_end - 2 + a                     # se corre un sitio a la izquierda al llegar la nueva
+            arp = forma(im)
+            sitio = cx - medio - 18 - hs * 0.75
             if k_from_end == 1:                          # la que acaba de salir del centro: se encoge hacia su sitio
-                hh = hc + (hs - hc) * a
-                x0 = cx - wc / 2 - 18 - hs * arp * 0.5                    # (su sitio: el primero de la fila)
-                x = cx + (x0 - cx) * a
-                op = 1.0 + (0.85 - 1.0) * a
+                h0 = min(HC, 2 * medio / arp)
+                x, hh, y, som = cx + (sitio - cx) * a, h0 + (hs - h0) * a, cy + (HC - hs) * 0.18 * a, 0.12 * a
             else:
-                hh = hs
-            if x + hh * arp / 2 < 0:
-                continue
-            self._card(p, im, QPointF(x, cy + (hc - hh) * 0.18), hh, op, name)
+                x, hh, y, som = sitio - pos * paso, hs, cy + (HC - hs) * 0.18, 0.12 + 0.17 * pos
+            fuera = max(0.0, hh * arp / 2 - x) / (hh * arp)                      # (lo que asoma por el borde: se desvanece, no se corta)
+            if fuera < 0.45:
+                self._card(p, im, QPointF(x, y), hh, 1 - fuera / 0.45, name, sombra=min(0.8, som))
         if cur:
             s = 0.86 + 0.14 * a
             r = self._card(p, img, QPointF(cx, cy), hc * s, a, cur[0])
@@ -252,7 +257,7 @@ class CullView(QWidget):
                 acc = QColor(T.ACCENT)
                 acc.setAlpha(0)
                 g.setColorAt(0, acc)
-                acc.setAlpha(int(70 * max(0.0, 1 - max(0.0, t - SCAN) / 0.25)))
+                acc.setAlpha(int(70 * a * max(0.0, 1 - max(0.0, t - SCAN) / 0.25)))     # (× a: entra con su foto, no antes)
                 g.setColorAt(1, acc)
                 p.save()
                 clip = QPainterPath()
@@ -260,7 +265,7 @@ class CullView(QWidget):
                 p.setClipPath(clip)
                 p.fillRect(QRectF(r.left(), y - 34, r.width(), 34), g)
                 line = QColor(T.ACCENT)
-                line.setAlpha(int(230 * max(0.0, 1 - max(0.0, t - SCAN) / 0.25)))
+                line.setAlpha(int(230 * a * max(0.0, 1 - max(0.0, t - SCAN) / 0.25)))
                 p.setPen(QPen(line, 2))
                 p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
                 p.restore()
@@ -275,13 +280,13 @@ class CullView(QWidget):
                     if fr.width() >= 6:
                         p.drawRoundedRect(fr, 4, 4)
             p.setFont(self._font(13))
-            p.setPen(QColor(T.MUTED))
+            pie = QColor(T.MUTED)
+            pie.setAlphaF(a * a)
+            p.setPen(pie)
             p.drawText(QRectF(r.left(), r.bottom() + 8, r.width(), 20), Qt.AlignmentFlag.AlignHCenter,
                        cur[0] + (f"  ·  {len(cur[2])} cara{'s' if len(cur[2]) != 1 else ''}" if cur[2] else ""))
-            right = r.right() + 44
-        else:                                            # aún ninguna (o el Mac): el contador en el centro
-            right = W / 2 - 110
-        self._counter(p, min(right, W - 250), cy - 10)
+        # el contador, siempre en su sitio (seguía el borde de cada foto: iba y venía); aún sin ninguna (o en el Mac), en el centro
+        self._counter(p, min(cx + medio + 44, W - 250) if cur else W / 2 - 110, cy - 10)
 
     def _pile(self, p: QPainter, c: QPointF, names: list[str], color: str, title: str, count: int,
               h: float, extra: str = "") -> None:
@@ -306,7 +311,7 @@ class CullView(QWidget):
         W, H = self.width(), self.height()
         t = now - self.t_result
         hp = H * 0.34                                    # tarjetas de las pilas
-        cy = H * 0.36
+        cy = H * 0.42
         left, right = QPointF(W * 0.22, cy), QPointF(W * 0.78, cy)
         n = len(self.parade)
         landed = n if t >= self._parade_len() else max(0, min(n, int((t - 0.6) / STEP + 0.3)))

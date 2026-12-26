@@ -32,9 +32,8 @@ _MAC_GLOBAL = re.compile(r"^(Apple|NS|AK|KB_|UI[A-Z]|com/apple/|Country$|Initial
 
 
 def data_dir() -> Path:
-    if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "RawFlow"
-    return Path.home() / "Library/Application Support/RawFlow"
+    from rawflow import carpeta
+    return carpeta.datos()
 
 
 def desktop() -> Path:

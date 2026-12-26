@@ -7,6 +7,7 @@ Usan carpetas temporales: no tocan el Escritorio, las memorias ni las apps.
 from __future__ import annotations
 
 import os as _os
+_os.environ.setdefault("RAWFLOW_INTERFAZ", "antigua")      # (25-dic-2026) las de la pantalla miran la de siempre; la nueva tiene las suyas
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
 _os.environ["RAWFLOW_ETIQUETAS"] = "0"     # (17-dic-2026) ni etiquetas en las finales de prueba
 _os.environ["RAWFLOW_PARTES"] = "0"        # (23-dic-2026) ni nombres por partes: preguntaría a la IA local de verdad
@@ -17,6 +18,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import traceback
 from pathlib import Path
 
@@ -25,7 +27,38 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from rawflow import core  # noqa: E402
 
-TMP = Path(tempfile.mkdtemp(prefix="rawflow-pruebas-"))
+# (25-dic-2026) Las pruebas recogen lo suyo: cada tanda dejaba unas 60 carpetas en la temporal («tmp…», «rf_…»), y cada guion que importa
+# este módulo, una más: 4.851 carpetas y varios GB en diez días.
+_HECHAS: list[str] = []
+_mkdtemp = tempfile.mkdtemp
+
+
+def _apunta(suffix=None, prefix=None, dir=None):  # noqa: A002
+    _HECHAS.append(_mkdtemp(suffix, prefix or "rawflow-pruebas-", dir))
+    return _HECHAS[-1]
+
+
+tempfile.mkdtemp = _apunta
+
+
+def recoge(dias: float = 1.0, segundos: float = 20.0) -> None:
+    """Fuera las carpetas temporales de esta tanda y las que dejara otra que se cortó (de hace más de `dias`)."""
+    for d in [*_HECHAS, str(core.TEST_DIR)]:
+        shutil.rmtree(d, ignore_errors=True)
+    antes, hasta = time.time() - dias * 86400, time.monotonic() + segundos
+    with os.scandir(tempfile.gettempdir()) as it:
+        for e in it:
+            try:
+                if (re.match(r"(?i)rawflow-pruebas-|rf_[a-z]+_", e.name) and e.is_dir(follow_symlinks=False)
+                        and e.stat(follow_symlinks=False).st_mtime < antes):
+                    shutil.rmtree(e.path, ignore_errors=True)
+            except OSError:
+                pass
+            if time.monotonic() > hasta:
+                break
+
+
+TMP = Path(tempfile.mkdtemp())
 from rawflow import imagen_ui as _iu  # noqa: E402
 _iu._ACT = TMP / "acciones.log"        # las pruebas no escriben en el registro de acciones de verdad
 RESULTS = []
@@ -3181,7 +3214,7 @@ def ventana_481():
         w.after_row.show()
         pump(1.0)
         st = w.result_strip
-        assert st.width() > 600 and len(st.imgs) == 12, (st.width(), len(st.imgs))
+        assert st.width() > 600 and len(st.imgs) == 13, (st.width(), len(st.imgs))       # (la grande y dos filas de 6)
         assert [q.name for q in st.paths][:3] == ["1.jpg", "2.jpg", "3.jpg"], [q.name for q in st.paths]
         corte = _cortados(w)
         assert not corte, corte
@@ -3336,7 +3369,7 @@ def main() -> int:
             print(f"  ✗ {fn.__name__}")
             traceback.print_exc()
         limpiar_ventanas()
-    shutil.rmtree(TMP, ignore_errors=True)
+    recoge()
     print(f"\n{ok} de {len(RESULTS)} pruebas bien")
     return 0 if ok == len(RESULTS) else 1
 

@@ -31,7 +31,7 @@ from rawflow.imagen_ui import UIError, _key, norm
 Log = Callable[[str], None]
 EXE = "ImagenAI.exe"
 _ROAM = Path(os.environ.get("APPDATA") or (Path.home() / "AppData/Roaming"))
-WORK = _ROAM / "RawFlow"
+WORK = core.carpeta.datos()
 LOGS = _ROAM / "ImagenAI" / "logs"
 HIST = WORK / "imagen_proyectos.txt"
 PROG = [lambda f: None]
@@ -821,7 +821,7 @@ def _blocked_line(w) -> str:
 
 def diag(s: Screen, label: str, boxes=None) -> None:
     """Guarda lo que ve RawFlow cuando algo no aparece (captura + ventana de delante + textos leídos) en
-    %APPDATA%/RawFlow/diagnostico (los 40 últimos), para entender el fallo sin tener que repetirlo. El registro dice
+    «diagnostico», en la carpeta de datos (los 40 últimos), para entender el fallo sin tener que repetirlo. El registro dice
     qué captura es (4.25: antes no lo decía y había que adivinarla por la hora)."""
     try:
         import re as _re
@@ -1220,7 +1220,7 @@ def _redact(text: str) -> str:
 
 def _login(s: Screen, boxes) -> bool:
     """(21-dic-2026, «con mi correo y contraseña inicias sesión para que arranque el programa») Imagen pide iniciar
-    sesión y hay una cuenta guardada en ⚙ Ajustes › Programas (bóveda de Windows, rawflow/cuentas.py): se pulsa el
+    sesión y hay una cuenta guardada en ⚙ Ajustes › Programas (cifrada, rawflow/cuentas.py): se pulsa el
     campo del correo, se escribe, Tab, la contraseña y Enter. Una sola vez por pantalla; nunca se escribe en el
     registro ni sale en una captura (no se hace captura después de escribirla). → True si lo intentó."""
     from rawflow import cuentas
@@ -3200,7 +3200,7 @@ def clean_exports(out_dir: Path) -> int:
     return len([p for p in out_dir.glob("*.jpg") if "-DxO" not in p.stem])
 
 
-WARM_DIR = Path(os.environ.get("TEMP") or Path.home()) / "RawFlow calentar Bridge"
+WARM_DIR = core.carpeta.temporal() / "RawFlow calentar Bridge"
 
 
 def _hold_on_work(exe: str, should_stop, seconds: float = 240.0) -> None:

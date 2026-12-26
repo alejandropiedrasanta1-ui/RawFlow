@@ -4,7 +4,7 @@ y del Dock), tapa DxO, Imagen, Bridge y Retouch4me y enseña en grande qué paso
 Diseño «número gigante» (4.55, 4-dic-2026: la propuesta 2 de 5 en video, elegida por el usuario): para leerse desde
 el otro lado del salón. Arriba a la izquierda el paso («PASO 5 DE 7» y su nombre en grande), debajo el número de
 fotos ENORME («601 / 838», sacado de lo que ya cuentan los pasos: «601 de 838 retocadas»…), y abajo 7 barras, una por
-paso, con su tiempo. A la derecha, «EN MARCHA» y «PROBLEMAS». Al acabar, el número de fotos finales en verde.
+paso, con su tiempo. A la derecha, lo que trabaja ahora (con sus curvas de CPU, GPU y memoria) y «PROBLEMAS». Al acabar, el número de fotos finales en verde.
 
 No recibe clics ni el foco (RawFlow maneja las apps de debajo). El ratón y el teclado ya NO se bloquean (23-nov-2026);
 inputlock.py solo escucha «Esc tres veces» para cancelar. Todo se dibuja a mano a ~60 fps con animaciones suaves.
@@ -111,10 +111,22 @@ def _ease(x: float) -> float:
     return 1 - (1 - x) ** 3
 
 
+def _px(v: float, dpr: float) -> int:
+    """Píxeles de verdad que ocupa `v`, hacia arriba. (24-dic-2026) Un monitor de 3440 al 150 % mide 2293 × 1,5 = 3439,5: con int() faltaba la última
+    columna, y ahí se quedaba, todo el evento, lo último que se hubiera pintado (el lima de la mancha)."""
+    return math.ceil(v * dpr - 1e-6)
+
+
 def _col(hex_: str, a: float = 1.0) -> QColor:
     c = QColor(hex_)
     c.setAlphaF(max(0.0, min(1.0, a)))
     return c
+
+
+def _vaiven(x: float) -> float:
+    """0→1 que arranca y frena (cúbica): para lo que cruza la pantalla."""
+    x = max(0.0, min(1.0, x))
+    return 4 * x ** 3 if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
 
 
 def _back(x: float) -> float:
@@ -220,6 +232,7 @@ class RunScreen(QWidget):
         flags = (Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                  | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.WindowTransparentForInput)
         super().__init__(None, flags)
+        self._ola, self._ola_t, self._prints, self._prints_t, self._prints_n = None, 0.0, [], 0.0, 0      # (24-dic-2026) la mancha y las fotos
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)       # pintamos todo: Qt no borra antes
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
@@ -248,7 +261,7 @@ class RunScreen(QWidget):
         self.on_done: Callable | None = None
         self._bg, self._bg_t, self._op, self._fonts = None, -1.0, -1.0, {}
         self._bg_next, self._bg_busy = None, False    # el fondo siguiente, hecho en otro hilo (ver _render_base)
-        self._base, self._base_key = None, None
+        self._base, self._base_key, self._base_t = None, None, 0.0
         self._in_base, self._num_job = False, None    # el número gigante que rueda: se pinta fuera de la capa
         self.timer = QTimer(self, interval=FRAME_MS)    # 30 fps (4.24; antes 15: el anillo y las ondas daban saltitos)
         if sys.platform == "win32":                     # (temporizador de precisión: ver ECO_MS)
@@ -301,6 +314,8 @@ class RunScreen(QWidget):
         """Fundido de entrada/salida. Se cambia la opacidad AQUÍ (fuera del pintado): cambiarla dentro de
         paintEvent hace que macOS rehaga la ventana a mitad de pintar y Qt se cierra."""
         op = _ease((now - self.t0) / 0.30)          # (8-dic-2026, mejora 63) entra en 0,3 s (antes 0,45)
+        if self._ola is not None:                    # (24-dic-2026) la mancha ya la trae: no se funde además. Hasta su primer fotograma no se
+            op = 1.0 if self._ola_t else 0.0         # enseña (si no, un instante en negro)
         wk = getattr(self, "_wake_t", 0.0)           # (20-dic-2026, nº 35) al encenderse los monitores, 250 ms
         if wk and not self._rm:
             op = min(op, _ease((now - wk) / self.WAKE_S))
@@ -313,6 +328,15 @@ class RunScreen(QWidget):
         if abs(op - self._op) > 0.004:
             self._op = op
             self.setWindowOpacity(op)
+        if op >= 1.0 and self.tapado is not None:
+            self.tapa()
+
+    tapado: Callable | None = None        # (24-dic-2026) a quién avisar, una vez, cuando la mancha ya cubre el monitor (la ventana de RawFlow, que se esconde)
+
+    def tapa(self) -> None:
+        cb, self.tapado = self.tapado, None
+        if cb is not None:
+            cb()
 
     WAKE_S = 0.25
 
@@ -327,6 +351,11 @@ class RunScreen(QWidget):
         """Cada fotograma repinta solo lo que se mueve; la pantalla entera, 1 vez por segundo o en fundidos."""
         now = time.monotonic()
         self._fade(now)
+        if self._ola is not None:                    # la mancha, a 60 por segundo y la pantalla entera
+            if self.timer.interval() != FAST_MS:
+                self.timer.setInterval(FAST_MS)
+            self.update(self._ola_region(now))
+            return
         self._poll_problems(now)
         self._speed_tick(now)
         self._thumb_tick(now)
@@ -361,7 +390,8 @@ class RunScreen(QWidget):
         t = now - self.t0
         # (7-dic-2026) mientras ruedan las cifras del número gigante, la capa NO se rehace en cada fotograma: el número
         # se pinta encima, solo en su recuadro (ver _big_number y paintEvent). Antes: ~24 capas enteras por cada foto.
-        animating = (self.fin is not None or t < 0.6 or any(c and now - c < 0.8 for c in self.changed)
+        # (24-dic-2026: al acabar, a los 2 s ya está todo quieto en la capa; lo que sigue —confeti, fotos— va encima)
+        animating = ((self.fin is not None and now - self.fin[3] < 2.0) or t < 0.6 or any(c and now - c < 0.8 for c in self.changed)
                      or (not self._rm and any(c and s == "done" and now - c < self.TICK_S + 0.05
                                               for c, s in zip(self.changed, self.state)))
                      # (nº 31) el paso que falló late 3 veces (1,8 s)
@@ -440,8 +470,103 @@ class RunScreen(QWidget):
         return reg
 
     # ------------------------------------------------------------- control
-    def open(self, event: str, subtitle: str, start_at: int = 0):
+    OLA_S, OLA_TRAS = 0.66, 0.17          # s que tarda la mancha en llenar la pantalla; y cuánto la sigue la pantalla de proceso
+
+    def _prepara_ola(self, scr, desde: QPointF):
+        """(24-dic-2026, como el instalador nuevo) «Empezar» se vuelve una mancha lima que se abre desde donde lo pulsaste y deja detrás la
+        pantalla de proceso. (foto de lo que hay ahora en ese monitor, centro, radio hasta la esquina más lejana); None = entra con el
+        fundido de siempre (con «Reducir movimiento», o si Windows no deja fotografiar la pantalla; y en el Mac, donde esta pantalla no se
+        puede repintar a trozos, ver _frame, y entera a 5K no da para ir fluida)."""
+        if not T.decorative() or sys.platform != "win32":
+            return None
+        try:
+            foto = scr.grabWindow(0)
+            g = scr.geometry()
+            if foto.isNull() or not g.width():
+                return None
+            if abs(foto.width() - g.width() * scr.devicePixelRatio()) < 2:
+                foto.setDevicePixelRatio(scr.devicePixelRatio())     # (justo la de la pantalla: se copia tal cual, sin escalar por medio píxel)
+        except Exception:  # noqa: BLE001
+            return None
+        c = QPointF(desde) - QPointF(g.topLeft()) if g.contains(QPointF(desde).toPoint()) else QPointF(g.width() / 2, g.height() / 2)
+        lejos = max(math.hypot(c.x() - x, c.y() - y) for x in (0, g.width()) for y in (0, g.height())) + 4
+        return foto, c, lejos
+
+    def ola_ms(self) -> int:
+        """Lo que le queda a la mancha (0 = no hay): lo que flota encima espera a que pase."""
+        if self._ola is None:
+            return 0
+        ya = time.monotonic() - self._ola_t if self._ola_t else 0.0
+        return max(1, int((self.OLA_S - ya) * 1000))
+
+    def _ola_ahora(self, now: float) -> tuple[float, float]:
+        """Radios de la mancha y de lo que abre dentro, en este instante; (-1, -1) = terminó."""
+        lejos = self._ola[2]
+        s = (now - self._ola_t) / (self.OLA_S * (0.7 if T.motion_level() == "suaves" else 1.0)) if self._ola_t else 0.0
+        if s >= 1:
+            return -1.0, -1.0
+        return lejos * _vaiven(s / (1 - self.OLA_TRAS)), lejos * _vaiven((s - self.OLA_TRAS) / (1 - self.OLA_TRAS))
+
+    def _ola_region(self, now: float) -> QRegion:
+        """Lo que cambia de un fotograma al siguiente: la corona entre lo que ya quedó abierto y el borde de fuera (a 4K, la mitad de trabajo)."""
+        todo = QRegion(self.rect())
+        fuera, _ = self._ola_ahora(now + 0.03)             # (un pelo por delante: entre pedir el pintado y pintar, avanza)
+        if fuera < 0 or not self._ola_t:
+            return todo
+        c, dentro = self._ola[1], self._ola_visto * 0.70   # (el cuadrado que cabe dentro del círculo ya abierto)
+        reg = QRegion(QRectF(c.x() - fuera, c.y() - fuera, 2 * fuera, 2 * fuera).toAlignedRect()) & todo
+        if dentro > 8:
+            reg -= QRegion(QRectF(c.x() - dentro + 2, c.y() - dentro + 2, 2 * dentro - 4, 2 * dentro - 4).toRect())
+        return reg
+
+    def _pinta_ola(self, now: float) -> bool:
+        """Un fotograma de la mancha: fuera, lo que había; el aro lima; y dentro, la pantalla de proceso ya andando. False = terminó."""
+        foto, c, _lejos = self._ola
+        if not self._ola_t:
+            # cuenta desde AHORA, con la capa ya montada, no desde que empezó este pintado: con el PC ocupado, el primero se la comía entera
+            self._ola_t = now = time.monotonic()
+        fuera, dentro = self._ola_ahora(now)
+        if fuera < 0 or self._base is None:
+            self._ola = self._ola_capa = None
+            return False
+        self._ola_visto = dentro
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if abs(foto.devicePixelRatio() - self.devicePixelRatioF()) < 1e-6:
+            p.drawPixmap(0, 0, foto)
+        else:
+            p.drawPixmap(self.rect(), foto)
+        aro = QPainterPath()
+        aro.addEllipse(c, fuera, fuera)
+        if dentro > 0.5:
+            aro.addEllipse(c, dentro, dentro)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(T.ACCENT))
+        p.drawPath(aro)
+        if dentro > 0.5:
+            # la pantalla, montada aparte (lo que se mueve pone sus propios recortes y se salía del círculo); en cada fotograma se rehace solo lo
+            # que se mueve: copiarla entera eran 20 MB por fotograma a 3440×1440
+            if self._ola_capa is None:
+                self._ola_capa = QPixmap(self._base)
+                q = QPainter(self._ola_capa)
+            else:
+                q = QPainter(self._ola_capa)
+                q.setClipRegion(self._moving(now))
+                q.drawPixmap(0, 0, self._base)
+                q.setClipping(False)
+            self._encima(q, now)
+            q.end()
+            clip = QPainterPath()
+            clip.addEllipse(c, dentro, dentro)
+            p.setClipPath(clip)
+            p.drawPixmap(0, 0, self._ola_capa)
+        p.end()
+        return True
+
+    def open(self, event: str, subtitle: str, start_at: int = 0, desde: QPointF | None = None):
         self.ev_name, self.subtitle = event, subtitle
+        self._ola, self._ola_t, self._ola_visto, self._ola_capa = None, 0.0, 0.0, None
+        self._prints, self._prints_t, self._prints_n = [], 0.0, getattr(self, "_prints_n", 0) + 1
         self.state = ["done" if i < start_at else "wait" for i in range(len(self.steps))]
         self.changed = [0.0] * len(self.steps)
         self._ran, self._left_at = [False] * len(self.steps), [0.0] * len(self.steps)
@@ -469,18 +594,22 @@ class RunScreen(QWidget):
         self._thumb_poll, self._thumb_area, self._thumb_cache = 0.0, None, {}
         scr = getattr(self, "target", None) or QGuiApplication.primaryScreen()     # la pantalla de la ventana de RawFlow
         self.setGeometry(scr.geometry())
-        self.setWindowOpacity(0.0)
+        if desde is not None:
+            self._ola = self._prepara_ola(scr, desde)
+        self._op = 0.0 if self._ola else -1.0
+        self.setWindowOpacity(0.0)                       # (con la mancha, hasta que su primer fotograma esté pintado: ver _fade)
         # (8-dic-2026, mejora 63) entra con un fundido de 0,3 s (OutCubic, ver _fade). La primera capa (fondo, letras)
         # se prepara ANTES de enseñarla: así el fundido no empieza con un fotograma lento que se come medio fundido.
+        # (Con la mancha, no: la monta su primer fotograma, ya con lo que diga el paso 1; aquí se hacía dos veces.)
         try:
-            self._base = self._render_base(self.width(), self.height(), 0.0, time.monotonic())
+            self._base = None if self._ola else self._render_base(self.width(), self.height(), 0.0, time.monotonic())
         except Exception:  # noqa: BLE001  (se hará en el primer pintado)
             self._base = None
         self._base_key = None
         self.t0 = time.monotonic()
         self.show()
         set_level(self, LEVEL_MAIN)
-        self.timer.start()
+        self.timer.start(FAST_MS if self._ola else self.timer.interval())
 
     def set_step(self, i: int, state: str):
         if 0 <= i < len(self.state) and self.state[i] != state:
@@ -573,10 +702,64 @@ class RunScreen(QWidget):
         self._thumb_poll, self._thumb_area, self._thumb_cache = 0.0, None, {}
         self.update()
 
-    def finish(self, ok: bool, title: str, text: str, done: Callable, hold: float = 2.6, total: int = 0):
+    PRINTS = ((-0.21, 0.015, -9.0), (0.19, -0.02, 7.5), (0.0, 0.05, -1.5))       # dónde queda cada una: x (del ancho de la columna), y (del alto) y giro
+    PRINT_S = 0.13                        # s entre una y la siguiente
+
+    def _lee_prints(self, rutas, n: int, W: int, H: int, dpr: float) -> None:
+        """(en otro hilo) Hasta tres fotos finales, como copias en papel: borde blanco y su sombra. Se guardan todas de una vez."""
+        from rawflow.ux_dialogos import load_scaled
+        L = self._lay(self._content(W, H)[1], H)
+        if not L["pw"]:
+            return                                         # (pantalla estrecha: no hay columna donde ponerlas)
+        out = []
+        for r in rutas:
+            im = load_scaled(Path(r), int(min(L["pw"] * 0.68, H * 0.44) * dpr))
+            if im is None:
+                continue
+            if im.height() > im.width():                   # (las verticales, algo más pequeñas: que el abanico quede parejo)
+                im = im.scaledToHeight(int(im.height() * 0.92), Qt.TransformationMode.SmoothTransformation)
+            b, s = max(6, int(0.026 * max(im.width(), im.height()))), int(18 * dpr)
+            hoja = QImage(im.width() + 2 * (b + s), im.height() + 2 * (b + s), QImage.Format.Format_ARGB32_Premultiplied)
+            hoja.fill(0)
+            q = QPainter(hoja)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            q.setPen(Qt.PenStyle.NoPen)
+            for k in range(s, 0, -2):
+                q.setBrush(QColor(0, 0, 0, 9))
+                q.drawRoundedRect(QRectF(s - k, s - k + s * 0.35, im.width() + 2 * b + 2 * k, im.height() + 2 * b + 2 * k - s * 0.35), k + 4, k + 4)
+            q.setBrush(QColor("#FBFBF8"))
+            q.drawRoundedRect(QRectF(s, s, im.width() + 2 * b, im.height() + 2 * b), 4 * dpr, 4 * dpr)
+            q.drawImage(s + b, s + b, im)
+            q.end()
+            hoja.setDevicePixelRatio(dpr)
+            out.append(hoja)
+        if out and n == self._prints_n:                    # (si entre medias empezó otro evento, no son las suyas)
+            self._prints_t, self._prints = time.monotonic(), out
+
+    def _fin_prints(self, p: QPainter, W, H, now: float) -> None:
+        """(24-dic-2026) Al acabar, las fotos salen de abajo una tras otra, como copias recién impresas, y quedan en abanico a la derecha."""
+        L = self._lay(W, H)
+        t0 = max(self.fin[3] + 0.25, self._prints_t)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        for i, (im, (dx, dy, giro)) in enumerate(zip(self._prints, self.PRINTS[-len(self._prints):])):
+            s = 9.0 if self._rm else now - t0 - i * self.PRINT_S
+            if s <= 0:
+                continue
+            g = 1.0 if s > 1.6 else 1.0 - math.exp(-6.2 * s) * math.cos(7.0 * s)                    # un muelle: llega, se pasa un pelo y vuelve
+            w, h = im.width() / im.devicePixelRatio(), im.height() / im.devicePixelRatio()
+            p.save()
+            p.translate(L["px"] + L["pw"] * (0.5 + dx), H * (0.42 + dy) + H * 0.75 * (1.0 - g))
+            p.rotate(giro * (3.2 - 2.2 * g))
+            p.drawImage(QPointF(-w / 2, -h / 2), im)
+            p.restore()
+        p.restore()
+
+    def finish(self, ok: bool, title: str, text: str, done: Callable, hold: float = 2.6, total: int = 0, fotos=()):
         """`total` (8-dic-2026, mejora 64): las fotos finales; si es > 0 y terminó bien, el número gigante cuenta hasta
         él (desde la cuenta que enseñaba, si era de fotos) con «fotos» al lado, y luego sale el mensaje final."""
         self.set_eco(False)
+        self.tapa()                                        # (si acabó antes de pintar nada, la ventana aún no se había escondido)
         self.fin = (ok, title, text, time.monotonic())
         self.on_done = done
         self._fin_total = int(total) if ok and total and total > 0 else 0
@@ -589,12 +772,17 @@ class RunScreen(QWidget):
                 self.times[i] = re.sub(r"\s*·?\s*faltan?\b[^·]*", "", self.times[i]).strip(" ·")
         if ok:
             self.overall = 1.0
+        self._ola = self._ola_capa = None                  # (acabó nada más empezar: sin mancha a medias)
+        if ok and fotos and self.isVisible():
+            threading.Thread(target=self._lee_prints, args=(list(fotos)[:len(self.PRINTS)], self._prints_n, self.width(), self.height(),
+                                                            self.devicePixelRatioF()), daemon=True, name="fotos-del-final").start()
         QTimer.singleShot(int(hold * 1000), self._fade_out)
 
     def _fade_out(self):
         self.fin = (*self.fin[:3], self.fin[3], time.monotonic()) if self.fin else None
 
     def _close_now(self):
+        self.tapa()
         self.timer.stop()
         self.hide()
         cb, self.on_done = self.on_done, None
@@ -863,12 +1051,31 @@ class RunScreen(QWidget):
         # mientras cambia (0,45 s), se pinta aparte (abajo): antes cada cambio de texto rehacía la capa entera en cada
         # fotograma durante ese rato, y con un paso que cuenta fotos («266 de 838…») era casi todo el tiempo.
         animating, key = self._snapshot(now)
-        if animating or self._base is None or key != self._base_key:
-            self._base, self._base_key = self._render_base(W0, H, t, now), key
+        if self._ola is not None:                          # (mientras se abre, la capa se rehace solo si cambia lo que dice, y ya con todo en
+            if self._base is None or key != self._base_key:                 # su sitio: el título entraba de golpe al acabar la mancha)
+                self._base, self._base_key = self._render_base(W0, H, 2.0, max(now, self.t0 + 0.95)), key
+                self._ola_capa = None
+            if self._pinta_ola(now):
+                return
+            self.update()                                  # (terminó: el siguiente, la pantalla entera)
+        # (24-dic-2026) al acabar, la capa (el número que cuenta, el título) se rehace 30 veces por segundo, y lo de encima (confeti, fotos) va a 60
+        if (animating and not (self.fin and now - self._base_t < 0.03)) or self._base is None or key != self._base_key:
+            self._base, self._base_key, self._base_t = self._render_base(W0, H, t, now), key, now
             if PARTIAL and not (e.region().rectCount() == 1 and e.rect().contains(self.rect())):
                 self.update()             # la capa cambió justo en un pintado parcial: el siguiente, la pantalla entera
         p = QPainter(self)
         p.drawPixmap(0, 0, self._base)
+        self._encima(p, now)
+        p.end()
+        c = time.perf_counter() - t_paint                  # lo que costó pintar (media móvil): decide 60 o 30 fps
+        self._cost = c if self._cost <= 0.0 else self._cost + (c - self._cost) * 0.08
+        if not PARTIAL and not self.fin:
+            self._budget.add(c * 1000)
+
+    def _encima(self, p: QPainter, now: float) -> None:
+        """Lo que va encima de la capa guardada: lo que se mueve en cada fotograma."""
+        t, W0, H = now - self.t0, self.width(), self.height()
+        x0, W = self._content(W0, H)
         if x0:
             p.translate(x0, 0)
         if self._num_job is not None and self._rolling(now):
@@ -916,13 +1123,10 @@ class RunScreen(QWidget):
         if self.fin and self.fin[0]:
             L = self._lay(W, H)
             self._confetti(p, W, H, L["gx"] + L["avail"] * 0.3, H * 0.47, now - self.fin[3])
+        if self.fin and self._prints:
+            self._fin_prints(p, W, H, now)
         if FPS_HUD:                                        # (93) fps de verdad y lo que cuesta pintar (media)
             self._fps_hud(p, H, now)
-        p.end()
-        c = time.perf_counter() - t_paint                  # lo que costó pintar (media móvil): decide 60 o 30 fps
-        self._cost = c if self._cost <= 0.0 else self._cost + (c - self._cost) * 0.08
-        if not PARTIAL and not self.fin:
-            self._budget.add(c * 1000)
 
     def _fps_hud(self, p: QPainter, H, now: float):
         """(8-dic-2026, mejora 93) Con RAWFLOW_FPS=1: «58 fps · 0,92 ms» abajo a la izquierda (debajo de «Parar»)."""
@@ -947,8 +1151,9 @@ class RunScreen(QWidget):
     def _render_base(self, W, H, t, now) -> QPixmap:
         dpr = self.devicePixelRatioF()
         pm = self._base                   # se reutiliza: a pantalla completa (3440×1440 al 150 %) son ~45 MB, y crearla
-        if pm is None or pm.width() != int(W * dpr) or pm.height() != int(H * dpr) or pm.devicePixelRatio() != dpr:
-            pm = QPixmap(int(W * dpr), int(H * dpr))      # de nuevo en cada fotograma gastaba memoria y CPU
+        Wd, Hd = _px(W, dpr), _px(H, dpr)
+        if pm is None or pm.width() != Wd or pm.height() != Hd or pm.devicePixelRatio() != dpr:
+            pm = QPixmap(Wd, Hd)                          # de nuevo en cada fotograma gastaba memoria y CPU
             pm.setDevicePixelRatio(dpr)
         # (7-dic-2026) el fondo (brillos que se mueven despacio) se rehacía cada segundo DENTRO de un fotograma: 5 ms a
         # 1080 p y 12,5 a 3440×1440 → un salto cada segundo a 60 fps. Ahora se prepara en otro hilo y aquí solo se cambia
@@ -959,7 +1164,7 @@ class RunScreen(QWidget):
         # cambiar de paso, el fondo con el color nuevo se prepara igual que el de cada segundo (en otro hilo con OpenCV;
         # sin él, aquí mismo) y, al llegar, se funde sobre el de antes en TINT_S s.
         tint = self._tint_for()
-        size = (int(W * dpr), int(H * dpr), dpr)
+        size = (Wd, Hd, dpr)
         bkey = (*size, tint)
         if self._bg is None or self._bg_key is None or self._bg_key[:3] != size:
             self._bg, self._bg_t, self._bg_next, self._bg_key, self._bg_old =                 self._render_bg(W, H, t, dpr, tint), t, None, bkey, None
@@ -1114,7 +1319,7 @@ class RunScreen(QWidget):
         q.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._glow(q, w, h, t, tint)
         q.end()
-        Wd, Hd = int(W * dpr), int(H * dpr)
+        Wd, Hd = _px(W, dpr), _px(H, dpr)
         cv = _cv_resize()
         if cv is not None:                              # OpenCV: suelta el intérprete (no frena la pantalla)
             np, resize = cv
@@ -1249,7 +1454,7 @@ class RunScreen(QWidget):
     PROB_LINE = 18                                # lo que añade el segundo renglón de un aviso largo
 
     def _problems_h(self, rows: int) -> float:
-        return 48 + (rows * self.PROB_ROW if rows else 34) + 12
+        return 48 + rows * self.PROB_ROW + 12 if rows else 46         # (25-dic-2026: sin problemas, un renglón: «ninguno ✓»)
 
     def _prob_h(self, filas: list) -> float:
         return self._problems_h(len(filas)) + sum(self.PROB_LINE * (len(ls) - 1) for _, ls in filas)
@@ -1318,10 +1523,6 @@ class RunScreen(QWidget):
                            Qt.AlignmentFlag.AlignVCenter, "  ·  ")
         yy = r.top() + 46
         if not ps:
-            p.setFont(self._f(13))
-            p.setPen(QColor(T.MUTED))
-            p.drawText(QRectF(r.left() + 20, yy, w - 40, 26), Qt.AlignmentFlag.AlignVCenter,
-                       "Todo va bien en este evento")
             return
         f_t, f_s, f_m = self._f(13, QFont.Weight.DemiBold, tnum=True), self._f(12), self._f(13)
         for d, renglones in filas:
@@ -1369,71 +1570,108 @@ class RunScreen(QWidget):
         self._problems_panel(p, x0, top, w, filas)
 
     def _live_panel(self, p: QPainter, x0: float, w: float, top: float) -> float:
-        """EN MARCHA: qué programa trabaja y a qué ritmo (subida en MB/s…), y cuánto se usa del equipo.
-        Devuelve dónde acaba (o `top` si no hay nada que enseñar)."""
+        """Qué programa trabaja y a qué ritmo, y cuánto se usa del equipo. Devuelve dónde acaba (o `top` si no hay nada que enseñar).
+        (25-dic-2026, «menos texto y más motions») CPU, GPU y memoria, cada una con su curva de los últimos momentos (avanza con cada
+        medición, sin pintar de más); antes eran cinco renglones de texto."""
         from rawflow import live
         from rawflow.live import NAMES
         lanes = live.lanes()[:4]
         m = live.metrics()
         if not lanes and not m:
             return top - 16
-        dec = _dec
-        lines = []                                               # (texto, color, fuente)
+        dentro = w - 40
+        fn, ft = self._f(14, QFont.Weight.DemiBold), self._f(13, tnum=True)
+        filas = []                                               # (nombre, lo que lleva, ¿caben en un renglón?)
         for k, txt in lanes:
-            lines.append(("● " + NAMES.get(k, k), T.TEXT, self._f(14, QFont.Weight.DemiBold)))
-            lines.append(("    " + txt, T.MUTED, self._f(13, tnum=True)))
+            nom = NAMES.get(k, k)
+            filas.append((nom, txt, 16 + QFontMetrics(fn).horizontalAdvance(nom) + 18 + QFontMetrics(ft).horizontalAdvance(txt) <= dentro))
+        medidas = []
         if m:
-            if lines:
-                lines.append(("", T.FAINT, self._f(6)))
-            # (14-dic-2026) cifras de igual ancho: CPU, GPU, RAM y red cambian cada segundo y los «·» bailaban
-            bold = self._f(13, QFont.Weight.DemiBold, tnum=True)
-            hot = lambda v: T.ACCENT if (v or 0) >= 90 else T.TEXT        # noqa: E731  (a tope: en lima)
-            cpu = m.get("cpu", 0)
-            lines.append((f"CPU  {cpu:.0f} %   ·   {m.get('ncpu', 1)} hilos", hot(cpu), bold))
-            gpu = m.get("gpu")                                   # None: no se puede leer (sin NVIDIA): no «GPU — %»
-            if gpu is not None:
-                txt = f"GPU  {gpu} %"
-                if m.get("vram_total"):
-                    txt += f"   ·   memoria {dec(m.get('vram_used') or 0)} de {m['vram_total']:.0f} GB"
-                if m.get("gpu_temp") is not None:
-                    txt += f"   ·   {m['gpu_temp']} °C"
-                lines.append((txt, hot(gpu), bold))
-            ram = f"RAM  {dec(m.get('mem_used', 0))} de {m.get('mem_total', 0):.0f} GB"
-            if m.get("mem_pct") is not None:
-                ram += f"   ·   {m['mem_pct']:.0f} %"
-            lines.append((ram, T.TEXT, bold))
-            lines.append((f"Red  ↑ {dec(m.get('up', 0))} MB/s    ↓ {dec(m.get('down', 0))} MB/s",
-                          T.MUTED, self._f(13, tnum=True)))
+            hist = live.history()
             ncpu = max(1, m.get("ncpu", 1))
-            progs = [f"{k} {v / ncpu:.0f} %" for k, v in m.get("procs", [])[:3] if v / ncpu >= 1]
-            # (14-dic-2026) la línea va SIEMPRE: aparecía y desaparecía (según si algo pasaba del 1 %) y el panel
-            # entero cambiaba de alto, empujando lo de debajo arriba y abajo
-            lines.append((("Usan el Mac:  " if sys.platform == "darwin" else "Usan el equipo:  ")
-                          + ("  ·  ".join(progs) if progs else "—"), T.MUTED, self._f(13, tnum=True)))
-        heights = [max(8.0, QFontMetrics(fn).height() + 4) for _, _, fn in lines]
-        h = 44 + sum(heights) + 14
+            quien = next((f"{k} {v / ncpu:.0f} %" for k, v in m.get("procs", [])[:1] if v / ncpu >= 1), "")
+            medidas.append(("CPU", m.get("cpu", 0), 0, quien))
+            if m.get("gpu") is not None:                         # None: no se puede leer (sin NVIDIA): no «GPU — %»
+                medidas.append(("GPU", m["gpu"], 1, " · ".join(
+                    ([f"{_dec(m.get('vram_used') or 0)} GB"] if m.get("vram_total") else [])
+                    + ([f"{m['gpu_temp']} °C"] if m.get("gpu_temp") is not None else []))))
+            medidas.append(("RAM", m.get("mem_pct"), 2, f"{_dec(m.get('mem_used', 0))} GB"))
+        h = 14 + sum(26 if una else 44 for _, _, una in filas) + (8 if filas and medidas else 0) + 28 * len(medidas) + (24 if m else 0) + 14
         r = QRectF(x0, top, w, h)
         p.setPen(QPen(_col(T.BORDER_HI, 0.8), 1))
         p.setBrush(_col(T.SURFACE, 0.78))
         p.drawRoundedRect(r, 18, 18)
-        p.setPen(QColor(T.FAINT))
-        p.setFont(self._f(11.5, QFont.Weight.Bold, spacing=2))
-        p.drawText(QRectF(r.left() + 20, r.top() + 14, w - 40, 18), Qt.AlignmentFlag.AlignLeft, "EN MARCHA")
-        y = r.top() + 40
-        for (txt, col, fn), lh in zip(lines, heights):
-            if txt:
-                p.setFont(fn)
-                xx = r.left() + 20
-                if txt.startswith("● "):                       # programa trabajando: punto lima (no blanco)
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(T.ACCENT))
-                    p.drawEllipse(QPointF(xx + 4, y + lh / 2), 4, 4)
-                    txt, xx = txt[2:], xx + 16
-                p.setPen(QColor(col))
-                p.drawText(QRectF(xx, y, r.right() - 20 - xx, lh), Qt.AlignmentFlag.AlignVCenter,
-                           QFontMetrics(fn).elidedText(txt, Qt.TextElideMode.ElideRight, int(r.right() - 20 - xx)))
-            y += lh
+        izq, y = r.left() + 20, r.top() + 14
+        centro, der = Qt.AlignmentFlag.AlignVCenter, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight
+        for nom, txt, una in filas:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(T.ACCENT))
+            p.drawEllipse(QPointF(izq + 4, y + 12), 4, 4)
+            p.setPen(QColor(T.TEXT))
+            p.setFont(fn)
+            p.drawText(QRectF(izq + 16, y, dentro - 16, 24), centro, nom)
+            p.setPen(QColor(T.MUTED))
+            p.setFont(ft)
+            if una:
+                p.drawText(QRectF(izq, y, dentro, 24), der, txt)
+            else:
+                p.drawText(QRectF(izq + 16, y + 21, dentro - 16, 20), centro,
+                           QFontMetrics(ft).elidedText(txt, Qt.TextElideMode.ElideRight, int(dentro - 16)))
+            y += 26 if una else 44
+        y += 8 if filas and medidas else 0
+        # (14-dic-2026) cifras de igual ancho: cambian cada segundo y bailaban
+        f_n, f_v, f_q = self._f(11.5, QFont.Weight.Bold), self._f(14, QFont.Weight.Bold, tnum=True), self._f(12, tnum=True)
+        cola = min(118.0, dentro * 0.3)
+        for nom, v, j, que in medidas:
+            tope = (v or 0) >= 90                                # a tope: en lima
+            p.setPen(QColor(T.FAINT))
+            p.setFont(f_n)
+            p.drawText(QRectF(izq, y, 40, 24), centro, nom)
+            p.setPen(QColor(T.ACCENT if tope else T.TEXT))
+            p.setFont(f_v)
+            p.drawText(QRectF(izq + 36, y, 52, 24), der, f"{v:.0f} %" if v is not None else "—")
+            self._curva(p, QRectF(izq + 102, y + 3, dentro - 102 - cola - 10, 18), [x[j] for x in hist], tope)
+            p.setPen(QColor(T.MUTED))
+            p.setFont(f_q)
+            p.drawText(QRectF(r.right() - 20 - cola, y, cola, 24), der, QFontMetrics(f_q).elidedText(que, Qt.TextElideMode.ElideRight, int(cola)))
+            y += 28
+        if m:                                                    # (va SIEMPRE: el panel no cambia de alto mientras trabaja)
+            p.setPen(QColor(T.FAINT))
+            p.setFont(f_n)
+            p.drawText(QRectF(izq, y, 40, 22), centro, "Red")
+            p.setPen(QColor(T.MUTED))
+            p.setFont(self._f(13, tnum=True))
+            p.drawText(QRectF(izq + 48, y, dentro - 48, 22), centro, f"↑ {_dec(m.get('up', 0))}    ↓ {_dec(m.get('down', 0))}  MB/s")
         return r.bottom()
+
+    @staticmethod
+    def _curva(p: QPainter, r: QRectF, vals: list, tope: bool) -> None:
+        """Las últimas mediciones (0-100) como una curva rellena; la de ahora, a la derecha, con su punto."""
+        vals = [max(0.0, min(100.0, float(v))) for v in vals if v is not None]
+        if r.width() < 24 or not vals:
+            return
+        paso = r.width() / 47
+        pts = [QPointF(r.right() - paso * (len(vals) - 1 - i), r.bottom() - r.height() * v / 100) for i, v in enumerate(vals)]
+        c = QColor(T.ACCENT if tope else "#9AA0AD")
+        p.setPen(QPen(_col(T.BORDER_HI, 0.55), 1))
+        p.drawLine(QPointF(r.left(), r.bottom() + 0.5), QPointF(r.right(), r.bottom() + 0.5))
+        if len(pts) > 1:
+            linea = QPainterPath(pts[0])
+            for q in pts[1:]:
+                linea.lineTo(q)
+            bajo = QPainterPath(linea)
+            bajo.lineTo(pts[-1].x(), r.bottom())
+            bajo.lineTo(pts[0].x(), r.bottom())
+            bajo.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_col(c.name(), 0.16))
+            p.drawPath(bajo)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(c, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawPath(linea)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(pts[-1], 2.6, 2.6)
 
     def _confetti(self, p: QPainter, W, H, cx, cy, age):
         """Confeti con los colores de RawFlow al terminar bien (2,5 s)."""
@@ -2408,7 +2646,7 @@ class MonitorsButton(QWidget):
                             "No uses Win+L: con Windows bloqueado RawFlow no puede manejar Imagen, Bridge ni Luminar.")
         self.btn.setStyleSheet(                            # fondo SÓLIDO: lo transparente de una ventana así no recibe clics
             f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.TEXT}; "
-            f"border-radius: 12px; font-weight: 600; font-size: 15px; padding: 0 18px; }}"
+            f"border-radius: {24 if T.NUEVA else 12}px; font-weight: 600; font-size: 15px; padding: 0 18px; }}"
             f"QPushButton:hover {{ background: {T.SURFACE_2}; border-color: {T.ACCENT}; }}")
         self.btn.clicked.connect(self._off)
         # 30-nov-2026 (el usuario: «un botón de apagar la PC por completo cuando termine el proceso»): interruptor;
@@ -2423,7 +2661,7 @@ class MonitorsButton(QWidget):
                            "apaga (para que puedas reintentar).")
         self.pc.setStyleSheet(
             f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.MUTED}; "
-            f"border-radius: 12px; font-weight: 600; font-size: 14px; padding: 0 18px; }}"
+            f"border-radius: {24 if T.NUEVA else 12}px; font-weight: 600; font-size: 14px; padding: 0 18px; }}"
             f"QPushButton:hover {{ background: {T.SURFACE_2}; }}"
             f"QPushButton:checked {{ color: {T.ACCENT_INK}; background: {T.ACCENT}; border-color: {T.ACCENT}; }}")
         self.pc.toggled.connect(self._pc_text)
@@ -2665,7 +2903,7 @@ class _HoldButton(QPushButton):
         red = T.DANGER if on else T.MUTED
         p.setPen(QPen(QColor(T.DANGER if on else T.BORDER_HI), 1))
         p.setBrush(_mix(T.SURFACE, T.SURFACE_2, max(self._hov * 0.8, self._k)))
-        p.drawRoundedRect(r, 12, 12)
+        p.drawRoundedRect(r, *((r.height() / 2,) * 2 if T.NUEVA else (12, 12)))
         k = self._k
         if k > 0 and on:                                   # el relleno que avanza mientras se mantiene
             path = QPainterPath()
@@ -2799,7 +3037,7 @@ class FolderButton(QWidget):
         self.btn.setToolTip("Abre la carpeta del evento (RawFlow sigue trabajando)")
         self.btn.setStyleSheet(                            # (igual que «Apagar monitores»: fondo SÓLIDO, que reciba clics)
             f"QPushButton {{ background: {T.SURFACE}; border: 1px solid {T.BORDER_HI}; color: {T.TEXT}; "
-            f"border-radius: 12px; font-weight: 600; font-size: 15px; padding: 0 18px 0 14px; }}"
+            f"border-radius: {24 if T.NUEVA else 12}px; font-weight: 600; font-size: 15px; padding: 0 18px 0 14px; }}"
             f"QPushButton:hover {{ background: {T.SURFACE_2}; border-color: {T.ACCENT}; }}")
         self.btn.clicked.connect(lambda *_: self.clicked.emit())
         lay = QVBoxLayout(self)

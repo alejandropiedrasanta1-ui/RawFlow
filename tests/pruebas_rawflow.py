@@ -10,6 +10,7 @@ ni las apps, y no cobran nada en Imagen.
 from __future__ import annotations
 
 import os as _os
+_os.environ.setdefault("RAWFLOW_INTERFAZ", "antigua")      # (25-dic-2026) las de la pantalla miran la de siempre; la nueva tiene las suyas
 _os.environ["RAWFLOW_SIN_APPS"] = "1"      # las pruebas NUNCA manejan ImagenAI, Bridge ni Retouch4me de verdad
 _os.environ["RAWFLOW_NIVELAR_DINO"] = "0"  # (17-dic-2026) ni la IA local al nivelar: lo mismo en cada equipo (pa45 la simula)
 _os.environ["RAWFLOW_ETIQUETAS"] = "0"     # (17-dic-2026) ni etiquetas en las finales de prueba (pa48 las prueba)
@@ -3340,7 +3341,7 @@ def main() -> int:
             traceback.print_exc()
             sys.stderr.flush()
         _limpiar_ventanas()
-    shutil.rmtree(td.TMP, ignore_errors=True)
+    td.recoge()
     faulthandler.cancel_dump_traceback_later()
     fallos = len(PRUEBAS) - ok - saltadas
     print(f"\n{ok} de {len(PRUEBAS)} pruebas bien" + (f" · {saltadas} saltadas" if saltadas else "")
@@ -5283,7 +5284,8 @@ def p141():
         assert jm.fix_setup() == "Replace originals" and jm.setup_problem() == ""
         nuevo = _j.loads(f.read_text(encoding="utf-8"))
         assert nuevo["selectedId"] == "replace" and nuevo["otra"] == [1, 2] and len(nuevo["presets"]) == 3
-        assert _j.loads((d / "presets.json.rawflow").read_text(encoding="utf-8"))["selectedId"] == "copies"
+        copia = core.TEST_DIR / "preajustes_respaldo" / "jpegmini_antes_de_RawFlow.json"      # (24-dic-2026) la copia, en la de RawFlow
+        assert _j.loads(copia.read_text(encoding="utf-8"))["selectedId"] == "copies" and [x.name for x in d.iterdir()] == ["presets.json"]
         assert jm.fix_setup() == ""                                             # ya bien: nada que hacer
         pre["presets"] = pre["presets"][:2]                                     # sin «Reemplazar» a tamaño completo
         f.write_text(_j.dumps(pre), encoding="utf-8")
@@ -6324,7 +6326,7 @@ def programas_pestana():
         assert page.tiles["bridge"].step.text() == "Paso 4" and page.tiles["bridge"].what.text() == "Exporta las fotos editadas"
         assert page.tiles["bridge"].meta.full().startswith("Adobe Bridge 17.0.1:")   # tras «Verificar»: qué dijo
         page.tiles["bridge"].set_meta()
-        assert page.tiles["bridge"].meta.full().startswith("Versión 17.0.1")
+        assert page.tiles["bridge"].meta.full().startswith("17.0.1")
         t0 = time.time()
         while page.stat_disk.num.text() == "…" and time.time() - t0 < 10:
             app.processEvents()
@@ -6549,7 +6551,7 @@ def programas_instalar():
         # la pestaña: «Instalar» con lo que usará, y la barra con lo bajado
         page = ProgramsPage(log=lambda t: None)
         t = page.tiles["jpegmini"]
-        assert t.act.text() == "Instalar" and "usa el instalador guardado (JPEGmini Pro 5.2 Setup.exe)" in t.meta.full()
+        assert t.act.text() == "Instalar" and t.meta.full() == "Instalador guardado" and "JPEGmini Pro 5.2 Setup.exe" in t.act.toolTip()
         page.working = "jpegmini"
         t.set_busy(True)
         page._got("jpegmini", 250 * 1048576, 500 * 1048576)
@@ -6924,7 +6926,11 @@ def ajustes_paginas():
         assert k not in w.steps_off and not w.btn_steps_all.isEnabled()
         page = w.menu_tabs["pasos"][1].widget()
         texts = " ".join(l.text() for l in page.findChildren(ra.QLabel))
-        assert "Revela los RAW y les quita el ruido" in texts and "siempre" in texts
+        assert "siempre" in texts and "Revela los RAW" not in texts                 # (25-dic-2026) qué hace cada uno, solo al mirarlo:
+        dxo = next(e["w"] for e in w.menu_index if e["text"].startswith("paso 2"))
+        dxo.mira(True)
+        assert w.menu_explica.fila is dxo and "Revela los RAW y les quita el ruido" in dxo.que and dxo.toolTip() == ""
+        dxo.mira(False)
         # General: todas las opciones, y cambiar una cambia su variable
         w.menu_tabs["ajustes"][0].click()
         _girar(app, 0.3)
@@ -6949,8 +6955,8 @@ def ajustes_paginas():
         _girar(app, 0.3)
         sop = w.menu_tabs["soporte"][1].widget()
         btns = {b.text() for b in sop.findChildren(ra.QPushButton)}
-        assert {"Ver registro", "Ver historial", "Ver problemas", "Abrir carpeta", "Empezar recorrido",
-                "Buscar versión nueva", "Copiar reporte"} <= btns, btns
+        assert {"Copiar reporte", "Informe .zip", "Registro", "Historial", "Problemas", "Capturas", "Datos", "Recorrido",
+                "Buscar versión"} <= btns, btns
         assert w.about_line.text().startswith("RawFlow ")
         w.menu.hide()
     finally:
@@ -8061,7 +8067,7 @@ def pa19():
         tecla(Qt.Key.Key_Space)
         tecla(Qt.Key.Key_R)
         assert d.grid.count() == 2 and name not in d.items and (base / name).exists(), d.items
-        assert "Espacio elige" in d.hint.text()
+        assert "R: recupera" in d.hint.text()
         QDialog_done = type(d).__mro__[1].done
         QDialog_done(d, 0)
     finally:
@@ -8478,7 +8484,7 @@ def pa29():
         assert elegidas() == sorted(set([filas[0]] + rep)), elegidas()
         d._pick_kind("repetida")                                   # ya estaban todas: las quita
         assert elegidas() == [filas[0]], elegidas()
-        assert "Clic: elige o quita" in d.hint.text() and "Esc" in d.hint.text() and d.hint.isVisible()
+        assert "Clic: elige" in d.hint.text() and "Esc" in d.hint.text() and d.hint.isVisible()
         QTest.mouseMove(vp, d.grid.visualItemRect(d.items[neg[-1]]).center())
         d.grab()                                                   # se pinta (marca vacía al pasar el ratón)
         type(d).__mro__[1].done(d, 0)
@@ -10147,6 +10153,8 @@ def pa61():
     assert base and (base / "dxo_CINEMA.json").exists() and (base / "arams_CINEMA.json").exists() \
         and (base / "luminar" / "CINEMA.lnp" / "template.lmps").exists(), base
     d = td.fresh("pa61")
+    copia = core.TEST_DIR / "preajustes_respaldo" / "dxo_antes_de_RawFlow.json"
+    copia.unlink(missing_ok=True)
     # --- DxO
     pres = d / "ProcessingPresets.json"
     pres.write_text(_json.dumps([{"name": "DeepPRIME XD3 - DNG", "id": 2}]), encoding="utf-8")
@@ -10155,7 +10163,7 @@ def pa61():
         data = _json.loads(pres.read_text(encoding="utf-8"))
         assert [x["name"] for x in data] == ["CINEMA", "DeepPRIME XD3 - DNG"] and data[0]["id"] == 3, data
         assert data[0]["DngOutputFormat"] is True and data[0]["ProcessingTypedValue"] == core.DXO_XD3
-        assert (d / "ProcessingPresets.backup-antes-de-RawFlow.json").exists()
+        assert "CINEMA" not in copia.read_text(encoding="utf-8") and [x.name for x in d.iterdir()] == [pres.name]    # (24-dic-2026)
         antes = pres.read_bytes()
         assert pj.ensure_dxo("x") == (True, "") and pres.read_bytes() == antes          # ya está: no se toca
         pres.write_text(_json.dumps([{"name": "Otro", "id": 7}]), encoding="utf-8")     # …y el paso 3 lo crea solo
@@ -10926,13 +10934,13 @@ def m400_espacio_fotos():
     from unittest import mock
     dicho = []
     w = SimpleNamespace(_busy=lambda: False, _dest=lambda: td.TMP, base_dir="", space_line=SimpleNamespace(
-        setText=dicho.append, setStyleSheet=lambda s: None, isVisible=lambda: True))
-    with mock.patch.object(A.shutil, "disk_usage", lambda p: SimpleNamespace(free=155 * 1024 ** 3)), \
+        pon=lambda total, libre, evento, texto, color="", ayuda="": dicho.append(f"{texto} | {ayuda} | {color}"), isVisible=lambda: True))
+    with mock.patch.object(A.shutil, "disk_usage", lambda p: SimpleNamespace(free=155 * 1024 ** 3, total=500 * 1024 ** 3)), \
             mock.patch.object(A.anim, "leaving", lambda lbl: False):
         A.MainWindow._space_text(w, 235 * 1024 ** 2, 5)
         A.MainWindow._space_text(w, 80 * 1024 ** 3, 1000)
-    assert "ocupará ~611.0 MB" in dicho[0] and "sitio para ~1,200 fotos más" in dicho[0], dicho
-    assert "ocupará ~218.0 GB" in dicho[1] and "faltan ~63.0 GB" in dicho[1], dicho
+    assert "ocupará ~611.0 MB" in dicho[0] and "sitio para ~1,200 fotos más" in dicho[0] and dicho[0].endswith(A.T.ACCENT), dicho
+    assert "ocupará ~218.0 GB" in dicho[1] and "faltan ~63.0 GB" in dicho[1] and dicho[1].endswith(A.T.DANGER), dicho
 
 
 @prueba("(20-dic-2026, MEJORAS-400 nº 355) El motivo de «movida» lleva la cifra: cuánta nitidez tiene la cara más "
@@ -11325,7 +11333,7 @@ def cuentas_todos():
         assert "RawFlow no la escribe por ti" in txt(d) and "navegador" in txt(d)
         d.deleteLater()
         d = CuentaDialog(None, "luminar", "Luminar Neo")
-        assert "RawFlow escribe tu correo y tu contraseña" in txt(d)
+        assert "RawFlow inicia sesión por ti" in txt(d)
         d.deleteLater()
         d = CuentaDialog(None, "jpegmini", "JPEGmini Pro")
         assert "CLAVE DE LICENCIA" in txt(d)
@@ -11680,7 +11688,7 @@ def buscar_version_ahora():
     assert "if update.enabled():" in src                      # lo encontrado a mano no se baja solo si está apagada
     # Soporte › Ayuda: los atajos que se enseñan existen de verdad (y en el Mac con ⌘)
     win = dict(A.shortcut_help(mac=False))
-    assert win["Ctrl+F"] == "Buscar un ajuste" and win["Ctrl+1…4"] == "Pestañas de Ajustes" and win["F1"] == "Recorrido"
+    assert win["Ctrl+F"] == "Buscar un ajuste" and win["Ctrl+1…4"] == "Pestañas" and win["F1"] == "Recorrido"
     mac = [c for c, _ in A.shortcut_help(mac=True)]
     assert "⌘," in mac and "⌘F" in mac and not any("Ctrl" in c for c in mac)
     src = inspect.getsource(A.MainWindow._shortcuts)
@@ -14630,6 +14638,8 @@ def chequeo_a_fondo():
                                                          "Igual que la copia que guarda RawFlow"], got
             assert f.read_bytes() == antes and sorted(x.name for x in d.iterdir()) == [f.name]      # bien: no se toca nada
             # otra salida: con PureRAW abierto se dice (al cerrarse la volvería a escribir); cerrado, se pone
+            copia = core.TEST_DIR / "preajustes_respaldo" / "dxo_antes_de_RawFlow.json"
+            copia.unlink(missing_ok=True)
             pon(dict(fab, id=1, JpegOutputFormat=True, ProcessingTypedValue=3, LuminanceValue=12))
             antes, abierto[0] = f.read_bytes(), True
             got = pj.examine("dxo")
@@ -14639,7 +14649,7 @@ def chequeo_a_fondo():
             cur = lee()[0]
             assert got.kind == "puesto" and cur["JpegOutputFormat"] is False and cur["ProcessingTypedValue"] == core.DXO_XD3
             assert cur["LuminanceValue"] == 12 and "luminancia" in dice(got)[1] and "→ 12" in dice(got)[1], got     # lo tuyo se queda
-            assert (d / "ProcessingPresets.backup-antes-de-RawFlow.json").read_bytes() == antes                    # y con copia
+            assert copia.read_bytes() == antes and [x.name for x in d.iterdir()] == [f.name]        # y con copia, en la carpeta de RawFlow
             assert pj.examine("dxo").kind == "listo"
             assert all(cur.get(k) == v for k, v in core.DXO_MUST.items() if v or k in fab)
             pon(dict(fab, id=1), dict(fab, id=2))
@@ -15272,7 +15282,7 @@ def mover_cortado_se_retoma():
         w._run(ev, files, [], 0)
         espera(w)
         assert w.status.full().startswith("Se detuvo en «Mover»"), w.status.full()
-        assert w.detail.full().startswith("Lo ya hecho se queda: «Reintentar» sigue"), w.detail.full()   # no «Reparando…»
+        assert w.detail.full() == "Lo ya hecho se queda.", w.detail.full()   # no «Reparando…»
         assert len(list((ev / core.RAW_SUBFOLDER).glob("*.ARW"))) == T.N // 2
         w.settings.sync()
         fuera(w)
@@ -15382,6 +15392,9 @@ def revision_de_los_tiempos():
             w.close()
             w.deleteLater()
             app.processEvents()
+        import threading
+        from rawflow import metrics
+        assert not [h for h in threading.enumerate() if isinstance(h, metrics.Sampler) and not h._stop.is_set()], "un medidor de CPU encendido"
         assert timing.keep_ratio() < 0.95, timing.keep_ratio()
         assert est[core.GOOD_SUBFOLDER, 2] == est[core.GOOD_SUBFOLDER, 3], est     # ya separadas: las 200, y nada que mirar
         assert est["", 2][4] < est[core.GOOD_SUBFOLDER, 2][4] and est["", 2][2] > 0, est
@@ -15811,6 +15824,13 @@ def _tarjetas_falsas(nombre: str):
             p.fin = str(e)
         return p
 
+    de_verdad = core.list_drives
+
+    def paso(ev):
+        """Por dónde seguiría ese evento. (24-dic-2026) Sin memorias de mentira puestas, ninguna: miraba las del PC de verdad."""
+        with contextlib.nullcontext() if core.list_drives is not de_verdad else mock.patch.object(core, "list_drives", lambda: []):
+            return (pl.resume_step(ev, set()) or (None,))[0]
+
     @contextlib.contextmanager
     def pone():
         with mock.patch.object(pl.time, "sleep", lambda s: real_sleep(min(s, 0.02))), \
@@ -15819,8 +15839,7 @@ def _tarjetas_falsas(nombre: str):
                 mock.patch.dict(os.environ, {"RAWFLOW_IA_AL_COPIAR": "0"}):
             yield
     return SimpleNamespace(base=base, ahora=ahora, real_sleep=real_sleep, volumen=volumen, tarjeta=tarjeta, puestas=puestas,
-                           cuenta=cuenta, quedan=quedan, mueve=mueve, pone=pone, expulsadas=expulsadas,
-                           paso=lambda ev: (pl.resume_step(ev, set()) or (None,))[0])
+                           cuenta=cuenta, quedan=quedan, mueve=mueve, pone=pone, expulsadas=expulsadas, paso=paso)
 
 
 @prueba("(23-dic-2026, revisión independiente) El paso 1 nunca sigue con medio evento ni toca fotos de otro: cada foto se "
@@ -16139,7 +16158,8 @@ def paso_1_solo_su_memoria():
                 assert not p.summary.get("avisos") and not (ev / core.MOVE_JOB).exists()
             else:
                 assert "La memoria se desconectó mientras se copiaba: faltan 9 de 20 fotos" in p.fin and expulsadas == []
-                assert (ev / core.MOVE_JOB).exists() and M.paso(ev) == core.STEP_MOVE and quedan(f"{nombre} fuera") == 20
+                assert ((ev / core.MOVE_JOB).exists(), M.paso(ev), quedan(f"{nombre} fuera")) == (True, core.STEP_MOVE, 20), (
+                    (ev / core.MOVE_JOB).exists(), M.paso(ev), quedan(f"{nombre} fuera"), quedan(nombre), p.fin, p.dicho[-6:])
 
         # el lector se atasca con la tarjeta a la vista: para, no la expulsa, y «Reintentar» en otro lector la termina
         ev, fa = base / "Boda 4", tarjeta("D", 1, 20, b"D:")
@@ -17515,17 +17535,19 @@ def dng_con_el_numero_de_su_foto():
     assert core.noted_numbers(d) == {"b": 1, "c": 2}, core.noted_numbers(d)
 
 
-def _tiff_de(hora: float, nombre: str = "") -> bytes:
-    """Un RAW (o, con `nombre`, un DNG de DxO hecho de ese RAW) mínimo y entero, con la hora de su toma."""
+def _tiff_de(hora: float, nombre: str = "", programa: str = "") -> bytes:
+    """Un RAW (o, con `nombre`, un DNG de DxO hecho de ese RAW) mínimo y entero, con la hora de su toma y, con `programa`, quién lo hizo."""
     import struct
     f = time.strftime("%Y:%m:%d %H:%M:%S", time.localtime(hora)).encode() + b"\0"
     nb = nombre.encode() + b"\0" if nombre else b""
-    n = 4 if nb else 3
+    pg = programa.encode() + b"\0" if programa else b""
+    n = 3 + bool(nb) + bool(pg)
     fin0 = 8 + 2 + 12 * n + 4
-    ex, dat = fin0, fin0 + 2 + 12 + 4 + len(f) + len(nb)
-    t = [(273, 4, 1, dat), (279, 4, 1, 300), (34665, 4, 1, ex)] + ([(50827, 2, len(nb), fin0 + 18 + len(f))] if nb else [])
+    ex, dat = fin0, fin0 + 2 + 12 + 4 + len(f) + len(nb) + len(pg)
+    t = ([(273, 4, 1, dat), (279, 4, 1, 300)] + ([(305, 2, len(pg), fin0 + 18 + len(f) + len(nb))] if pg else []) + [(34665, 4, 1, ex)]
+         + ([(50827, 2, len(nb), fin0 + 18 + len(f))] if nb else []))
     return (b"II" + struct.pack("<HI", 42, 8) + struct.pack("<H", n) + b"".join(struct.pack("<HHII", *x) for x in t) + b"\0" * 4
-            + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(f), ex + 18) + b"\0" * 4 + f + nb + b"d" * 300)
+            + struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(f), ex + 18) + b"\0" * 4 + f + nb + pg + b"d" * 300)
 
 
 @prueba("(23-dic-2026, revisión independiente) Segundo pase de un evento terminado: no se rehace la boda entera si sus DNG siguen en "
@@ -18677,6 +18699,2582 @@ def bridge_sin_que_el_menu_se_cierre():
         raise AssertionError("abrió la exportación con el menú siempre cerrado")
     except iw.UIError as e:
         assert "Exportación personalizada" in str(e), e
+
+
+def _ia_de_mentira(d):
+    """(24-dic-2026) Un CLIP y una Gemma de mentira que hablan el protocolo de clip_run.py y gemma_run.py, sin tarjeta. La «tarjeta» son
+    archivos en `d`: «clip» mientras CLIP está cargado y «dxo» si la prueba lo pone; con alguno, Gemma «no cabe» (salvo que haya «cabe»).
+    Cada uno apunta en «registro.txt» cuándo entra y cuándo sale. Devuelve el contexto con todo puesto."""
+    import contextlib
+    from unittest import mock
+    from rawflow import clip_win, gemma_win, seleccion_win as sw
+    comun = ("import json, os, struct, sys, time\nD = os.path.dirname(os.path.abspath(__file__))\n"
+             # (25-dic-2026: por turnos. Los dos a la vez, en Windows, uno pisaba al otro y «gemma sale 6» se perdía: 1 de cada muchas)
+             "def di(x):\n    c = os.path.join(D, 'turno')\n    while True:\n        try:\n            os.close(os.open(c, os.O_CREAT | os.O_EXCL))\n"
+             "            break\n        except OSError:\n            time.sleep(0.002)\n"
+             "    with open(os.path.join(D, 'registro.txt'), 'a', encoding='utf-8') as f:\n        f.write(x + '\\n')\n    os.remove(c)\n"
+             "hay = lambda n: os.path.exists(os.path.join(D, n))\ne, n = sys.stdin.buffer, 0\n")
+    (d / "clip_falso.py").write_text(comun + (
+        "open(os.path.join(D, 'clip'), 'w').close()\ndi('clip entra')\nprint('LISTO cuda', flush=True)\n"
+        "while True:\n    c = e.read(4)\n    if len(c) < 4:\n        break\n    m = e.read(224 * 224 * 3 + 1)[-1]\n"
+        "    e.read((m & 1) * 224 * 224 * 3 + (m >> 1 & 1) * 384 * 384 * 3 + (m >> 2 & 1) * 224 * 336 * 3)\n    n += 1\n    time.sleep(0.01)\n"
+        "    print(json.dumps({'i': struct.unpack('<I', c)[0], 'borrosa': 0.1, 'suelo': 0.2, 'techo': 0.1, 'emb': 'QUJD', 'beso': 0.0}), flush=True)\n"
+        "os.remove(os.path.join(D, 'clip'))\ndi('clip sale %d' % n)\n"), encoding="utf-8")
+    (d / "gemma_falsa.py").write_text(comun + (
+        "if not hay('cabe') and (hay('clip') or hay('dxo')):\n    di('gemma no cabe')\n"
+        "    print('AVISO no cabe en la tarjeta de video (6.0 GB libres de video)', flush=True)\n    sys.exit()\n"
+        "di('gemma entra')\nprint('LISTO cuda:0', flush=True)\n"
+        "while True:\n    c = e.read(8)\n    if len(c) < 8:\n        break\n    i, h, w = struct.unpack('<IHH', c)\n    e.read(h * w * 3)\n    n += 1\n"
+        "    print(json.dumps({'i': i, 'p': [0.9, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01]}), flush=True)\ndi('gemma sale %d' % n)\n"), encoding="utf-8")
+
+    @contextlib.contextmanager
+    def puesto():
+        nada = lambda: None                                                                                             # noqa: E731
+        with mock.patch.multiple(clip_win, _python=lambda: sys.executable, _script=lambda: d / "clip_falso.py", _modelo=lambda: "m",
+                                 _siglip=nada, _siglip_l=nada, _dino=nada, ojos_disponible=lambda: False, dino_disponible=lambda: False,
+                                 available=lambda: True), \
+                mock.patch.multiple(gemma_win, _script=lambda: d / "gemma_falsa.py", _modelo=lambda: "g", available=lambda: True), \
+                mock.patch.object(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0, create=True), \
+                mock.patch.dict(os.environ, {"RAWFLOW_CACHE": "0"}):   # (con el PC al 100 %, con prioridad baja no arrancaban en 60 s)
+            try:
+                yield sw
+            finally:
+                sw.prefetch_stop()
+    return puesto()
+
+
+@prueba("(24-dic-2026, «mejora todas las IAs y su rendimiento») Lo que mide la Selección al copiar: en cuanto termina la copia, CLIP y Gemma "
+        "acaban y sueltan la tarjeta SIN esperar al paso 3 (antes, todo DxO cargadas); ninguna foto se queda sin mirar, y si Gemma no cupo ni "
+        "sin CLIP porque DxO tenía la tarjeta, lo intenta otra vez en el paso 3", solo_win="la Selección mientras se copia es de Windows")
+def ia_suelta_la_tarjeta():
+    import re
+    from rawflow import clip_win
+    d = td.fresh("ia_suelta")
+    reg = d / "registro.txt"
+    lee = lambda: reg.read_text(encoding="utf-8").split("\n")[:-1] if reg.exists() else []                                # noqa: E731
+
+    def espera(que, s=60.0):
+        fin = time.monotonic() + s
+        while time.monotonic() < fin:
+            if que():
+                return
+            time.sleep(0.02)
+        raise AssertionError(f"no pasó en {s:.0f} s: {lee()}")
+
+    def fotos(que, n):
+        c = d / que
+        c.mkdir()
+        for k in range(n):
+            _cr3_falso(c / f"F{k:03}.CR3", 1, f"2026:12:05 21:{10 + k}:36")
+        return [str(p) for p in sorted(c.iterdir())]
+
+    def corre(sw, ps, dicho):
+        filas = sw.analyze(ps, dicho.append)
+        faltan = [r["foto"] for r in filas if r.get("clip_suelo") != 0.2 or r.get("gemma_borrosa") != 0.02]
+        assert [r["foto"] for r in filas] == [Path(p).name for p in ps] and not faltan, (faltan, lee(), dicho[-6:])
+
+    with _ia_de_mentira(d) as sw:
+        # 1. Todo cabe: los dos se van solos, antes del paso 3, que solo recoge lo que dijeron
+        (d / "cabe").touch()
+        ps, dicho = fotos("a", 6), []
+        pre = sw.prefetch_start(2)
+        for p in ps:
+            pre.add(p)
+        espera(lambda: "clip entra" in lee() and "gemma entra" in lee())
+        assert not any("sale" in x for x in lee()), lee()                     # (mientras se copia, siguen: pueden llegar más)
+        pre.no_more()
+        espera(lambda: {"clip sale 6", "gemma sale 6"} <= set(lee()))
+        corre(sw, ps, dicho)
+        assert len(lee()) == 4, lee()                                         # (nadie volvió a cargarse)
+        for quien in (r"CLIP \(cuda\) miró", r"Gemma \(cuda:0\) revisó"):
+            assert any(re.search(quien + r" 6 fotos en \d+ s \(y \d+ s en cargar\)$", x) for x in dicho), dicho
+        assert clip_win.tardo(10.0, 29.0, 41.0) == "12 s (y 19 s en cargar)" and clip_win.tardo(10.0, None, 41.0) == "31 s"
+        # 2. Una foto que cambió y otra que no se midió al copiar: un CLIP y una Gemma nuevos, solo para esas dos
+        reg.unlink()
+        ps, dicho = fotos("b", 5), []
+        pre = sw.prefetch_start(2)
+        for p in ps[:4]:
+            pre.add(p)
+        pre.no_more()
+        espera(lambda: {"clip sale 4", "gemma sale 4"} <= set(lee()))
+        _cr3_falso(ps[2], 8)
+        os.utime(ps[2], (1, 1))
+        corre(sw, ps, dicho)
+        espera(lambda: {"clip sale 2", "gemma sale 2"} <= set(lee()))
+        # 3. DaVinci abierto y DxO trabajando: Gemma no cabe con CLIP ni sin él; en el paso 3, ya sin DxO, entra y las mira todas
+        reg.unlink()
+        (d / "cabe").unlink()
+        (d / "dxo").touch()
+        ps, dicho = fotos("c", 5), []
+        pre = sw.prefetch_start(2)
+        for p in ps:
+            pre.add(p)
+        pre.no_more()
+        espera(lambda: "clip sale 5" in lee() and lee()[-1] == "gemma no cabe" and lee().index("clip sale 5") < len(lee()) - 1)
+        time.sleep(0.3)
+        assert "gemma entra" not in lee(), lee()
+        (d / "dxo").unlink()
+        corre(sw, ps, dicho)
+        espera(lambda: lee()[-1] == "gemma sale 5")
+        # 4. DxO apagado: el paso 3 empieza justo al acabar la copia, con fotos aún midiéndose. No se pierde ninguna
+        (d / "cabe").touch()
+        for k in range(4):
+            ps, dicho = fotos(f"d{k}", 8), []
+            pre = sw.prefetch_start(2)
+            for p in ps:
+                pre.add(p)
+            pre.no_more()
+            time.sleep(0.05 * k)
+            corre(sw, ps, dicho)
+        # 5. El evento se para a mitad: no queda nadie cargado
+        reg.unlink()
+        ps = fotos("e", 6)
+        pre = sw.prefetch_start(2)
+        for p in ps:
+            pre.add(p)
+        espera(lambda: pre.clip is not None and pre.gemma is not None)
+        c, g = pre.clip, pre.gemma
+        pre.no_more()
+        sw.prefetch_stop()
+        espera(lambda: c.p.poll() is not None and g.fin.is_set() and (g.p is None or g.p.poll() is not None))
+    # 6. Y la secuencia de verdad lo avisa: una vez, con todas las fotos ya copiadas
+    from types import SimpleNamespace
+    from unittest import mock
+    from rawflow import pipeline as pl
+    M, hecho = _tarjetas_falsas("ia-suelta-copia"), []
+    falso = SimpleNamespace(add=lambda p: hecho.append(Path(p).suffix), no_more=lambda: hecho.append("fin"))
+    with M.pone(), mock.patch.object(pl.Pipeline, "_select_while_copying", lambda self, n: falso):
+        fs = M.tarjeta("A", 1, 12, b"A:", M.ahora)
+        with M.puestas("A"):
+            p = M.mueve(M.base / "Boda", fs)
+    assert hecho == [".ARW"] * 12 + ["fin"], (p.fin, hecho)
+
+
+@prueba("(24-dic-2026) Las huellas de las frases de CLIP se guardan y solo valen si son de lo mismo (frases, pesos, librerías); y las etiquetas "
+        "abren las fotos varias a la vez, en orden y sin perder ninguna, aunque alguna no se pueda leer",
+        solo_win="numpy y OpenCV (la IA local)")
+def ia_frases_y_lotes():
+    import cv2
+    import numpy as np
+    from rawflow import clip_run as C, clip_win, core, etiquetas_run as E
+    d = td.fresh("ia_frases")
+    (d / "pesos").mkdir()
+    (d / "pesos" / "model.safetensors").write_bytes(b"x" * 10)
+    base = ((str(d / "pesos"),), "cuda", ["2.16", "5.27"], ["una", "dos"])
+    k = C.clave_textos(*base)
+    a, largos = np.arange(8, dtype=np.float32).reshape(2, 4) / 7, {"clip": 2, "momentos": 3}
+    f = str(d / "textos.npz")
+    assert C.leer_textos(f, k, largos, np) == {}                               # todavía no hay
+    C.guardar_textos(f, k, {"clip": a}, np)
+    assert np.array_equal(C.leer_textos(f, k, largos, np)["clip"], a) and [p.name for p in d.glob("textos*")] == ["textos.npz"]
+    for otra in ((base[0], "cpu", *base[2:]), (*base[:2], ["2.17", "5.27"], base[3]), (*base[:3], ["una", "tres"])):
+        assert C.leer_textos(f, C.clave_textos(*otra), largos, np) == {}, otra
+    (d / "pesos" / "model.safetensors").write_bytes(b"x" * 11)                 # otros pesos
+    assert C.clave_textos(*base) != k
+    assert C.leer_textos(f, k, {"clip": 5}, np) == {} and C.leer_textos(f, k, {}, np) == {}          # no son las frases de ahora
+    C.guardar_textos(f, k, {"clip": a * np.nan}, np)
+    assert C.leer_textos(f, k, largos, np) == {}
+    Path(f).write_bytes(Path(f).read_bytes()[:60])                             # se cortó a mitad
+    assert C.leer_textos(f, k, largos, np) == {}
+    C.guardar_textos(str(d / "no existe" / "x.npz"), k, {"clip": a}, np)       # (sin sitio donde guardarlas: se sigue)
+    core.TEST_DIR.mkdir(parents=True, exist_ok=True)
+    assert clip_win.textos("x.npz") == str(core.TEST_DIR / "x.npz")            # (en las pruebas, nunca junto a la IA de verdad)
+    # etiquetas: el color de cada foto dice cuál es
+    n = 3 * E.LOTE + 5
+    rutas = []
+    for i in range(n):
+        p = d / f"ñandú {i}.jpg"
+        if i not in (7, 40):
+            p.write_bytes(cv2.imencode(".jpg", np.full((64, 96, 3), 2 * i, np.uint8))[1].tobytes())
+        elif i == 7:
+            p.write_bytes(b"\xff\xd8 no es una foto")
+        rutas.append(str(p))
+    sale = list(E.lotes(rutas, np, cv2))
+    assert [len(x) for x in sale] == [E.LOTE] * 3 + [5] and [i for x in sale for i, _ in x] == list(range(n))
+    for i, im in (q for x in sale for q in x):
+        assert (im is None) == (i in (7, 40)), i
+        assert im is None or abs(int(im[112, 112, 0]) - 2 * i) <= 2, (i, im[112, 112])
+    assert list(E.lotes([], np, cv2)) == []
+    # ningún ayudante depende de los «kernels» que transformers busca en internet: se apagan antes de cargarlo
+    for q in ("clip_run.py", "gemma_run.py", "etiquetas_run.py", "nivelar_dino_run.py"):
+        src = Path(C.__file__).with_name(q).read_text(encoding="utf-8").split("\ndef main(", 1)[1]
+        apaga = src.find('os.environ["USE_HUB_KERNELS"] = "0"')
+        carga = min(i for i in (src.find("import torch"), src.find("from transformers"), src.find("cargar(a.modelo)")) if i >= 0)
+        assert 0 <= apaga < carga, (q, apaga, carga)
+
+
+@prueba("(24-dic-2026) Medir una foto no repite trabajo: las caras se buscan una vez, y una más solo si la cámara la marcó vertical (antes, tres); "
+        "la que se analiza sin girar mide lo de su foto derecha", solo_win="motor de selección con OpenCV")
+def medir_sin_repetir():
+    from rawflow import seleccion_win as W
+    base = td.fresh("sin_repetir")
+    e, vistas = W.Engine(), []
+
+    def mide(o, caras=lambda im: []):
+        vistas.clear()
+
+        def detect(im, score=W.DET_SCORE, raw=None):
+            vistas.append(im.shape[:2])
+            filas = caras(im)
+            if raw is not None:
+                raw.extend(filas)
+            return filas
+        e.detect = detect
+        _cr3_falso(base / f"G{o}.CR3", o)
+        return e.measure_file(str(base / f"G{o}.CR3"))[0]
+    assert mide(1)["ori"] == "h" and vistas == [(200, 300)], vistas
+    o = mide(6)
+    assert o["ori"] == "v" and "sin_girar" not in o and vistas == [(300, 200), (200, 300)], (o, vistas)
+    cara = (150.0, 60.0, 40.0, 40.0, (160.0, 75.0), (180.0, 75.0), 0.95)
+    e.face_id = lambda img, row: None
+    o = mide(6, lambda im: [cara] if im.shape[1] > im.shape[0] else [])       # apaisada sale una cara segura: no se gira
+    assert o["sin_girar"] is True and o["ori"] == "h" and vistas == [(300, 200), (200, 300), (200, 300)], (o, vistas)
+    assert len(o["caras"]) == 1 and abs(o["caras"][0]["x"] - 0.5) < 1e-6 and abs(o["caras"][0]["h"] - 0.2) < 1e-6, o["caras"]
+    derecha = mide(1, lambda im: [cara])
+    assert {k: v for k, v in o.items() if k not in ("foto", "sin_girar")} == {k: v for k, v in derecha.items() if k != "foto"}
+
+
+def _usuario_de_antes(d, clave):
+    """(24-dic-2026) Un Windows de mentira con una RawFlow de la 5.44 o anterior: sus cosas en los seis sitios de entonces. Devuelve
+    (el entorno, {carpeta: ruta}). `clave`: su clave de ajustes en el registro (una de esta prueba, nunca la de verdad)."""
+    import winreg
+    u = d / "usuario"
+    s = {"roam": u / "AppData/Roaming/RawFlow", "local": u / "AppData/Local/RawFlow", "lib": u / "Library/Application Support/RawFlow",
+         "temp": u / "AppData/Local/Temp", "dxo": u / "AppData/Local/DxO_Labs/DxO PureRAW 6"}
+    for p in (s["roam"] / "diagnostico/pasos", s["local"] / "modelos/models--a--b/snapshots/1", s["lib"], s["temp"] / "RawFlow-instaladores",
+              s["temp"] / "rawflow_gemma_x", s["dxo"], u / "Desktop"):
+        p.mkdir(parents=True)
+    (s["roam"] / "registro.log").write_text("línea de antes: ñandú\n", encoding="utf-8")
+    (s["roam"] / "historial.json").write_text("[1]", encoding="utf-8")
+    (s["roam"] / "diagnostico/pasos/1.png").write_bytes(b"png")
+    (s["lib"] / "tiempos.csv").write_text("fecha,fase\n1,dxo\n", encoding="utf-8")
+    (s["local"] / "seleccion_cache.sqlite").write_bytes(b"cache")
+    (s["local"] / "modelos/models--a--b/snapshots/1/model.safetensors").write_bytes(os.urandom(300_000))
+    (s["temp"] / "RawFlow-instaladores/CineSlide.exe").write_bytes(b"inst")
+    (s["temp"] / "rawflow_gemma_x/0.png").write_bytes(b"x")
+    (s["temp"] / "rawflow-clip-abc.txt").write_bytes(b"x")
+    (s["temp"] / "mio.txt").write_bytes(b"de otro programa")
+    (s["dxo"] / "ProcessingPresets.json").write_text("[]", encoding="utf-8")
+    (s["dxo"] / "ProcessingPresets.backup-antes-de-RawFlow.json").write_text("[0]", encoding="utf-8")
+    ia = s["local"] / "IA local"
+    base = ia / "pythons/cpython-3.15.3-windows-x86_64-none"
+    (base / "Lib/venv/scripts/nt").mkdir(parents=True)
+    (base / "python.exe").write_bytes(b"python de verdad")
+    (base / "Lib/venv/scripts/nt/venvlauncher.exe").write_bytes(b"lanzador de python")
+    (ia / "python/Scripts").mkdir(parents=True)
+    (ia / "python/.listo").write_text("si", encoding="utf-8")
+    (ia / "python/Scripts/python.exe").write_bytes(b"MZ uv trampoline C:\\viejo\\python.exe")
+    corto = ia / "pythons/cpython-3.15-windows-x86_64-none"
+    import _winapi
+    _winapi.CreateJunction(str(base), str(corto))
+    (ia / "python/pyvenv.cfg").write_text(f"home = {corto}\nuv = 0.14.0\nversion_info = 3.15\n", encoding="utf-8")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, clave + "\\RawFlow") as k:
+        winreg.SetValueEx(k, "autorun", 0, winreg.REG_SZ, "false")
+        winreg.SetValueEx(k, "pasos_version", 0, winreg.REG_DWORD, 3)
+        winreg.SetValueEx(k, "pasos_apagados", 0, winreg.REG_SZ, "Imagen AI,Selección IA")
+        winreg.SetValueEx(k, "nombres_recientes", 0, winreg.REG_MULTI_SZ, ["Ana y Luis", "Boda, segunda"])
+    env = {"APPDATA": str(s["roam"].parent), "LOCALAPPDATA": str(s["local"].parent), "USERPROFILE": str(u), "TEMP": str(s["temp"]),
+           "RAWFLOW_AJUSTES_VIEJOS": clave}
+    return env, s
+
+
+@prueba("(24-dic-2026, «que el instalador seleccione dónde se va a instalar todo… sin excepción, que no salga nada de esa carpeta») Lo que "
+        "una RawFlow de antes tenía en seis sitios va entero a la carpeta elegida, y fuera no queda nada suyo; lo de los demás no se toca; "
+        "a otro disco se copia, se comprueba y solo entonces se borra; si algo falla o se corta, sigue donde estaba y la vez siguiente acaba",
+        solo_win="la carpeta elegida al instalar es de Windows")
+def carpeta_trae_todo():
+    import contextlib
+    from unittest import mock
+    from rawflow import carpeta as C
+    clave = rf"Software\RawFlow-pruebas-{os.getpid()}"
+    fuera = lambda s: sorted(p.name for k in ("roam", "local", "lib") for p in ([s[k]] if s[k].exists() else []))          # noqa: E731
+
+    @contextlib.contextmanager
+    def equipo(nombre, otro_disco=False):
+        d = td.fresh(nombre)
+        env, s = _usuario_de_antes(d, clave)
+        datos = d / "D/RawFlow/Datos"
+        datos.mkdir(parents=True)
+        real = C._disco
+        # «otro disco»: lo del usuario dice ser de uno y la carpeta nueva de otro
+        disco = (lambda p: real(p) + (1 if "usuario" in Path(p).parts else 0)) if otro_disco else real
+        with mock.patch.dict(os.environ, {**env, "RAWFLOW_DATOS": str(datos)}), mock.patch.object(C, "_disco", disco), \
+                mock.patch.object(C, "arranca_ia", lambda ia=None: True), mock.patch.object(C, "_traer_cuentas", lambda: None):
+            try:
+                yield d, s, datos
+            finally:
+                try:
+                    C._borra_clave(clave)
+                except OSError:
+                    pass
+
+    def entero(s, datos):
+        """Todo dentro, nada fuera, la IA lista en su sitio nuevo y lo ajeno intacto."""
+        assert (datos / "registro.log").read_text(encoding="utf-8").startswith("línea de antes: ñandú")
+        assert "1,dxo" in (datos / "tiempos.csv").read_text(encoding="utf-8")
+        for x in ("historial.json", "diagnostico/pasos/1.png", "seleccion_cache.sqlite", "instaladores/CineSlide.exe", "ajustes.ini",
+                  "modelos/models--a--b/snapshots/1/model.safetensors", "preajustes_respaldo/dxo_antes_de_RawFlow.json"):
+            assert (datos / x).is_file(), x
+        assert not fuera(s) and not (s["lib"].parents[1]).exists(), fuera(s)
+        assert [p.name for p in s["temp"].iterdir()] == ["mio.txt"] and [p.name for p in s["dxo"].iterdir()] == ["ProcessingPresets.json"]
+        ia = datos / "IA local"
+        base = ia / "pythons/cpython-3.15.3-windows-x86_64-none"
+        cfg = (ia / "python/pyvenv.cfg").read_text(encoding="utf-8")
+        assert cfg == f"home = {base}\nuv = 0.14.0\nversion_info = 3.15\n", cfg
+        assert (ia / "python/Scripts/python.exe").read_bytes() == b"lanzador de python"
+        assert (base / "python.exe").read_bytes() == b"python de verdad"
+        corto = ia / "pythons/cpython-3.15-windows-x86_64-none"
+        assert os.path.isjunction(corto) and os.path.samefile(corto, base)
+        a = core.user_settings()
+        assert a.fileName().replace("/", "\\") == str(datos / "ajustes.ini")
+        assert a.value("autorun", True, type=bool) is False and int(a.value("pasos_version")) == 3
+        assert a.value("pasos_apagados") == "Imagen AI,Selección IA" and list(a.value("nombres_recientes")) == ["Ana y Luis", "Boda, segunda"]
+        import winreg
+        with contextlib.suppress(FileNotFoundError):
+            winreg.OpenKey(winreg.HKEY_CURRENT_USER, clave).Close()
+            raise AssertionError("los ajustes siguen en el registro")
+    # 1. El mismo disco y otro: todo dentro. Repetirlo no cambia nada
+    for otro in (False, True):
+        with equipo(f"carpeta_{otro}", otro) as (_d, s, datos):
+            dicho = []
+            r = C.traer(lambda f, t: dicho.append((f, t)))
+            assert not r.fallos and not r.quedan, r.fallos
+            entero(s, datos)
+            assert dicho[-1][0] == 1.0 and C.grande("IA local") == datos / "IA local"
+            assert not C.traer().traidos and not C.traer().fallos
+            assert not [p for p in datos.rglob("*") if p.name.endswith((".trayendo", ".nuevo"))]
+    # (y los registros que Inno Setup deja en %TEMP%: el de la última instalación de RawFlow, con los suyos; los demás suyos, fuera; los ajenos, como estaban)
+    with equipo("carpeta_registros") as (_d, s, datos):
+        def inno(n, exe, instala, hace):
+            p = s["temp"] / f"Setup Log 2026-12-24 #{n:03d}.txt"
+            p.write_text(f"2026-12-24 00:59:23.101   Log opened. (Time zone: UTC-06:00)\n2026-12-24 00:59:23.101   Original Setup EXE: D:\\Mis descargas\\{exe}\n"
+                         + ("2026-12-24 00:59:24.127   Starting the installation process.\n" if instala else ""), encoding="utf-8-sig")
+            os.utime(p, (time.time() - hace, time.time() - hace))
+            return p.name
+        inno(1, "RawFlow 5.44 para Windows (Instalador).exe", True, 900)
+        inno(2, "RawFlow 5.45 para Windows (Instalador).exe", True, 500)
+        inno(3, "RawFlow 5.45 para Windows (Instalador).exe", False, 100)             # (la ventana: ese no instaló nada)
+        ajeno = inno(4, "Otra cosa.exe", True, 50)
+        assert not C.traer().fallos and sorted(p.name for p in s["temp"].iterdir()) == sorted([ajeno, "mio.txt"])
+        assert "RawFlow 5.45" in (datos / "instalacion.log").read_text(encoding="utf-8-sig")
+    # 2. Otro disco: la copia sale mal, y luego se corta a mitad. No se borra nada, la IA se usa desde donde estaba, y al repetir acaba
+    with equipo("carpeta_falla", True) as (_d, s, datos):
+        suma, n = C._suma, [0]
+
+        def mala(p):
+            n[0] += 1
+            return 1 if p.name.startswith("model.safetensors") else suma(p)
+        with mock.patch.object(C, "_suma", mala):
+            r = C.traer()
+        assert n[0] and any("model.safetensors" in x or "modelos" in x for x in r.fallos) and r.quedan > 0, r.fallos
+        modelo = s["local"] / "modelos/models--a--b/snapshots/1/model.safetensors"
+        assert modelo.stat().st_size == 300_000 and C.grande("modelos") == s["local"] / "modelos" and not (datos / "modelos").exists()
+        r = C.traer(parar=lambda: True)
+        assert r.quedan and modelo.is_file()
+        # …y sin sitio en el disco nuevo, ni se empieza
+        with mock.patch.object(C.shutil, "disk_usage", lambda p: type("U", (), {"free": 10_000})()):
+            r = C.traer()
+        assert any("libres" in x for x in r.fallos) and r.quedan and modelo.is_file(), r.fallos
+        r = C.traer()
+        assert not r.fallos, r.fallos
+        entero(s, datos)
+    # 3. Al abrir RawFlow (sin barra) lo grande de otro disco se queda para el instalador; lo demás sí entra
+    with equipo("carpeta_rapido", True) as (_d, s, datos):
+        with mock.patch.object(C, "RAPIDO_MB", 0.1):
+            r = C.traer(rapido=True)
+        assert r.quedan >= 300_000 and (datos / "registro.log").is_file() and (s["local"] / "modelos").is_dir() and not r.fallos, (r.quedan, r.fallos)
+    # 4. Ya había algo en la carpeta nueva: los registros se suman, lo igual no se repite y lo distinto se guarda con otro nombre
+    with equipo("carpeta_mezcla") as (_d, s, datos):
+        (datos / "registro.log").write_text("línea nueva\n", encoding="utf-8")
+        (datos / "tiempos.csv").write_text("fecha,fase\n2,sel\n", encoding="utf-8")
+        (datos / "historial.json").write_text("[2]", encoding="utf-8")
+        (datos / "seleccion_cache.sqlite").write_bytes(b"cache")
+        assert not C.traer().fallos
+        assert (datos / "registro.log").read_text(encoding="utf-8") == "línea de antes: ñandú\nlínea nueva\n"
+        assert (datos / "tiempos.csv").read_text(encoding="utf-8") == "fecha,fase\n1,dxo\n2,sel\n"
+        assert (datos / "historial.json").read_text(encoding="utf-8") == "[2]"
+        assert (datos / "historial (de antes).json").read_text(encoding="utf-8") == "[1]" and not (datos / "seleccion_cache (de antes).sqlite").exists()
+        assert not fuera(s)
+    # 5. De una carpeta elegida a otra (cambiar de disco): se trae «Datos» y de la vieja solo se quita lo de RawFlow
+    with equipo("carpeta_cambia") as (d, s, datos):
+        assert not C.traer().fallos
+        vieja, nueva = datos.parent, d / "E/Mi RawFlow"
+        (vieja / "_internal").mkdir()
+        for p in (vieja / "RawFlow.exe", vieja / "_internal/a.dll", vieja / "unins000.exe", vieja / "unins000.dat", vieja / "MIS FOTOS.jpg"):
+            p.write_bytes(b"x")
+        for p in (nueva / "Datos", nueva / "_internal"):
+            p.mkdir(parents=True)
+        (nueva / "RawFlow.exe").write_bytes(b"x")
+        avance = d / "avance.txt"
+        with mock.patch.dict(os.environ, {"RAWFLOW_DATOS": str(nueva / "Datos")}), mock.patch.object(C, "raiz", lambda: nueva):
+            assert C.mudar(["RawFlow.exe", "--mudar", "--desde", str(vieja), "--avance", str(avance)]) == 0
+            entero(s, nueva / "Datos")
+        assert avance.read_text(encoding="mbcs") == "fin|" and [p.name for p in vieja.iterdir()] == ["MIS FOTOS.jpg"], list(vieja.iterdir())
+        assert "IA local" in (nueva / "Datos/mudanza.log").read_text(encoding="utf-8")
+        # …y si alguien mueve la carpeta a mano (o el disco cambia de letra), la IA se pone al día sola
+        otra = d / "F"
+        otra.mkdir()
+        os.rename(nueva, otra / "RawFlow")
+        with mock.patch.dict(os.environ, {"RAWFLOW_DATOS": str(otra / "RawFlow/Datos")}), mock.patch.object(C, "raiz", lambda: otra / "RawFlow"):
+            assert not C.al_abrir().fallos
+            entero(s, otra / "RawFlow/Datos")
+
+
+@prueba("(24-dic-2026) Dónde va todo: con el .exe instalado, en «Datos», a su lado; el recién compilado (sin «Datos») nunca se lleva lo del "
+        "usuario; las cuentas, en un archivo cifrado de esa carpeta; y ningún módulo vuelve a escribir en AppData, el registro o %TEMP%",
+        solo_win="la carpeta elegida al instalar es de Windows")
+def carpeta_nada_fuera():
+    import re
+    import subprocess
+    from unittest import mock
+    from rawflow import carpeta as C, cuentas
+    d = td.fresh("carpeta_donde")
+    exe = d / "RawFlow/RawFlow.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"x")
+    with mock.patch.object(C.sys, "frozen", True, create=True), mock.patch.object(C.sys, "executable", str(exe)), \
+            mock.patch.dict(os.environ, {"RAWFLOW_SIN_APPS": "0", "APPDATA": str(d / "Roaming"), "LOCALAPPDATA": str(d / "Local")}), \
+            mock.patch.object(C, "_FICHA", [None]):
+        assert C.raiz() is None and not C.nueva() and C.datos() == d / "Roaming/RawFlow" and C.al_abrir().traidos == []      # el de «dist»
+        assert C.grande("modelos") == d / "Local/RawFlow/modelos"
+        (exe.parent / "Datos").mkdir()                                                                                     # lo crea el instalador
+        assert C.raiz() == exe.parent and C.datos() == exe.parent / "Datos" and C.temporal() == exe.parent / "Datos/temporal"
+        assert core.diag_dir() == exe.parent / "Datos/diagnostico" and core.event_mark_path().parent == exe.parent / "Datos"
+        assert core._batch_dirs()[0] == C.temporal() and core._batch_dirs()[1] != C.temporal()
+        e = C.entorno({"PATH": "x"})
+        assert e["PATH"] == "x" and all(str(exe.parent) in e[k] and e[k].isascii() for k in ("TEMP", "TMP", "HF_HOME", "TORCH_HOME", "CUDA_CACHE_PATH"))
+        # las cuentas: cifradas en la carpeta; las de la bóveda de Windows se traen y se quitan de allí
+        boveda = {"imagen": ("ana@correo.com", "S3creta ñ"), "dxo": ("luis@correo.com", "otra")}
+        with mock.patch.object(cuentas, "_testing", lambda: False), mock.patch.object(cuentas, "_delete_vault", lambda k: boveda.pop(k, None) is not None), \
+                mock.patch.object(cuentas, "_read_vault", lambda k, con: boveda.get(k)):
+            assert cuentas.save("dxo", "nuevo@correo.com", "la buena") and cuentas.load("dxo") == ("nuevo@correo.com", "la buena")
+            cuentas.traer()
+            assert not boveda and cuentas.load("imagen") == ("ana@correo.com", "S3creta ñ") and cuentas.load("dxo")[1] == "la buena"
+            f = exe.parent / "Datos/cuentas.dat"
+            assert b"correo" not in f.read_bytes() and "S3creta".encode("utf-16-le") not in f.read_bytes()
+            assert cuentas.email("imagen") == "ana@correo.com" and cuentas.delete("imagen") and cuentas.load("imagen") is None
+            f.write_bytes(b"de otro equipo")                                      # no se puede descifrar: como si no hubiera, y no se pisa
+            assert cuentas.load("dxo") is None and cuentas.save("dxo", "a@b.com", "c") and cuentas.load("dxo") == ("a@b.com", "c")
+            assert f.with_suffix(".ilegible").read_bytes() == b"de otro equipo" and "RawFlow" in cuentas.donde()
+    # en vivo: AppData y la carpeta del usuario son trampas; lo que guarda RawFlow por muchos caminos tiene que quedar dentro
+    t = d / "trampa"
+    for x in ("AppData/Roaming", "AppData/Local", "Desktop", "Temp"):
+        (t / x).mkdir(parents=True)
+    raiz = Path(core.__file__).resolve().parents[1]
+    code = ("import os, sys, tempfile\nfrom pathlib import Path\n"
+            "from rawflow import carpeta, core\ncarpeta.preparar()\n"
+            "from PySide6.QtWidgets import QApplication\napp = QApplication([])\n"
+            "from rawflow import seleccion, informe, timing, cuentas, imagen, imagen_win, retouch_engine, programas_admin, preajustes, ux, update, problemas\n"
+            "from rawflow.ui.iconos import qta\nfrom rawflow import app as ra\n"
+            "assert not qta.icon('ph.gear').pixmap(32, 32).isNull()\n"
+            "s = core.user_settings(); s.setValue('x', 1); s.sync()\n"
+            "core.event_mark(Path('Boda')); core.diag_dir().mkdir(parents=True); seleccion._append('a.jsonl', [{}]); (seleccion._data_dir() / 'b').touch()\n"
+            "tempfile.mkdtemp(); (informe.data_dir() / 'c').touch(); imagen.set_api_key('clave')\n"
+            "sitios = [ra.MainWindow.LOG, timing.HIST, imagen_win.WORK, imagen_win.HIST, imagen_win.WARM_DIR, retouch_engine.WORK, retouch_engine.PACE_FILE,\n"
+            "          programas_admin.download_dir(), core.event_mark_path(), core._batch_dirs()[0], preajustes.backup_dir(), Path(tempfile.gettempdir())]\n"
+            "mal = [str(p) for p in sitios if not Path(p).is_relative_to(carpeta.datos())]\nassert not mal, mal\nprint('BIEN', flush=True)\nos._exit(0)\n")
+    env = dict(os.environ, RAWFLOW_SIN_APPS="1", RAWFLOW_DATOS=str(d / "Elegida/Datos"), QT_QPA_PLATFORM="offscreen", PYTHONPATH=str(raiz),
+               APPDATA=str(t / "AppData/Roaming"), LOCALAPPDATA=str(t / "AppData/Local"), USERPROFILE=str(t), HOME=str(t), TEMP=str(t / "Temp"),
+               TMP=str(t / "Temp"), PYTHONDONTWRITEBYTECODE="1")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=d, timeout=150)
+    assert p.returncode == 0 and "BIEN" in p.stdout, p.stderr[-1500:]
+    assert not [x for x in t.rglob("*") if x.is_file()], [str(x.relative_to(t)) for x in t.rglob("*") if x.is_file()]
+    # y en el código: nadie arma por su cuenta una ruta de RawFlow en AppData, en «Library» o en el registro
+    malos = []
+    for f in sorted((raiz / "rawflow").rglob("*.py")):
+        rel = f.relative_to(raiz / "rawflow").as_posix()
+        if rel.startswith("mac/") or rel == "carpeta.py" or "__pycache__" in rel:
+            continue
+        for i, ln in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            hecho = "" if re.search(r"%(LOCAL)?APPDATA%", ln) else ln.split("#", 1)[0]          # (%APPDATA% solo sale en los comentarios)
+            if re.search(r"(APPDATA|expanduser|Path\.home\(\)|USERPROFILE).*[\"'/]RawFlow\b", hecho) or \
+                    (re.search(r"^\s*import qtawesome", hecho) and rel != "ui/iconos.py"):
+                malos.append(f"{rel}:{i} {ln.strip()[:110]}")
+    # las del Mac (clip_win, ia_mac, Stage Manager, limpieza de Arams) y las de Linux (la clave de Imagen); ni una más
+    from collections import Counter
+    vale = {"clip_win.py": 1, "ia_mac.py": 1, "nucleo/pipeline.py": 2, "pasos/imagen.py": 2}
+    assert Counter(m.split(":", 1)[0] for m in malos) == vale, malos
+
+
+@prueba("(24-dic-2026) El instalador: pregunta la carpeta siempre, trae lo de antes, y al desinstalar SOLO borra lo de RawFlow, por su nombre: "
+        "nunca la carpeta entera, que la elige la persona y puede tener dentro sus fotos")
+def instalador_no_borra_lo_tuyo():
+    import re
+    from rawflow import carpeta as C
+    raiz = Path(core.__file__).resolve().parents[1]
+    t = (raiz / "windows/RawFlow.iss").read_text(encoding="utf-8-sig")
+    assert not re.findall(r"[\x00-\x08\x0b-\x1f]", t)                      # (una «\v» o «\r» comida al editarlo)
+    activo = "\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith(";"))
+    for linea in ("DisableDirPage=no", "UninstallLogMode=overwrite", "AllowRootDirectory=no", "AllowNetworkDrive=no", "PrivilegesRequired=lowest",
+                  'Name: "{app}\\Datos"; Flags: uninsneveruninstall', 'Excludes: "\\Datos"'):
+        assert linea in activo, linea
+    # ninguna orden de borrar alcanza a la carpeta entera ni a «Datos» sin preguntar
+    borra = re.findall(r'^Type: (\w+); Name: "([^"]+)"(?:; Check: (\w+))?', activo, re.M)
+    assert borra
+    for tipo, que, si in borra:
+        assert que not in ("{app}", "{app}\\", "{app}\\*", "{app}\\Datos"), que
+        assert que in ("{app}\\_internal", "{app}\\Datos\\temporal") or si == "EsLaDeSiempre", (tipo, que, si)
+    codigo = activo[activo.index("[Code]"):]
+    assert re.findall(r"DelTree\(([^,]+),", codigo) == ["ExpandConstant('{app}\\Datos')"] and "if QuitarDatos then\n      DelTree" in codigo
+    assert "MB_YESNO or MB_DEFBUTTON2) = IDYES);" in codigo                # (borrar los datos: «No», si solo se pulsa Intro)
+    # la misma ficha en el instalador y en el programa, y el instalador llama a lo que trae lo de antes
+    guid = re.findall(r'#define AppGuid "([^"]+)"', activo)
+    assert len(guid) == 2 and guid[0] != guid[1] and C.FICHA.endswith("{" + guid[1] + "}_is1"), guid
+    assert "'--mudar --avance \"'" in codigo and "--desde" in codigo and "#ifdef PRUEBA\n  Args := Args + ' --prueba';" in codigo
+    assert '"--mudar" in sys.argv' in (raiz / "RawFlow.py").read_text(encoding="utf-8")
+    mac = (raiz / "build_mac.sh").read_text(encoding="utf-8")
+    assert re.search(r"for f in __init__ carpeta core ", mac)              # (la IA local del Mac lleva copia de lo que importa core)
+    # la ventana (windows/ventana): sale solo al abrirlo a mano —una actualización en silencio no pasa por ella—, y si no se puede enseñar, el asistente
+    archivos = [ln for ln in activo[activo.index("[Files]"):].splitlines()[1:] if ln.strip()]
+    assert archivos[0] == 'Source: "{#Ventana}"; Flags: dontcopy noencryption', archivos[0]
+    puerta = codigo[codigo.index("function InitializeSetup"):codigo.index("function HastaCero")]
+    assert "  Result := True;\n  if WizardSilent or" in puerta and "Result := R <> 0;" in puerta and puerta.index("Exit;") < puerta.index("ExtractTemporaryFile")
+    ventana = (raiz / "windows/ventana/Equipo.cs").read_text(encoding="utf-8")
+    for x in ("copia.txt", "mudanza.txt", "motivo.txt"):                    # los dos se dejan las mismas notas, con las mismas reglas
+        assert x in codigo and x in ventana, x
+    for x in ("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ABRIR=0 /DIR=", " /AVANCE=", " /LOG="):
+        assert x in ventana, x
+    assert "{param:AVANCE|}" in codigo and "{param:ABRIR|1}" in codigo and guid[1] in ventana
+    assert re.search(r"MaxRuta = (\d+);", codigo).group(1) == re.search(r"MAX_RUTA = (\d+);", ventana).group(1)
+    assert re.search(r"  GB = (\d+);", codigo).group(1) == re.search(r"PROGRAMA = (\d+);", ventana).group(1)
+    ps = (raiz / "windows/build_windows.ps1").read_text(encoding="utf-8-sig")
+    assert 0 < ps.index("ventana\\compila.ps1") < ps.index("& $iscc") and "Instalar RawFlow.exe" in ps and "Instalar RawFlow.exe" in activo
+
+
+@prueba("(24-dic-2026, «hazlo así el instalador») La ventana del instalador se compila con lo que trae Windows y dibuja sus pantallas; dice antes de "
+        "empezar por qué no vale una carpeta; con un evento en marcha no deja seguir; y al instalar cuenta por dónde va y qué falló, con palabras",
+        solo_win="la ventana es de Windows")
+def ventana_del_instalador():
+    import json
+    import shutil
+    import subprocess
+    import tempfile
+    import winreg
+    from concurrent.futures.thread import ThreadPoolExecutor
+    raiz = Path(core.__file__).resolve().parents[1]
+    if not Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe").exists():
+        raise Saltada("no está el csc.exe de .NET Framework")
+    d = Path(tempfile.mkdtemp(prefix="rf"))                                # (corta: la ruta de una carpeta también se mira)
+    ficha = rf"Software\RawFlow-pruebas-{os.getpid()}"
+    exe = d / "v" / "Instalar RawFlow.exe"
+    env = dict(os.environ, LOCALAPPDATA=str(d / "L"), APPDATA=str(d / "R"), OneDrive=str(d / "Nube"), PYTHONDONTWRITEBYTECODE="1")
+
+    def corre(*a, **k):
+        return subprocess.run([str(x) for x in a], capture_output=True, text=True, encoding="utf-8", errors="replace", env=dict(env, **k), timeout=90)
+
+    def mira(carpeta):
+        p = corre(exe, "--ficha", ficha, "--version", "5.45", "--mira", carpeta)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+    try:
+        ps = shutil.which("pwsh") or shutil.which("powershell")
+        p = corre(ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", raiz / "windows/ventana/compila.ps1", "-Salida", exe, "-Version", "5.45", "-Pruebas")
+        assert p.returncode == 0 and exe.stat().st_size > 300_000, p.stdout + p.stderr
+        # nueva: cada disco propone su «RawFlow», y nada más que decir
+        j = mira(d / "Nueva")
+        assert (j["ruta"], j["no"], j["muda"], j["previa"], j["evento"]) == (str(d / "Nueva"), None, False, None, None), j
+        assert j["discos"] and all(x.endswith("\\RawFlow") for x in j["discos"]), j
+        # ya instalada en otra carpeta, con su historial: se muda, y cuenta los eventos terminados (uno repetido, una vez; lo rescatado, suma)
+        vieja = d / "Vieja"
+        for x in ("_internal", "Datos", "sub"):
+            (vieja / x).mkdir(parents=True)
+        (vieja / "RawFlow.exe").write_bytes(b"x")
+        hist = [{"carpeta": "C:/Boda", "fotos": 500, "ok": True}, {"carpeta": "C:/boda", "fotos": 682, "ok": True}, {"carpeta": "C:/Boda", "fotos": 150, "ok": True, "parcial": True},
+                {"carpeta": "C:/XV", "fotos": 300, "ok": True}, {"carpeta": "C:/Mal", "fotos": 90, "ok": False}]
+        (vieja / "Datos/historial.json").write_text(json.dumps(hist), encoding="utf-8")
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, ficha) as k:
+            winreg.SetValueEx(k, "InstallLocation", 0, winreg.REG_SZ, str(vieja) + "\\")
+            winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, "5.46")
+        j = mira(d / "Nueva")
+        assert j["muda"] and not j["aqui"] and j["no"] is None and "5.46" in j["aviso"], j
+        j = mira(vieja)
+        assert (j["aqui"], j["muda"], j["no"], j["eventos"], j["fotos"]) == (True, False, None, 2, 682 + 150 + 300), j
+        # otro programa con archivos de RawFlow abiertos (Bridge se quedaba con sus DLL): se dice cuál antes de empezar, y no deja RawFlow rota a medias
+        (vieja / "_internal/algo.dll").write_bytes(b"x")
+        otro = subprocess.Popen([sys.executable, "-c", f"f = open(r'{vieja / '_internal/algo.dll'}', 'rb'); print('ya', flush=True); input()"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            otro.stdout.readline()
+            assert "python" in (mira(vieja)["ocupan"] or "").lower()
+            p = corre(exe, "--ficha", ficha, "--instalador", d / "no-se-lanza.exe", "--instala", vieja)
+            assert p.returncode == 1 and "tiene abiertos archivos de RawFlow" in p.stdout, p.stdout
+        finally:
+            otro.communicate("\n", timeout=20)
+        assert mira(vieja)["ocupan"] is None
+        # las que no valen, dicho con palabras; una con otras cosas dentro no se mezcla
+        (d / "Tuyas").mkdir()
+        (d / "Tuyas/foto.jpg").write_bytes(b"x")
+        assert mira(d / "Tuyas")["ruta"] == str(d / "Tuyas/RawFlow") and mira(d / "Tuyas")["no"] is None
+        (d / "Tuyas/RawFlow").mkdir()
+        (d / "Tuyas/RawFlow/otra.jpg").write_bytes(b"x")
+        libre = next(f"{c}:\\" for c in "ZYXWVUTSRQ" if not os.path.exists(f"{c}:\\"))
+        casos = ((d / "Tuyas", "con otras cosas"), (vieja / "sub/RawFlow", "dentro de la que ya tiene"), (d / ("a" * 80), "demasiado larga"),
+                          (d / "Nube/RawFlow", "OneDrive"), (libre + "RawFlow", "no es un disco"), (r"\\servidor\cosas\RawFlow", "red no vale"))
+        with ThreadPoolExecutor(6) as varias:                                      # (a la vez: cada una tarda medio segundo en arrancar)
+            for (que, dice), j in zip(casos, varias.map(lambda c: mira(c[0]), casos)):
+                assert dice in (j["no"] or ""), (que, j)
+        assert sorted(x.name for x in d.iterdir()) == ["Tuyas", "Vieja", "v"]      # mirar no deja nada
+        # un evento en marcha (este Python): lo dice; de un proceso que ya no existe, no
+        marca = vieja / "Datos/evento_en_marcha.json"
+        marca.write_text(json.dumps({"pid": os.getpid(), "evento": "Boda - 12 dic"}), encoding="utf-8")
+        assert mira(d / "Nueva")["evento"] == "Boda - 12 dic"
+        falso = d / "falso.cmd"
+        falso.write_text(f'@"{sys.executable}" "{d / "falso.py"}" %*\n', encoding="mbcs")
+        (d / "falso.py").write_text(
+            "import os, sys, time\nfrom pathlib import Path\n"
+            "a = {x[1:x.index('=')]: x[x.index('=') + 1:].strip('\"') for x in sys.argv[1:] if '=' in x}; n = Path(a['AVANCE']); como = os.environ['FALSO']\n"
+            "assert '/VERYSILENT' in sys.argv and a['ABRIR'] == '0' and n.is_dir(), sys.argv\n"
+            "(n / 'copia.txt').write_text('500'); Path(a['LOG']).write_text('registro. CreateFile falló; código 112.' if como == 'lleno' else 'registro', encoding='utf-8'); time.sleep(.3)\n"
+            "if como == 'motivo': (n / 'motivo.txt').write_text('Ahí no se puede.', encoding='utf-8-sig'); sys.exit(1)\n"
+            "if como in ('lleno', 'parado'): sys.exit(5)\n"
+            "Path(a['DIR'], 'Datos').mkdir(parents=True, exist_ok=True)\n"
+            "if como != 'mudo':\n    (n / 'mudanza.txt').write_text('400|1.2 GB de 3.0 GB', encoding='mbcs'); time.sleep(.3)\n"
+            "    (n / 'mudanza.txt').write_text('fin|' + ('«IA local»: en uso' if como == 'queda' else ''), encoding='mbcs')\n", encoding="utf-8")
+
+        def instala(como):
+            suyo = d / f"v-{como}" / exe.name                                      # (cada una con su copia: las notas van a su lado)
+            suyo.parent.mkdir(exist_ok=True)
+            shutil.copyfile(exe, suyo)
+            p = corre(suyo, "--ficha", ficha, "--instalador", falso, "--instala", d / f"Nueva-{como}", FALSO=como)
+            assert not (suyo.parent / "avance").exists(), "deja sus notas"
+            return p.returncode, [ln.split("\t", 1) for ln in p.stdout.splitlines()]
+        c, ev = instala("bien")
+        assert c == 1 and "Boda - 12 dic" in ev[-1][1] and not (d / "Nueva-bien").exists(), ev    # (el evento empezó justo al pulsar)
+        marca.write_text(json.dumps({"pid": 4, "evento": "Boda - 12 dic"}), encoding="utf-8")
+        assert mira(d / "Nueva")["evento"] is None
+        with ThreadPoolExecutor(6) as varias:
+            res = dict(zip(("bien", "queda", "mudo", "motivo", "lleno", "parado"), varias.map(instala, ("bien", "queda", "mudo", "motivo", "lleno", "parado"))))
+        c, ev = res["bien"]
+        que = [a for i, (a, _) in enumerate(ev) if not i or ev[i - 1][0] != a]
+        assert c == 0 and que[:2] == ["CORTE", "PASO"] and ["PASO", "2"] in ev and ["DETALLE", "1.2 GB de 3.0 GB"] in ev and ev[-1][0] == "FIN" and "QUEDA" not in que, ev
+        assert (d / "Nueva-bien/Datos/instalacion.log").read_text(encoding="utf-8") == "registro"
+        assert [b for a, b in res["queda"][1] if a == "QUEDA"][0].startswith("Falta traer algo: «IA local»: en uso. No se perdió nada")
+        assert "no contestó" in [b for a, b in res["mudo"][1] if a == "QUEDA"][0]
+        for como, dice in (("motivo", "Ahí no se puede."), ("lleno", "Se llenó el disco"), ("parado", "La RawFlow que ya tienes sigue igual")):
+            c, ev = res[como]
+            assert c == 1 and ev[-1][0] == "FALLO" and dice in ev[-1][1], (como, ev)
+        # y las pantallas, dibujadas de verdad: blanca la de los discos, del color del disco la de la carpeta y mango la del final
+        from PySide6.QtGui import QImage
+        p = corre(exe, "--cuadros", d / "c", "--demo", "mudar", "--solo", "80,165,470", "--ancho", "540")
+        assert p.returncode == 0, p.stderr
+        for n, color in (("0080", (255, 255, 255)), ("0165", (0x34, 0x47, 0x9E)), ("0470", (0xFF, 0xC9, 0x3D))):
+            im = QImage(str(d / "c" / f"{n}.jpg"))
+            px = im.pixelColor(8, 300)
+            assert (im.width(), im.height()) == (540, 320) and all(abs(a - b) < 12 for a, b in zip((px.red(), px.green(), px.blue()), color)), (n, px.name())
+            assert len({im.pixelColor(x, y).name() for x in range(0, 540, 9) for y in range(0, 320, 9)}) > 60, n      # (hay dibujo, no un fondo liso)
+    finally:
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, ficha)
+        except OSError:
+            pass
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@prueba("(24-dic-2026) Tres caídas raras, una de cada muchas: con la ventana ya cerrada no empieza a leerse ninguna memoria, y la que se quitó a "
+        "medias también se espera (Qt cerraba RawFlow de golpe); los hilos de la Selección no leen a la vez su primer modelo (OpenCV fallaba con "
+        "«Unsupported operator type PRELU»); y los programas que abre RawFlow no heredan su carpeta de DLL (Bridge bloqueaba el instalador)")
+def tres_caidas_raras():
+    import subprocess
+    import threading
+    from unittest import mock
+    from rawflow import app as ra, seleccion_win as W
+    app = _qt_app()
+    d = td.fresh("caidas")
+    td.write(d / "E/DCIM/A.ARW", b"x" * 40)
+    E = str(d / "E")
+    suelta, dentro = threading.Event(), threading.Event()
+
+    def lenta(*a, **k):                                                    # una memoria que tarda en contestar
+        dentro.set()
+        suelta.wait(20)
+        return []
+    unidad = lambda: [core.Drive(E, "E", "exfat", 1, 0, True, "v")]        # noqa: E731
+    w = ra.MainWindow()
+    try:
+        with mock.patch.object(core, "scan_drive", lenta), mock.patch.object(core, "list_drives", lambda: []):
+            w._drives_changed(unidad())
+            assert dentro.wait(10) and len(w.scanners) == 1
+            hilo = next(iter(w.scanners.values()))
+            w._drives_changed([])                                          # la quitan a medias: ya no está en ninguna lista…
+            assert not w.scanners and hilo.isRunning() and hilo in w._hilos() and w.threads_alive()
+            threading.Timer(0.6, suelta.set).start()
+            w.shutdown()                                                   # …y aun así se la espera
+            assert not w.threads_alive()
+            w._drives_changed(unidad())                                    # un aviso que llegó tarde
+            w._scan(E)
+            assert not w.scanners and not w.threads_alive()
+    finally:
+        suelta.set()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    # los modelos: la primera lectura va sola, las demás a la vez
+    a_la_vez, maximo, orden = [0], [0], []
+
+    class Cv:
+        class dnn:
+            @staticmethod
+            def readNetFromTFLite(datos):
+                a_la_vez[0] += 1
+                maximo[0] = max(maximo[0], a_la_vez[0])
+                orden.append(a_la_vez[0])
+                time.sleep(0.05)
+                a_la_vez[0] -= 1
+                return datos
+    with mock.patch.object(W, "_tflite_listo", [False]):
+        hs = [threading.Thread(target=W._lee_tflite, args=(Cv, k)) for k in range(8)]
+        [h.start() for h in hs]
+        [h.join() for h in hs]
+        assert orden[0] == 1 and len(orden) == 8 and W._tflite_listo[0]
+        seguidas = maximo[0]
+        hs = [threading.Thread(target=W._lee_tflite, args=(Cv, k)) for k in range(8)]
+        [h.start() for h in hs]
+        [h.join() for h in hs]
+        assert maximo[0] >= max(2, seguidas), "las siguientes, a la vez"
+    fuente = Path(W.__file__).read_text(encoding="utf-8")
+    assert fuente.count("dnn.readNetFromTFLite(") == 2, "todas las lecturas pasan por _lee_tflite"
+    # la carpeta de DLL
+    if sys.platform == "win32":
+        code = ("import ctypes, subprocess, sys\nfrom rawflow import carpeta\nk = ctypes.windll.kernel32\n"
+                "def cual():\n    b = ctypes.create_unicode_buffer(300); k.GetDllDirectoryW(300, b); return b.value\n"
+                "hijo = [sys.executable, '-c', 'import ctypes; b = ctypes.create_unicode_buffer(300); ctypes.windll.kernel32.GetDllDirectoryW(300, b); print(b.value)']\n"
+                "ve = lambda: subprocess.run(hijo, capture_output=True, text=True).stdout.strip()\n"
+                "k.SetDllDirectoryW(sys.argv[1]); antes = ve(); sys.frozen = True; carpeta.preparar(); print([antes, ve(), cual()])\n")
+        p = subprocess.run([sys.executable, "-c", code, str(d)], capture_output=True, text=True, encoding="utf-8", timeout=90,
+                           env=dict(os.environ, PYTHONPATH=str(Path(core.__file__).resolve().parents[1]), RAWFLOW_DATOS=str(d / "Datos")))
+        assert p.stdout.strip() == str([str(d), "", str(d)]), p.stdout + p.stderr[-800:]
+
+
+@prueba("(24-dic-2026, «sigue puliendo más la interfaz del programa y sus animaciones») El inicio y Ajustes: las teclas se hunden y su canto sigue todo "
+        "el contorno, «Empezar» cuenta sin bailar, en la tarjeta nada se monta encima de nada, la barra de tiempos llena su ancho, la marca de la "
+        "pestaña se desliza desde donde esté, y la fila de cada programa cabe con sus dos avisos")
+def interfaz_pulida():
+    from unittest import mock
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QFontMetrics, QImage
+    app = _qt_app()
+    from rawflow import app as ra, programas_admin as pa, theme as T
+    from rawflow.ui import piezas
+    from rawflow.widgets import DriveCard, SwitchButton, font
+
+    def pump(secs):
+        fin_ = time.monotonic() + secs
+        while time.monotonic() < fin_:
+            app.processEvents()
+            time.sleep(0.004)
+
+    def imagen(w):
+        im = QImage(w.size(), QImage.Format.Format_RGB32)
+        im.fill(0)
+        w.render(im)
+        return im
+    # las teclas
+    b = piezas.KeyPill("  Boda")
+    b.resize(b.sizeHint())
+    b.show()
+    pump(0.02)
+    im = imagen(b)
+    canto = [im.pixelColor(x, b.height() - 3).lightness() for x in range(b.width() // 3, 2 * b.width() // 3, 4)]
+    assert max(canto) < 30, canto                                                     # el canto, por debajo, a todo lo ancho
+    b.setDown(True)
+    b._mira()
+    pump(0.15)
+    assert b._baja > 0.95
+    b.setDown(False)
+    b.setChecked(True)
+    b._mira()
+    pump(0.4)
+    assert abs(b._baja - 0.72) < 0.02 and b._lima > 0.98 and imagen(b).pixelColor(b.width() // 2, 12).green() > 200
+    assert b.sizeHint().width() >= 26 + 29 + QFontMetrics(b._letra).horizontalAdvance("Boda")
+    # «Empezar»: mientras entra el color cuenta con las mismas cifras (centrado, no baila); text() es siempre el de verdad
+    g = piezas.GoButton("Empezar  ·  1,044 fotos")
+    with mock.patch.object(g, "fill_k", lambda: 0.5):
+        assert g._rotulo() == "Empezar  ·  1,022 fotos" and g.text() == "Empezar  ·  1,044 fotos"
+    assert g._rotulo() == g.text()
+    g.setEnabled(False)
+    g.resize(380, 64)
+    g.show()
+    g.espera("leyendo")
+    pump(0.05)
+    assert g._reloj.isActive()
+    g.hide()
+    assert not g._reloj.isActive()                                                    # escondido no gasta
+    g.espera("")
+    g.show()
+    pump(0.02)
+    assert not g._reloj.isActive()
+    # la tarjeta: lo que no cabe se quita por orden, y nunca se monta
+    c = DriveCard(core.Drive("E:/", "NIKON Z 8", "exfat", 128 << 30, 60 << 30, True, "v"))
+    c.found_bytes, c.events, c.est, fm = int(46.7e9), 2, "≈ 7 h 16 min", QFontMetrics(font(11.5))
+    vistos = set()
+    for ancho in range(60, 420, 7):
+        t, fmt = c._pie("1,044 RAW", "ARW", fm, ancho)
+        assert fm.horizontalAdvance(t) + (fm.horizontalAdvance(fmt) + 14 if fmt else 0) <= ancho + 1, (ancho, t, fmt)
+        vistos.add(t)
+    assert t.endswith("≈ 7 h 16 min") and fmt == "ARW" and "2 eventos" in t and "1,044 RAW  ·  ≈ 7 h 16 min" in vistos
+    # la barra de tiempos: los que hay, a todo lo ancho; el que más tarda, en lima
+    s_ = piezas.TimeStrip([str(i) for i in range(8)], lambda x: f"{x:.0f} s")
+    s_.resize(380, 22)
+    s_.set_times([900, 4500, 180, 6060, 25080, 0, 420, 240])
+    tr = s_._tramos()
+    assert [i for i, _ in tr] == [0, 1, 2, 3, 4, 6, 7] and abs(tr[-1][1].right() - 380) < 1 and all(r.width() >= 5.9 for _, r in tr), tr
+    m = imagen(s_)
+    assert m.pixelColor(int(tr[4][1].center().x()), 11).name().lower() == T.ACCENT.lower()
+    assert m.pixelColor(int(tr[1][1].center().x()), 11).name().lower() != T.ACCENT.lower()
+    # la marca de la pestaña: cortada a medias, sigue desde donde está
+    rail = piezas.RailGlide()
+    rail.resize(178, 300)
+    rail.show()
+    rail.go(16, 40, False)
+    assert rail._ahora() == (16.0, 56.0)
+    rail.go(148, 40)
+    pump(0.07)
+    y0, y1 = rail._ahora()
+    assert 16 < y1 - 40 and y1 - y0 > 40, (y0, y1)                                    # (estirada: el borde de delante va primero)
+    rail.go(16, 40)
+    assert abs(rail._ahora()[0] - y0) < 25 and abs(rail._ahora()[1] - y1) < 25, (rail._ahora(), y0, y1)
+    pump(0.45)
+    assert rail._ahora() == (16.0, 56.0) and not rail._reloj.isActive()
+    # las cifras del final
+    assert piezas.Fichas._a_medias("1,044", 0.5) == "522" and piezas.Fichas._a_medias("4 h 02 min", 0.5) == "4 h 02 min"
+    assert SwitchButton("").sizeHint().width() == 46 < SwitchButton("Modo selección").sizeHint().width()
+    # en la ventana: el buscador es redondo de verdad y las páginas caben, también con dos avisos en un programa
+    w = ra.MainWindow()
+    try:
+        w.resize(1280, 820)
+        w.show()
+        with mock.patch.object(pa, "startup_items", lambda prog: ["DxO al iniciar"]):
+            w._open_menu("programas")
+            pump(0.4)
+            import re
+            r = int(re.search(r"QLineEdit#setSearch \{.*?border-radius: (\d+)px", ra.SETTINGS_QSS, re.S).group(1))
+            assert r * 2 <= w.menu_search.height(), (r, w.menu_search.height())       # (si no, Qt pinta las esquinas cuadradas)
+            for k in w.menu_tabs:
+                w._menu_tab(k)
+                pump(0.05)
+                pag = w.menu_tabs[k][1]
+                assert pag.widget().minimumSizeHint().width() <= w.MENU_W - 206 - 11, (k, pag.widget().minimumSizeHint().width())
+            pump(0.4)
+            q = next(x for x, _ in w.menu_tabs.values() if x.isChecked())
+            assert w.menu_glide._ahora() == (q.y(), q.y() + q.height())
+        w.menu.hide()
+        # «✓ Listo» no se pierde aunque a mitad llegue «quitaron la memoria»
+        ev = td.fresh("listo_queda") / "Boda - 12 dic 2026"
+        final = ra.deliver_dir(ev, w.steps_off)
+        for i in range(7):
+            td.write(final / f"Boda {i + 1:03d}.jpg", b"x")
+        w._run_t0 = time.time() - 14520
+        with mock.patch.object(core, "reveal_in_file_manager", lambda p: w._update_summary()), mock.patch.object(core, "list_drives", lambda: []):
+            w._after_finish(str(ev), "", {"descartadas": 3, "malas": {}})
+        assert w.status.full().startswith("✓  Listo: «Boda - 12 dic 2026» · 7 "), w.status.full()
+        assert [a for a, _, _ in w.fichas.fichas] == ["7", "4 h 02 min", "3"], w.fichas.fichas
+        assert [p.name for p in w._para_el_final(ev)] == ["Boda 002.jpg", "Boda 006.jpg", "Boda 004.jpg"]
+        w._hide_result()
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        for x in (b, g, c, s_, rail):
+            x.deleteLater()
+        app.processEvents()
+    assert QPointF(1, 2).x() == 1
+
+
+def _mancha(rs, reloj, W, H, runscreen, T):
+    """(Windows) La mancha de «Empezar», cuadro a cuadro."""
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtGui import QImage, QPainter, QPixmap, QRegion
+    from PySide6.QtWidgets import QWidget
+    tapadas = []
+    rs.tapado = lambda: tapadas.append(1)
+    rs.timer.stop()
+    rs.setGeometry(QRect(0, 0, W, H))
+    rs.set_step(0, "run")
+    assert rs._ola is not None and rs.ola_ms() > 500
+    rs._frame()                                                                        # aún sin su primer fotograma: no se enseña, y la ventana de
+    assert rs.windowOpacity() == 0 and not tapadas and not rs._ola_t                   # RawFlow sigue ahí (si no, se veía el escritorio)
+    img = QImage(W, H, QImage.Format.Format_RGB32)
+
+    def pinta(dt=0.0):
+        reloj[0] += dt
+        rs.render(img, QPoint(0, 0), QRegion(QRect(0, 0, W, H)), QWidget.RenderFlag(0))
+    monta = rs._render_base
+
+    def lenta(*a):                                                                     # (con el PC ocupado, montar la capa tardó 0,9 s y la mancha
+        reloj[0] += 0.9                                                                # entera se perdía en su primer fotograma)
+        return monta(*a)
+    rs._render_base = lenta
+    pinta()
+    rs._render_base = monta
+    assert rs._ola is not None and rs._ola_t == reloj[0]
+    assert img.pixelColor(900, 20).name() == "#aa2244" and img.pixelColor(300, 400).name() == "#aa2244"      # aún, lo que había
+    rs._frame()
+    assert rs.windowOpacity() == 1 and tapadas == [1]                                  # ya cubre: ahora sí se esconde la ventana, y una sola vez
+    pinta(0.15)
+    assert img.pixelColor(330, 400).name().lower() == T.ACCENT.lower() and img.pixelColor(900, 20).name() == "#aa2244"
+    radios = []
+    for _ in range(5):
+        pinta(0.05)
+        radios.append(rs._ola_ahora(reloj[0]))
+    assert all(a[0] <= b[0] and a[1] <= b[1] and b[1] < b[0] for a, b in zip(radios, radios[1:])), radios
+    c = img.pixelColor(300, 400)
+    assert c.lightness() < 60 and c.name() != "#aa2244", c.name()              # por dentro ya está la pantalla de proceso
+    entera = QPixmap(rs._base)                                                 # (rehecha a trozos en cada fotograma: igual que entera, píxel a píxel)
+    q = QPainter(entera)
+    rs._encima(q, reloj[0])
+    q.end()
+    assert entera.toImage() == rs._ola_capa.toImage()
+    assert img.pixelColor(75, 484).lightness() < 90 or rs._ola_ahora(reloj[0])[1] > 260   # (la barra del paso no asoma fuera del círculo)
+    pinta(0.5)
+    assert rs._ola is None and rs.ola_ms() == 0 and img.pixelColor(900, 20).lightness() < 60
+
+
+@prueba("(24-dic-2026) «Empezar» se abre como una mancha desde el botón y deja la pantalla de proceso, ya montada (con «Reducir movimiento», el fundido de "
+        "siempre); al acabar, tres fotos finales salen como copias en papel, nunca las de otro evento; y el historial dice cuándo, cuánto y por qué se paró")
+def mancha_copias_e_historial():
+    import types
+    from unittest import mock
+    from PySide6.QtCore import QPoint, QPointF, QRect
+    from PySide6.QtGui import QColor, QImage, QPixmap, QRegion
+    from PySide6.QtWidgets import QWidget
+    app = _qt_app()
+    from rawflow import runscreen, theme as T, ux_dialogos as D
+    from rawflow.pipeline import STEPS
+    reloj = [9000.0]
+    W, H = 960, 540
+    rs = runscreen.RunScreen(STEPS)
+    antes = QPixmap(W, H)
+    antes.fill(QColor("#AA2244"))
+    pant = types.SimpleNamespace(grabWindow=lambda _w: antes, geometry=lambda: QRect(0, 0, W, H), devicePixelRatio=lambda: 1.0)
+    with mock.patch.object(runscreen, "time", types.SimpleNamespace(monotonic=lambda: reloj[0], perf_counter=time.perf_counter, strftime=time.strftime,
+                                                                    time=time.time)):
+        try:
+            rs.target = pant
+            with mock.patch.object(T, "decorative", lambda: False):
+                rs.open("Boda", "249 fotos", 0, desde=QPointF(300, 400))
+                assert rs._ola is None and rs.ola_ms() == 0
+            rs.open("Boda", "249 fotos", 0, desde=QPointF(300, 400))
+            if sys.platform != "win32":                                                # (en el Mac, el fundido de siempre: no se repinta a trozos)
+                assert rs._ola is None and rs.ola_ms() == 0
+            else:
+                _mancha(rs, reloj, W, H, runscreen, T)
+            img = QImage(W, H, QImage.Format.Format_RGB32)
+            # las copias del final
+            d = td.fresh("copias_final")
+            rutas = []
+            for i, (w_, h_) in enumerate(((900, 600), (600, 900), (900, 600))):
+                q = QImage(w_, h_, QImage.Format.Format_RGB32)
+                q.fill(QColor.fromHsv(i * 110, 200, 220))
+                rutas.append(str(d / f"{i}.jpg"))
+                assert q.save(rutas[-1])
+            reloj[0] += 5
+            for i in range(8):
+                rs.set_step(i, "done")
+            rs.render(img, QPoint(0, 0), QRegion(QRect(0, 0, W, H)), QWidget.RenderFlag(0))
+            rs._lee_prints(rutas, rs._prints_n - 1, 1920, 1080, 1.0)                   # (las de un evento anterior)
+            assert rs._prints == []
+            rs.setGeometry(QRect(0, 0, 1920, 1080))
+            rs.fin = (True, "Listo", "249 fotos finales", reloj[0])
+            rs._lee_prints(rutas, rs._prints_n, 1920, 1080, 1.0)
+            assert len(rs._prints) == 3 and all(im.width() < 540 and im.height() < 560 for im in rs._prints)
+            gr = QImage(1920, 1080, QImage.Format.Format_RGB32)
+            reloj[0] += 3.0
+            rs.render(gr, QPoint(0, 0), QRegion(QRect(0, 0, 1920, 1080)), QWidget.RenderFlag(0))
+            L = rs._lay(1920, 1080)
+            assert gr.pixelColor(int(L["px"] + L["pw"] / 2), int(1080 * 0.47)).hsvSaturation() > 120      # la de encima, en su sitio
+            assert max(gr.pixelColor(1919, y).lightness() for y in range(200, 800, 9)) < 60               # ninguna se corta en el borde
+            # a 150 % y con un ancho impar, también la última columna (se quedaba en lima todo el evento)
+            with mock.patch.object(rs, "devicePixelRatioF", lambda: 1.5, create=True):
+                pm = rs._render_base(959, 541, 3.0, reloj[0]).toImage()
+            assert (pm.width(), pm.height()) == (1439, 812), (pm.width(), pm.height())
+            assert all(abs(pm.pixelColor(1438, y).lightness() - pm.pixelColor(1430, y).lightness()) < 6 for y in range(4, 800, 50))
+        finally:
+            rs.timer.stop()
+            rs.hide()
+            rs.deleteLater()
+    # el historial
+    ano = time.localtime().tm_year
+    assert D.history_when(f"{ano}-12-23T20:28").endswith(" 23 dic · 8:28 PM") and D.history_when("2024-01-05T00:07").endswith("5 ene 2024 · 12:07 AM")
+    assert D.history_when("sin fecha") == "sin fecha"
+    items = [{"fecha": f"{ano}-12-08T23:55", "nombre": "Boda", "carpeta": "C:/B", "fotos": 500, "segundos": 3600, "ok": True},
+             {"fecha": f"{ano}-12-09T10:00", "nombre": "Boda", "carpeta": "c:/b", "fotos": 682, "segundos": 7200, "ok": True},
+             {"fecha": f"{ano}-12-09T12:00", "nombre": "Boda", "carpeta": "C:/B", "fotos": 150, "segundos": 1800, "ok": True, "parcial": True},
+             {"fecha": f"{ano}-12-10T09:00", "nombre": "XV", "carpeta": "C:/X", "fotos": 0, "segundos": 600, "ok": False, "error": "Imagen no contestó"}]
+    assert D.history_totals(items) == (1, 832, 13200.0) and D.history_totals([{"ok": True, "fotos": "x"}])[0] in (0, 1)
+    abiertas = []
+    h = D.HistoryDialog(None, items)
+    try:
+        h.show()
+        for _ in range(60):
+            app.processEvents()
+            time.sleep(0.01)
+        assert h.lista.count() == 4 and [a for a, _, _ in h.fichas.fichas] == ["1", "832", "4 h"]
+        im = QImage(h.size(), QImage.Format.Format_RGB32)
+        h.render(im)
+        assert "Imagen no contestó" in h.lista.item(0).toolTip()                       # (el último, arriba, con su porqué)
+        with mock.patch.object(core, "reveal_in_file_manager", abiertas.append), mock.patch.object(D.Path, "exists", lambda self: True):
+            h.lista.itemActivated.emit(h.lista.item(3))
+        assert [str(p).lower().replace("\\", "/") for p in abiertas] == ["c:/b"]
+        vacio = D.HistoryDialog(None, [])
+        assert vacio.lista.count() == 0 and not vacio.csv_btn.isEnabled()
+        vacio.deleteLater()
+    finally:
+        h.close()
+        h.deleteLater()
+        app.processEvents()
+
+
+@prueba("(24-dic-2026) Ninguna pieza conecta una señal, tal cual, a un método suyo que tapa a uno de Qt («Cancelar» → reject, redefinido): con PySide "
+        "6.12.1 RawFlow se caía al salir si esa ventana se había abierto. Con una lambda por medio, no")
+def conexiones_que_tapan():
+    import ast
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtCore, QtGui, QtWidgets
+    from rawflow import RAIZ
+    clases, malas, miradas = {}, [], 0
+    for f in RAIZ.rglob("*.py"):
+        if "modelo" in f.name:
+            continue
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.ClassDef):
+                clases[n.name] = (f, n, [getattr(b, "id", getattr(b, "attr", "")) for b in n.bases])
+
+    def de_qt(n, vistos=()):
+        if n in vistos:
+            return None
+        if n in clases:
+            return next((r for r in (de_qt(b, (*vistos, n)) for b in clases[n][2]) if r), None)
+        c = next((getattr(m, n) for m in (QtWidgets, QtCore, QtGui) if n[:1] == "Q" and hasattr(m, n)), None)
+        return c if isinstance(c, type) and issubclass(c, QtCore.QObject) else None
+    for n, (f, nodo, _b) in clases.items():
+        c = de_qt(n)
+        if c is None:
+            continue
+        mo = c.staticMetaObject
+        slots = {bytes(mo.method(i).name()).decode() for i in range(mo.methodCount())}
+        tapa = {m.name for m in nodo.body if isinstance(m, ast.FunctionDef)} & slots
+        miradas += bool(tapa)
+        for x in ast.walk(nodo):
+            if (isinstance(x, ast.Call) and getattr(x.func, "attr", "") == "connect" and x.args and isinstance(x.args[0], ast.Attribute)
+                    and getattr(x.args[0].value, "id", "") == "self" and x.args[0].attr in tapa):
+                malas.append(f"{f.name}:{x.lineno} {n}.{x.args[0].attr}")
+    assert miradas >= 5 and not malas, (miradas, malas)
+
+
+@prueba("(24-dic-2026, «sigue puliendo más la interfaz») La Selección, sin saltos: con fotos verticales y horizontales mezcladas nada da un brinco, el "
+        "contador no se mueve y la nueva tapa a las viejas; el panel, centrado y sin subirse a la cabecera. Los desplegables, con sus cuatro esquinas "
+        "redondas y sordos a la rueda; y «Configurar Imagen», al editar RawFlow, quita lo que no se usa")
+def seleccion_sin_saltos():
+    import types
+    from unittest import mock
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QPointF, Qt as Q
+    from PySide6.QtGui import QColor, QImage, QWheelEvent
+    from PySide6.QtWidgets import QWidget
+    app = _qt_app()
+    from rawflow import app as ra, cullview as cv, theme as T
+    from rawflow.ui import imagen_dialog, piezas
+    from rawflow.widgets import _family
+
+    def jpg(w, h, tono):
+        im = QImage(w, h, QImage.Format.Format_RGB32)
+        im.fill(QColor.fromHsv(tono, 160, 200))
+        ba = QByteArray()
+        b = QBuffer(ba)
+        b.open(QIODevice.OpenModeFlag.WriteOnly)
+        im.save(b, "JPG")
+        return bytes(ba)
+    reloj, orden, conts = [7000.0], [], []
+    v = cv.CullView()
+    v.resize(1100, 400)
+    v.show()
+    pinta, cuenta = cv.CullView._card, cv.CullView._counter
+
+    def ficha(self, p, img, c, h, opacity=1.0, name="", rot=0.0, sombra=0.0):
+        orden.append((name, c.x(), h, opacity))
+        return pinta(self, p, img, c, h, opacity, name, rot, sombra)
+
+    def contador(self, p, x, y, align_left=True):
+        conts.append(x)
+        return cuenta(self, p, x, y)
+    with mock.patch.object(cv, "time", types.SimpleNamespace(monotonic=lambda: reloj[0])), mock.patch.object(cv.CullView, "_card", ficha), \
+            mock.patch.object(cv.CullView, "_counter", contador), mock.patch.object(T, "reduce_motion", lambda: False):
+        v.start(40, "Boda")
+        im, antes, peor = QImage(1100, 400, QImage.Format.Format_ARGB32_Premultiplied), {}, (0, "")
+        for k in range(9):
+            v.add(f"F{k}", jpg(300, 200, k * 30) if k % 2 else jpg(200, 300, k * 30), [])
+            for c in range(28):
+                reloj[0] += 0.0168
+                v._tick()
+                orden.clear()
+                im.fill(0)
+                v.render(im)
+                hoy = {n: (x, h) for n, x, h, o in orden if o > 0.1}
+                peor = max([peor] + [(abs(x - antes[n][0]), f"{n} foto {k} cuadro {c}") for n, (x, _h) in hoy.items() if n in antes])
+                peor = max([peor] + [(abs(h - antes[n][1]), f"alto de {n} foto {k} cuadro {c}") for n, (_x, h) in hoy.items() if n in antes])
+                antes = hoy
+            nombres = [n for n, *_ in orden]
+            assert nombres == sorted(nombres), nombres                                 # (de la más vieja a la más nueva: la última, encima)
+        assert 20 < peor[0] < 62, peor                                                 # (saltaba 117 al cambiar de horizontal a vertical)
+        assert len(set(conts[1:])) == 1, sorted(set(conts))
+    v.timer.stop()
+    v.close()
+    v.deleteLater()
+    assert cv.CullView._font(13).family() == (_family(False) or cv.CullView._font(13).family())
+    # en la ventana: centrada, y en una baja no se sube a la cabecera
+    w = ra.MainWindow()
+    try:
+        with mock.patch.object(ra.MainWindow, "sel_mode", lambda self: True):
+            w.resize(1280, 820)
+            w.show()
+            w._sync_actions()
+            w.status.setText("")
+            w.detail.setText("")
+            app.processEvents()
+            r = w._lobby_rect()
+            assert r.height() < 290 and abs(r.center().x() - 640) <= 2, r               # (vacía: el título y su dibujo, sin el hueco del
+            assert w.sel_dibujo.isVisible()                                              #  renglón de estado)
+            w.cullview.start(1044, "Boda")
+            w._sync_actions()
+            w.status.setText("Selección IA: analizando 1,044 fotos en su carpeta…")
+            w.cancel.show()
+            for _ in range(5):
+                app.processEvents()
+            r = w._lobby_rect()
+            assert abs(r.center().x() - 640) <= 2 and r.left() >= 0 and r.top() >= 66, r
+            assert w.cullview.height() == 330
+            w.cullview.clear()
+    finally:
+        w.shutdown()
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+    # el desplegable
+    fondo = QWidget()
+    fondo.setStyleSheet("QWidget#f { background:#ff00ff; } QComboBox { background:#202020; border:1px solid #555; border-radius:10px; padding:8px 12px; }"
+                        + piezas.COMBO_QSS)
+    fondo.setObjectName("f")
+    fondo.setAttribute(Q.WidgetAttribute.WA_StyledBackground)
+    fondo.resize(300, 80)
+    c = piezas.Combo(fondo)
+    c.addItems(["uno", "dos", "tres"])
+    c.setGeometry(20, 20, 200, 38)
+    fondo.show()
+    app.processEvents()
+    im = QImage(fondo.size(), QImage.Format.Format_RGB32)
+    fondo.render(im)
+    esquinas = [im.pixelColor(x, y).name() for x, y in ((21, 21), (218, 21), (21, 56), (218, 56))]
+    assert esquinas == ["#ff00ff"] * 4, esquinas                                      # (las de la derecha salían tapadas por la casilla de Windows)
+    claros = sum(im.pixelColor(x, y).lightness() > 110 for x in range(194, 212) for y in range(32, 46))
+    assert 8 < claros < 90, claros                                                    # (la flecha)
+    rueda = QWheelEvent(QPointF(50, 10), QPointF(50, 10), QPoint(0, -120), QPoint(0, -120), Q.MouseButton.NoButton, Q.KeyboardModifier.NoModifier,
+                        Q.ScrollPhase.NoScrollPhase, False)
+    app.sendEvent(c, rueda)
+    assert c.currentText() == "uno" and not rueda.isAccepted()
+    fondo.close()
+    fondo.deleteLater()
+    # «Configurar Imagen»
+    aj = core.user_settings()
+    antes = aj.value("editor")
+    aj.setValue("editor", "imagen")
+    with mock.patch.object(imagen_dialog.imagen, "get_api_key", lambda: ""):
+        d = imagen_dialog.ImagenDialog(aj)
+    try:
+        d.show()
+        app.processEvents()
+        alto = d.height()
+        assert d.nube.isVisible() and not d.rf_note.isVisible()
+        d.editor.setCurrentIndex(1)
+        app.processEvents()
+        assert not d.nube.isVisible() and d.rf_note.isVisible() and d.height() < alto, (alto, d.height())
+    finally:
+        aj.setValue("editor", antes) if antes is not None else aj.remove("editor")
+        d.close()
+        d.deleteLater()
+        app.processEvents()
+
+
+@prueba("(25-dic-2026) Gemma lee sus pesos en SOLO LECTURA: Windows no aparta memoria por el archivo (safetensors lo abre «por si se escribe» y le "
+        "reservaba sus 15 GB durante toda la Selección, con DxO al lado); y salen enteros, con su tipo, su forma y sus bytes")
+def gemma_sin_apartar_memoria():
+    import json
+    import struct
+    import psutil
+    import numpy as np
+    from rawflow import gemma_run as R
+    d = td.fresh("pesos_gemma")
+    # un .safetensors como los de verdad: el índice (con sus notas) y los tensores seguidos, uno de ellos grande
+    grande = np.arange(48 << 20, dtype=np.uint8)
+    partes = {"model.vision.w": ("BF16", (3, 5), np.arange(15, dtype="<u2").tobytes()), "model.language_model.embed_tokens_per_layer.weight": ("BF16", (len(grande) // 8, 4), grande.tobytes()),
+              "model.audio.n": ("I64", (), struct.pack("<q", -7)), "model.vision.ok": ("BOOL", (2,), b"\x01\x00")}
+    ficha, cuerpo, a = {"__metadata__": {"format": "pt"}}, b"", 0
+    for k, (t, forma, b) in partes.items():
+        ficha[k] = {"dtype": t, "shape": list(forma), "data_offsets": [a, a + len(b)]}
+        cuerpo, a = cuerpo + b, a + len(b)
+    j = json.dumps(ficha).encode()
+    j += b" " * (-len(j) % 8)
+    f = td.write(d / "model.safetensors", struct.pack("<Q", len(j)) + j + cuerpo)
+    del cuerpo
+    yo = psutil.Process()
+    antes = getattr(yo.memory_info(), "private", yo.memory_info().rss)
+    leida, m = R.abre_pesos(str(f))
+    if sys.platform == "win32":
+        assert yo.memory_info().private - antes < 12 << 20, (yo.memory_info().private - antes) >> 20      # (con el archivo «por si se escribe»: 48 MB más)
+    assert not m.flags.writeable and set(leida) == set(partes), leida.keys()
+    for k, (t, forma, b) in partes.items():
+        tipo, fo, x, y = leida[k]
+        assert (tipo, fo) == (t, forma) and m[x:y].tobytes() == b and t in R.Pesos.TIPOS, k
+        assert m[x:y].view(R.Pesos.TIPOS[t][0]).size == int(np.prod(forma)), k
+    cod = Path(R.__file__).read_text(encoding="utf-8")
+    assert "safe_open" not in cod and "load_file" not in cod
+    del m
+
+
+@prueba("(25-dic-2026, «elimina la basura») Las pruebas no dejan nada en la carpeta temporal: ni lo de esta tanda, ni lo que dejara otra que se cortó "
+        "hace más de un día; lo de una que esté corriendo ahora, y lo de otros programas, no se toca")
+def pruebas_sin_restos():
+    import tempfile
+    base = td.fresh("temporal_de_mentira")
+    code = (f"import os, sys, tempfile; tempfile.tempdir = {str(base)!r}; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+            "import test_duplicados as td\n"
+            "hechas = [tempfile.mkdtemp(), tempfile.mkdtemp(prefix='rf_cosa_'), str(td.TMP)]\n"
+            "open(os.path.join(hechas[0], 'x'), 'w').close()\n"
+            "assert all(os.path.isdir(d) for d in hechas)\ntd.recoge()\nprint('hecho')\n")
+    viejas, de_ahora, ajena = [base / "rawflow-pruebas-vieja", base / "rf_hist_vieja"], base / "rawflow-pruebas-otra", base / "tmpde_otro"
+    for d in (*viejas, de_ahora, ajena):
+        td.write(d / "dentro" / "algo.txt", b"x")
+    for d in (*viejas, ajena):
+        os.utime(d, (time.time() - 3 * 86400,) * 2)
+    r = subprocess.run([sys.executable, "-X", "utf8", "-B", "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                       env=dict(os.environ, RAWFLOW_SIN_APPS="1"))
+    assert r.stdout.strip().endswith("hecho"), r.stderr[-800:]
+    assert sorted(p.name for p in base.iterdir()) == ["rawflow-pruebas-otra", "tmpde_otro"], sorted(p.name for p in base.iterdir())
+    assert tempfile.mkdtemp is td._apunta
+
+
+@prueba("(25-dic-2026, «menos texto y más motions») Los dibujos de Ajustes: cada opción tiene el suyo, y todos empiezan y acaban en la misma "
+        "postura (se pueden tocar una vez, repetir y parar sin que nada salte) y a media vuelta han cambiado de verdad")
+def dibujos_en_reposo():
+    _qt_app()
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from rawflow import dibujos as D, opciones
+
+    def pose(n, t, v=""):
+        im = QImage(96, 96, QImage.Format.Format_ARGB32)
+        im.fill(QColor("#15171C"))
+        p = QPainter(im)
+        D.pinta(p, n, 48, 48, 72, "#C6CAD3", "#D7FF4F", t, v)
+        p.end()
+        return im
+
+    def distinto(a, b):
+        x, y = (bytes(i.constBits()) for i in (a, b))
+        return sum(1 for i in range(0, len(x), 4) if abs(x[i] - y[i]) + abs(x[i + 1] - y[i + 1]) + abs(x[i + 2] - y[i + 2]) > 60)
+    for n in D.DIBUJOS:
+        assert distinto(pose(n, 0), pose(n, 0.9999)) <= 12, f"{n}: no acaba donde empieza ({distinto(pose(n, 0), pose(n, 0.9999))} px)"
+        assert distinto(pose(n, 0), pose(n, 0.0001)) <= 12, f"{n}: da un salto al empezar ({distinto(pose(n, 0), pose(n, 0.0001))} px)"
+        assert max(distinto(pose(n, 0), pose(n, t)) for t in (0.2, 0.35, 0.5, 0.7)) > 12, f"{n}: no se mueve"
+    assert len({bytes(pose("varias", 0, v).constBits()) for v in ("1", "2", "3", "4")}) == 4                # (el de «Fotos a la vez» enseña cuántas)
+    for o in opciones.OPCIONES:
+        assert o.dibujo in D.DIBUJOS, o.key
+        assert len(o.title) <= 20 and 20 < len(o.desc) <= 110, (o.title, len(o.desc))
+
+
+@prueba("(25-dic-2026) Ajustes sin párrafos: ningún rótulo a la vista pasa de 46 letras, cada fila se explica sola al mirarla (con el ratón o con el "
+        "tabulador; si la ventana es muy baja, en su globo de ayuda) y, quieto, no queda ningún reloj girando")
+def ajustes_sin_parrafos():
+    import gc
+    from unittest import mock
+    import shiboken6
+    from PySide6.QtCore import QAbstractAnimation, QTimer
+    app = _qt_app()
+    from rawflow import app as ra, dibujos as D
+    w = ra.MainWindow()
+    w._log = lambda m: None
+    try:
+        w.setGeometry(0, 0, 1600, 1000)
+        w.show()
+        w.muro.hide()
+        _girar(app, 0.2)
+        for k in ("pasos", "ajustes", "programas", "soporte"):
+            w._open_menu(k)
+            _girar(app, 0.25)
+            pag = w.menu_tabs[k][1].widget()
+            largos = [x.text() for x in pag.findChildren(ra.QLabel) if x.isVisible() and x not in (w.about_line, w.pc_estado) and len(x.text()) > 46]
+            assert not largos, (k, largos)
+        filas = [e["w"] for e in w.menu_index if isinstance(e["w"], D.Fila)]
+        assert len(filas) >= 24 and all(f.que and f.titulo for f in filas if f.titulo not in ("Permisos",)), [f.titulo for f in filas if not f.que]
+        # con el tabulador también: llegar a su interruptor la explica
+        w._open_menu("ajustes")
+        _girar(app, 0.3)
+        f = w.opt_filas["op_igualar"]
+        ev = ra.QEvent(ra.QEvent.Type.FocusIn)
+        f.eventFilter(w.opt_widgets["op_igualar"], ev)
+        _girar(app, 0.3)
+        assert w.menu_explica.fila is f and w.menu_explica._ve > 0.9 and f.dibujo.vueltas.reloj.isActive()
+        assert w.opt_widgets["op_igualar"].accessibleDescription() == f.que
+        f.mira(False)
+        # las opciones de fábrica se ven como quedan: no todas vienen encendidas
+        from rawflow import opciones
+        env0 = {o.env: os.environ.get(o.env) for o in opciones.OPCIONES}
+        try:
+            w._options_reset()
+            assert {k: x.isChecked() for k, x in w.opt_widgets.items() if hasattr(x, "isChecked")} == {
+                o.key: o.default for o in opciones.OPCIONES if o.kind == "switch"}
+        finally:
+            for e, v in env0.items():
+                os.environ.pop(e, None) if v is None else os.environ.__setitem__(e, v)
+        # quieto: ninguna animación de Ajustes sigue en marcha
+        w.setFocus()
+        for k in ("pasos", "ajustes", "programas", "soporte"):
+            w._menu_tab(k)
+            _girar(app, 0.1)
+        fin = time.time() + 12
+
+        def giran():
+            return [type(o.parent()).__name__ for o in gc.get_objects() if isinstance(o, (QTimer, QAbstractAnimation)) and shiboken6.isValid(o)
+                    and (o.isActive() if isinstance(o, QTimer) else o.state() == QAbstractAnimation.State.Running)
+                    and type(o.parent()).__module__.endswith("dibujos")]
+        while giran() and time.time() < fin:
+            _girar(app, 0.1)
+        assert not giran(), giran()
+        # ventana muy baja: no hay rincón, la fila lo dice en su globo
+        w.menu.hide()
+        with mock.patch.object(ra.MainWindow, "_menu_room", lambda self: (10, 420)):
+            w._open_menu("ajustes")
+            _girar(app, 0.2)
+            assert not w.menu_explica.isVisible()
+            f.mira(True)
+            assert f.toolTip() == f.que
+            f.mira(False)
+        w.menu.hide()
+    finally:
+        w.shutdown()
+        w.close()
+
+
+@prueba("(25-dic-2026) La línea de los pasos: cruza los encendidos, rodea los apagados y se recoge si detrás ya no queda ninguno; la luz baja y despierta "
+        "a los encendidos en orden, nunca a los apagados. Y con «Reducir movimiento» todo está en su sitio al instante")
+def camino_de_los_pasos():
+    app = _qt_app()
+    from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
+    from rawflow import dibujos as D, theme as T
+    card = QFrame()
+    lay = QVBoxLayout(card)
+    nodos = [QLabel(str(i)) for i in range(8)]
+    for n in nodos:
+        n.setFixedSize(26, 26)
+        lay.addWidget(n)
+    card.resize(300, 470)
+    c = D.Camino(card, nodos)
+    visto = []
+    c.al_pasar = visto.append
+    try:
+        card.show()
+        _girar(app, 0.05)
+        x0 = nodos[0].geometry().center().x() + 0.5
+        dentro = lambda: c._trazo().boundingRect()        # noqa: E731
+        assert abs(dentro().width()) < 1 and abs(dentro().bottom() - c._y(7)) < 1
+        c.luz()
+        _girar(app, D.Camino.DUR + 0.6)
+        assert visto == list(range(8)) and not c._reloj.isActive(), visto
+        visto.clear()
+        c.pon({3, 6, 7})
+        _girar(app, D.Camino.DUR + 0.7)
+        assert visto == [0, 1, 2, 4, 5], visto
+        r = dentro()
+        assert r.right() > x0 + 14 and abs(r.bottom() - c._y(5)) < 1, (r, c._y(5), c._y(6))      # rodea el 4 y acaba en el 6
+        T._REDUCE_MOTION[:] = [True]
+        c.pon({7})
+        assert c.rodeo == [0.0] * 7 + [1.0] and not c._reloj.isActive() and abs(dentro().bottom() - c._y(6)) < 1
+        # lo demás, igual: de golpe a su sitio
+        r_ = D.Rodillo("8 de 8")
+        r_.show()
+        r_.setText("7 de 8")
+        t = D.Tiempo()
+        t.show()
+        t.pon(0.25, 0.5, "1 h 05", True)
+        d = D.Disco()
+        d.show()
+        d.pon(100, 40, 10, "C:  ·  40 GB libres")
+        assert not r_._t0 and (t._de, t._k, t._ve) == (0.25, 0.5, 1.0) and (round(d._lleno, 3), round(d._evento, 3)) == (0.6, 0.1)
+        d.pon(100, 5, 60, "C:  ·  faltan 55 GB", T.DANGER)
+        assert round(d._lleno + d._evento, 3) == 1.0 and d.text().endswith("55 GB")               # (no se sale de la barra)
+        d.pon(0, 0, 0, "⚠ No encuentro el disco")
+        assert not d.hay
+        for x in (r_, t, d):
+            x.close()
+    finally:
+        T._REDUCE_MOTION[:] = [False]
+        card.close()
+        card.deleteLater()
+
+
+@prueba("(25-dic-2026) Cambiar de pestaña: la página llega pieza a pieza desde donde fue la marca y la foto que la mueve se quita sola; cambiar otra vez "
+        "a medias no deja dos; y «Desinstalar» solo enseña su nombre al acercarse, pero siempre lo tiene (lectores de pantalla, pruebas)")
+def entrada_de_las_paginas():
+    app = _qt_app()
+    from PySide6.QtCore import QRect
+    from rawflow import app as ra, dibujos as D
+    w = ra.MainWindow()
+    w._log = lambda m: None
+    w._menu_area = lambda: QRect(0, 0, 1500, 900)      # (la pantalla de las pruebas mide 800 px: el panel no cabría entero)
+    try:
+        w.setGeometry(0, 0, 1600, 1000)
+        w.show()
+        _girar(app, 0.2)
+        w._open_menu("pasos")
+        _girar(app, 0.3)
+
+        def fotos():
+            return [e for e in w.menu.findChildren(D.Entrada) if e.isVisible()]
+        w._menu_tab("ajustes")
+        assert len(fotos()) == 1 and fotos()[0].signo == 1 and len(fotos()[0].trozos) >= 12, [len(e.trozos) for e in fotos()]
+        g0 = w.menu_wheel._hasta
+        w._menu_tab("pasos")
+        w._menu_tab("soporte")
+        vis = w.menu_tabs["soporte"][1].viewport()
+        assert [e.parent() is vis for e in fotos()] == [True] and w.menu_wheel._hasta == g0 + 60 * 2
+        w._menu_tab("ajustes")
+        assert fotos()[0].signo == -1
+        _girar(app, 1.2)
+        assert not fotos()
+        # las dos columnas, ya en su sitio en la foto (la primera vez salía en una y saltaba a dos)
+        assert w.menu_cols.lay.direction() == w.menu_cols.lay.Direction.LeftToRight
+        w.menu_cols.resize(500, 700)
+        assert w.menu_cols.lay.direction() == w.menu_cols.lay.Direction.TopToBottom       # (y en una ventana estrecha, una debajo de otra)
+        b = D.BotonAbre("papelera", "Desinstalar", "#FF6B6B")
+        b.show()
+        _girar(app, 0.05)
+        a0 = b.width()
+        assert b.text() == "Desinstalar" and a0 == D.BotonAbre.CERRADO
+        b.abre(True)
+        _girar(app, 0.35)
+        assert b.width() > a0 + 60
+        b.abre(False)
+        _girar(app, 0.35)
+        assert b.width() == a0
+        assert D.BotonAbre("bajar", "Instalar", "#D7FF4F", siempre=True).width() > a0 + 40
+        b.close()
+        w.menu.hide()
+    finally:
+        w.shutdown()
+        w.close()
+
+
+@prueba("(25-dic-2026) Las curvas de CPU, GPU y memoria de la pantalla de proceso: una medición más por cada lectura (48 como mucho), se borran al acabar, "
+        "y el panel no cambia de alto mientras trabaja")
+def curvas_en_vivo():
+    app = _qt_app()
+    from PySide6.QtGui import QImage, QPainter
+    from rawflow import live, runscreen
+    from rawflow.pipeline import STEPS as pasos
+    live.reset()
+    rs = runscreen.RunScreen(pasos)
+    try:
+        def alto():
+            im = QImage(700, 500, QImage.Format.Format_ARGB32)
+            im.fill(0)
+            p = QPainter(im)
+            y = rs._live_panel(p, 0.0, 420.0, 0.0)
+            p.end()
+            return y
+        assert alto() == -16                                      # nada que enseñar
+        altos = set()
+        for i in range(60):
+            live.set_metrics({"cpu": i, "gpu": 100 - i, "mem_pct": 50, "mem_used": 20, "mem_total": 64, "up": i / 3, "down": 0, "ncpu": 8,
+                              "procs": [("DxO", 8.0 * i)] if i % 2 else []})
+            altos.add(alto())
+        assert len(altos) == 1 and altos.pop() > 60
+        h = live.history()
+        assert len(h) == 48 and h[-1] == (59, 41, 50) and h[0] == (12, 88, 50), (len(h), h[0], h[-1])
+        live.set_metrics({"cpu": 5, "gpu": None, "mem_pct": None})        # (sin NVIDIA, o una lectura que falta: no se rompe)
+        assert alto() > 0
+        live.reset()
+        assert live.history() == ()
+        # parar el medidor a media lectura: esa ya no se apunta (se colaba en el evento siguiente)
+        from rawflow import metrics
+        for para in (False, True):
+            live.reset()
+            s = metrics.Sampler()
+            s.every = 0.01
+            s._label_of = lambda p, s=s, para=para: s._stop.set() if para or live.history() else None
+            s.start()
+            fin = time.monotonic() + 30
+            while not s._stop.is_set() and time.monotonic() < fin:
+                time.sleep(.01)
+            getattr(s, "_t", s).join(30)
+            assert bool(live.history()) != para, (para, live.history())
+    finally:
+        live.reset()
+        rs.close()
+        rs.deleteLater()
+        app.processEvents()
+
+
+@prueba("(25-dic-2026) La interfaz se elige y se guarda: sin tocar nada sale la nueva, en blanco y negro; con «antigua» guardada, la lima de "
+        "siempre; y en ⚙ › General, pulsar la otra la guarda y ofrece abrir RawFlow de nuevo (con un evento en marcha, no)")
+def interfaz_se_elige():
+    d = Path(td.tempfile.mkdtemp())
+    guion = ("from rawflow import theme as T; import sys; sys.stdout.write('|'.join((T.INTERFAZ, T.ACCENT, T.BG, str(T.NUEVA), "
+             "str('rgba(215,255,79' in T.QSS))))")
+
+    def sale(guardada: str) -> str:
+        env = {k: v for k, v in os.environ.items() if k != "RAWFLOW_INTERFAZ"} | {"RAWFLOW_DATOS": str(d), "PYTHONPATH": str(core.Path(core.__file__).parents[1])}
+        (d / "ajustes.ini").write_text(f"[General]\ninterfaz={guardada}\n" if guardada else "[General]\n", encoding="utf-8")
+        return subprocess.run([sys.executable, "-c", guion], env=env, capture_output=True, text=True, timeout=60).stdout
+    assert sale("") == "nueva|#FFFFFF|#000000|True|False", sale("")
+    assert sale("antigua") == "antigua|#D7FF4F|#0D0E11|False|True", sale("antigua")
+    app = _qt_app()
+    from unittest import mock
+    from rawflow import app as ra, theme as T, ux_dialogos
+    w = ra.MainWindow()
+    try:
+        antes = w.settings.value("interfaz", None)
+        dichas, abiertas = [], []
+        otra = "antigua" if T.NUEVA else "nueva"
+        with mock.patch.object(ux_dialogos, "ask", lambda *a, **k: dichas.append(a[1]) or True), \
+                mock.patch.object(w, "_reabre", lambda: abiertas.append(1)):
+            w.pick_ui._elige(T.INTERFAZ)                              # (la que ya está: nada)
+            assert not dichas
+            w.pick_ui._elige(otra)
+            assert w.settings.value("interfaz") == otra and len(dichas) == len(abiertas) == 1
+            w._next_due = True                                        # (entre dos eventos seguidos)
+            w.pick_ui._elige(T.INTERFAZ)
+            assert w.settings.value("interfaz") == otra and len(abiertas) == 1
+            w._next_due = False
+        w.settings.setValue("interfaz", antes) if antes is not None else w.settings.remove("interfaz")
+    finally:
+        w.shutdown()
+        w.close()
+        app.processEvents()
+
+
+@prueba("(25-dic-2026) Las piezas de la interfaz nueva: un valor a medio camino que cambia de destino sigue desde donde iba, sin saltos; todos los "
+        "iconos se dibujan dentro de su cuadro; las formas ocupan justo su sitio; y la foto se endereza con lo que dice el RAW")
+def isla_piezas_sueltas():
+    _qt_app()
+    from PySide6.QtGui import QColor, QImage
+    from rawflow import isla_piezas as z
+    v = z.V(0.0)
+    v.ir(100.0, 1.0, z.recta, ahora=10.0)
+    assert v.en(10.5) == 50.0 and v.vivo(10.5)
+    v.ir(0.0, 1.0, z.recta, ahora=10.5)                               # (da la vuelta a mitad)
+    assert v.en(10.5) == 50.0 and v.en(11.0) == 25.0 and v.en(12.0) == 0.0 and not v.vivo(12.0)
+    v.ir(8.0, 1.0, z.recta, espera=.5, ahora=20.0)
+    assert v.en(20.4) == 0.0 and v.en(21.5) == 8.0
+    r = z.V((0.0, 0.0))
+    r.ir((10.0, 20.0), 1.0, z.recta, ahora=1.0)
+    assert r.en(1.5) == (5.0, 10.0)
+    for f in (z.SUAVE, z.IGUAL, z.recta):
+        assert f(0) == 0 and f(1) == 1 and all(f(i / 50) <= f((i + 1) / 50) + 1e-9 for i in range(50))
+    for n in z.IC:
+        b = z.trazo(n).boundingRect()
+        assert b.left() >= 2.5 and b.top() >= 2.5 and b.right() <= 21.5 and b.bottom() <= 21.5 and max(b.width(), b.height()) >= 10, (n, b)
+    for w, h, rad in ((420, 92, 46), (900, 600, 90), (62, 62, 31), (1100, 130, 40)):
+        b = z.cont(7, 9, w, h, rad).boundingRect()
+        assert abs(b.x() - 7) + abs(b.y() - 9) + abs(b.width() - w) + abs(b.height() - h) < .01, (w, h, rad, b)
+    assert z.cont(0, 0, 0, 5, 3).isEmpty() and z.esquinas(0, 0, -1, 5, 3, 3).isEmpty()
+
+    def cabeza(orden: str, giro: int) -> bytes:
+        n = lambda x, k: x.to_bytes(k, orden)                         # noqa: E731
+        entradas = [(0x0100, 4, 1, n(6000, 4)), (0x0112, 3, 1, n(giro, 2) + b"\0\0")]
+        return (b"FUJI" * 5 + (b"II*\0" if orden == "little" else b"MM\0*") + n(8, 4) + n(len(entradas), 2)
+                + b"".join(n(t, 2) + n(k, 2) + n(c, 4) + x for t, k, c, x in entradas) + b"\0" * 40)
+    assert [z.giro_exif(cabeza(o, g)) for o in ("little", "big") for g in (1, 6, 8)] == [1, 6, 8, 1, 6, 8]
+    assert z.giro_exif(b"") == z.giro_exif(b"II*\0" + b"\xff" * 30) == 1
+    im = QImage(300, 200, QImage.Format.Format_RGB32)
+    im.fill(QColor(200, 60, 40))
+    c = z.Cara(im)
+    for e in (*z.ESTADOS, z.GRIS, z.TAL_CUAL):
+        pm = c.pix(90, 60, e, 1.5, .5 if e == z.ESTADOS[0] else 0)
+        assert (pm.width(), pm.height()) == (135, 90)
+        q = pm.toImage().pixelColor(60, 45)
+        assert (abs(q.red() - q.blue()) < 3) == (e[0] == 1), (e, q.getRgb())       # en gris, los tres primeros; en color, los demás
+    assert c.pix(90, 60, z.GRIS, 1.5) is c.pix(90, 60, z.GRIS, 1.5)   # (hecha una vez)
+
+
+def _con_la_nueva():
+    """`with _con_la_nueva():` las ventanas que se abran llevan la interfaz nueva (los colores, los de esta tanda)."""
+    from unittest import mock
+    from rawflow import isla_piezas, theme
+    im = []
+
+    def foto(ruta, lado=1500):
+        from PySide6.QtGui import QColor, QImage
+        q = QImage(300, 200, QImage.Format.Format_RGB32)
+        q.fill(QColor.fromHsv(len(im) * 40 % 360, 160, 200))
+        im.append(str(ruta))
+        return q
+    import contextlib
+    pila = contextlib.ExitStack()
+    pila.enter_context(mock.patch.object(theme, "NUEVA", True))
+    pila.enter_context(mock.patch.object(isla_piezas, "abre", foto))
+    return pila
+
+
+@prueba("(25-dic-2026) La interfaz nueva hace un evento entero: la memoria entra y sale su foto, el nombre y «Boda» se ponen desde ella y así se "
+        "llama la carpeta, «Empezar» lo lanza con esas fotos en la pantalla de proceso, al fallar un paso ofrece «Reintentar» y al acabar enseña "
+        "las finales con «Abrir»; y todo lo que ofrece el inicio de siempre está también en ella")
+def isla_evento_entero():
+    M = _tarjetas_falsas("isla-evento")
+    R = _ventana_real(M)
+    esc = M.base / "Escritorio"
+    with _con_la_nueva(), R.todo():
+        w = R.abre()
+        i = w.isla
+        from rawflow.isla_proceso import ProcesoIsla
+        assert i is not None and type(w.runscreen) is ProcesoIsla and w.muro.isHidden()
+
+        def ya(cond, seg=6):
+            assert R.gira(lambda: (i.mira(), cond())[1], seg), (i.e, i.modo, i.vista)
+        ya(lambda: i.modo == "vacio" and i.isVisible())
+        i.resize(1600, 900)
+        i.grab()
+        assert {c for _f, c, _ in i.zonas} >= {"vacio", "ir:inicio", "ir:pasos", "ir:prog", "ir:ajustes"} and "boton" not in {c for _f, c, _ in i.zonas}
+        M.tarjeta("E", 1, 20, b"NOVIOS:")
+        R.pon("E")
+        ya(lambda: i.modo == "listo" and i._foto_de(i.e) is not None)
+        assert i.e.n == 20 and i.e.vale and i.e.boton == "Empezar" and i.e.tiempo > 0 and i.e.fecha == core.date_name()
+        i.grab()
+        zonas = {c for _f, c, _ in i.zonas}
+        assert zonas >= {"boton", "tipo:Boda", "tipo:XV años", "fecha"}, zonas
+        # el nombre, detrás de la fecha; y el tipo, delante
+        i.edit.setText("Ana y Luis")
+        i._escrito("Ana y Luis")
+        i.pulsa("tipo:Boda")
+        assert w.name_edit.text() == f"Boda - {core.date_name()} Ana y Luis", w.name_edit.text()
+        ya(lambda: i.e.tipo == "Boda" and i.e.nombre == "Ana y Luis")
+        # lo que el inicio de siempre enseña, lo enseña esta (y pulsa lo mismo)
+        assert w.queue_btn.isVisibleTo(w) == ("queue_btn" in {a[0] for a in i.lee().acciones})
+        assert w.btn_events.isVisibleTo(w) and not any("evento" in a[2] for a in i.lee().acciones)       # (26-dic-2026: «elimina esto»)
+        # Pasos: apagar Luminar ahí lo apaga de verdad
+        i.pulsa("ir:pasos")
+        R.gira(secs=.1)
+        i.grab()
+        assert "paso:5" in {c for _f, c, _ in i.zonas} and "paso:0" not in {c for _f, c, _ in i.zonas}
+        i.pulsa("paso:5")
+        assert w.steps_off == {5} and i.lee().off == (5,)
+        i.grab()
+        i.pulsa("paso:5")
+        assert w.steps_off == set()
+        for v in ("prog", "cola", "inicio"):
+            i.ve(v)
+            R.gira(secs=.05)
+            i.grab()
+        # el evento, con un paso que falla
+        R.falla[5] = 9
+        i.mira()
+        i.grab()
+        i.pulsa("boton")
+        assert R.gira(lambda: R.corridas, 10) and w.runscreen.mazo and w.runscreen.mazo[0].clave.endswith(".ARW")       # (las de la memoria)
+        R.quieta()
+        ev = esc / f"Boda - {core.date_name()} Ana y Luis"
+        assert ev.is_dir() and len(list((ev / core.RAW_SUBFOLDER).glob("*.ARW"))) == 20, [p.name for p in esc.iterdir()]
+        ya(lambda: i.modo == "evento")
+        assert i.e.boton == "Reintentar" and i.e.vale and i.e.grave and i.e.titulo == ev.name and "new_btn" in {a[0] for a in i.e.acciones}, i.e
+        i.grab()
+        R.falla.clear()
+        i.pulsa("boton")
+        R.quieta()
+        assert R.corridas[-1][0] == ev.name and R.corridas[-1][2] > 1, R.corridas
+        ya(lambda: i.modo == "final")
+        assert i.e.boton == "Abrir" and i.e.titulo == ev.name and i.e.vale, i.e
+        i.grab()
+        assert "acc:after:new" in {c for _f, c, _ in i.zonas}
+        i.pulsa("acc:after:new")                                      # «Nuevo»: todo listo para otro
+        ya(lambda: i.modo in ("vacio", "nombre"))
+        assert not w.name_edit.text().startswith("Boda")
+
+
+@prueba("(25-dic-2026) La interfaz nueva, quieta, no se repinta; con dos memorias se elige pulsando su foto; sin memoria, escribir ya es poner el "
+        "nombre; el tabulador pasa por todo lo que se pulsa; y de lo que no se pulsa se arrastra la ventana")
+def isla_quieta_y_manejable():
+    M = _tarjetas_falsas("isla-quieta")
+    R = _ventana_real(M)
+    with _con_la_nueva(), R.todo():
+        w = R.abre()
+        i = w.isla
+        i.resize(1600, 900)
+        ya = lambda c, s=6: R.gira(lambda: (i.mira(), c())[1], s)     # noqa: E731
+        assert ya(lambda: i.modo == "vacio")
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QKeyEvent
+        i.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, 0, Qt.KeyboardModifier.NoModifier, "S"))
+        assert i.modo == "nombre" and w.name_edit.text() == f"{core.date_name()} S"
+        w.name_edit.setText(core.date_name() + " ")
+        M.tarjeta("E", 1, 12, b"E:")
+        M.tarjeta("F", 300, 9, b"F:", M.ahora + 40000)
+        R.pon("E", "F")
+        assert ya(lambda: i.modo == "listo" and len(i.e.memorias) == 2 and i.e.n == 21), i.e
+        i.sale.pon(1.0)
+        i.grab()
+        claves = [c for _f, c, _ in i.zonas if c.startswith("mem:")]
+        assert len(claves) == 2
+        i.pulsa(claves[1])
+        assert ya(lambda: i.e.n in (9, 12)) and sum(c.selected for c in w.cards.values()) == 1
+        assert w.go.text() == f"Empezar  ·  {i.e.n} fotos", w.go.text()           # (y RawFlow se entera)
+        i._pedido.clear()                                             # la tarjeta sale antes que su lista de fotos: se piden en cuanto se sabe
+        i.portadas.clear()
+        assert ya(lambda: len(i.portadas) == 2)
+        # va a empezar sola y estabas en Pasos: vuelve al inicio, con la cuenta en el botón y cómo pararla
+        i.pulsa("ir:pasos")
+        w._begin_countdown()
+        assert ya(lambda: i.vista == "inicio" and i.e.boton == "Empieza en 3") and "cancel" in {a[0] for a in i.e.acciones}, i.e
+        i._accion("cancel") if w.cancel.isVisibleTo(w) else None
+        w._stop_countdown()
+        assert ya(lambda: i.e.boton == "Empezar")
+        # el tabulador, por todas y en orden, y de vuelta
+        i.grab()
+        vistas = set()
+        for _ in range(len(i.zonas) + 2):
+            i.focusNextPrevChild(True)
+            vistas.add(i.foco)
+        assert {c for _f, c, _ in i.zonas} <= vistas, (vistas, [c for _f, c, _ in i.zonas])
+        i.foco = ""
+        # quieta: ni un repintado (salvo el cursor del nombre, que es suyo)
+        R.gira(lambda: not i.reloj.isActive(), 6)
+        n = []
+        pinta = i._capas
+        i._capas = lambda *a: n.append(1) or pinta(*a)
+        i.edit.clearFocus()
+        R.gira(secs=.2)
+        n.clear()
+        R.gira(secs=.8)
+        assert not n and not i.reloj.isActive(), len(n)
+        # se arrastra de lo vacío, no de un botón
+        c = next(f for f, c, _ in i.zonas if c == "boton").boundingRect().center()
+        assert i.se_pulsa(QPointF(i.ox + c.x() * i.k, i.oy + c.y() * i.k)) and not i.se_pulsa(QPointF(700, 4))
+
+
+@prueba("(25-dic-2026) La pantalla de proceso nueva entiende lo mismo que la de siempre: pinta cada paso con su cuenta, las apartadas en su gota, el "
+        "aviso, los problemas y lo que falta; en una parada dice por qué; al acabar avisa a la ventana; y si nada cambia, no se repinta")
+def isla_proceso_entero():
+    app = _qt_app()
+    from PySide6.QtGui import QColor, QImage
+    from rawflow import isla_piezas as z, live, runscreen
+    from rawflow.isla_proceso import ProcesoIsla
+    from rawflow.pipeline import STEPS as pasos
+    publico = {n for n in vars(runscreen.RunScreen) if not n.startswith("_")}
+    assert publico <= set(dir(ProcesoIsla))
+    live.reset()
+    rs = ProcesoIsla(pasos)
+    try:
+        ims = []
+        for k in range(6):
+            q = QImage(300, 200, QImage.Format.Format_RGB32)
+            q.fill(QColor.fromHsv(k * 50, 150, 210))
+            ims.append(z.Cara(q, k))
+        rs.mazo = ims
+        rs.open("Boda - 19 dic 2026 Ana y Luis", "1,044 fotos", 0)
+        assert rs.ola_ms() > 0                                        # (la ventana de RawFlow espera detrás hasta que cubre)
+        rs.setGeometry(0, 0, 1600, 900)
+        _girar(app, 1.7)
+        assert rs.ola_ms() == 0 and rs.pz.en(time.monotonic())[2] == 860
+        vistas = []
+        for i, (d, f, n) in enumerate((("412 de 1,044 fotos", .39, "412"), ("614 de 1,044 fotos", .59, "614"), ("600 de 1,044 fotos", .57, "600"),
+                                       ("331 de 682 fotos", .48, "331"), ("326 de 682 fotos", .47, "326"), ("500 de 682 fotos", .73, "500"),
+                                       ("", .4, "40 %"), ("600 de 682 fotos", .88, "600"))):
+            if i:
+                rs.set_step(i - 1, "done")
+            rs.set_step(i, "run")
+            rs.set_texts("Trabajando…", d)
+            rs.set_step_frac(f)
+            rs.set_times(["5 min"] * 8, "18 min", "6 h 12 min", "4:17 AM", .1 * i)
+            _girar(app, .06)
+            assert rs._cur() == i and rs._cuenta(i)[0] == n, (i, rs._cuenta(i))
+            assert rs._pie() == ("Trabajando", "6 h 12 min   4:17 AM")
+            vistas.append(rs.grab().toImage())
+            if i == 2:
+                rs.set_texts("362 apartadas · revísalas en «Fotos malas»")
+                assert rs._n_malas == 362 and rs.gota.b == 1.0
+        assert rs.gota.b == 0.0 and len({bytes(v.constBits()) for v in vistas}) == 8       # (cada paso se ve distinto)
+        rs.set_banner("Sin internet · Imagen AI lo reintenta en 0:25", "warn")
+        rs.problems = [{"kind": "x"}]
+        rs.set_late(7, True)
+        rs.grab()
+        assert rs._el_aviso()[0].startswith("Sin internet") and rs._tarde(7)
+        rs.set_banner("")
+        rs.set_power("Conecta el cargador")
+        assert rs._el_aviso() == ("Conecta el cargador", "warn")
+        # quieta
+        rs.set_power("")
+        _girar(app, 1.4)
+        n = []
+        pinta = rs._fuera
+        rs._fuera = lambda *a: n.append(1) or pinta(*a)
+        rs._visto = (str(rs._cur()), time.monotonic())                # (cada 6 s pasa a otra foto: justo ahora, no)
+        rs._brilla = lambda now: -1.0                                 # (ni la luz del tramo en marcha, que solo repinta el suyo)
+        rs._toca_acto = lambda now: None                              # (ni el motion del paso, que sale de vez en cuando)
+        rs._acto_t = 0.0
+        _girar(app, .8)
+        assert len(n) == 0, len(n)
+        rs.set_texts(detail="601 de 682 fotos")
+        _girar(app, .25)
+        assert n                                                      # …y en cuanto llega otra, sí
+        # el final, y avisa
+        rs.set_step(7, "done")
+        hecho = []
+        rs.finish(True, "¡Listo!", "682 fotos finales", lambda: hecho.append(rs.isVisible()), hold=.3, total=682)
+        _girar(app, .15)
+        rs.grab()
+        fin = time.monotonic() + 4
+        while rs.isVisible() and time.monotonic() < fin:
+            _girar(app, .05)
+        assert hecho == [True] and not rs.isVisible()                 # (26-dic-2026: avisa ANTES de irse; si no, asoma el inicio de antes)
+        hecho[:] = [1]
+        rs.open("XV Sofía", "612 fotos", 3)
+        rs.set_step(3, "run")
+        rs.set_step(3, "error")
+        rs.finish(False, "Se detuvo en «Imagen AI»", "Imagen no contestó en 5 minutos.", lambda: hecho.append(2), hold=30)
+        _girar(app, .9)
+        rs.grab()
+        assert rs.pz.b[2] == 760
+        rs._close_now()
+        assert hecho == [1, 2]
+        rs.mazo = []                                                  # (un evento retomado sin su memoria: las del muro)
+        rs.open("Otra", "", 4)
+        rs.grab()
+        assert rs.cara is not None
+        rs.on_done = None
+        rs._close_now()
+    finally:
+        live.reset()
+        rs.timer.stop()
+        rs.close()
+        rs.deleteLater()
+        app.processEvents()
+
+
+@prueba("(25-dic-2026, «sigue puliendo la interfaz nueva y sus animaciones») Las cifras ruedan sin estorbar a la cuenta rápida; el recorte deja las caras "
+        "dentro y, si en una tira no caben las dos, enseña una entera; los iconos se dibujan solos; y con la nueva nada suelta información al pasar el ratón")
+def isla_piezas_pulidas():
+    app = _qt_app()
+    from unittest import mock
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QColor, QHelpEvent, QImage, QMouseEvent, QPainter
+    from PySide6.QtWidgets import QPushButton
+    from rawflow import dibujos as D, isla_piezas as z, theme, ux
+    r = z.Rueda()
+    r.pon("7 h 18", 10.0)
+    assert not r.vivo(10.1)                                            # (lo primero que se ve no rueda: no venía de nada)
+    r.pon("6 h 42", 12.0)
+    assert r.vivo(12.2) and r.ant == "7 h 18" and not r.vivo(12.6)
+    r.pon("6 h 41", 12.1)                                              # contando deprisa: cambia y ya
+    assert r.txt == "6 h 41" and not r.vivo(12.15)
+    r.pon("6 h 40", 20.0, sin=True)
+    assert not r.vivo(20.1)
+
+    def tinta(f) -> int:
+        im = QImage(200, 100, QImage.Format.Format_RGB32)
+        im.fill(QColor(0, 0, 0))
+        p = QPainter(im)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f(p)
+        p.end()
+        return sum(1 for y in range(0, 100, 2) for x in range(0, 200, 2) if im.pixelColor(x, y).lightness() > 60)
+    pasos = [tinta(lambda p, h=h: z.icono(p, "dxo", 100, 50, 80, "#FFFFFF", 1.6, h)) for h in (0, .25, .6, 1)]
+    assert pasos[0] == 0 and pasos[0] < pasos[1] < pasos[2] < pasos[3], pasos
+    assert z.latido(-1) == z.latido(2) == 1 and max(z.latido(i / 100) for i in range(90)) > 1.1 and z.salto(0) == 0 and z.salto(.18) == 1
+
+    # el recorte: una pareja a la derecha del todo
+    im = QImage(3000, 1000, QImage.Format.Format_RGB32)
+    c = z.Cara(im, None, (.9, .3, .1, .88))
+    x, y, w, h = c.recorte(400, 400)
+    assert (w, h) == (1000, 1000) and x == 2000 and x <= .9 * 3000 <= x + w
+    fx, fy = c.donde(400, 400)
+    assert abs(fx - .7) < .01 and abs(fy - .3) < .01
+    assert z.Cara(im).recorte(400, 400)[0] == 1000 and z.Cara(im).donde(400, 400) == (.5, .4)     # (sin caras, por el centro)
+    dos = z.Cara(im, None, (.5, .3, .4, .35))                          # dos caras, separadas: en una tira estrecha, la mayor y no el hueco
+    assert dos.donde(3000, 1000, 1.0)[0] == .5 and abs(dos.donde(3000, 1000, .2)[0] - .35) < .01
+    assert z.busca_cara(im) is None
+
+    # ni globos ni rincón al pasar por encima; pulsando la fila, sí
+    b = QPushButton("x")
+    b.setToolTip("algo")
+    f = ux.AppPolish()
+    globo = QHelpEvent(QEvent.Type.ToolTip, QPoint(1, 1), QPoint(1, 1))
+    dichas = []
+    rincon = type("R", (), {"fila": None, "_ve": 0.0, "muestra": lambda s, q: dichas.append("muestra") or setattr(s, "fila", q) or setattr(s, "_ve", 1.0) or True,
+                            "calla": lambda s, q: dichas.append("calla")})()
+    fila = D.Fila("Etiquetas", "Cada foto lleva su evento.", rincon)
+    clic = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier)
+    with mock.patch.object(theme, "NUEVA", True):
+        assert f.eventFilter(b, globo) is True
+        fila.mira(True)
+        assert not dichas
+        fila.mousePressEvent(clic)
+        fila.mousePressEvent(clic)
+        assert dichas == ["muestra", "calla"]
+    with mock.patch.object(theme, "NUEVA", False):
+        dichas.clear()
+        assert f.eventFilter(b, globo) is False
+        fila.mousePressEvent(clic)
+        fila.mira(True)
+        assert dichas == ["muestra"]                                   # (en la antigua, como siempre: al mirarla)
+    fila.deleteLater()
+    b.deleteLater()
+    app.processEvents()
+
+
+@prueba("(25-dic-2026) La pantalla de proceso nueva no da saltos: entre un paso y el siguiente se sigue viendo la foto del que acabó (se ponía gris), la nueva "
+        "sale de ella fundida, la cuenta no se cambia por un «100 %» al terminar, y las fotos solo pasan mientras la cuenta avanza")
+def isla_proceso_sin_saltos():
+    app = _qt_app()
+    from PySide6.QtGui import QColor, QImage
+    from rawflow import isla_piezas as z, live
+    from rawflow.isla_proceso import ProcesoIsla
+    from rawflow.pipeline import STEPS as pasos
+    live.reset()
+    rs = ProcesoIsla(pasos)
+
+    def media():
+        """El color del centro de la foto, como se ve ahora."""
+        im = rs.grab().toImage()
+        c = im.pixelColor(im.width() // 2, round(im.height() * .39))
+        return c.red(), c.green(), c.blue()
+
+    def lejos(a, b) -> int:
+        return max(abs(x - y) for x, y in zip(a, b))
+    try:
+        ims = []
+        for t in (20, 200, 110, 300, 60, 150):
+            q = QImage(300, 200, QImage.Format.Format_RGB32)
+            q.fill(QColor.fromHsv(t, 170, 215))
+            ims.append(z.Cara(q, t))
+        rs.mazo = list(ims)
+        rs.open("Boda", "", 0)
+        rs.setGeometry(0, 0, 1600, 900)
+        _girar(app, 1.5)
+        for i in range(3):
+            rs.set_step(i, "done")
+        rs.set_step(3, "run")
+        rs.set_texts("Editando", "680 de 682 fotos")
+        rs.set_step_frac(.999)
+        _girar(app, 1.6)
+        antes = media()
+        assert max(antes) - min(antes) > 40, antes                     # (Imagen: ya en color)
+        rs.set_step(3, "done")
+        assert rs._cur() == -1 and lejos(media(), antes) < 12, (antes, media())           # entre paso y paso, la misma
+        rs.set_step(4, "run")
+        assert lejos(media(), antes) < 14 and rs._vieja is not None    # …y al empezar el otro, sale de ella
+        _girar(app, .8)
+        rs.grab()
+        assert rs._vieja is None
+        # la cuenta que se va es la última que hubo, aunque los carriles ya se hayan borrado
+        rs.set_texts("Retocando", "682 de 682 fotos")
+        assert rs._cuenta(4) == ("682", " / 682")
+        rs.set_step(4, "done")
+        rs.set_texts("Otra cosa", "")
+        assert rs._cuenta(4) == ("682", " / 682")
+        # la Selección: pasan si la cuenta se mueve; parada 5 s, la que iba acaba y se queda
+        rs.set_step(2, "run")
+        rs.set_texts("Mirando", "10 de 100 fotos")
+        t = time.monotonic()
+        rs._sal_t = t - 1
+        rs.changed[2] = t - 1
+        rs._sigue(t)
+        n = 0.0
+        for k in range(60):
+            n = max(n, rs._fase) if rs._avanza_fase(t + k / 30) or True else n
+        assert rs._fase > .9, rs._fase
+        rs._golpe = t - 9
+        rs.changed[2] = t - 9
+        for k in range(200):
+            rs._avanza_fase(t + 2 + k / 30)
+        quieta = rs._fase
+        assert not rs._avanza_fase(t + 9) and rs._fase == quieta
+        rs.on_done = None
+        rs._close_now()
+    finally:
+        live.reset()
+        rs.timer.stop()
+        rs.close()
+        rs.deleteLater()
+        app.processEvents()
+
+
+@prueba("(25-dic-2026) El inicio nuevo: ir y volver deprisa de Pasos no corta la animación; pulsar la foto pasa a otra de la memoria, y esa es la que empieza el "
+        "proceso; la cola se ve y se quita desde la nueva; y arrastrar algo encima abre la pieza con lo que trae")
+def isla_inicio_pulido():
+    M = _tarjetas_falsas("isla-pulido")
+    R = _ventana_real(M)
+    from unittest import mock
+    from rawflow import cola, theme
+    with _con_la_nueva(), R.todo(), mock.patch.object(theme, "_REDUCE_MOTION", [False]):
+        w = R.abre()
+        i = w.isla
+        i.resize(1600, 900)
+        ya = lambda c, s=8: R.gira(lambda: (i.mira(), c())[1], s)     # noqa: E731
+        M.tarjeta("E", 1, 20, b"E:")
+        R.pon("E")
+        clave = str(M.base / "E")
+        assert ya(lambda: i.modo == "listo" and len(i.portadas.get(clave, ())) == 8 and i.sale.en(time.monotonic()) >= 1), (i.modo, i.portadas.keys())
+        # ida y vuelta, y otra vez ida y vuelta, antes de que llegue: mientras algo se mueva, siguen siendo tiras
+        for v in ("pasos", "inicio", "pasos", "inicio"):
+            i.ve(v)
+            R.gira(secs=.12)
+        fin = time.monotonic() + 4
+        while i.en_tiras and time.monotonic() < fin:
+            R.gira(secs=.01)
+        assert not i.en_tiras and not any(v.vivo(time.monotonic()) for v in i.tiras)
+        i.grab()
+        assert i.vista == "inicio" and "foto" in {c for _f, c, _ in i.zonas}
+        # otra foto
+        orden = [c.clave for c in i.portadas[clave]]
+        i.pulsa("foto")
+        assert i.pasa_t > 0
+        i.grab()
+        assert R.gira(lambda: i.pasa_t < 0, 3) and [c.clave for c in i.portadas[clave]] == orden[1:] + orden[:1]
+        assert i.fotos_para_el_proceso()[0].clave == orden[1]
+        pm, sitio = i.retrato()
+        assert not pm.isNull() and abs(sitio.width() * i.k - i.width()) < 1
+        # la cola
+        w.night_queue = [cola.Trabajo(M.base / "Escritorio" / n, [], [], set(), (), "", 2, 3600.0 * h) for n, h in (("Boda A", 4), ("XV B", 2))]
+        w._queue_refresh()
+        assert ya(lambda: i.e.en_cola == 2 and i.e.cola[0][0] == "Boda A")
+        i.ve("cola")
+        assert R.gira(lambda: i.cap["cola"].en(time.monotonic()) > .9, 3)
+        R.gira(secs=.7)
+        i.grab()
+        assert {"cola:0", "cola:1", "cola:vaciar"} <= {c for _f, c, _ in i.zonas}
+        i.pulsa("cola:0")
+        assert [j.nombre for j in w.night_queue] == ["XV B"] and ya(lambda: len(i.e.cola) == 1)
+        w.night_queue = []
+        w._queue_refresh()
+        assert ya(lambda: i.vista == "inicio")                         # (vacía: no hay nada que mirar ahí)
+        # arrastrando
+        w._overlay(True)
+        i.suelta(True, "12 fotos RAW")
+        R.gira(secs=.6)
+        i.grab()
+        assert i.suelta_v.b == 1.0 and i.suelta_n == "12 fotos RAW" and w.drop_overlay is None
+        w._overlay(False)
+        assert i.suelta_v.b == 0.0
+
+
+@prueba("(26-dic-2026, «sigue puliendo») Con la interfaz nueva, Ajustes es la propia pieza: crece hasta su sitio exacto, la foto y la barra se recogen, y al "
+        "cerrarlo (con Esc, la ✕ o un clic fuera) todo vuelve; los avisos salen arriba y centrados, detrás de una pregunta se aclara la ventana, y el "
+        "calendario enseña el día elegido")
+def isla_ajustes_en_la_pieza():
+    M = _tarjetas_falsas("isla-ajustes")
+    R = _ventana_real(M)
+    from PySide6.QtCore import QDate, QPoint, QRect
+    from PySide6.QtGui import QImage, QPainter
+    from rawflow import isla_piezas as z, ux, ux_dialogos
+    with _con_la_nueva(), R.todo():
+        w = R.abre()
+        i = w.isla
+        w.resize(1500, 900)
+        ya = lambda c, s=8: R.gira(lambda: (i.mira(), c())[1], s)     # noqa: E731
+        M.tarjeta("E", 1, 12, b"E:")
+        R.pon("E")
+        assert ya(lambda: i.modo == "listo" and i.sale.b == 1.0)
+        for abre, vuelve in ((lambda: i.pulsa("ir:ajustes"), "inicio"), (lambda: w._open_menu("pasos"), "pasos")):
+            i.ve(vuelve)
+            i.grab()
+            abre()
+            assert w.menu.isVisible() and i.panel and i.oculta.b == 1.0 and i.sale.b == 0.0 and w.menu_scrim.isHidden()
+            # la pieza va justo a donde se abre el panel, al píxel
+            r = i._a_px(i.pz.b)
+            p = i.mapFromGlobal(w.menu.geometry().topLeft())
+            assert max(abs(r.x() - p.x()), abs(r.y() - p.y()), abs(r.width() - w.menu.width()), abs(r.height() - w.menu.height())) < 1.0, (r, w.menu.geometry())
+            i.grab()
+            assert not any(c.startswith(("acc:", "tipo:", "paso:")) or c == "boton" for _f, c, _ in i.zonas), [c for _f, c, _ in i.zonas]
+            w.menu.hide()
+            assert i.panel is None and i.oculta.b == 0.0 and i._forma() == {"inicio": "barra", "pasos": "pasos"}[vuelve]
+            assert (i.sale.b if vuelve == "inicio" else i.t_a.b) == 1.0
+        i.ve("inicio")
+        # llega algo con Ajustes abierto: no se cuela por detrás, y al cerrarlo está
+        w._open_menu("ajustes")
+        M.tarjeta("F", 300, 9, b"F:", M.ahora + 40000)
+        R.pon("E", "F")
+        assert ya(lambda: len(i.e.memorias) == 2) and i._forma() == "panel" and i.sale.b == 0.0
+        w.menu.hide()
+        assert i.sale.b == 1.0 and len(i.cuadros) == 2
+        # los avisos
+        t = ux.toast(w.centralWidget(), "Hecho", "ok")
+        R.gira(secs=.1)
+        g = t.geometry()
+        assert g.top() < 60 and abs(g.center().x() - w.centralWidget().width() / 2) < 3, g
+        t.close_now()
+        d = ux_dialogos.CardDialog(w, "¿Seguro?", "Texto", yes="Sí", no="No")
+        d.open()
+        R.gira(secs=.1)
+        assert i.vela_v.b == 1.0 and d.yes_btn.height() == d.no_btn.height() == 40
+        d.reject()
+        R.gira(secs=.1)
+        assert i.vela_v.b == 0.0
+    # el mes
+    m = z.Mes()
+    m.setMaximumDate(QDate(2026, 12, 26))
+    m.setSelectedDate(QDate(2026, 12, 19))
+
+    def blanco(dia) -> int:
+        im = QImage(40, 40, QImage.Format.Format_RGB32)
+        im.fill(0)
+        q = QPainter(im)
+        m.paintCell(q, QRect(QPoint(0, 0), im.size()), QDate(2026, 12, dia))
+        q.end()
+        return sum(im.pixelColor(x, y).lightness() for x in range(40) for y in range(40)) // 1600
+    assert blanco(19) > 120 and blanco(18) < 60 and blanco(30) < blanco(18), (blanco(19), blanco(18), blanco(30))
+    m.deleteLater()
+
+
+@prueba("(26-dic-2026) Las ventanas sueltas de la interfaz nueva son de la misma familia: ni un resto del lima (los botones blancos se ponían verdes al pasar "
+        "el ratón), ni negritas, ni rótulos en mayúsculas; y en la antigua todo eso sigue como estaba")
+def isla_ventanas_de_la_familia():
+    guion = ("import os; os.environ['QT_QPA_PLATFORM'] = 'offscreen'\n"
+             "from PySide6.QtWidgets import QApplication; a = QApplication([])\n"
+             "from rawflow import theme as T, app, ux_dialogos, malas_dialog, imagen_dialog, programas_ui, piezas\n"
+             "from rawflow.widgets import font\n"
+             "from PySide6.QtGui import QFont\n"
+             "q = '\\n'.join((T.QSS, T.fino(app.LOBBY_QSS + app.SETTINGS_QSS), app.GEAR_QSS, ux_dialogos._CARD_QSS, malas_dialog.QSS, imagen_dialog.QSS, "
+             "programas_ui.TILE_QSS, piezas.COMBO_QSS)).lower()\n"
+             "print('|'.join(str(x) for x in ('#e3ff7a' in q, '215,255,79' in q, '#d7ff4f' in q, 'font-weight: 700' in q or 'font-weight:700' in q, "
+             "'letter-spacing' in T.QSS, int(font(14, QFont.Weight.Bold).weight()), T.rotulo('CORREO'))))")
+
+    def sale(cual: str) -> str:
+        env = os.environ | {"RAWFLOW_INTERFAZ": cual, "PYTHONPATH": str(core.Path(core.__file__).parents[1]), "PYTHONUTF8": "1"}
+        r = subprocess.run([sys.executable, "-c", guion], env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
+        return r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-600:]
+    assert sale("nueva") == "False|False|False|False|False|500|Correo", sale("nueva")
+    assert sale("antigua") == "True|True|True|True|True|700|CORREO", sale("antigua")
+
+
+@prueba("(26-dic-2026) En los cambios de la interfaz nueva nada asoma ni se corta: las pestañas de Ajustes se mueven sobre el negro de la pieza sin taparle la "
+        "esquina redonda, la página Pasos entra con las barras ya vacías, los desplegables no enseñan la caja de detrás, y al acabar un evento la foto y "
+        "los tiempos del último paso se deshacen en vez de quitarse")
+def isla_cambios_limpios():
+    app = _qt_app()
+    from unittest import mock
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QLabel, QWidget
+    from rawflow import dibujos, isla_piezas as z, live, piezas, theme as T
+    from rawflow.isla_proceso import ProcesoIsla
+    from rawflow.pipeline import STEPS as pasos
+
+    def pagina():
+        v = QWidget()
+        v.setStyleSheet("background: #c03020;")
+        v.resize(500, 300)
+        t = QLabel("x", v)
+        t.setGeometry(QRect(20, 20, 60, 30))
+        v.show()
+        e = dibujos.Entrada(v, [t])
+        im = v.grab().toImage()
+        v.close()
+        return im.pixelColor(im.width() - 2, im.height() - 2).name(), im.pixelColor(300, 200).name()
+    with mock.patch.object(T, "NUEVA", True):
+        esquina, centro = pagina()
+        assert esquina == "#c03020" and centro == QColor(T.BG).name(), (esquina, centro)       # la esquina se queda como estaba
+        c = piezas.Combo()
+        c.addItems(["a", "b"])
+        caja = c.view().parentWidget()
+        assert caja.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) and "transparent" in caja.styleSheet()
+        c.deleteLater()
+    with mock.patch.object(T, "NUEVA", False):
+        assert pagina() == (QColor(T.SURFACE_2).name(),) * 2           # la antigua, como siempre: todo tapado
+    clase = next(k for k in vars(dibujos).values() if isinstance(k, type) and "vacia" in vars(k))
+    b = clase()
+    b.show()
+    b.pon(.2, .6, "4 h", True)
+    _girar(app, .6)
+    assert b._k > .5
+    b.vacia()
+    assert b._k == 0.0                                                 # ya, sin esperar al próximo cuadro
+    b.pon(.2, .6, "4 h", True)
+    b.vacia()
+    _girar(app, .2)
+    assert b._k == 0.0                                                 # y si iba creciendo, se para
+    b.close()
+    # el final
+    live.reset()
+    rs = ProcesoIsla(pasos)
+    try:
+        ims = []
+        for t in (20, 200):
+            q = QImage(300, 200, QImage.Format.Format_RGB32)
+            q.fill(QColor.fromHsv(t, 170, 215))
+            ims.append(z.Cara(q, t))
+        rs.mazo = ims
+        rs.open("Boda", "", 0)
+        rs.setGeometry(0, 0, 1600, 900)
+        for i in range(7):
+            rs.set_step(i, "done")
+        rs.set_step(7, "run")
+        rs.set_step_frac(.6)
+        rs.set_times(["7 min"] * 8, "7 min", "6 h", "5:42 AM", .9)
+        _girar(app, 1.4)
+        rs.grab()
+        pie = rs._pie_ult
+        assert "6 h" in pie[1] and "5:42 AM" in pie[1], pie
+        rs._vieja = None
+        rs.set_step(7, "done")
+        rs.finish(True, "¡Listo!", "682 fotos", lambda: None, hold=30, total=682)
+        assert rs._vieja is not None and rs.funde.b == 1.0 and rs.funde.en(time.monotonic()) < .5
+        rs.set_times(["7 min"] * 8, "", "", "", 1.0)
+        rs.grab()
+        assert rs._pie_ult == pie
+    finally:
+        rs.hide()
+        rs.deleteLater()
+        live.reset()
+
+
+@prueba("(26-dic-2026, «XV años - 26 dic 2026»: «No hay DNG en …/DNGs» cuatro veces) Un DNG que ya hizo DxO, arrastrado a un evento nuevo (aunque se llame "
+        "como uno entregado, «Boda - 12 dic 2026 -5.dng»), entra en «DNGs» con el nombre de su RAW y el evento llega al final sin pasarlo por DxO otra vez; uno "
+        "que se paró así, al retomarlo, sigue; los de un evento terminado no se tocan; y nunca se borra ni se pisa ninguno", solo_win="maneja los 8 programas")
+def dng_ya_revelado():
+    from rawflow import pipeline as pl
+    hecho = lambda n, raw: _tiff_de(1_797_000_000 + n, raw, "DxO PureRAW 6") + dng_xmp(True)            # noqa: E731
+    with _OchoPasos(-1) as T:
+        T.MALAS = set()
+        sueltos = td.fresh("dng_sueltos")
+        td.write(sueltos / "Boda - 12 dic 2026 -5.dng", hecho(5, "DSC05919.ARW"))
+        td.write(sueltos / "Boda - 12 dic 2026 -6.dng", hecho(6, "DSC05920.ARW"))
+        td.write(sueltos / "Otra - 1 dic 2026 -9.dng", hecho(9, "DSC05919.ARW"))                       # (otra cámara, el mismo número)
+        td.write(sueltos / "DSC07000-DxO_DeepPRIME XD3.dng", hecho(7, "DSC07000.ARW"))
+        revelados = []
+        T.f._set(core, "start_pureraw_batch", lambda app, raws: revelados.extend(raws) or Path("/nonexistent/batch.txt"))
+        ev = td.fresh("dng_ev") / "XV años - 26 dic 2026"
+        p = T.corre(ev, core.scan_drive(str(sueltos)), 0)
+        assert "failed_step" not in p.summary, p.summary
+        assert not revelados, revelados
+        assert len(list(pl.deliver_dir(ev).glob("*.jpg"))) == 4, list(pl.deliver_dir(ev).iterdir())
+        quedan = [q for q in ev.rglob("*.dng")]                                                        # las cuatro, sueltas y con el número nuevo
+        assert len(quedan) == 4 and sorted(q.name for q in quedan) == [f"XV años - 26 dic 2026 -{k}.dng" for k in (1, 2, 3, 4)], quedan
+        antes = {q.name: q.read_bytes() for q in quedan}
+        assert core.adopt_dxo_dngs(ev) == 0 and {q.name: q.read_bytes() for q in ev.rglob("*.dng")} == antes   # terminado: ni tocarlos
+    # el que se paró con la 5.45 de por la mañana: suelto en «Original» y «DNGs» vacía
+    ev = td.fresh("dng_parado") / "XV años - 26 dic 2026"
+    (ev / core.OUTPUT_SUBFOLDER).mkdir(parents=True)
+    td.write(ev / core.RAW_SUBFOLDER / "Boda - 12 dic 2026 -5.dng", hecho(5, "DSC05919.ARW"))
+    paso = pl.resume_step(ev)
+    assert paso is not None and paso[0] == pl.STEP_IMG and [q.name for q in ev.rglob("*.dng")] == ["DSC05919-DxO.dng"], (paso, list(ev.rglob("*")))
+    assert not (ev / core.RAW_SUBFOLDER / core.DONE_MARK).exists()                                     # (se daba por entregado)
+    # uno terminado al que le quitaste las finales; uno cortado a medias; y el de una cámara: se quedan donde están
+    fin = td.fresh("dng_terminado") / "Boda - 1 ene 2026"
+    td.write(fin / core.RAW_SUBFOLDER / "Boda - 1 ene 2026 -1.dng", hecho(1, "DSC1.ARW"))
+    assert core.adopt_dxo_dngs(fin) == 0
+    raw = td.fresh("dng_varios") / "E" / core.RAW_SUBFOLDER
+    td.write(raw / "Boda -1.dng", hecho(1, "DSC1.ARW")[:-len(dng_xmp(True)) - 150])                        # (dice que es de DxO, pero le falta el final)
+    td.write(raw / "Leica -2.dng", _tiff_de(1_797_000_000, "L1000.DNG", "Leica M11"))
+    assert core.adopt_dxo_dngs(raw.parent, {"boda -1.dng", "leica -2.dng"}) == 0 and len(list(raw.glob("*.dng"))) == 2
+
+
+def _proceso_de_mentira(n: int = 4, caras=()):
+    """(ProcesoIsla, sus fotos): la pantalla de proceso nueva con `n` fotos lisas, ya abierta a 1600 × 900."""
+    from PySide6.QtGui import QColor, QImage
+    from rawflow import isla_piezas as z, live
+    from rawflow.isla_proceso import ProcesoIsla
+    from rawflow.pipeline import STEPS as pasos
+    live.reset()
+    rs, fotos = ProcesoIsla(pasos), []
+    for i in range(n):
+        q = QImage(300, 200, QImage.Format.Format_RGB32)
+        q.fill(QColor.fromHsv(i * 70 % 360, 120, 150))
+        fotos.append(z.Cara(q, i, (.5, .4, .2, .5) if caras else None, caras))
+    rs.mazo = list(fotos)
+    rs.open("Boda", "", 0)
+    rs.setGeometry(0, 0, 1600, 900)
+    return rs, fotos
+
+
+@prueba("(26-dic-2026, prueba real con 2 fotos y los 8 pasos) Lo que se vio en vivo: con 0 apartadas ni gota ni fotos cayendo, y con alguna caen las de verdad; la línea "
+        "avanza también entre foto y foto (DxO, 34 s clavado en 0) sin dar por hecha la que falta; lo que dice abajo cabe; tras el último paso, «Terminando» y no un "
+        "título en blanco; y al irse, el inicio ya enseña el final (asomaba el de antes)")
+def isla_prueba_real():
+    app = _qt_app()
+    from unittest import mock
+    from rawflow import isla_piezas as z, isla_proceso as ip, live, seleccion
+    rs, fotos = _proceso_de_mentira()
+    try:
+        # la Selección: nada cae hasta saber cuáles son
+        for i in range(2):
+            rs.set_step(i, "done")
+        rs.set_step(2, "run")
+        for k in range(1, 4):
+            rs.set_texts("Selección IA: separando 4 fotos en buenas y malas…", f"{k} de 4 fotos")
+            _girar(app, .7)
+        rs.set_texts("0 apartadas · todas son buenas")
+        assert rs.gota.b == 0.0 and not rs._caen, "sin apartadas, ni gota ni caídas"
+        ev = td.fresh("isla_malas") / "Boda"
+        for q in ("A1", "A2", "A3", "A4"):
+            td.write(ev / core.RAW_SUBFOLDER / seleccion.DIR_NAME / f"{q}.ARW", b"x")
+        pedidas = []
+        with mock.patch.object(z, "cara_de", lambda r, lado=0: pedidas.append(Path(r).name) or fotos[0]):
+            rs._ev_dir = ev
+            rs.set_texts("4 apartadas · revísalas en «Fotos malas»")
+            fin = time.monotonic() + 4
+            while not rs._caen and time.monotonic() < fin:
+                _girar(app, .05)
+        assert rs.gota.b == 1.0 and len(rs._caen) == 3 and set(pedidas) <= {"A1.ARW", "A2.ARW", "A3.ARW", "A4.ARW"}, (rs._caen, pedidas)
+        # la línea, entre foto y foto
+        rs.set_step(2, "done")
+        rs.set_step(3, "done")
+        rs.set_times(["20 s"] * 8, "", "", "", .4)
+        rs.set_step(4, "run")
+        rs.set_texts("Retouch4me retocando 2 fotos con CINEMA…", "0 de 2 fotos")
+        t = time.monotonic()
+        v = [rs._entre_fotos(4, t + s) for s in (0, 5, 10, 60, 6000)]
+        assert v == sorted(v) and v[0] < .02 and v[1] > .1 and v[-1] < .5, v                  # (va por la primera: nunca pasa de su mitad)
+        rs.set_texts(detail="1 de 2 fotos")
+        rs._sigue(t + 10)
+        assert .5 <= rs._entre_fotos(4, t + 10.1) < 1 and rs._entre_fotos(4, t + 999) < 1
+        rs.set_texts(detail="5 de 600 fotos")
+        assert rs._entre_fotos(4, t + 30) == 0.0                                                # con muchas, solo lo contado
+        assert ip.segundos("1 h 05 min") == 3900 and ip.segundos("6:20") == 380 and ip.segundos("34 s") == 34 and ip.segundos("") == 0
+        # lo de abajo, corto
+        largos = ("Selección IA: separando 1,044 fotos en buenas y malas…", "Retouch4me retocando 682 fotos con CINEMA (≈1 min por foto)…", "Imagen AI editando 2 fotos en la nube…",
+                  "CineSlide creando la presentación (tema 4 · Montón de fotos)…", "DxO procesando 1,044 fotos con CINEMA…", "Moviendo 1,044 fotos a «Original»…")
+        for s in largos:
+            assert z.ancho(ip.corto(s), 22) < 330 and not ip.corto(s).endswith("…"), ip.corto(s)
+        assert ip.corto("Algo que no conoce…") == "Algo que no conoce"
+        # tras el último
+        for i in range(4, 8):
+            rs.set_step(i, "run")
+            rs.set_step(i, "done")
+        assert rs._remata() > 0 and rs._pie()[0].startswith("Revisando")
+        _girar(app, .6)
+        dichas = []
+        with mock.patch.object(ip, "tx", lambda p, s, *a, **k: dichas.append(s)):
+            rs.grab()
+        assert "Terminando" in dichas, dichas
+        # las de los lados, siempre parejas
+        assert [len(z.a_los_lados(list(range(k)))) for k in range(9)] == [0, 0, 0, 2, 2, 4, 4, 6, 6]
+        # el final: primero el inicio, detrás, y luego se va
+        orden = []
+
+        class Ventana:
+            class isla:
+                mira = staticmethod(lambda: orden.append(("mira", rs.isVisible())))
+        w = Ventana()
+        rs._ventana = lambda: w
+        rs.finish(True, "¡Listo!", "2 fotos", lambda: orden.append(("hecho", rs.isVisible(), rs._se_va)), hold=.1, total=2)
+        fin = time.monotonic() + 4
+        while rs.isVisible() and time.monotonic() < fin:
+            _girar(app, .05)
+        assert orden == [("hecho", True, True), ("mira", True)] and not rs.isVisible() and not rs._se_va, orden
+        # …y si al avisar empieza el evento siguiente, la pantalla se queda con él
+        rs.open("Otra", "", 0)
+        rs.finish(True, "¡Listo!", "2 fotos", lambda: rs.open("La siguiente", "", 0), hold=.1, total=2)
+        _girar(app, 1.3)
+        assert rs.isVisible() and rs.fin is None
+    finally:
+        rs.hide()
+        rs.deleteLater()
+        live.reset()
+
+
+@prueba("(26-dic-2026, «mejora sus animaciones y agrega más motions graphics») Cada paso tiene su motion, sobre las caras de la foto: pinta mientras dura y al acabar no deja nada; sale al "
+        "empezar y luego de vez en cuando (en un paso de horas, menos), no sale con «Reducir movimiento» y ninguno se cae sin caras")
+def isla_motions():
+    app = _qt_app()
+    from unittest import mock
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from rawflow import isla_motion as mo, isla_piezas as z, live, theme as T
+    rs, fotos = _proceso_de_mentira(caras=((.3, .3, .1, .16), (.55, .28, .1, .16)))
+    caja = (40.0, 30.0, 804.0, 536.0, 74.0)
+    forma = z.cont(*caja)
+    sin = z.Cara(fotos[0].im, "sin")
+    cs = mo.caras_en(fotos[0], caja)
+    assert len(cs) == 2 and cs[0].center().x() < cs[1].center().x() and mo.caras_en(sin, caja) == []
+
+    def pinta(f, u) -> bytes:
+        im = QImage(900, 620, QImage.Format.Format_RGB32)
+        im.fill(QColor("#404040"))
+        p = QPainter(im)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f(p, u)
+        p.end()
+        return bytes(im.constBits())
+    limpia = sin.pix(804, 536, z.TAL_CUAL, 1.0)
+    nada = pinta(lambda p, u: None, 0)
+    for c in (fotos[0], sin):
+        for nombre, f in {"lupa": lambda p, u: mo.lupa(p, forma, caja, c, limpia, u), "enfoca": lambda p, u: mo.enfoca(p, forma, caja, c, u),
+                          "encuadra": lambda p, u: mo.encuadra(p, forma, caja, u), "repasa": lambda p, u: mo.repasa(p, forma, caja, c, u),
+                          "rayo": lambda p, u: mo.rayo(p, forma, caja, u), "aprieta": lambda p, u: mo.aprieta(p, caja, u),
+                          "contorno": lambda p, u: mo.contorno(p, forma, u), "onda": lambda p, u: mo.onda(p, *caja, u, lejos=20)}.items():
+            assert pinta(f, .45) != nada and pinta(f, .45) != pinta(f, .6), nombre                   # se mueve…
+            assert pinta(f, 0.0) == nada and pinta(f, 1.0) == nada, nombre                          # …y no deja nada
+    assert abs(mo.torcida(0)) < .01 and abs(mo.torcida(1)) < .01 and mo.torcida(.3) < -1.5 and mo.apretada(0) == 1 and abs(mo.apretada(1) - 1) < .002 < 1 - mo.apretada(.53)
+    assert pinta(lambda p, u: mo.papelitos(p, 60, 500, 780, u), 1.0) != nada and pinta(lambda p, u: mo.papelitos(p, 60, 500, 780, u), 2.8) == nada
+    try:
+        rs.set_step(0, "done")
+        rs.set_step(1, "run")
+        _girar(app, .2)
+        rs._toca_acto(time.monotonic())
+        t = rs._acto_t
+        d = mo.DURA[1]
+        assert t > rs.changed[1] and rs._acto(t - .1) == -1.0 and 0 < rs._acto(t + d / 2) < 1 and rs._acto(t + d + .1) == -1.0
+        rs._toca_acto(t + d + 2)
+        assert rs._acto_t == t                                                                       # descansa…
+        rs._toca_acto(t + d + 6)
+        assert rs._acto_t == t + d + 6                                                               # …y vuelve
+        rs.changed[1] -= 5000                                                                        # (lleva más de una hora)
+        t2 = rs._acto_t
+        rs._toca_acto(t2 + d + 20)
+        assert rs._acto_t == t2
+        # se ve en la pantalla, y con «Reducir movimiento» no
+        rs._toca_acto = lambda now: None
+        _girar(app, .9)
+        rs.timer.stop()                                                                              # (parada: que solo cambie el motion)
+        rs._vieja = None
+        rs.funde.pon(1.0)
+        rs.cambio.pon(1.0)
+        rs.linea.pon(1.0)
+        quietas = []
+        for t in (time.monotonic() - d * .5, 0.0, 0.0):
+            rs._acto_de, rs._acto_t = 1, t
+            quietas.append(rs.grab().toImage().copy(500, 140, 600, 420))
+        assert quietas[0] != quietas[1] and quietas[1] == quietas[2]
+        rs.timer.start(16)
+        del rs._toca_acto
+        with mock.patch.object(T, "decorative", lambda: False):
+            rs._toca_acto(time.monotonic())
+            assert rs._acto(time.monotonic()) == -1.0
+        # y todos los pasos se pintan a mitad del suyo
+        rs._toca_acto = lambda now: None
+        for i in range(1, 8):
+            if rs.state[i] != "run":
+                rs.set_step(i, "run")
+            rs._acto_de, rs._acto_t = i, time.monotonic() - mo.DURA.get(i, 1) * .4
+            assert not rs.grab().isNull()
+            rs.set_step(i, "done")
+    finally:
+        rs.hide()
+        rs.deleteLater()
+        live.reset()
+
+
+@prueba("(26-dic-2026, «sigue puliendo») Más motion en la interfaz nueva: en Pasos cada tira enseña en pequeño lo de su programa (en ola al abrir, y al encenderlo; las "
+        "apagadas no), la cuenta atrás sale en grande sobre la foto, las fotos caen en la carpeta al arrastrar, un ✓ cierra cada paso que trabajó de verdad, las tarjetas "
+        "de Ajustes entran una tras otra, y nada de eso deja rastro ni sigue solo si nadie mira")
+def isla_mas_motion():
+    app = _qt_app()
+    from unittest import mock
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from rawflow import dibujos, isla_motion as mo, isla_piezas as z, live, theme as T
+    foto = QImage(300, 200, QImage.Format.Format_RGB32)
+    foto.fill(QColor("#7090a0"))
+    c = z.Cara(foto, "x", (.5, .4, .2, .5), ((.42, .3, .1, .2),))
+    tira, forma = (330.0, 60.0, 150.0, 300.0, 22.0), z.cont(330, 60, 150, 300, 22)
+
+    def pinta(f) -> QImage:
+        q = QImage(820, 420, QImage.Format.Format_RGB32)
+        q.fill(QColor("#404040"))
+        p = QPainter(q)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f(p)
+        assert abs(p.opacity() - 1) < .001                            # (deja el pincel como estaba)
+        p.end()
+        return q
+    nada = pinta(lambda p: None)
+    for i in range(8):
+        f = lambda u, i=i: pinta(lambda p: mo.mini(p, i, forma, tira, (180.0, 60.0, 450.0, 300.0), c, lambda e, g: c.pix(450, 300, e, 1.0, g), u, [c], 1.0))   # noqa: E731
+        assert f(.45) != nada and f(0.0) == nada and f(1.0) == nada, i
+        for u in (.1, .2, .45, .8):                                   # no se sale de su tira, en ningún momento
+            m = f(u)
+            assert all(m.pixelColor(x, y) == QColor("#404040") for x in (*range(190, 316, 12), *range(496, 640, 12)) for y in range(50, 380, 12)), (i, u)
+    casa, fc = (60.0, 40.0, 700.0, 340.0, 60.0), z.cont(60, 40, 700, 340, 60)
+    assert pinta(lambda p: mo.cuenta_atras(p, fc, casa, 3, .5)) != pinta(lambda p: mo.cuenta_atras(p, fc, casa, 2, .5))
+    assert pinta(lambda p: mo.cuenta_atras(p, fc, casa, 3, .0, 0.0)) == nada                                       # (entra poco a poco)
+    for f in (lambda s: pinta(lambda p: mo.sello(p, 400, 200, s)), lambda s: pinta(lambda p: mo.latido(p, 400, 200, s))):
+        assert f(.3) != nada and f(0.0) == nada and f(1.4) == nada
+    q = pinta(lambda p: mo.caen_dentro(p, 400, 300, .5))
+    assert q != nada and pinta(lambda p: mo.caen_dentro(p, 400, 300, .5, 0.0)) == nada
+    assert all(q.pixelColor(x, y) == QColor("#404040") for x in range(0, 820, 9) for y in range(0, 200, 9))         # (nada por fuera de la pieza)
+
+    M = _tarjetas_falsas("isla-motion")
+    R = _ventana_real(M)
+    with _con_la_nueva(), R.todo(), mock.patch.object(T, "decorative", lambda: True), mock.patch.object(T, "reduce_motion", lambda: False):
+        w = R.abre()
+        i = w.isla
+        w.resize(1500, 900)
+        ya = lambda cond, s=8: R.gira(lambda: (i.mira(), cond())[1], s)      # noqa: E731
+        M.tarjeta("E", 1, 12, b"E:")
+        R.pon("E")
+        assert ya(lambda: i.modo == "listo")
+        vistos = []
+        with mock.patch.object(mo, "mini", lambda p, n, *a, **k: vistos.append(n)):
+            w._menu_step(5, False) if 5 not in w.steps_off else None
+            ya(lambda: 5 in i.e.fuera)
+            i.pulsa("ir:pasos")
+            assert sorted(i.t_mini) == [n for n in range(8) if n not in i.e.fuera] and 5 not in i.t_mini, i.t_mini
+            orden = [i.t_mini[n] for n in sorted(i.t_mini)]
+            assert orden == sorted(orden) and orden[0] > i.t_vista + .5                                             # en ola, y ya abiertas
+            _girar(app, .05)
+            for v in i._vivos():
+                v.pon(v.b)
+            antes = {n: t for n, t in i.t_mini.items()}
+            i.t_mini = {n: time.monotonic() - .6 for n in range(8)}
+            i.grab()
+            assert 0 in vistos and 7 in vistos and 5 not in vistos, vistos                                          # la apagada, no
+            i.t_mini = dict.fromkeys(antes, -99.0)
+            w._menu_step(5, True)
+            ya(lambda: 5 not in i.e.fuera)
+            assert i.t_mini[5] > time.monotonic() - 2                                                               # al encenderla, lo enseña
+            # el turno: la siguiente, si se está mirando
+            i.t_mini = dict.fromkeys(range(8), -99.0)
+            i.t_vista -= 10
+            with mock.patch.object(type(i.window()), "isActiveWindow", lambda s: True):
+                i.t_activo = time.monotonic()
+                i._turno()
+                i._turno()
+                assert i.t_mini[0] > 0 and i.t_mini[1] > 0 > i.t_mini[2]
+                i.t_mini = dict.fromkeys(range(8), -99.0)
+                i.t_activo = time.monotonic() - 500                                                                 # nadie mira hace un rato: descansa
+                i._turno()
+                assert set(i.t_mini.values()) == {-99.0}
+                i.ve("prog")
+                i.t_vista -= 10
+                i.t_activo = time.monotonic()
+                i._turno()
+                assert i.redibuja[0] >= 0 and time.monotonic() - i.redibuja[1] < 1
+        i.ve("inicio")
+        # la cuenta atrás
+        fin = time.monotonic() + 5
+        while i.en_tiras and time.monotonic() < fin:
+            _girar(app, .1)
+        i.baraja_t = 0.0
+        contadas = []
+        w._update_summary = lambda *a, **k: None
+        with mock.patch.object(mo, "cuenta_atras", lambda p, f, caja, n, s, lleva: contadas.append(n)):
+            for n in (3, 2):
+                w.go.setText(f"Empieza solo en {n}…")
+                i.mira()
+                assert i.e.boton == f"Empieza en {n}" and time.monotonic() - i.t_num < .5
+                i.grab()
+        assert contadas == [3, 2] and i.t_num > i.t_cuenta, contadas
+        del w._update_summary
+        w.go.setText("Empezar")
+        i.mira()
+        # Ajustes, tarjeta a tarjeta
+        entran = []
+        with mock.patch.object(dibujos, "entra", lambda v, ps, *a: entran.append(len(list(ps)))):
+            w.menu.isVisible() or w._menu_en_la_pieza(100, 60)
+            _girar(app, .6)
+        assert entran and entran[0] >= 3, entran
+        w.menu.hide()
+    rs, _fotos = _proceso_de_mentira()
+    try:
+        rs.set_step(0, "run")
+        rs.set_step(0, "done")
+        assert rs._hecho_t == 0.0                                      # (lo que ya estaba hecho pasa sin ✓)
+        rs.set_step(1, "run")
+        rs.changed[1] -= 5
+        rs.set_step(1, "done")
+        assert time.monotonic() - rs._hecho_t < 1
+        puestos = []
+        with mock.patch.object(mo, "sello", lambda p, x, y, s: puestos.append(s)):
+            rs.grab()
+        assert puestos and puestos[0] < 1, puestos
+    finally:
+        rs.hide()
+        rs.deleteLater()
+        live.reset()
 
 
 if __name__ == "__main__":

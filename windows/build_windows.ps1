@@ -127,6 +127,9 @@ $sobra += Get-ChildItem "$int\PySide6\translations" -File | Where-Object { $_.Na
 $sobra | Where-Object { Test-Path $_ } | Remove-Item -Force
 Write-Host ("    {0:N0} MB sin comprimir" -f ((Get-ChildItem 'dist\windows\RawFlow' -Recurse -File | Measure-Object Length -Sum).Sum / 1MB))
 
+Paso 'La ventana del instalador (windows\ventana)...'
+& "$PSScriptRoot\ventana\compila.ps1" -Salida (Join-Path $raiz 'build\windows\Instalar RawFlow.exe') -Version $ver
+
 Paso 'Creando el instalador...'
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -136,21 +139,25 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup terminó con el código $LASTEXITCO
 
 $exe = Get-Item "dist\windows\RawFlow $ver para Windows (Instalador).exe"
 # (30-nov-2026) ..\INSTALADORES lleva SOLO el instalador más nuevo. (7-dic-2026, el usuario: «ordena tu carpeta con
-# los instaladores y en la otra el programa») Va en INSTALADORES\WINDOWS; los anteriores, a «Versiones anteriores»
-# (los de dist\windows, a la Papelera)
+# los instaladores y en la otra el programa») Va en INSTALADORES\WINDOWS. (24-dic-2026, el usuario: «al compilar, el
+# instalador anterior va a la Papelera») Primero se deja el nuevo en su sitio y solo entonces se quitan los anteriores.
 $inst = Join-Path (Split-Path -Parent $raiz) 'INSTALADORES'
 if (Test-Path (Join-Path $inst 'WINDOWS')) { $inst = Join-Path $inst 'WINDOWS' }
 if ((Test-Path $inst) -and -not $Prueba) {
-    Add-Type -AssemblyName Microsoft.VisualBasic
-    $viejas = Join-Path $inst 'Versiones anteriores'
-    New-Item -ItemType Directory -Force $viejas | Out-Null
-    Get-ChildItem $inst -File -Filter 'RawFlow * para Windows (Instalador).exe' |
-        Where-Object { $_.Name -ne $exe.Name } |
-        ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination $viejas -Force }
-    Get-ChildItem 'dist\windows' -File -Filter 'RawFlow * para Windows (Instalador).exe' |
-        Where-Object { $_.FullName -ne $exe.FullName } |
-        ForEach-Object { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($_.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin') }
     Move-Item -LiteralPath $exe.FullName -Destination $inst -Force
-    $exe = Get-Item (Join-Path $inst $exe.Name)
+    $exe = Get-Item -LiteralPath (Join-Path $inst $exe.Name)
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $viejos = @(Get-ChildItem $inst, 'dist\windows' -File -Filter 'RawFlow * para Windows (Instalador).exe' |
+        Where-Object { $_.FullName -ne $exe.FullName })
+    foreach ($v in $viejos) {
+        try {
+            # (abierto en otro programa: se avisa y se deja; si no, Windows sacaría un aviso y la compilación se quedaría esperando)
+            [IO.File]::Open($v.FullName, 'Open', 'ReadWrite', 'None').Dispose()
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($v.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin')
+            Write-Host "    A la Papelera: $($v.Name)"
+        } catch {
+            Write-Host "    No se pudo quitar $($v.Name) (¿está abierto?): bórralo a mano." -ForegroundColor Yellow
+        }
+    }
 }
 Paso ("Listo: {0}  ({1:N0} MB)" -f $exe.FullName, ($exe.Length / 1MB))
