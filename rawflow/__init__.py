@@ -25,7 +25,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-__version__ = "5.45"
+__version__ = "5.46"
 
 RAIZ = Path(__file__).resolve().parent          # la carpeta del paquete (en la app compilada, _MEIPASS/rawflow)
 

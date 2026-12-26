@@ -169,7 +169,10 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
-## 5.45 (26-dic-2026): interfaz nueva en blanco y negro, instalador nuevo, todo en la carpeta que elijas y las IA más ligeras (solo Windows)
+## 5.46 (26-dic-2026): interfaz nueva en blanco y negro, instalador nuevo, todo en la carpeta que elijas y las IA más ligeras (solo Windows)
+
+(La 5.45 es este mismo programa: se instaló en el PC, pero no llegó a publicarse. En GitHub falló la prueba 374, que comparaba la carpeta temporal con su nombre
+corto, `RUNNER~1`, y su etiqueta ya estaba usada.)
 
 **La interfaz nueva** («me gusta la 1 y la 8, combínalas» → «Constrúyela» → «pero deja en ajustes para escoger la antigua»; 25-dic por la noche,
 instalada en el PC a las 22:52)

@@ -19254,7 +19254,7 @@ def ventana_del_instalador():
     raiz = Path(core.__file__).resolve().parents[1]
     if not Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe").exists():
         raise Saltada("no está el csc.exe de .NET Framework")
-    d = Path(tempfile.mkdtemp(prefix="rf"))                                # (corta: la ruta de una carpeta también se mira)
+    d = Path(tempfile.mkdtemp(prefix="rf")).resolve()                      # (corta: la ruta también se mira; y con su nombre largo: en GitHub es RUNNER~1)
     ficha = rf"Software\RawFlow-pruebas-{os.getpid()}"
     exe = d / "v" / "Instalar RawFlow.exe"
     env = dict(os.environ, LOCALAPPDATA=str(d / "L"), APPDATA=str(d / "R"), OneDrive=str(d / "Nube"), PYTHONDONTWRITEBYTECODE="1")

@@ -690,7 +690,7 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
-    "5.45": ["Interfaz nueva, en blanco y negro: tu foto en grande y una pieza negra que cambia de forma. La de siempre sigue en ⚙ › General.",
+    "5.46": ["Interfaz nueva, en blanco y negro: tu foto en grande y una pieza negra que cambia de forma. La de siempre sigue en ⚙ › General.",
              "Instalador nuevo: eliges el disco o la carpeta, y ahí va todo RawFlow, también la IA y los ajustes. Nada queda fuera.",
              "Cada paso enseña en tu foto lo que está haciendo: la lupa de DxO, el encuadre de Imagen, la luz de Luminar…",
              "Al terminar, tus fotos finales salen como copias en papel, y el resultado trae sus cifras: fotos, tiempo y apartadas.",
