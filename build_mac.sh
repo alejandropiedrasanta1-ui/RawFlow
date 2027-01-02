@@ -29,8 +29,10 @@ cp windows/ventana/*.ttf windows/ventana/LICENCIA*.txt build/letras/ && cp build
 # Ayudante nativo (OCR de pantalla + clics) para el paso de Imagen/Bridge
 # ---- pruebas: si alguna falla (duplicados, nombres, proyectos…), no se compila
 FALLO=0                                    # se pasan las dos tandas enteras para ver TODO lo que falla de una vez
-.venv/bin/python tests/test_duplicados.py || FALLO=1
-.venv/bin/python tests/pruebas_rawflow.py || FALLO=1
+if [ "${RAWFLOW_SIN_PRUEBAS:-0}" != "1" ]; then     # (2-ene-2027: solo para grabar el instalador; las pruebas las pasa a la vez el otro trabajo de probar-mac.yml)
+  .venv/bin/python tests/test_duplicados.py || FALLO=1
+  .venv/bin/python tests/pruebas_rawflow.py || FALLO=1
+fi
 # (1-ene-2027: en el Mac de prueba de GitHub se compila igual, para ver de una vez todo lo demás; termina en fallo lo mismo)
 [ "$FALLO" = "0" ] || [ "${RAWFLOW_COMPILA_IGUAL:-0}" = "1" ] || { echo "PRUEBAS FALLIDAS: no se compila"; exit 1; }
 

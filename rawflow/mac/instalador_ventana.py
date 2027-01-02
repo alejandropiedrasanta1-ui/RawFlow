@@ -188,7 +188,7 @@ class Ventana(QWidget):
     def _avisa(self) -> None:
         """Con la ventana detrás de otra, el icono del Dock salta una vez."""
         if not self.isActiveWindow():
-            QApplication.alert(self)
+            QApplication.alert(self, 1000)               # (sin el tiempo saltaba sin parar hasta pulsarlo: visto en la grabación del 2-ene-2027)
 
     def _chapa(self) -> None:
         """El tanto por ciento, en el icono del Dock: son veinte minutos, y se está en otra cosa."""
@@ -198,6 +198,16 @@ class Ventana(QWidget):
             QApplication.instance().setBadgeNumber(n)
 
     chapa, cerrada = 0, False
+
+    # (2-ene-2027, el usuario: «que deje en el Dock el programa instalado y se cierre el instalador») Si todo quedó bien, se va ella sola
+    CIERRA_S = 7.0                                       # lo que espera en «Listo.», desde que se lee o se mueve el ratón por encima
+    se_cierra, toca, en_dock = True, 0.0, False
+
+    def _le_queda(self) -> float | None:
+        """Los segundos que faltan para que se cierre sola. None si no toca: aún no acabó, o hay algo que arreglar y se queda para eso."""
+        if not self.se_cierra or self.escena != "listo" or self.arreglo or self.queda or any(c[0] == "mal" for c in self.cosas):
+            return None
+        return lim((self.CIERRA_S - (self.t - max(self.te + 2.0, self.toca))) / self.CIERRA_S) * self.CIERRA_S
 
     def _instala(self) -> None:
         self.solo = False
@@ -232,6 +242,8 @@ class Ventana(QWidget):
             self.t_sabe = self.t if self.escena == "carpeta" and self.juicio else self.t_sabe
         elif tipo == "arreglo":
             self.arreglo = d
+        elif tipo == "dock":
+            self.en_dock = bool(d)
         elif tipo == "piezas":
             for n, v in d:
                 q = self.piezas.setdefault(n, [v, 1.0 if v >= 1 else 0.0, -9.0])
@@ -269,6 +281,10 @@ class Ventana(QWidget):
         for q in self.piezas.values():
             q[1] += (q[0] - q[1]) * 0.1
         self._chapa()
+        if self._le_queda() == 0:
+            self.reloj.stop()
+            self.close()
+            return
         sobre = self._en(self.raton) or self.foco
         for k in {*self.encima, sobre} - {""}:
             v = self.encima.get(k, 0.0)
@@ -284,7 +300,7 @@ class Ventana(QWidget):
         return QPointF(e.position().x() * W / self.width(), e.position().y() * H / self.height())
 
     def mouseMoveEvent(self, e) -> None:
-        self.raton, self.foco = self._donde(e), ""
+        self.raton, self.foco, self.toca = self._donde(e), "", self.t
 
     def leaveEvent(self, _e: QEvent) -> None:
         self.raton = QPointF(-1, -1)
@@ -311,7 +327,7 @@ class Ventana(QWidget):
 
     def keyPressEvent(self, e) -> None:
         ids = [i for i, _, _ in self.zonas]
-        k = e.key()
+        k, self.toca = e.key(), self.t
         if k in (Qt.Key.Key_Tab, Qt.Key.Key_Right, Qt.Key.Key_Down, Qt.Key.Key_Backtab, Qt.Key.Key_Left, Qt.Key.Key_Up) and ids:
             d = 1 if k in (Qt.Key.Key_Tab, Qt.Key.Key_Right, Qt.Key.Key_Down) else -1
             self.foco = ids[(ids.index(self.foco) + d) % len(ids)] if self.foco in ids else ids[0 if d > 0 else -1]
@@ -781,6 +797,9 @@ class Ventana(QWidget):
         b = sal((s - 1.05) / 0.5)
         if self.queda:
             self._parrafo(p, self.queda, 15, M, 466, 540, TINTA, b, 2)
+        elif (q := self._le_queda()) is not None:
+            self._parrafo(p, ("RawFlow ya está en tu Dock. " if self.en_dock else "") + "Esta ventana se cierra sola.", 15, M, 466, 540, TINTA, b, 2)
+            p.fillRect(QRectF(0, H - 6, W * q / self.CIERRA_S, 6), con(TINTA, 0.55 * b))
         x, abre = float(M), lambda: self._abre(self.donde / "RawFlow.app")
         if self.arreglo == "repara":                     # algo no quedó bien: lo primero es repararlo; si solo falta la IA, abrir, y la descarga al lado
             x = self._pastilla(p, "repara", "Reparar", x, 526, 26, MANGO, self._repara, b).right() + 12

@@ -241,11 +241,18 @@ def main() -> None:
         if n in (1, 3, 8):
             foto(f"w4_va{n}")
     print(f"    con la ventana, en {time.monotonic() - t:.0f} s")
-    time.sleep(6)
+    time.sleep(4)
     foto("w5_listo")
-    viva = p.poll() is None
-    p.terminate()
-    assert viva, "la ventana se cerró sola"
+    assert p.poll() is None, "la ventana se cerró antes de poder leerla"
+    # (2-ene-2027, «que deje en el Dock el programa instalado y se cierre el instalador»)
+    try:
+        cod = p.wait(timeout=40)
+    except subprocess.TimeoutExpired:
+        p.terminate()
+        raise AssertionError("el instalador no se cierra solo al acabar bien") from None
+    assert cod == 0, f"al cerrarse, código {cod}"
+    time.sleep(3)
+    foto("w6_cerrado_y_en_el_dock")
     todo_dentro(en_casa, IA)
     assert not d.exists(), f"queda en el disco externo: {list(d.iterdir())}"
     assert (en_casa / "EVENTOS/ANA Y LUIS/1 RAW/a ñ.dng").read_bytes() == huella

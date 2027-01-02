@@ -333,18 +333,18 @@ def _url(x: dict) -> str:
     return str(((x.get("tile-data") or {}).get("file-data") or {}).get("_CFURLString") or "")
 
 
-def en_el_dock(a: Path) -> None:
-    """Un solo RawFlow en el Dock, el de ahora; en el sitio donde estuviera el de antes."""
+def en_el_dock(a: Path) -> bool:
+    """Un solo RawFlow en el Dock, el de ahora; en el sitio donde estuviera el de antes. → ¿quedó puesto?"""
     try:
         d = _dock()
         if not d:                                        # (no se pudo leer: nunca se escribe encima)
-            return
+            return False
         apps, pone, es = list(d.get("persistent-apps") or []), None, "file://" + quote(str(a)) + "/"
         for i, x in enumerate(list(apps)):
             u = _url(x)
             if u.rstrip("/").endswith("/" + carpeta.APP):
                 if unquote(u) == unquote(es) and pone is None:   # (31-dic-2026, Mac de verdad: el Dock guarda «&» tal cual, no «%26»)
-                    return
+                    return True
                 pone = i if pone is None else pone
         apps = [x for x in apps if not _url(x).rstrip("/").endswith("/" + carpeta.APP)]
         apps.insert(len(apps) if pone is None else min(pone, len(apps)), {"tile-type": "file-tile", "tile-data": {"file-label": NOMBRE, "bundle-identifier": IDENT,
@@ -352,8 +352,9 @@ def en_el_dock(a: Path) -> None:
         d["persistent-apps"] = apps
         subprocess.run(["/usr/bin/defaults", "import", "com.apple.dock", "-"], input=plistlib.dumps(d), capture_output=True, timeout=20)
         corre(["/usr/bin/killall", "Dock"])
+        return any(unquote(_url(x)) == unquote(es) for x in _dock().get("persistent-apps") or [])
     except (OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException):
-        pass                                             # (sin su icono en el Dock, RawFlow funciona igual)
+        return False                                     # (sin su icono en el Dock, RawFlow funciona igual)
 
 
 class Instalacion:
@@ -428,7 +429,7 @@ class Instalacion:
             for a in (Path("/Applications") / carpeta.APP, Path.home() / "Applications" / carpeta.APP):
                 if _version(a) and not _la_misma(a, self.app):       # (la de antes, en Aplicaciones: ya está todo aquí, y habría dos)
                     shutil.rmtree(a, ignore_errors=True)
-        en_el_dock(self.app)
+        self.evento("dock", en_el_dock(self.app))
         sin_ia = not self.con_ia
         if self.con_ia:
             self.evento("ia", True)

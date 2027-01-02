@@ -79,6 +79,7 @@ def corre(*a) -> str:
 
 shutil.rmtree(LIB, ignore_errors=True)               # (lo que dejaron ahí las pruebas de antes, en este Mac de usar y tirar)
 v = V.Ventana()
+v.se_cierra = False                                  # (al acabar se cerraría sola: eso se mira al final)
 V.coloca(v)
 try:
     print("\n=== 1 · ¿Dónde?")
@@ -177,6 +178,18 @@ try:
         v.mensaje = "El disco se desconectó a la mitad. No se perdió nada: conéctalo y prueba otra vez."
         V.foto(v, escena).save(str(SAL / f"7_{escena}.png"))
     ok("ningún fallo al dibujar", not FALLOS, FALLOS[:3])
+
+    print("\n=== 8 · Acabó bien: se cierra sola; con algo por arreglar, no")
+    v.cosas, v.queda, v.arreglo, v.en_dock, v.baja_ia, v.se_cierra = [("ok", "El programa", "entero")], "Falta traer algo.", "repara", True, False, True
+    v.reloj.start()
+    v._entra("listo")
+    gira(v.CIERRA_S + 3)
+    ok("con algo por arreglar se queda", v.isVisible() and not v.cerrada)
+    v.queda, v.arreglo = "", ""
+    v._entra("listo")
+    gira(3)
+    foto("8_se_cierra_sola")
+    ok("y si no, se va", hasta(lambda: v.cerrada and not v.isVisible(), v.CIERRA_S + 4), (v._le_queda(), v.cerrada))
 finally:
     v.escena = "listo"
     v.close()

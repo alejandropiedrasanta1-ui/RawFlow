@@ -172,6 +172,12 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## Después de la 5.50 (2-ene-2027, sin publicar): el instalador del Mac se cierra solo
+
+- Al acabar bien dice «RawFlow ya está en tu Dock» (solo si macOS lo guardó de verdad) y se cierra a los 7 s; mover el ratón por encima le da otros 7. Con algo por arreglar («Reparar», «Seguir con la
+  IA») se queda abierto. Antes solo se cerraba al pulsar «Abrir». Prueba 465.
+- `tests/mac_video.py`: instala en un Mac de GitHub con el ratón, como una persona (Descargas → disco → carpeta → instalar → Dock), y graba la pantalla; es el trabajo «video» de `probar-mac.yml`.
+
 ## 5.50 (2-ene-2027): un video por cada opción de ⚙ › General (solo Windows)
 
 - **Un video por cada opción de ⚙ › General, al pasar el ratón** (`ui/videos.py`): 19, de 5 a 8 s y en bucle, con fotos de bodas y XV. Los dibuja RawFlow al momento (menos de 1 ms por cuadro): no

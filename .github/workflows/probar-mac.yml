@@ -7,6 +7,7 @@
 # 4e2. (1-ene-2027) Su ventana, dibujada por macOS y con sus discos (tests/mac_ventana.py).
 # 4f. «Instalar RawFlow.app» instala de verdad en una carpeta, con la IA, y no deja nada fuera (tests/mac_instalador.py).
 # 4g. (31-dic-2026) Esa misma app, en un Mac más antiguo (macOS 15): arranca, carga sus módulos y su ayudante (rfui) lee la pantalla.
+# video. (2-ene-2027) A la vez, en otro Mac: instalar con el ratón, como una persona, grabando la pantalla (tests/mac_video.py).
 # 5. Actualizar: el Mac debe ver la versión publicada más nueva que trae su .zip.
 name: Probar en un Mac
 
@@ -187,6 +188,35 @@ jobs:
               sys.exit(0)
           assert info and "Mac" in (info.get("name") or info.get("url") or str(info)), info
           EOF
+
+  video:
+    name: El instalador, en video
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - name: Carpetas de los programas (vacías, solo para las pruebas)
+        run: |
+          sudo mkdir -p "/Applications/ImagenAI.app" "/Applications/Retouch4me Arams.app" \
+                        "/Applications/Adobe Bridge 2026/Adobe Bridge 2026.app" \
+                        "/Applications/PureRAW 6/DxO PureRAW 6.app" "/Applications/Luminar Neo.app"
+      - name: Compilar (las pruebas las pasa el otro trabajo)
+        env:
+          RAWFLOW_WINDOWS: '0'
+          RAWFLOW_SIN_PRUEBAS: '1'
+        run: bash build_mac.sh
+      - name: Instalar con el ratón, grabando la pantalla
+        run: .venv/bin/python -u tests/mac_video.py
+      - name: El video
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: video-mac
+          path: /tmp/video-mac
+          if-no-files-found: ignore
 
   antiguo:
     name: Un Mac más antiguo

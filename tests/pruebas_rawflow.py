@@ -26330,5 +26330,71 @@ def videos_de_general():
             assert i.oy + (783 + i._baja_muelle()) * i.k > i.height(), g
 
 
+@prueba("(2-ene-2027, «que deje en el Dock el programa instalado y se cierre el instalador») El del Mac: al acabar bien dice que RawFlow está en el Dock y se cierra solo; si algo "
+        "quedó por arreglar se queda abierto, y mover el ratón por encima le da más tiempo")
+def instalador_del_mac_se_cierra():
+    import plistlib
+    from types import SimpleNamespace
+    from unittest import mock
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from rawflow.mac import instalador as I, instalador_ventana as V
+    app = _qt_app()
+    v = V.Ventana(quieto=True)
+    v.reloj.stop()
+    v.show()
+    reloj = [100.0]
+    with mock.patch.object(V, "time", SimpleNamespace(monotonic=lambda: reloj[0])), mock.patch.object(V.QApplication, "alert", lambda *a: None):     # (su reloj, no el de todos)
+        v.t0 = 100.0
+
+        def pasa(s):
+            reloj[0] += s
+            v._cuadro()
+            app.processEvents()
+        bien = [("ok", "El programa", "entero"), ("ok", "Todo en su carpeta", "/Users/ana/RawFlow")]
+        # con algo por arreglar, o dañado: ahí se queda, por mucho que pase
+        for cosas, queda, arreglo in ((bien, "La IA está a medias", "ia"), ([("mal", "CLIP", "a medias")], "No quedó bien", "repara"), ([("mal", "El programa", "no arranca")], "", "")):
+            v.cosas, v.queda, v.arreglo = list(cosas), queda, arreglo
+            v.cola.put(("fin", None))
+            pasa(.1)
+            pasa(300)
+            assert v.escena == "listo" and v._le_queda() is None and not v.cerrada and v.isVisible(), (queda, arreglo)
+        # todo bien: lo dice, espera, el ratón por encima la retrasa, y se cierra
+        v.cosas, v.queda, v.arreglo = list(bien), "", ""
+        v.cola.put(("dock", True))
+        v.cola.put(("fin", None))
+        pasa(.1)
+        assert v.en_dock and v._le_queda() == v.CIERRA_S
+        pasa(6)
+        assert 0 < v._le_queda() < v.CIERRA_S and not v.cerrada
+        q = QPointF(300, 300)
+        app.sendEvent(v, QMouseEvent(QEvent.Type.MouseMove, q, v.mapToGlobal(q), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+        assert v._le_queda() == v.CIERRA_S
+        pasa(v.CIERRA_S - .5)
+        assert not v.cerrada and v.isVisible()
+        v.grab()
+        pasa(1)
+        assert v.cerrada and not v.isVisible() and not v.reloj.isActive()
+    v.deleteLater()
+    # el Dock: se sabe si quedó puesto de verdad, y nunca hay dos
+    puesto = [{"persistent-apps": [{"tile-data": {"file-data": {"_CFURLString": "file:///Applications/RawFlow.app/"}}}, {"tile-data": {"file-data": {"_CFURLString": "file:///Applications/Safari.app/"}}}]}]
+    entra = [True]
+
+    def corre(args, **k):
+        if "import" in args and entra[0]:
+            puesto[0] = plistlib.loads(k["input"])
+        return SimpleNamespace(stdout=plistlib.dumps(puesto[0]) if "export" in args else b"", stderr=b"", returncode=0)
+    nueva = Path("/Volumes/BODAS & XV/RawFlow/RawFlow.app")
+    with mock.patch.object(I.subprocess, "run", corre), mock.patch.object(I, "corre", lambda *a, **k: ""), mock.patch.object(I, "quote", lambda s: s.replace("\\", "/").replace(" ", "%20")):
+        entra[0] = False
+        assert I.en_el_dock(nueva) is False                 # (macOS no lo guardó: no se dice que está)
+        entra[0] = True
+        assert I.en_el_dock(nueva) is True and I.en_el_dock(nueva) is True
+        us = [I._url(x) for x in puesto[0]["persistent-apps"]]
+        assert len(us) == 2 and "BODAS" in us[0] and "Safari" in us[1], us
+        puesto[0] = {}
+        assert I.en_el_dock(nueva) is False
+
+
 if __name__ == "__main__":
     sys.exit(main())

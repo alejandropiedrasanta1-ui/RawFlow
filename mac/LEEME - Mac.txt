@@ -9,7 +9,8 @@ RAWFLOW PARA MAC
    Ahí van también las fotos de tus eventos: elige un disco con sitio (una boda de 800 fotos pide unos 100 GB).
    Al final descarga la IA (hace falta internet, y un Mac con chip Apple y 16 GB de memoria). Se puede dejar para
    después: al volver a abrir el instalador, sigue donde iba. Si en ese disco no cabe, RawFlow se instala sin ella.
-4. Al acabar comprueba pieza por pieza que todo funciona. Si algo no quedó bien, pulsa «Reparar». «Abrir» abre RawFlow.
+4. Al acabar comprueba pieza por pieza que todo funciona. Si algo no quedó bien, pulsa «Reparar». Si todo quedó bien,
+   RawFlow ya está en tu Dock y esta ventana se cierra sola; «Abrir» lo abre en el momento.
 
 Si ya tenías RawFlow en Aplicaciones, se trae con todo lo suyo a esa carpeta (tus ajustes y tus eventos se conservan).
 Si RawFlow estaba abierto, el instalador lo cierra antes; con un evento en marcha no instala: espera a que termine.
