@@ -771,6 +771,8 @@ class ProgramsPage(QWidget):
         self.working: str | None = None
         self.checking: str | None = None                # el programa cuya app se abrió para el «Chequeo» (Imagen)
         self.check_res: dict[str, object] = {}             # clave → preajustes.Chequeo del último «Chequeo»
+        self.mirados: dict[str, tuple[str, str]] = {}      # clave → (su versión, lo que contestó) en la última búsqueda de versiones nuevas
+        self.pregunto = True                               # ¿había alguno a quien preguntarle?
         self.card: CheckCard | None = None              # su resultado, encima de la lista
         self._chk_stop = self._chk_quiet = False
         lay = QVBoxLayout(self)
@@ -859,6 +861,9 @@ class ProgramsPage(QWidget):
         for k in self.check_res:                            # …salvo que siga en marcha con la app de Imagen)
             if k != self.checking:
                 self._show_check(k)
+        for k, (ver, kind) in list(self.mirados.items()):   # (1-ene-2027) lo que ya contestó cada uno al buscar versiones, si sigue siendo el mismo
+            if k in self.tiles and k != busy and k not in self.check_res and self.tiles[k].st.version == ver:
+                self.check(self.tiles[k].st, kind, callado=True)
         self._measure([s for s in sts if s.installed])
 
     def _update_count(self):
@@ -952,6 +957,9 @@ class ProgramsPage(QWidget):
     def show_menu(self, tile: ProgramTile, at) -> QMenu:
         st = tile.st
         m = QMenu(self)
+        # (1-ene-2027, «en las esquinas tiene un efecto raro») sin la sombra de rectángulo de Windows, y transparente fuera de sus esquinas redondas
+        m.setWindowFlags(m.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         m.setStyleSheet(MENU_QSS)
         a = m.addAction(_qta("ph.download-simple", T.TEXT), "Descargar e instalar", lambda: self.ask_install(st))
         a.setEnabled(not st.installed and self.working is None)
@@ -989,16 +997,17 @@ class ProgramsPage(QWidget):
         tile.set_state("↑ Actualización", "warn")
         tile.upd.setVisible(tile.st.prog.key in actualizar.SABE)
 
-    def look_all(self) -> bool:
-        """«Actualizaciones»: pregunta de cada programa si hay una versión más nueva, uno tras otro, y lo va diciendo en su fila."""
+    def look_all(self, sin: str = "") -> bool:
+        """«Actualizaciones»: pregunta de cada programa si hay una versión más nueva, uno tras otro, y lo va diciendo en su fila. `sin`: el que se
+        acaba de actualizar, que ya se sabe cómo está."""
         if self.looking or self.working or self.deep_busy:
             return False
-        todos = [t.st for t in self.tiles.values() if t.st.installed]
+        todos = [t.st for t in self.tiles.values() if t.st.installed and t.st.prog.key != sin]
         from rawflow import actualizar
         if self.busy():                                    # (con un evento en marcha no se abre ningún programa: lo que ya se sabe)
             self.check_all()
             return False
-        self.looking = True
+        self.looking, self.pregunto = True, any(s.prog.key in actualizar.SABE for s in todos)
         self.btn_check.setEnabled(False)
         self.btn_check.setText("Buscando…")
         for s in todos:
@@ -1025,12 +1034,15 @@ class ProgramsPage(QWidget):
         if key:
             t = self.tiles.get(key)
             if t is not None:
+                self.mirados[key] = (t.st.version, kind)
                 self.check(t.st, kind)
             return
         self.looking = False
         self.btn_check.setEnabled(True)
         self.btn_check.setText("Actualizaciones")
         self._update_count()
+        if not self.pregunto:                              # (tras actualizar el único que publica su versión: no hay nada que añadir)
+            return
         nuevas = [t.st.prog.name for t in self.tiles.values() if t.st.installed and pa.check_update(t.st)[0] == "nueva"]
         vistos = [t.st.prog.name for t in self.tiles.values() if t.st.installed and t.state.text() == "✓ Al día"]
         text = (f"Hay versión nueva de {' y '.join(nuevas)}." if nuevas else
@@ -1093,8 +1105,11 @@ class ProgramsPage(QWidget):
             tile.meta.setText(text)
             tile.setToolTip(text)
         self._aviso(text, "ok" if good else "warn")
+        if good:                                           # (1-ene-2027, «ya no revisa las demás una vez actualizada») sigue con los otros
+            self.mirados.pop(key, None)
+            self.look_all(sin=key)
 
-    def check(self, st: pa.Status, visto: str = "") -> str:
+    def check(self, st: pa.Status, visto: str = "", callado: bool = False) -> str:
         """Lo que se sabe de su versión, en su fila. `visto`: lo que acaba de contestar al preguntar (actualizar.mira)."""
         kind, text = pa.check_update(st)
         if visto == "ok" and kind == "nose":
@@ -1109,7 +1124,8 @@ class ProgramsPage(QWidget):
             tile.setToolTip(text)
             if kind != "no":
                 tile.meta.setText(text.split(": ", 1)[1].capitalize() if kind == "nueva" else text)      # (con el botón al lado, no cabe entero)
-        self.log(f"Programas: {text}")
+        if not callado:
+            self.log(f"Programas: {text}")
         return kind
 
     def check_all(self):

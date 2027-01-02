@@ -2127,8 +2127,7 @@ class MainWindow(QMainWindow):
         su escena en grande. Sin títulos de página (la pestaña ya lo dice) ni párrafos."""
         from rawflow import opciones, stepicons
         dib = dibujos
-        m = self.menu = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        m = self.menu = piezas.VentanaAjustes(self, self._menu_recoloca)
         ml = QVBoxLayout(m)
         ml.setContentsMargins(0, 0, 0, 0)
         box = QFrame(objectName="lobbyMenu")
@@ -2981,6 +2980,22 @@ class MainWindow(QMainWindow):
             area = (self.screen() or QApplication.primaryScreen()).availableGeometry().adjusted(8, 8, -8, -8)
         return area.top(), area.height()
 
+    def _menu_sitio(self) -> tuple[int, int]:
+        area, m = self._menu_area(), self.menu
+        return area.x() + (area.width() - m.width()) // 2, max(self._menu_room()[0], area.y() + (area.height() - m.height()) // 2)
+
+    def _menu_recoloca(self) -> None:
+        """(1-ene-2027) La ventana de RawFlow se movió o cambió de tamaño con Ajustes abierto: se queda en su centro, con la pieza detrás."""
+        from PySide6.QtCore import QRect
+        m = self.menu
+        self._fit_menu()
+        x, y = self._menu_sitio()
+        m.move(x, y)
+        if self.isla is not None and self.isla.panel is not None:
+            self.isla.sigue_panel(QRect(x, y, m.width(), m.height()))
+        elif self.menu_scrim.isVisible():
+            self.menu_scrim.setGeometry(self.centralWidget().rect())
+
     def _open_menu(self, tab: str | None = None):
         self._sync_menu()
         if self.menu_search.text():
@@ -2993,11 +3008,11 @@ class MainWindow(QMainWindow):
                 and self.programs_page is not None:
             self.programs_page.refresh()                # (por si se instaló o quitó algo mientras estaba cerrado)
         m = self.menu
+        if m.isVisible():                               # (ya abierto: solo cambió de pestaña)
+            return
         anim.spin_icon(self.btn_gear, 60)               # (20-dic-2026, nº 52) gira 60° al abrir y vuelve al cerrar
         self._fit_menu()
-        area = self._menu_area()
-        x = area.x() + (area.width() - m.width()) // 2
-        y = max(self._menu_room()[0], area.y() + (area.height() - m.height()) // 2)
+        x, y = self._menu_sitio()
         if self.isla is not None and self.isla.isVisible():      # (26-dic-2026) la nueva: la pieza crece hasta ser Ajustes, y lo de dentro aparece en ella
             return self._menu_en_la_pieza(x, y)
         cw = self.centralWidget()                       # el resto de RawFlow, oscurecido detrás
@@ -6742,6 +6757,7 @@ class MainWindow(QMainWindow):
         if self.isla is not None:                          # (25-dic-2026) la nueva empieza con las fotos de la memoria, ya leídas
             self.runscreen.mazo = self.isla.fotos_para_el_proceso() if start == 0 else []      # (retomado: las del propio evento)
             self.runscreen.retrato = self.isla.retrato()
+        self.menu.hide()                                   # (1-ene-2027: ya no se cierra solo; un evento que empieza solo lo dejaba encima)
         self.runscreen.open(event.name, f"{self.run_n:,} fotos  ·  {event}", start, desde=desde)
         if core.SYSTEM == "Windows":                       # (20-dic-2026, nº 147) ratón ocupado: desde cero
             try:

@@ -396,10 +396,22 @@ class Isla(QWidget):
         for c, v in self.cap.items():
             v.ir(1.0, .34, espera=espera + .34) if c == capa else v.ir(0.0, .12, z.recta)
 
+    def _panel_en(self, r) -> tuple:
+        p, k = self.mapFromGlobal(r.topLeft()), self.k
+        return ((p.x() - self.ox) / k, (p.y() - self.oy) / k, r.width() / k, r.height() / k, 40 / k)
+
+    def sigue_panel(self, r) -> None:
+        """Ajustes cambió de sitio con la ventana: la pieza, detrás de él en el mismo cuadro."""
+        if self.panel is None or self.panel == (caja := self._panel_en(r)):
+            return
+        self.panel = caja
+        self.pz.pon(caja)
+        self._anda()
+        self.update()
+
     def abre_panel(self, r) -> None:
         """La pieza crece hasta `r` (un QRect de la pantalla): ahí se va a abrir Ajustes. Lo demás se recoge."""
-        p, k = self.mapFromGlobal(r.topLeft()), self.k
-        self.panel = ((p.x() - self.ox) / k, (p.y() - self.oy) / k, r.width() / k, r.height() / k, 40 / k)
+        self.panel = self._panel_en(r)
         self._posa(.52)
         self.sale.ir(0.0, .34, z.IGUAL)
         self.pila.ir(0.0, .16)

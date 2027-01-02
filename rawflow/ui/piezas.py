@@ -17,9 +17,9 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QComboBox, QPushButton, QSizePolicy, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QComboBox, QPushButton, QSizePolicy, QStyledItemDelegate, QWidget
 
 from rawflow import anim
 from rawflow import theme as T
@@ -524,3 +524,68 @@ class Combo(QComboBox):
         p.setPen(QPen(QColor(col), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         x, y = self.width() - 17.0, self.height() / 2
         p.drawPolyline([QPointF(x - 4.5, y - 2.2), QPointF(x, y + 2.3), QPointF(x + 4.5, y - 2.2)])
+
+
+class VentanaAjustes(QWidget):
+    """(1-ene-2027, «buscar actualización o Chequeo se cierra y me lleva a inicio») La ventana de Ajustes. Era de las emergentes (Popup) y eso traía dos
+    cosas: se cerraba en cuanto otro programa pasaba delante (Retouch4me Arams e Imagen, al preguntarles su versión), y Windows le ponía una sombra de
+    rectángulo que asomaba por las esquinas redondas. Ahora es una ventana normal, encima de la de RawFlow y pegada a ella: se queda hasta que la
+    cierren la ✕, Esc o un clic en lo de detrás. `recoloca()`: la ventana de RawFlow se movió o cambió de tamaño."""
+
+    def __init__(self, mw: QWidget, recoloca):
+        super().__init__(mw, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        self.mw, self.recoloca, self._mira = mw, recoloca, None
+        self.setWindowTitle("Ajustes de RawFlow")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def setVisible(self, on: bool):  # noqa: N802
+        suyo = not on and self.isVisible() and QApplication.activeWindow() is self
+        super().setVisible(on)
+        if suyo:                                                     # al cerrarse, el teclado vuelve a RawFlow (sin quitárselo a otro programa)
+            self.mw.activateWindow()
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        h = self.mw.windowHandle()
+        if h is not None and h is not self._mira:
+            self._mira = h
+            h.installEventFilter(self)
+
+    def hideEvent(self, e):  # noqa: N802
+        super().hideEvent(e)
+        if self._mira is not None:
+            self._mira.removeEventFilter(self)
+            self._mira = None
+
+    def keyPressEvent(self, e):  # noqa: N802
+        if e.key() == Qt.Key.Key_Escape:
+            self.hide()
+        else:
+            super().keyPressEvent(e)
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        t = ev.type()
+        if obj is not self._mira or not self.isVisible():
+            return False
+        if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.TouchBegin):
+            en = self.mw.childAt(ev.position().toPoint()) if t != QEvent.Type.TouchBegin else None
+            wb = getattr(self.mw, "winbtns", None)
+            if en is not None and wb is not None and (en is wb or wb.isAncestorOf(en)):
+                return False                                     # (— ▢ ✕: hacen lo suyo; al volver, Ajustes sigue donde estaba)
+            self.hide()
+            return True
+        if t in (QEvent.Type.Move, QEvent.Type.Resize):
+            QTimer.singleShot(0, self, self._sigue)
+        elif t == QEvent.Type.FocusIn:
+            QTimer.singleShot(0, self, self._delante)
+        return False
+
+    def _sigue(self) -> None:
+        if self.isVisible() and not self.mw.isMinimized():
+            self.recoloca()
+
+    def _delante(self) -> None:
+        """Se vuelve a RawFlow (de otro programa, o de una pregunta que se contestó): el teclado, a Ajustes y no a lo de detrás."""
+        if self.isVisible() and QApplication.activeWindow() is self.mw and QApplication.activeModalWidget() is None:
+            self.raise_()
+            self.activateWindow()

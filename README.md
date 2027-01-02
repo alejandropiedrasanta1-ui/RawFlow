@@ -172,6 +172,15 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.48 (1-ene-2027): Ajustes se queda abierto, sin la raya de las esquinas, y «Actualizaciones» sigue con los demás (solo Windows)
+
+- **«Actualizaciones» y «Chequeo» ya no te sacan de Programas.** Ajustes era una ventana emergente y se cerraba en cuanto otro programa pasaba delante: Retouch4me Arams o Imagen, al
+  preguntarles. Ahora es una ventana normal pegada a la de RawFlow (`piezas.VentanaAjustes`): la cierran la ✕, Esc o un clic fuera; si mueves o cambias de tamaño la ventana, la sigue, y al cerrarse
+  el teclado vuelve a RawFlow.
+- **Sin la raya de las esquinas:** era la sombra de rectángulo que Windows pone a las ventanas emergentes. Fuera también del menú ⋯ de cada programa.
+- **Al actualizar un programa sigue con los demás:** pregunta otra vez por ellos, y lo que ya se sabía de cada uno no se borra de su fila (tampoco si la actualización no sale).
+- Prueba 461. Con el Windows de verdad: `arnes/pantallas/real_otro_delante.py`.
+
 ## 5.47 (26-dic-2026): Windows y Mac. Sin tu ratón ni teclado, nada delante de RawFlow y las fotos de verdad en cada paso
 
 Publicada el 1-ene-2027 para Windows (`v5.47-win`). Será la primera para el Mac desde la 5.06 y lleva todo lo de en medio, también la interfaz nueva.

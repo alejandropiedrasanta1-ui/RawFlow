@@ -22593,7 +22593,9 @@ def programas_actualiza():
         from rawflow.programas_ui import ProgramsPage
         sts = [pa.Status(p, p.key in hay_v, hay_v.get(p.key, "")) for hay_v in ({"arams": "1.10.6", "imagen": "27.10.9", "bridge": "17.0.1"},) for p in pa.PROGRAMS]
         log = []
-        with mock.patch.object(pa, "status_all", lambda: list(sts)), mock.patch.object(A, "imagen_says", lambda: ("", "")), \
+        # (1-ene-2027) ya actualizado, su versión es la nueva: después se pregunta por los demás y no puede volver a decir «↑ Actualización»
+        como_esta = lambda: [pa.Status(s.prog, True, hay[0]) if s.prog.key == "arams" else s for s in sts]     # noqa: E731
+        with mock.patch.object(pa, "status_all", como_esta), mock.patch.object(A, "imagen_says", lambda: ("", "")), \
                 mock.patch.object(U, "mira", lambda k, v: {"arams": ("nueva", "1.11.1"), "imagen": ("ok", "27.10.9")}.get(k, ("nose", ""))):
             page = ProgramsPage(log=log.append)
 
@@ -22614,8 +22616,8 @@ def programas_actualiza():
             page.start_update(x["arams"].st, runner=lambda e, a: hay.__setitem__(0, "1.11.1.1096") or 0, trae=lambda *a: exe, verify=lambda p, f: (True, "RELU"),
                               cierra=lambda p: None, version=lambda: hay[0], espera_s=1)
             assert page.working == "arams" and not x["arams"].upd.isEnabled()
-            acaba(lambda: page.working)
-            assert page.tiles["arams"].state.text() == "✓ Actualizado" and "1.11.1.1096" in log[-1], (page.tiles["arams"].state.text(), log[-1])
+            acaba(lambda: page.working or page.looking)
+            assert page.tiles["arams"].state.text() == "✓ Actualizado" and any("✓" in x and "1.11.1.1096" in x for x in log), (page.tiles["arams"].state.text(), log[-6:])
             page.deleteLater()
 
 
@@ -25971,6 +25973,87 @@ def mac_arams_y_bridge():
                 except RuntimeError as e:
                     assert str(e) == aviso
             assert len(hecho) == veces, (sistema, aviso, len(hecho))
+
+
+@prueba("(1-ene-2027, «buscar actualización o Chequeo se cierra y me lleva a inicio», «en las esquinas tiene un efecto raro», «ya no revisa las demás una vez "
+        "actualizada») Ajustes no se cierra porque otro programa pase delante (solo la ✕, Esc o un clic fuera), sigue a la ventana, no lleva la sombra de "
+        "rectángulo de Windows, y tras actualizar un programa pregunta por los demás sin borrar lo que ya se sabía")
+def ajustes_se_queda():
+    import re
+    from unittest import mock
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from rawflow import actualizaciones as A, actualizar as U, programas_admin as pa
+    from rawflow.programas_ui import ProgramsPage
+    # 1. ninguna ventana emergente transparente con la sombra de Windows (un rectángulo detrás de esquinas redondas); Ajustes, ni emergente
+    for f in (Path(__file__).resolve().parents[1] / "rawflow").rglob("*.py"):
+        for m in re.finditer(r"WindowType\.Popup \|[^\n]*", f.read_text(encoding="utf-8")):
+            assert "NoDropShadowWindowHint" in m[0], (f.name, m[0])
+    M = _tarjetas_falsas("ajustes-se-queda")
+    R = _ventana_real(M)
+    with _con_la_nueva(), R.todo():
+        w = R.abre()
+        w.resize(1500, 900)
+        m, i = w.menu, w.isla
+        fl = m.windowFlags()
+        assert m.windowType() == Qt.WindowType.Dialog and fl & Qt.WindowType.NoDropShadowWindowHint and fl & Qt.WindowType.FramelessWindowHint, fl
+        for cierra in (lambda: QTest.mouseClick(w.windowHandle(), Qt.MouseButton.LeftButton, pos=i.mapTo(w, QPoint(8, i.height() - 8))),
+                       lambda: QTest.keyClick(m, Qt.Key.Key_Escape), w.menu_close.click):
+            w._open_menu("programas")
+            R.gira(secs=.05)
+            assert m.isVisible() and i.panel
+            QTest.qWait(1)
+            w._open_menu("programas")                    # (pedirlo otra vez no lo cierra ni lo mueve)
+            assert m.isVisible()
+            cierra()
+            assert not m.isVisible() and i.panel is None
+        # la ventana cambia de tamaño y de sitio: Ajustes, en su centro, y la pieza justo detrás
+        w._open_menu("programas")
+        for g in ((40, 30, 1300, 820), (0, 0, 1600, 950)):
+            w.setGeometry(*g)
+            R.gira(secs=.1)
+            x, y = w._menu_sitio()
+            r, q = i._a_px(i.pz.b), i.mapFromGlobal(m.pos())
+            assert m.isVisible() and (m.x(), m.y()) == (x, y) and max(abs(r.x() - q.x()), abs(r.y() - q.y()), abs(r.width() - m.width())) < 1.5, (g, m.geometry(), r)
+        m.hide()
+    # 2. tras actualizar uno: los demás, otra vez preguntados; y si no se pudo, lo que se sabía sigue en su fila
+    app = _qt_app()
+    hay = {"arams": "1.11.1", "imagen": "27.10.9", "bridge": "17.0.1"}
+    vistos, log = [], []
+
+    def mira(k, v):
+        vistos.append(k)
+        return {"arams": ("nueva", "1.11.2"), "imagen": ("ok", "27.10.9")}.get(k, ("nose", ""))
+
+    def acaba(que):
+        t0 = time.time()
+        while que() and time.time() - t0 < 10:
+            app.processEvents()
+            time.sleep(0.005)
+        assert not que()
+    with mock.patch.object(pa, "status_all", lambda: [pa.Status(p, p.key in hay, hay.get(p.key, "")) for p in pa.PROGRAMS]), \
+            mock.patch.object(A, "imagen_says", lambda: ("", "")), mock.patch.object(A, "arams_says", lambda d=0.0: ("", "")), mock.patch.object(A, "pending", lambda h=None: []), mock.patch.object(U, "mira", mira):
+        page = ProgramsPage(log=log.append)
+        pone = lambda k: page.tiles[k].state.text()     # noqa: E731
+        page.look_all()
+        acaba(lambda: page.looking)
+        antes = {k: pone(k) for k in ("imagen", "bridge")}
+        assert antes == {"imagen": "✓ Al día", "bridge": "Sin dato"}, antes
+        for sale in (False, True):
+            vistos.clear()
+            with mock.patch.object(U, "actualiza", lambda *a, sale=sale, **k: (hay.__setitem__("arams", "1.11.2") if sale else None, (sale, "Arams: listo" if sale else "No se pudo"))[1]):
+                page.start_update(page.tiles["arams"].st)
+                acaba(lambda: page.working)
+            if not sale:
+                assert not page.looking and {k: pone(k) for k in antes} == antes and pone("arams") == "⚠ Sin actualizar", {k: pone(k) for k in hay}
+                continue
+            assert pone("arams") == "✓ Actualizado", pone("arams")
+            acaba(lambda: page.looking)
+            assert sorted(vistos) == ["bridge", "imagen"] and {k: pone(k) for k in antes} == antes and pone("arams") == "✓ Actualizado", (vistos, {k: pone(k) for k in hay})
+            assert page.btn_check.isEnabled() and "Imagen AI: al día" in log[-1], log[-1]
+        page.refresh()                                   # (al volver a abrir Ajustes: lo contestado sigue ahí)
+        assert {k: pone(k) for k in antes} == antes
+        page.deleteLater()
 
 
 if __name__ == "__main__":

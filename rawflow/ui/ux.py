@@ -697,6 +697,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.48": ["«Actualizaciones» y «Chequeo» ya no te sacan de Programas: Ajustes se queda abierto hasta que lo cierres tú.",
+             "Al actualizar un programa, RawFlow sigue mirando los demás, y cada uno conserva lo que ya contestó.",
+             "Las esquinas de Ajustes, limpias: sin la raya gris que les ponía Windows."],
     "5.47": ["RawFlow entero en una sola carpeta, en el disco que elijas. Ahí van también tus eventos, en «EVENTOS».",
              "El instalador descarga la IA él solo (hasta 26 GB). Puedes dejarla para después: al volver a abrirlo, sigue donde iba.",
              "Al acabar, el instalador comprueba pieza por pieza que quedó todo y que funciona; si algo falla, lo repara al abrirlo otra vez.",
