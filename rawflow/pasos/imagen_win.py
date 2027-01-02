@@ -6,6 +6,8 @@ Es el mismo camino que rawflow/imagen_ui.py hace en el Mac, con los mismos rótu
   → esperar a que la lista diga que está lista para revisar → Revisar Ediciones → Descargar todas las ediciones
   → Descargar ediciones (esto es lo que COBRA Imagen) → las ediciones quedan dentro de los DNG.
 
+(1-ene-2027) El Mac usa todo lo de Imagen que hay aquí, con sus propias manos: pasos/imagen_mac.py (`s.MAC`).
+
 Los botones se encuentran leyendo la pantalla (rawflow/winscreen.py: captura + OCR de Windows), no con coordenadas
 fijas: la ventana de ImagenAI no deja leerlos por accesibilidad. Nunca se toca el inicio de sesión ni nada de la
 cuenta: solo se pulsan los mismos botones que pulsarías tú.
@@ -14,6 +16,8 @@ cuenta: solo se pulsan los mismos botones que pulsarías tú.
 """
 from __future__ import annotations
 
+import collections
+import contextlib
 import json
 import os
 import re
@@ -21,18 +25,20 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from collections.abc import Callable
 
 from rawflow import core, live
 from rawflow import winscreen as ws
-from rawflow.imagen_ui import UIError, _key, norm
+from rawflow.pasos import bridge_directo, imagen_directo
+from rawflow.imagen_ui import SIN_ESTADO, UIError, _key, fin_de_descarga, lista_para_bajar, norm, opcion_adobe, otra_carpeta, ruta_ajena
 
 Log = Callable[[str], None]
 EXE = "ImagenAI.exe"
 _ROAM = Path(os.environ.get("APPDATA") or (Path.home() / "AppData/Roaming"))
 WORK = core.carpeta.datos()
-LOGS = _ROAM / "ImagenAI" / "logs"
+LOGS = (Path.home() / "Library/Application Support" if sys.platform == "darwin" else _ROAM) / "ImagenAI" / "logs"
 HIST = WORK / "imagen_proyectos.txt"
 PROG = [lambda f: None]
 
@@ -158,22 +164,27 @@ def available() -> bool:
 # lo anota en su registro cada vez que prepara una descarga:
 #   · «export_price_estimate» / «unified_download_blocked_by_trial»: "trial":{"photos_for_trial":2000,
 #     "photos_left_before_export":0,…} en prueba, "trial":null con plan de pago;
-#   · «bypass_download_requested»: "trialPhotosLeft":null (pago) o el número que queda (prueba).
+#   · «bypass_download_requested» y, desde el 31-dic-2026, «unified_download_started»: "trialPhotosLeft":null (pago) o el número que queda (prueba).
 # Ese 18-dic la cuenta pasó de "trial":null (todos los eventos hasta el 17-dic) a la prueba con 0 de 2.000, y Imagen
 # bloqueó la descarga de un proyecto de 1.044 fotos («unified_download_blocked_by_trial»).
 _PLAN_RE = re.compile(r'^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^\]]*\] \w+: (?:export_price_estimate|'
-                      r'unified_download_blocked_by_trial|bypass_download_requested) .*?'
+                      r'unified_download_blocked_by_trial|bypass_download_requested|unified_download_started) .*?'
                       r'(?:"trial":(null|\{[^}]*\})|"trialPhotosLeft":(null|\d+))', re.M)
 _plan_cache: dict = {}
 
 
 def _imagen_logs() -> Path | None:
+    if sys.platform == "darwin":
+        return LOGS
     base = os.environ.get("APPDATA")
     return Path(base) / "imagenai" / "logs" if base else None
 
 
 _UID_RE = re.compile(r'"user_id":"(\d+)"')
-_NEW_PROJECT_RE = re.compile(r'createProjectInServerFn .*?\\"name\\":\\"((?:[^"\\]|\\\\.)*?)\\"')
+# Cómo dice Imagen en su registro que crea un proyecto: hasta la 27.10.9, «createProjectInServerFn» con su nombre; desde la 27.10.23 (31-dic-2026), nada de eso:
+# «studio.ensureProjectStore» al crearlo y «studio.getEditorViewData», con el nombre, al abrirlo (1-ene-2027, visto en los registros de este PC).
+CREADO = ("createProjectInServerFn", "studio.ensureProjectStore", "writeAdvancedOptionsToStore")
+_NEW_PROJECT_RE = re.compile(r'createProjectInServerFn .*?\\"name\\":\\"((?:[^"\\]|\\\\.)*?)\\"|studio\.getEditorViewData","args":\[\{"id":"[^"]*","name":"((?:[^"\\]|\\.)*)"')
 
 
 def _line_uid(text: str, pos: int) -> str | None:
@@ -235,7 +246,7 @@ def project_account(name: str) -> str | None:
     for text in _log_texts():
         hit = None
         for m in _NEW_PROJECT_RE.finditer(text):
-            if norm(m.group(1).replace('\\\\"', '"')).strip() == want:
+            if norm((m.group(1) or m.group(2) or "").replace('\\\\"', '"').replace('\\"', '"')).strip() == want:
                 hit = m
         if hit is not None:
             return _line_uid(text, hit.end())
@@ -292,7 +303,8 @@ def plan() -> dict | None:
                          "total": t.get("photos_for_trial"), "cuando": cuando}
         else:                                          # "trialPhotosLeft": null o un número
             v = m.group(3)
-            found = {"prueba": v != "null", "quedan": None if v == "null" else int(v), "total": None,
+            tot = re.findall(r'"photos_for_trial":(\d+)', " ".join(q.group(2) or "" for q in ms))      # (lo dijo al abrir el diálogo)
+            found = {"prueba": v != "null", "quedan": None if v == "null" else int(v), "total": int(tot[-1]) if tot and v != "null" else None,
                      "cuando": cuando}
         break
     _plan_cache.update(key=key, plan=found)
@@ -331,8 +343,12 @@ ADOBE_LICENSE_MSG = ("Adobe no deja usar Bridge: su aviso de licencia dice que n
                      "(no llega a los servidores de Adobe). Resuélvelo en esa ventana y pulsa Reintentar")
 
 
+DIRECTOS = [0]                        # cuántas veces se ha pulsado o escrito sin el ratón ni el teclado de la persona
+
+
 class Screen:
     """Lo mismo que imagen_ui.Screen (leer rótulos, tocar, escribir), sobre una ventana de Windows."""
+    MAC = False
 
     def __init__(self, log: Log, should_stop=lambda: False, exe: str = EXE):
         self.log, self.should_stop, self.exe = log, should_stop, exe
@@ -420,6 +436,8 @@ class Screen:
     def _is_front(self) -> bool:
         return (ws.foreground().get("exe") or "").lower() == self.exe.lower()
 
+    DELANTE_S = (0.6, 1.5, 3.0)                      # lo que se espera antes de cada nuevo intento de ponerla delante
+
     def front(self, force: bool = False) -> None:
         """Si otra ventana se puso delante, vuelve a traer la del programa (RawFlow solo ve y toca lo de delante).
         26-nov-2026: lo que devuelve ws.activate no se miraba; si Windows no la deja delante se prueba UNA vez más y,
@@ -442,11 +460,14 @@ class Screen:
         w = self.window() or self.main_window()
         if not w:
             return
-        for k in range(2):
+        for k in range(len(self.DELANTE_S) + 1):          # (28-dic-2026: eran 2 seguidas, y rendirse costaba un intento entero del paso, ~20 s)
             if k:
-                self.log(f"   (Windows no deja {self.exe[:-4]} delante: lo intento otra vez)")
+                if k == 1:
+                    self.log(f"   (Windows no deja {self.exe[:-4]} delante: lo intento otra vez)")
                 self._uncover()
-                time.sleep(0.6)
+                time.sleep(self.DELANTE_S[k - 1])
+                if self.should_stop():
+                    raise UIError("Cancelado.")
                 w = self.window() or self.main_window() or w
             big = w["rect"][2] > 900 or w["min"]          # minimizada: es la principal, vuelve maximizada
             ok = ws.activate(w["hwnd"], maximize=big, primary=big)
@@ -642,6 +663,8 @@ class Screen:
         cx, cy = (b["x"] + b["w"] / 2 - x) / max(1, w), (b["y"] + b["h"] / 2 - y) / max(1, h)
         return region[0] <= cx <= region[2] and region[1] <= cy <= region[3]
 
+    de_paso = None             # (31-dic-2026) mientras se espera, se le enseña cada lectura; si resuelve algo (True), se empieza a contar otra vez
+
     def wait(self, *texts: str, timeout: float = 30, exact: bool = False, region=None) -> dict:
         t0, k = time.time(), 0
         while time.time() - t0 < timeout:
@@ -668,6 +691,9 @@ class Screen:
                 if f:
                     self._last = (txt, f)
                     return f[0]
+            if self.de_paso is not None and self.de_paso(boxes):
+                t0, k = time.time(), 0
+                continue
             if k % 4 == 3:          # un anuncio de Imagen encima lo tapa todo (26-nov-2026); en Bridge, sus avisos
                 try:
                     # (21-dic-2026, revisión) el nombre del programa de verdad: luminar_win también usa esta Screen
@@ -779,11 +805,59 @@ class Screen:
         hwnd = getattr(self, "_menu", 0)
         return {"check": lambda: ws._in_menu(hwnd)} if hwnd else {}
 
+    DIRECTAS = ("imagenai.exe", "luminar neo.exe")      # las apps que obedecen por su accesibilidad (probado con ellas en un escritorio oculto)
+    OTRA_VEZ_S = 25.0
+    _campo = None
+    _pulsado: tuple = (-9e9, 0.0, 0.0, 0)
+
+    def _firma(self) -> int:
+        """Lo que dice ahora la app, en un número: para saber si un clic cambió algo («Siguiente» está siempre en el mismo sitio)."""
+        from rawflow.sistema import uia
+        out = []
+        for h in uia.ventanas_de(self.exe):
+            r = uia.de_ventana(h)
+            out += [c.nombre for c in (r.todos() if r is not None else [])[-160:]]
+        return hash(tuple(out))
+
+    def _directo(self, x: float, y: float) -> bool:
+        """(26-dic-2026, el usuario: «ya no quiero que use mi mouse y teclado») Pulsa lo que hay en ese punto pidiéndoselo a la app por su nombre: ni se
+        mueve el puntero ni la app se pone delante. Qué pulsar lo sigue decidiendo lo de siempre. Si hay que repetir en el mismo sitio y nada ha
+        cambiado es que no hizo caso (algunos desplegables esperan un ratón de verdad): esa vez, False y con el ratón."""
+        if self.exe.lower() not in self.DIRECTAS or os.environ.get("RAWFLOW_SIN_MANOS") == "0" or not ws.QUIET[0]:
+            return False
+        t, x0, y0, firma0 = self._pulsado
+        try:
+            from rawflow.sistema import uia
+            firma = self._firma()
+            if time.monotonic() - t < self.OTRA_VEZ_S and abs(x - x0) < 9 and abs(y - y0) < 9 and firma == firma0:
+                self._pulsado, self._campo = (-9e9, 0.0, 0.0, 0), None
+                return False
+            c = uia.en_punto(self.exe, x, y)
+            if c is None or not c.vivo:
+                return False
+            if self.exe.lower() != "imagenai.exe" and not c.puede()[:1] == ["pulsar"]:      # (los de «marcar» de Luminar cambian, pero no hacen nada)
+                return False
+            escribir = c.tipo == "texto-editable"
+            ok = c.enfoca() if escribir else c.pulsa()
+            self._campo = c if ok and escribir else None
+            if ok:
+                self._pulsado = (time.monotonic(), x, y, firma)
+                DIRECTOS[0] += 1
+            return ok
+        except Exception:  # noqa: BLE001  (lo que sea: con el ratón, como siempre)
+            self._campo = None
+            return False
+
     def click(self, x: float, y: float, n: int = 1, restore: bool = True) -> None:
+        if n == 1 and self._directo(x, y):
+            return
         restore = restore and not getattr(self, "_hold", 0)
         self._act(lambda: ws.click(x, y, n, restore=restore, **self._menu_check()))
 
     def click_box(self, b: dict, after: float = 0.8, restore: bool = True) -> None:
+        if self._directo(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2):
+            time.sleep(after)
+            return
         restore = restore and not getattr(self, "_hold", 0)
         self._act(lambda: ws.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2, restore=restore, **self._menu_check()))
         time.sleep(after)
@@ -797,9 +871,21 @@ class Screen:
         return b
 
     def keys(self, combo: str) -> None:
+        if self._campo is not None and combo == "ctrl+a":         # (al escribir directo se cambia todo lo que haya)
+            return
+        self._campo = None
         self._act(lambda: ws.keys(combo, guard=self._guard()))
 
     def type(self, text: str, delay: float = 0.004) -> None:
+        campo, self._campo = self._campo, None
+        if campo is not None:
+            try:
+                from rawflow.sistema import uia
+                if campo.escribe(text) and uia.espera(lambda: campo.valor() == text, 2.0, .05):      # (tarda un instante en decirlo)
+                    DIRECTOS[0] += 1
+                    return
+            except Exception:  # noqa: BLE001
+                pass
         self._act(lambda: ws.type_text(text, delay=delay, guard=self._guard()))
 
     def esc(self) -> None:
@@ -823,6 +909,8 @@ def diag(s: Screen, label: str, boxes=None) -> None:
     """Guarda lo que ve RawFlow cuando algo no aparece (captura + ventana de delante + textos leídos) en
     «diagnostico», en la carpeta de datos (los 40 últimos), para entender el fallo sin tener que repetirlo. El registro dice
     qué captura es (4.25: antes no lo decía y había que adivinarla por la hora)."""
+    if getattr(s, "MAC", False):
+        return s.diagnostico(label, boxes)
     try:
         import re as _re
         d = WORK / "diagnostico"
@@ -860,6 +948,8 @@ def diag(s: Screen, label: str, boxes=None) -> None:
 # ------------------------------------------------------------------ la app
 def _launch(s: Screen, wait: float = 90) -> None:
     """ImagenAI abierta y delante, a pantalla completa."""
+    if getattr(s, "MAC", False):
+        return s.lanza(wait)
     if not s.main_window():
         p = app_path()
         if not p:
@@ -999,6 +1089,8 @@ def _click_red(s: Screen, gx: float, gy: float, fresh: bool = False) -> bool:
     """Pulsa el botón rojo que hay junto a (gx, gy), por su color. False si no se ve ninguno (no se pulsa nada).
     `fresh`: (20-dic-2026, MEJORAS-400 nº 201) quien llama ACABA de leer la ventana (s.rect al día): no se vuelve a
     leer entera solo para saber dónde está (una lectura de OCR menos por clic)."""
+    if getattr(s, "MAC", False):                          # (el Mac sí lee el blanco sobre rojo: se pulsa el rótulo)
+        return False
     try:
         if not (fresh and getattr(s, "rect", None)):
             s.ocr()                                       # (deja la ventana a la vista y s.rect al día)
@@ -1015,7 +1107,7 @@ def _click_red(s: Screen, gx: float, gy: float, fresh: bool = False) -> bool:
     return True
 
 
-def _next_to(s: Screen, arrive, still, tries: int = 4) -> dict:
+def _next_to(s: Screen, arrive, still, tries: int = 4, repite=None) -> dict:
     """«Siguiente» y esperar la página que viene (`arrive`). (20-dic-2026, evento de prueba de 2 fotos: «No apareció
     «Perfil IA / Selección con IA»» 4 intentos seguidos) El clic en «Siguiente» se dio y el asistente se quedó en
     «Configuración del proyecto» (Imagen aún comprobaba el nombre recién escrito y el botón no respondía); se esperaban
@@ -1032,6 +1124,8 @@ def _next_to(s: Screen, arrive, still, tries: int = 4) -> dict:
             if not any(s.find(x, boxes=boxes) for x in still):
                 return s.wait(*arrive, timeout=30)        # ya no es la página de antes: solo falta que cargue
             s.log(f"   («Siguiente» no avanzó: lo pulso otra vez, {k + 2} de {tries})")
+            if repite is not None and k:                  # (1-ene-2027) ¿se perdió el clic en el tipo de foto? Sin él, Imagen no deja seguir
+                repite()
     raise UIError("El asistente de Imagen no avanza con «Siguiente».")
 
 
@@ -1039,6 +1133,8 @@ def _grow_window(s: Screen) -> bool:
     """(16-dic-2026, «XV años - 13 dic 2026» con la 5.27, «No encuentro «Siguiente»») Imagen se abrió SIN maximizar
     (1280 × 750) y su asistente no cabía: la fila de «Atrás» y «Siguiente» quedaba cortada por debajo de la ventana.
     Si no está maximizada, se maximiza (en el monitor de trabajo) para que se vean. True si la agrandó."""
+    if getattr(s, "MAC", False):
+        return s.agranda()
     w = s.main_window()
     zoomed = getattr(ws.user32, "IsZoomed", None)
     if not w or w["min"] or zoomed is None or zoomed(w["hwnd"]):
@@ -1058,7 +1154,7 @@ def _find_sidebar(s: Screen, boxes=None) -> dict | None:
         return side
     # Leer SOLO la franja de la barra, ampliada: medido en vivo (1938×1098 en el monitor de 1080p) la ventana entera
     # ×2 no leía nada de la barra; la franja ×2 lee «Perfiles de» y «Social», y ×3 ya lee «Proyectos».
-    w = s.window()
+    w = None if getattr(s, "MAC", False) else s.window()
     if w:
         s.rect = w["rect"]
         x, y, ww, hh = w["rect"]
@@ -1262,11 +1358,35 @@ def _login(s: Screen, boxes) -> bool:
     return True
 
 
+def _miga(s: Screen, boxes) -> dict | None:
+    """(31-dic-2026, evento de prueba: 2 min perdidos y un reintento) Al crear un proyecto, Imagen a veces ENTRA en él (su página, con «Acciones»,
+    «Editar proyecto» y «Exportar o descargar») en vez de quedarse en la lista. Esa página no tiene la barra lateral ni se cierra con Esc: se sale por
+    su miga, «Proyectos / ‹nombre›», arriba a la izquierda. → la miga (solo el trozo que dice «Proyectos»), o None si no es esa página."""
+    arriba = [b for b in boxes if s.inside(b, (0, 0, 1, 0.09))]
+    if not any(norm(b["t"]).strip(" v>›").startswith(("editar proyecto", "exportar o descargar", "acciones")) for b in arriba):
+        return None
+    for b in arriba:
+        n = norm(b["t"]).strip()
+        if n.startswith("proyectos") and s.inside(b, (0.03, 0, 0.3, 0.09)):
+            return dict(b, w=max(8, int(b["w"] * min(1.0, len("proyectos") / max(1, len(n))))))      # (si vino junta con el nombre, no se pulsa el nombre)
+    return None
+
+
+def _sal_del_proyecto(s: Screen, boxes) -> bool:
+    b = _miga(s, boxes)
+    if b is None:
+        return False
+    s.log("Imagen: abrió el proyecto por dentro; vuelvo a la lista de proyectos.")
+    s.click_box(b, after=1.2)
+    return True
+
+
 def _clear(s: Screen, timeout: float = 90) -> list[dict]:
     """Deja Imagen en una pantalla normal (con su barra lateral): cierra con Esc / «Cancelar» lo que quedara abierto.
     Devuelve lo leído en esa pantalla (para saber si es la bienvenida de una cuenta nueva: _welcome)."""
     t0 = time.time()
     tried_login = False
+    dentro = 0
     while True:
         if s.should_stop():
             raise UIError("Cancelado.")
@@ -1292,6 +1412,10 @@ def _clear(s: Screen, timeout: float = 90) -> list[dict]:
             diag(s, "imagen-sin-proyectos", boxes)
             raise UIError(forced_update() or "Imagen no muestra su pantalla principal («Proyectos»).")
         s.front(force=True)
+        # (antes que los anuncios; y por si uno tapa la miga, una de cada tres vueltas es para lo demás)
+        dentro += 1
+        if dentro % 3 and _sal_del_proyecto(s, boxes):
+            continue
         if _close_promo(s, boxes) or _close_promo(s, s.ocr(scale=2)):
             continue
         # (20-dic-2026, prueba en vivo) La pantalla «Volver a editar» de un proyecto (abierta a mano) no tiene la
@@ -1356,7 +1480,9 @@ def _close_wizard(s: Screen, boxes=None) -> bool:
     if any("proyecto aun no creado" in norm(b["t"]) for b in boxes):     # la pregunta ya está abierta: no otra ✕
         if _leave_wizard(s, boxes):
             return True
-    is_x = lambda b: b["t"].strip() in ("x", "X", "×", "✕") and s.inside(b, (0.5, 0.1, 0.85, 0.45))   # noqa: E731
+    # (el asistente mide siempre lo mismo: en una ventana pequeña su ✕ queda más cerca de la esquina)
+    donde = (0.5, 0.1 if s.rect[3] >= 1000 else 0.03, 0.85 if s.rect[2] >= 1300 else 0.95, 0.45)
+    is_x = lambda b: b["t"].strip() in ("x", "X", "×", "✕") and s.inside(b, donde)                    # noqa: E731
     xs = [b for b in boxes if is_x(b)]
     # (20-dic-2026, prueba en vivo) En el paso «Flujo de trabajo» la ✕ no se leyó a tamaño real y el clic «a ojo»
     # (0,703 del ancho) caía en el rótulo «Herramientas de IA»: el asistente no se cerraba y el paso esperaba 90 s
@@ -1460,6 +1586,12 @@ def _open_projects(s: Screen) -> None:
     if _welcome(_clear(s) or []):
         _first_profile(s)
     side = _find_sidebar(s)
+    for _ in range(4):                                # (31-dic-2026, al azar) Imagen puede meterse en el proyecto justo después de mirar que la lista estaba
+        if side:
+            break
+        if not _sal_del_proyecto(s, s.ocr()):
+            time.sleep(1.0)
+        side = _find_sidebar(s)
     if not side:
         raise UIError("No encuentro «Proyectos» en la barra lateral de Imagen.")
     # 25-nov-2026: con otra ventana con el foco (el Administrador de tareas), el clic en «Proyectos» no entraba y
@@ -1477,7 +1609,8 @@ def _open_projects(s: Screen) -> None:
                 _close_uploads(s)
                 _list_view(s, boxes)
                 return
-            time.sleep(0.4)
+            if not _sal_del_proyecto(s, boxes):
+                time.sleep(0.4)
         _close_promo(s, s.ocr())                     # (un anuncio que salió justo ahora taparía la lista)
         side = _find_sidebar(s) or side
     s.wait("Archivados", "Nuevo proyecto", timeout=10)
@@ -1532,11 +1665,19 @@ def warm_up(log: Log, should_stop=lambda: False) -> None:
 def _columns(s: Screen, boxes) -> dict:
     """Dónde empieza cada columna de la lista (por sus títulos): así no depende del tamaño de la ventana."""
     def col(name: str) -> float | None:
-        f = [b for b in boxes if norm(b["t"]).strip() == norm(name) and s.inside(b, (0.03, 0.08, 0.95, 0.2))]
+        f = [b for b in boxes if norm(b["t"]).strip() == norm(name) and s.inside(b, (0.03, 0.05, 0.95, 0.2))]
         return f[0]["x"] if f else None
     x, _y, w, _h = s.rect
-    return {"nombre": col("Nombre del proyecto") or x + 0.08 * w, "perfil": col("Perfil") or x + 0.24 * w,
-            "estado": col("Estado") or x + 0.40 * w, "fotos": col("Fotos") or x + 0.57 * w}
+    # (1-ene-2027) el título que no se lea esta vez, donde se leyó antes: lo de repuesto es de la Imagen de noviembre, y desde el 31-dic van más a la derecha
+    # («Estado» al 62 % del ancho y «Fotos» al 73 %): el número de fotos salía de la columna de la fecha, o no salía
+    antes = getattr(s, "_titulos", (None, {}))
+    antes = antes[1] if antes[0] == tuple(s.rect) else {}
+    c = {k: v for k, v in (("nombre", col("Nombre del proyecto")), ("perfil", col("Perfil")), ("estado", col("Estado")), ("fotos", col("Fotos")), ("fecha", col("Fecha"))) if v}
+    try:
+        s._titulos = (tuple(s.rect), dict(antes, **c))
+    except AttributeError:
+        pass
+    return dict({"nombre": x + 0.08 * w, "perfil": x + 0.24 * w, "estado": x + 0.40 * w, "fotos": x + 0.57 * w}, **dict(antes, **c))
 
 
 _OCR_SAME = str.maketrans({"l": "1", "i": "1", "|": "1", "o": "0"})
@@ -1561,9 +1702,12 @@ def _xv(k: str) -> str:
 def _row(s: Screen, project: str, boxes) -> dict | None:
     """Caja del nombre EXACTO del proyecto en la lista (sin parecidos: «20 nov 2026» nunca vale por
     «20 nov 2026 #2»). Solo si Imagen recorta un nombre largo con «…», vale el principio."""
+    if _miga(s, boxes) is not None:
+        return None                       # (1-ene-2027) es la página del proyecto por dentro: su nombre en la miga no es una fila (en una ventana baja se tomaba por ella)
     c = _columns(s, boxes)
     want = _ocr_key(project)
-    cand = [b for b in boxes if c["nombre"] - 30 <= b["x"] < c["perfil"] - 10 and s.inside(b, (0, 0.14, 1, 1))]
+    # (1-ene-2027: era 0,14; en un monitor de 1440 puntos de alto, o en uno 4K al 150 %, la primera fila —el proyecto recién creado— queda más arriba)
+    cand = [b for b in boxes if c["nombre"] - 30 <= b["x"] < c["perfil"] - 10 and s.inside(b, (0, 0.09, 1, 1))]
 
     def match(t: str) -> bool:
         t, k = t.strip(), _ocr_key(t)
@@ -1591,14 +1735,31 @@ def _row_parts(s: Screen, row: dict, boxes):
     c = _columns(s, boxes)
     same = [b for b in boxes if abs((b["y"] + b["h"] / 2) - (row["y"] + row["h"] / 2)) < 1.6 * row["h"]]
     state = " ".join(b["t"] for b in sorted(same, key=lambda q: q["x"]) if c["estado"] - 20 <= b["x"] < c["fotos"] - 20)
-    fix = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "S": "5", "B": "8"})
-    count = None
-    for b in same:
-        t = b["t"].strip().translate(fix)
-        if c["fotos"] - 30 <= b["x"] < c["fotos"] + 0.08 * s.rect[2] and t.isdigit():
-            count = int(t)
-    buttons = [b for b in same if b["x"] > c["fotos"] + 0.08 * s.rect[2]]
+    fix = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "S": "5", "B": "8", "З": "3", "з": "3", "О": "0", "Б": "6", "Ч": "4"})      # (las del Mac salen en cirílico)
+    hasta = min(c["fotos"] + 0.08 * s.rect[2], c.get("fecha", 1e9) - 8)          # (1-ene-2027) la fecha va al lado: partida, su «31» pasaba por 31 fotos
+    nums = [(abs(b["x"] - c["fotos"]), int(t)) for b in same
+            if c["fotos"] - 30 <= b["x"] < hasta and (t := b["t"].strip().translate(fix)).isdigit()]
+    count = min(nums)[1] if nums else None
+    buttons = [b for b in same if b["x"] > c["fotos"] + 0.08 * s.rect[2]
+               or (b["x"] > c["fotos"] + 30 and any(k in norm(b["t"]) for k in ("revisa", "ediciones")))]      # (en una pantalla estrecha va más pegado)
     return state, count, buttons
+
+
+def _le_faltan(s: Screen, project: str, got: int | None, n_dng: int) -> bool:
+    """¿De verdad tiene Imagen menos fotos que la carpeta? (1-ene-2027) Es lo que decide crear OTRO proyecto con todas, que se paga otra vez, y bastaba con leer
+    una vez «80» por «800». Lo dice la propia Imagen o, si no se deja, otras dos lecturas distintas que den el mismo número."""
+    if got is None or got >= n_dng:
+        return False
+    directa = imagen_directo.fila(project)
+    if directa is not None and directa.fotos is not None:
+        return directa.fotos < n_dng
+    for lee in (lambda: s.ocr(scale=2), lambda: s.ocr_tiles(3)):
+        time.sleep(0.5)
+        boxes = lee()
+        row = _row(s, project, boxes)
+        if row is None or _row_parts(s, row, boxes)[1] != got:
+            return False
+    return True
 
 
 def _find_row(s: Screen, project: str, tries: int = 4):
@@ -1731,6 +1892,8 @@ def _path_ok(s: Screen, folder: Path) -> bool:
 def _pick_folder(s: Screen, folder: Path) -> None:
     """Selector de carpetas de Windows: se escribe la ruta en «Carpeta:» y se pulsa su botón («Elegir carpeta» en
     Imagen, «Seleccionar carpeta» en Bridge)."""
+    if getattr(s, "MAC", False):
+        return s.elige_carpeta(folder)
     picker = lambda: [w for w in ws.windows(exe=s.exe)                                  # noqa: E731
                       if any(k in w["title"].lower() for k in ("carpeta", "folder", "abrir", "examinar"))]
     t0, k, again, hung_said = time.time(), 0, False, False
@@ -1743,10 +1906,12 @@ def _pick_folder(s: Screen, folder: Path) -> None:
         # (ws.dialog_accept). Ese día el OCR no leía el botón y el paso 4 se reintentó 3 veces con el selector delante.
         # Solo en Imagen (probado en vivo): en el «Guardar como» de Luminar el campo cambiaba pero se guardó con otro
         # nombre; Bridge y Luminar siguen con lo de siempre hasta probarlo en ellos.
-        if by_msg < 2 and s.exe.lower() == EXE.lower():
+        # (26-dic-2026) Luminar también: probado con él en un escritorio oculto (letra a letra, y aceptar dos veces)
+        lum = s.exe.lower() == "luminar neo.exe"
+        if by_msg < 2 and (lum or s.exe.lower() == EXE.lower()):
             for d in ws.file_dialogs(s.exe, ("carpeta", "folder", "examinar", "abrir")):
                 by_msg += 1
-                if ws.dialog_accept(d["hwnd"], str(folder)):
+                if ws.dialog_accept(d["hwnd"], str(folder), typed=lum, twice=True):
                     return
         boxes = s.ocr(scale=2 if k % 2 else 1)           # (ampliada una vuelta sí y otra no: ver Screen.wait)
         k += 1
@@ -2086,7 +2251,7 @@ def _add_profile(s: Screen, want: str, check: bool = False) -> bool:
                 s.log(f"Imagen: perfil «{want}» " + ("comprobado: está en la cuenta." if check else "añadido a la cuenta."))
                 _note_profile(want)
                 return True
-            ws.scroll(x0 + 0.5 * w, y0 + 0.6 * h, -5)
+            (s.rueda if getattr(s, "MAC", False) else ws.scroll)(x0 + 0.5 * w, y0 + 0.6 * h, -5)
             time.sleep(1.0)
         diag(s, "imagen-perfil-no-en-biblioteca")
         return False
@@ -2516,6 +2681,41 @@ def _set_tools(s: Screen, tries: int = 7, warn: bool = True) -> bool:
     return False
 
 
+CREAR_OTRA_VEZ = 8.0       # segundos con el asistente aún delante antes de volver a pulsar «Crear proyecto»
+
+
+def _creado(s: Screen, mark) -> None:
+    """(1-ene-2027, al azar) ¿Entró el clic en «Crear proyecto»? Si se perdía, el proyecto quedaba apuntado sin existir: «No encuentro el proyecto» en cada
+    intento y el evento, sin salida. Entró si lo dice el registro de Imagen o si en dos lecturas seguidas ya no está el asistente. Se pulsa otra vez SOLO si sigue
+    ahí pasado un rato (dos proyectos serían dos pagos). Si no hay manera, UIError: no existe, y quien llama quita la marca."""
+    t0, k, libres, vuelta = time.time(), 0, 0, 0
+    while True:
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        apuntado = _log_since(mark)
+        if any(q in apuntado for q in CREADO):
+            return
+        boxes = s.ocr_tiles(3) if vuelta % 2 else s.ocr(scale=2)
+        vuelta += 1
+        if not _in_wizard(boxes) and _tool_layout(boxes) is None and not any(norm(b["t"]).strip().startswith(("crear proyecto", "atras")) for b in boxes):
+            libres += 1
+            if libres >= 2:
+                return
+        else:
+            libres = 0
+            crear = [b for b in boxes if norm(b["t"]).strip().startswith("crear")]
+            pasado = time.time() - t0
+            if (pasado > CREAR_OTRA_VEZ and k >= 3) or pasado > 4 * CREAR_OTRA_VEZ:
+                diag(s, "no-crea-proyecto", boxes)
+                raise UIError("Imagen no hace caso a «Crear proyecto»: no se ha creado ni subido nada.")
+            if pasado > CREAR_OTRA_VEZ and crear:
+                k += 1
+                s.log(f"   («Crear proyecto» no entró: lo pulso otra vez, {k + 1} de 4)")
+                s.click_box(max(crear, key=lambda b: b["y"]), after=1.0)
+                t0 = time.time()
+        time.sleep(0.4)
+
+
 def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfile: Path) -> str:
     log = s.log
     log(f"Imagen: creando el proyecto «{project}»…")
@@ -2531,16 +2731,31 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
         try:
             s.wait("Elige origen", "Dónde están tus fotos", timeout=10)
             break
-        except UIError:
-            s.esc()
+        except UIError as e:
+            if "Cancelado" in str(e):
+                raise
+            if not _close_wizard(s):                     # (1-ene-2027) uno de un intento anterior, que tapa el botón: Esc no lo cierra
+                s.esc()
             time.sleep(3)
     else:
         raise UIError("No se abrió «Nuevo proyecto» en Imagen.")
-    s.tap("Carpeta", exact=True, timeout=20)
-    s.tap("Explorar", timeout=20, pick=-1, after=1.5)                    # el del diálogo (no «Explorar la tienda»)
+    antes = _log_mark()
+    for k in range(3):                                    # (1-ene-2027, al azar: si el clic en «Carpeta» se perdía, «Explorar» no salía nunca)
+        s.tap("Carpeta", exact=True, timeout=20)
+        try:
+            s.tap("Explorar", timeout=20 if k == 2 else 7, pick=-1, after=1.5)     # el del diálogo (no «Explorar la tienda»)
+            break
+        except UIError as e:
+            if "Cancelado" in str(e) or k == 2:
+                raise
     _pick_folder(s, dng_dir)
     s.front(force=True)
     name_box = s.wait("Nombra tu proyecto", timeout=90)
+    otra = otra_carpeta(_log_since(antes), dng_dir)                       # (1-ene-2027) lo que apuntó Imagen, no lo que se lee; aún no se ha subido nada
+    if otra:
+        diag(s, "otra-carpeta")
+        s.esc()
+        raise UIError(f"Imagen abrió «{otra}», que no es la carpeta de este evento: no subo nada.")
     got = [b for b in s.ocr() if norm(b["t"]).startswith("total de fotos")]
     n_dng = len(list(dng_dir.glob("*.dng")))
     m = re.search(r"(\d+)", got[0]["t"]) if got else None
@@ -2561,17 +2776,19 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
     try:
         s.tap(photo_type, exact=True, timeout=10)
         _name_still_there(s, name_box, project)               # Imagen pudo pisarlo después de comprobarlo
-        _next_to(s, ("Perfil IA", "Selección con IA"), ("Nombra tu proyecto",))      # «Siguiente»
+        _next_to(s, ("Perfil IA", "Selección con IA"), ("Nombra tu proyecto",), repite=lambda: s.tap(photo_type, exact=True, timeout=10))      # «Siguiente»
         _check_profile(s)                                     # (16-dic-2026) ¿el perfil de siempre?
-        _tap_next(s)
         # Imagen 27.10 (4-dic-2026) llama a este paso «Herramientas de IA», con el título partido en dos líneas
         # («Herramientas» / «IA»): con los textos viejos el paso 4 se paraba siempre aquí. «Herramientas de IA» no
         # sirve de señal (sale en la barra de pasos desde el principio); «Recomendadas» solo está en este paso.
-        s.wait("Herramientas seleccionadas", "Herramientas IA", "Recomendadas", timeout=30)
+        # (1-ene-2027, al azar: este «Siguiente» se daba una sola vez, y si se perdía se iba el intento entero. «Cambiar/Elegir perfil» solo está en la página
+        # del perfil: sin leerlo no se repite, que en la de las herramientas ese sitio es el de «Crear proyecto».)
+        _next_to(s, ("Herramientas seleccionadas", "Herramientas IA", "Recomendadas"), ("Cambiar perfil", "Elegir perfil"))
         _put_tools(s)                                         # (15-dic-2026) las herramientas que quiere el usuario
         mark = _log_mark()
         # el botón a veces se lee partido («crear» · «royecto»): si no sale entero, vale «crear» (el de más abajo)
         s.tap("crear proyecto", "crear", timeout=10, pick=-1, after=2.5)
+        _creado(s, mark)
     except UIError:
         # No se llegó a pulsar «Crear proyecto»: ese proyecto NO existe. Sin borrar la marca, cada reintento lo
         # buscaba en la lista, no lo encontraba y el evento se quedaba sin salida hasta borrar el archivo a mano.
@@ -2585,8 +2802,6 @@ def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfi
 
 
 # ------------------------------------------------------------------ esperar la edición
-READY = ("resena", "revisar", "revision", "review", "listo", "lista")
-BUSY = ("subiendo", "edicion", "editando", "procesando", "cargando", "en cola", "preparando")
 
 
 def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> None:
@@ -2596,23 +2811,29 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
     total = sum(p.stat().st_size for p in dngs) or 1
     up0 = edit_t0 = None
     t0, last, lost, said = time.time(), "", 0, ""
-    scale, cards, mute = 1, 0, 0
+    scale, cards, mute, dentro, ciego = 1, 0, 0, 0, 0
     while True:
         if s.should_stop():
             raise UIError("Cancelado.")
         if time.time() - t0 > wait_minutes * 60:
             raise UIError("Imagen tardó demasiado en editar. Revisa el proyecto en la app.")
-        _close_uploads(s)
-        boxes = s.ocr(scale=scale)
+        # (31-dic-2026) la fila tal como la da Imagen; y si no se deja, leyendo la pantalla, como siempre
+        directa = imagen_directo.fila(project)
+        if directa is not None:
+            row, st, got, btn, lost, mute = None, directa.estado, directa.fotos, "", 0, 0
+        else:
+            _close_uploads(s)
+        boxes = s.ocr(scale=scale) if directa is None else []
         # (23-dic-2026, «Boda - 12 dic 2026»: terminó de editar a las 00:33 y RawFlow siguió esperando hasta la 01:46) El
         # PRIMER proyecto de una cuenta nueva sale en TARJETAS: _open_projects miró la vista cuando aún no había ninguno.
         # En una tarjeta el estado va debajo del nombre, no en su columna, y no se leía nunca: se pasa a la lista aquí.
-        if cards < 3 and _is_grid(s, boxes):
+        if directa is None and cards < 3 and _is_grid(s, boxes):
             cards += 1
             _list_view(s, boxes)
             continue
-        row = _row(s, project, boxes)
-        if row is None:
+        if directa is None:
+            row = _row(s, project, boxes)
+        if row is None and directa is None:
             # 9-dic-2026 (evento real, 2 veces): a tamaño normal el OCR lee «XV años» como «W años»; ampliada ×2, bien.
             # _find_row ya alternaba tamaños (por eso «retomo el proyecto» salía), pero aquí solo se leía a ×1 y el
             # proyecto «se perdía» 40 veces aunque Imagen lo tenía «Lista para revisión». Se prueba el otro tamaño y
@@ -2622,7 +2843,10 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
             r2 = _row(s, project, b2)
             if r2 is not None:
                 scale, boxes, row = other, b2, r2
-        if row is None:
+        if row is None and directa is None and dentro < 3 and (_sal_del_proyecto(s, boxes) or _sal_del_proyecto(s, b2)):
+            dentro += 1
+            continue
+        if row is None and directa is None:
             lost += 1
             if lost == 8:                                  # ¿se salió de la lista? volver a ella
                 _open_projects(s)
@@ -2631,10 +2855,12 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
                 raise UIError(f"No encuentro el proyecto «{project}» en la lista de Imagen.")
             time.sleep(1.5)
             continue
-        lost = 0
-        st, got, buttons = _row_parts(s, row, boxes)
+        dentro = 0
+        if directa is None:
+            lost = 0
+            st, got, buttons = _row_parts(s, row, boxes)
+            btn = norm(" ".join(b["t"] for b in buttons))
         nst = norm(st)
-        btn = norm(" ".join(b["t"] for b in buttons))
         # El proyecto se ve pero no dice nada (otra vista, algo encima…): se vuelve a abrir la lista al minuto, y luego
         # cada vez más espaciado. Antes se esperaba callado hasta los 90 minutos.
         mute = 0 if nst.strip() or btn.strip() else mute + 1
@@ -2661,7 +2887,7 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
             vel, queda = f"{speed / 1e6:.1f} MB/s  ·  " if speed else "", f"  ·  quedan {_mmss(left)}" if left else ""
             log(f"Subiendo a Imagen: {int(pct * 100)}%" + ("  ·  " + vel[:-5] if vel else "") + queda)
             live.set("subida", f"{vel}{int(pct * 100)} %{queda}")
-        elif any(k in nst for k in ("edicion", "editando", "procesando")) and "ediciones" not in btn:
+        elif any(k in nst for k in ("edicion", "editando", "procesando")):
             if up0 and not edit_t0 and up0[1] < 0.9:      # subida vista de principio a fin: su velocidad real
                 from rawflow.timing import record
                 record("subida", n_dng, int((1 - up0[1]) * total), time.time() - up0[0])
@@ -2672,12 +2898,13 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
             from rawflow.timing import model
             f_n, spp_n, _k = model("nube")
             expect = max(30.0, f_n + spp_n * n_dng)
-            _prog(0.32 + 0.43 * min(0.97, el / expect))
+            _prog(0.32 + 0.43 * min(0.97, max(el / expect, (directa.avance or 0) if directa is not None else 0)))
+            quedan = directa.falta_min() if directa is not None else None      # (lo dice Imagen: vale más que lo que suele tardar)
             if int(el) % 15 < 3:
                 log(f"Imagen editando en la nube · {_mmss(el)}")
             live.set("subida", "")
-            live.set("imagen", f"editando en la nube  ·  {_mmss(el)}"
-                     + (f"  ·  suele tardar {_mmss(expect)}" if el < expect else "  ·  tarda más de lo normal"))
+            live.set("imagen", f"editando en la nube  ·  {_mmss(el)}" + (f"  ·  Imagen dice que falta{'n' if quedan > 1 else ''} {quedan} min" if quedan else "  ·  casi está" if "casi list" in nst else
+                                                                       f"  ·  suele tardar {_mmss(expect)}" if el < expect else "  ·  tarda más de lo normal"))
         elif st != last:
             # (14-dic-2026, evento real: «Imagen: Subiendo fotos» 12 veces, unas con «S» y otras con «s») lo leído
             # cambia en cosas que no dicen nada (mayúsculas, espacios, un % que a veces se lee): solo si dice OTRA cosa
@@ -2689,8 +2916,10 @@ def _wait_ready(s: Screen, dng_dir: Path, project: str, wait_minutes: int) -> No
         if any(k in nst for k in ("fallid", "error", "failed")):      # Imagen no pudo con el proyecto: no esperar
             (dng_dir / ".rawflow_imagen_proyecto").unlink(missing_ok=True)
             raise UIError(f"Imagen marcó el proyecto «{project}» como fallido: se crea otro al reintentar.")
-        if "ediciones" in btn or (any(k in nst for k in READY) and not any(k in nst for k in BUSY)):
-            if got is not None and got < n_dng:            # ANTES de descargar (que es lo que cobra)
+        # (31-dic-2026) el botón «Revisa ediciones» ya no dice que acabó: está desde que empieza la subida. Solo vale el estado; y si no hay manera de leerlo, al rato
+        ciego = ciego + 1 if "ediciones" in btn and not nst.strip() else 0
+        if lista_para_bajar(st) or ciego >= SIN_ESTADO:
+            if _le_faltan(s, project, got, n_dng):         # ANTES de descargar (que es lo que cobra)
                 (dng_dir / ".rawflow_imagen_proyecto").unlink(missing_ok=True)
                 raise UIError(f"Imagen solo recibió {got} de {n_dng} fotos en «{project}»: "
                               "se crea un proyecto nuevo con todas.")
@@ -2719,7 +2948,7 @@ def _log_mark():
 
 
 def _same_dir(a: str, b: str) -> bool:
-    k = lambda t: os.path.normcase(os.path.normpath(t.replace("/", "\\"))).rstrip("\\")  # noqa: E731
+    k = lambda t: unicodedata.normalize("NFC", os.path.normcase(os.path.normpath(t.replace("/", "\\"))).rstrip("\\"))      # noqa: E731  (el Mac separa los acentos)
     return k(a) == k(b)
 
 
@@ -2740,7 +2969,8 @@ def _log_since(mark) -> str:
     return "\n".join(chunks)
 
 
-DL_STARTED = ("bypass_download_requested", "download_clicked", "edit_download_directory_xmp_started")
+DL_STARTED = ("bypass_download_requested", "download_clicked", "edit_download_directory_xmp_started", "unified_download_started",
+              "unified_xmp_download_started")          # (los dos últimos, desde el 31-dic-2026)
 
 
 def download_started(mark) -> bool:
@@ -2755,21 +2985,9 @@ def download_result(mark, dng_dir: Path):
     (estado, correctas, total, código de error), p. ej. ("FAILURE", 0, 120, "DOWNLOAD_XMP_ERROR"). None = aún nada."""
     res = None
     for line in _log_since(mark).splitlines():
-        if "edit_download_directory_xmp_finished" not in line:
-            continue
-        m = re.search(r'"path":"((?:[^"\\]|\\.)*)"', line)
-        try:
-            path = json.loads('"' + m.group(1) + '"') if m else ""
-        except ValueError:
-            path = m.group(1) if m else ""
-        if not _same_dir(path, str(dng_dir)):
-            continue
-        st = re.search(r'"status":"(\w+)"', line)
-        okn = re.search(r'"totalSuccess":(\d+)', line)
-        tot = re.search(r'"total":(\d+)', line)
-        code = re.search(r'"errorCode":"(\w+)"', line)
-        res = (st.group(1) if st else "", int(okn.group(1)) if okn else 0, int(tot.group(1)) if tot else 0,
-               code.group(1) if code else "")
+        fin = fin_de_descarga(line)
+        if fin is not None and _same_dir(fin[0], str(dng_dir)):
+            res = fin[1:]
     return res
 
 
@@ -2812,9 +3030,13 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
     if not row:
         raise UIError(f"No encuentro el proyecto «{project}» en Imagen.")
     rev: list[dict] = []
+    directa = imagen_directo.fila(project)               # (31-dic-2026) el botón de su fila, por su nombre: ni leer blanco sobre rojo ni pulsarlo «por su sitio»
+    if directa is not None and directa.boton is not None and "revis" in norm(directa.boton.nombre) and lista_para_bajar(directa.estado):
+        x, y, an, al = directa.boton.rect
+        rev = [{"t": directa.boton.nombre, "x": x + an * 0.3, "y": y + al / 2 - 7, "w": an * 0.4, "h": 14}]
     # (20-dic-2026: en los tres eventos del día las 6 lecturas fallaron y se acabó pulsando por su sitio: 5 s perdidos
     # cada vez. Con dos basta: si la fila dice que está lista, el botón está en su columna.)
-    for k in range(2):          # el botón es blanco sobre rojo: a tamaño real el OCR a veces no lo lee (25-nov-2026)
+    for k in range(0 if rev else 2):          # el botón es blanco sobre rojo: a tamaño real el OCR a veces no lo lee (25-nov-2026)
         if k:
             time.sleep(0.8)
             row, boxes = _find_row(s, project, tries=2)
@@ -2829,7 +3051,7 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
         # por su sitio A LA PRIMERA (antes se esperaba 0,8 s y se releía la lista entera, que casi nunca lo leía)
         head = [b for b in boxes if norm(b["t"]).strip() in ("siguiente paso", "seguiente paso", "next step")
                 and s.inside(b, (0.6, 0.08, 1, 0.2))]
-        if head and any(r in norm(_st) for r in READY):
+        if head and lista_para_bajar(_st):
             s.log("   («Revisar Ediciones» no se lee: lo pulso por su sitio en la fila)")
             rev = [{"t": "Revisar Ediciones", "x": head[0]["x"], "y": row["y"], "w": 0.058 * s.rect[2], "h": row["h"]}]
             break
@@ -2841,13 +3063,44 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
         st, _n, _b = _row_parts(s, row, boxes)
         head = [b for b in boxes if norm(b["t"]).strip() in ("siguiente paso", "seguiente paso", "next step")
                 and s.inside(b, (0.6, 0.08, 1, 0.2))]
-        if head and any(k in norm(st) for k in READY):
+        if head and lista_para_bajar(st):
             s.log("   («Revisar Ediciones» no se lee: lo pulso por su sitio en la fila)")
             rev = [{"t": "Revisar Ediciones", "x": head[0]["x"], "y": row["y"], "w": 0.058 * s.rect[2], "h": row["h"]}]
     if not rev:
         diag(s, "sin-revisar-ediciones", boxes)
         raise UIError(f"El proyecto «{project}» aún no ofrece «Revisar Ediciones».")
     s.click_box(rev[0], after=1.2)
+    elegida = [0]
+
+    def menu(leido) -> bool:                              # (31-dic-2026) «Revisa ediciones ▾» puede abrir un menú: ver opcion_adobe
+        if elegida[0] >= 3:
+            return False
+        if imagen_directo.en_adobe():
+            elegida[0] += 1
+            s.log("   (Imagen pregunta dónde revisar: elijo «Revisa en Adobe», la descarga de siempre)")
+            time.sleep(1.0)
+            return True
+        op = opcion_adobe(leido, rev[0])
+        if op is None:
+            return False
+        elegida[0] += 1
+        s.log("   (Imagen pregunta dónde revisar: elijo «Revisa en Adobe», la descarga de siempre)")
+        s.click_box(op, after=1.0)
+        return True
+    s.de_paso = menu
+    try:
+        _espera_descarga(s, project)
+    finally:
+        s.de_paso = None
+    boxes = s.ocr()
+    ajena = ruta_ajena(boxes, dng_dir)
+    if ajena:
+        s.esc()
+        raise UIError(f"Imagen quiere descargar en otra carpeta ({ajena}), no en «{core.event_of_dngs(dng_dir).name}».")
+
+
+def _espera_descarga(s: Screen, project: str) -> None:
+    """Pulsado «Revisa ediciones»: espera al diálogo de descarga, pasando por la vista previa si sale."""
     # (20-dic-2026, evento de prueba de 2 fotos: 6 reaperturas y el paso 4 parado con la vista previa ABIERTA) El botón
     # «Descargar todas las ediciones» (blanco sobre rojo) se leía cortado («…las edicione») o no se leía: se esperaba
     # un rótulo que no iba a salir. La vista previa se reconoce también por lo suyo que sí se lee, y el botón se
@@ -2871,13 +3124,6 @@ def _open_download_dialog(s: Screen, dng_dir: Path, project: str) -> None:
                 raise
             _tap_download_all(s, None)                    # el clic no entró: otra vez, releyendo
             s.wait("Tus fotos siguen", "Descargar ediciones", timeout=20)
-    boxes = s.ocr()
-    paths = [q["t"] for q in boxes if "\\" in q["t"] and (":" in q["t"] or "dngs" in norm(q["t"]))]
-    ev = core.event_of_dngs(dng_dir)                   # (4-dic-2026: los DNG van en «<evento>/1 Original/DNGs»)
-    want = [norm(ev.name), norm(dng_dir.name)]
-    if paths and not any(n in norm(t) for t in paths for n in want):
-        s.esc()
-        raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{ev.name}».")
 
 
 def _tap_download_all(s: Screen, seen: dict | None) -> None:
@@ -2911,13 +3157,18 @@ def _download_button(s: Screen, boxes) -> dict | None:
     25-nov-2026 (visto en vivo, descarga que nunca arrancaba): el OCR lee el botón (blanco sobre rojo) a trozos,
     «Desca» + «ar ediciones»; lo único que leía entero era el TÍTULO del diálogo, que se llama igual, y el clic iba
     al título. El botón es lo que queda ABAJO del todo, bajo «Explorar»; si ni a trozos se lee, se pulsa por su sitio
-    (misma distancia bajo «Explorar» que el título tiene encima, ×1,5)."""
+    (misma distancia bajo «Explorar» que el título tiene encima, ×1,5). (31-dic-2026, al azar) Imagen alargó ese diálogo con «Ediciones y calificaciones /
+    Solo ediciones»: sin leer el botón, se pulsaba «Solo ediciones», y el sitio calculado ya no era. Primero, el botón por su nombre, sin leer nada."""
+    c = imagen_directo.boton("Descargar ediciones", "Download edits")
+    if c is not None:
+        x, y, an, al = c.rect
+        return {"t": "Descargar ediciones", "x": x + an * 0.3, "y": y + al / 2 - 7, "w": an * 0.4, "h": 14}
     ex = [b for b in boxes if norm(b["t"]).strip() == "explorar"]
     if not ex or not any("tus fotos siguen" in norm(b["t"]) for b in boxes):
         return None
     e = min(ex, key=lambda b: b["y"])
     low = [b for b in boxes if b["y"] > e["y"] + 3 * e["h"] and len(b["t"].strip()) <= 24 and e["x"] - 40 * e["h"] < b["x"] < e["x"] + e["w"] + 2 * e["h"]      # dentro del diálogo, no la lista de detrás
-           and (norm(b["t"]).strip().startswith("desca") or "ediciones" in norm(b["t"]))]
+           and (norm(b["t"]).strip().startswith("desca") or "ediciones" in norm(b["t"])) and not any(k in norm(b["t"]) for k in ("solo", "calificac", "opciones", "reemplaz"))]
     if low:
         y = max(b["y"] for b in low)
         line = [b for b in low if abs(b["y"] - y) < 0.8 * b["h"]]
@@ -2927,7 +3178,8 @@ def _download_button(s: Screen, boxes) -> dict | None:
     if not title:
         return None
     d = e["y"] - min(b["y"] for b in title)
-    cx, cy = e["x"] + e["w"] / 2 - 0.56 * d, e["y"] + e["h"] / 2 + 1.51 * d
+    largo = any(k in norm(b["t"]) for b in boxes for k in ("opciones de descarga", "calificaciones"))      # (el de ahora, medido: 2,63; el de antes, 1,51)
+    cx, cy = e["x"] + e["w"] / 2 - (0.66 if largo else 0.56) * d, e["y"] + e["h"] / 2 + (2.63 if largo else 1.51) * d
     return {"t": "Descargar ediciones", "x": cx - 2 * e["h"], "y": cy - e["h"] / 2, "w": 4 * e["h"], "h": e["h"]}
 
 
@@ -3028,6 +3280,18 @@ def _await_download(s: Screen, dng_dir: Path, mark, dngs: list[Path]):
     return res
 
 
+def _reinicia(s: Screen) -> None:
+    """Imagen, cerrada y abierta otra vez, en la lista de proyectos."""
+    if getattr(s, "MAC", False):
+        s.cierra()
+    else:
+        close_app(EXE)
+        force_close(EXE)
+    if s.should_stop():
+        raise UIError("Cancelado.")
+    _open_projects(s)
+
+
 def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
     """Baja las ediciones del proyecto a sus DNG. CANDADO: no sale de aquí sin las ediciones de Imagen en TODOS los
     DNG, comprobadas una a una."""
@@ -3037,7 +3301,7 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
     # 9-dic-2026: lo que falla ANTES de que Imagen empiece a bajar (el diálogo no sale, el botón no se lee, el clic no
     # entra) no ha descargado ni cobrado nada: se reabre al momento, hasta NOSTART_EXTRA veces, sin gastar intentos
     # ni esperar. Antes, «No encuentro el botón» paraba el paso entero y un clic perdido costaba ~8 min.
-    intento, extra = 1, 0
+    intento, extra, reiniciada = 1, 0, False
     while True:
         nostart = ""
         t_click, base = time.time(), len(dngs) - len(core.without_imagen(dngs))
@@ -3045,8 +3309,15 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
         try:
             _open_download_dialog(s, dng_dir, project)
         except UIError as e:
+            if ORIGIN_ERR in str(e) and not reiniciada:
+                # (28-dic-2026, evento de prueba) reabrir la lista no sirve; reiniciar Imagen, sí. Se hacía gastando un intento del paso y, si era el
+                # último, el evento se paraba con las fotos YA editadas en la nube. Aquí no hay nada subiendo: el proyecto ya está listo.
+                reiniciada = True
+                log("⚠ Imagen pidió el origen de las fotos en vez de la descarga (le pasa a veces): la reinicio y sigo.")
+                _reinicia(s)
+                continue
             if "Cancelado" in str(e) or "otra carpeta" in str(e) or ORIGIN_ERR in str(e):
-                raise                                     # (origen: reabrir la lista no sirve; reiniciar Imagen, sí)
+                raise
             nostart = f"no se abrió el diálogo de descarga ({e})"
         if not nostart and mark0[0] is not None:           # ¿prueba agotada? (Imagen lo dice ~1 s tras abrir)
             t_e = time.time()
@@ -3122,7 +3393,7 @@ def _download_edits(s: Screen, dng_dir: Path, project: str) -> None:
 # ------------------------------------------------------------------ todo el paso
 def edit(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False, project: str = "",
          photo_type: str = "Bodas", progress=lambda f: None, charge_ok: bool = True, wait_minutes: int = 90,
-         warm_bridge: bool = False) -> str:
+         warm_bridge: bool = False, pantalla=None) -> str:
     """Crea (o retoma) el proyecto de Imagen de esa carpeta, espera la edición y descarga las ediciones a los DNG.
     Deja «.rawflow_imagen_ok» para no volver a pedir (ni pagar) esas ediciones. Devuelve el nombre del proyecto."""
     PROG[0] = progress
@@ -3139,8 +3410,8 @@ def edit(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: Fals
         log("Imagen: la marca decía «hecho» pero faltan ediciones en los DNG: se vuelven a pedir.")
     if no_apps():
         raise UIError("RAWFLOW_SIN_APPS=1: en pruebas no se maneja la app de Imagen.")
-    s = Screen(log, should_stop)
-    with _lit(log):
+    s = pantalla or Screen(log, should_stop)              # (la del Mac: imagen_mac.Manos)
+    with _lit(log) if pantalla is None else contextlib.nullcontext():
         _open_projects(s)
         row = None
         if prev:
@@ -3159,7 +3430,7 @@ def edit(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: Fals
                 prev = ""
         if prev:
             got = _row_parts(s, row, boxes)[1]
-            if got is not None and got < len(dngs):
+            if _le_faltan(s, prev, got, len(dngs)):
                 pfile.unlink(missing_ok=True)
                 raise UIError(f"Imagen solo tiene {got} de {len(dngs)} fotos en «{prev}»: se crea un proyecto nuevo con todas.")
             project = prev
@@ -3169,6 +3440,8 @@ def edit(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: Fals
             project = _create_project(s, dng_dir, project, photo_type, pfile)
         if warm_bridge:
             _warm_bridge(s, dngs)                        # mientras Imagen edita en la nube (~2 min sin hacer nada)
+        elif pantalla is not None:
+            s.mientras_edita()
         _wait_ready(s, dng_dir, project, wait_minutes)
         if not charge_ok:
             raise UIError("Imagen terminó de editar; falta descargar las ediciones (cobra).")
@@ -3241,6 +3514,7 @@ def _warm_bridge(s: Screen, dngs: list[Path]) -> None:
         shutil.copy2(src, WARM_DIR / ("calentar" + src.suffix))
         ws.APP_EXES.add(BRIDGE_EXE.lower())      # 30-nov-2026: ya es del evento (no «de la persona») desde que se abre
         if not _running(BRIDGE_EXE):
+            no_apps() or bridge_directo.prepara(exe)      # (31-dic-2026: su preajuste, antes de abrirlo: solo los lee al arrancar)
             subprocess.Popen([str(exe), str(WARM_DIR)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
                              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0), close_fds=True)
             s.log("   (Bridge se va abriendo mientras Imagen edita)")
@@ -3310,6 +3584,7 @@ def _open_bridge(s: Screen, dng_dir: Path) -> None:
         s.log("   (había un Bridge colgado, con su ventana de error: lo cierro antes de abrirlo)")
         force_close(BRIDGE_EXE)
     _bridge_free_queue(s)
+    no_apps() or bridge_directo.prepara(exe)
 
     def launch():
         subprocess.Popen([str(exe), str(dng_dir)], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -3386,6 +3661,11 @@ def _bridge_here(boxes, folder: str) -> list[dict]:
     return [b for b in boxes if want and want in _ocr_fold(b["t"])]
 
 
+def _bridge_en(s: Screen, folder: str) -> bool:
+    """(31-dic-2026) ¿Está Bridge en esa carpeta? Lo dice el título de su ventana («DNGs - Adobe Bridge»), que Windows da sin leer la pantalla."""
+    return norm((s.main_window() or {}).get("title") or "").startswith(norm(folder) + " - ")
+
+
 def _shot_key(stem: str) -> str:
     """El nombre de la toma, sin lo que añade DxO y como lo compara el OCR: «_MG_0755-DxO_DeepPRIME XD3» → «mgo755»."""
     return _ocr_fold(stem.split("-")[0])
@@ -3397,6 +3677,12 @@ def _thumbs(s: Screen, boxes, stems: list[str]) -> list[dict]:
     con los 699 DNG en pantalla): se comparaban los 7 primeros caracteres, que en «_MG_0755-DxO» ya llegan a la «D» de
     «DxO», y el OCR la leía «0» («MG 0755-0x»). Ahora vale el nombre de la toma entero (lo de antes del guion), con
     las letras que confunde el OCR iguales (ver _ocr_fold)."""
+    ok = son_de(stems)
+    return [b for b in boxes if ok(b["t"]) and s.inside(b, (0.12, 0.2, 0.9, 0.95))]
+
+
+def son_de(stems: list[str]) -> Callable[[str], bool]:
+    """→ función: ¿ese rótulo es el nombre de una de estas fotos? (ver _thumbs; el Mac la usa también)"""
     keys = {_key(x)[:7] for x in stems}
     shots = {k for k in (_shot_key(x) for x in stems) if len(k) >= 5}
     lens = sorted({len(k) for k in shots})
@@ -3406,7 +3692,7 @@ def _thumbs(s: Screen, boxes, stems: list[str]) -> list[dict]:
             return True
         f = _ocr_fold(t)
         return any(f[:n] in shots for n in lens)
-    return [b for b in boxes if ok(b["t"]) and s.inside(b, (0.12, 0.2, 0.9, 0.95))]
+    return ok
 
 
 def _bridge_export_button(s: Screen, tries: int = 4) -> dict | None:
@@ -3548,6 +3834,29 @@ def _link_missing(dng_dir: Path, missing: list[Path]) -> Path | None:
         return None
 
 
+def _bridge_aprovecha(s: Screen, dng_dir: Path, out_dir: Path) -> None:
+    """(31-dic-2026) Un intento cortado deja JPEG sin mover y, si Bridge sigue abierto, él continúa con los demás por su cuenta: se recogen mientras vayan
+    saliendo (12 s sin uno nuevo: ya está). Pedirle los mismos a la vez era hacerlos dos veces."""
+    d = dng_dir / bridge_directo.SUB
+    if not d.is_dir():
+        return
+    n, antes, t0 = 0, None, time.time()
+    while not s.should_stop():
+        n += len(bridge_directo.recoge(dng_dir, out_dir, _jpeg_complete))
+        try:
+            ahora = n, sorted((p.name, p.stat().st_size) for p in d.iterdir())
+        except OSError:
+            ahora = n, None
+        if ahora != antes:
+            antes, t0 = ahora, time.time()
+        if time.time() - t0 > (12 if _running(BRIDGE_EXE) else bridge_directo.QUIETO_S + 0.5):
+            break
+        time.sleep(0.5)
+    if n:
+        s.log(f"Bridge: aprovecho {n} JPEG que el intento anterior ya tenía hechos.")
+    bridge_directo.limpia(dng_dir)
+
+
 def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progress=lambda f: None) -> int:
     """Bridge exporta a `out_dir` los JPEG que FALTAN de los DNG de `dng_dir`. Devuelve cuántos JPEG hay en `out_dir`.
     26-nov-2026 (revisión del 25-nov, paso 4 de ~3 h): si un intento anterior exportó solo una parte, esos JPEG se
@@ -3555,8 +3864,10 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progre
     enlaces a esos DNG. Antes se exportaba todo otra vez: más tiempo y, como los JPEG ya existentes no contaban como
     nuevos, el vigilante nunca llegaba a `expected` y daba «Bridge dejó de exportar»."""
     import shutil
-    shutil.rmtree(dng_dir / MISSING_DIR, ignore_errors=True)     # resto de un intento cortado
     out_dir.mkdir(parents=True, exist_ok=True)
+    for d in (dng_dir, dng_dir / MISSING_DIR):
+        _bridge_aprovecha(s, d, out_dir)
+    shutil.rmtree(dng_dir / MISSING_DIR, ignore_errors=True)     # resto de un intento cortado
     dngs = sorted(dng_dir.glob("*.dng"))
     missing = _missing_dngs(dng_dir, out_dir)
     if dngs and not missing:
@@ -3578,10 +3889,15 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int, progre
     return clean_exports(out_dir)
 
 
+def _uno(t: str) -> str:
+    """El «1» de Bridge se lee «I» o «l» («I elemento, I seleccionado»): con una sola foto en la carpeta no se sabía cuántas había. (31-dic-2026)"""
+    return re.sub(r"(?<![\w.])[il|](?=\s+(?:elemento|item|seleccionad|selected))", "1", norm(t))
+
+
 def _bridge_items(boxes) -> int | None:
     """«262 elementos, 262 seleccionados» → 262 (cuántas lista Bridge en la carpeta). None si no se lee."""
     for b in boxes:
-        m = re.search(r"(\d[\d.]*)\s*(?:elementos?|items?)\b", norm(b["t"]))
+        m = re.search(r"(\d[\d.]*)\s*(?:elementos?|items?)\b", _uno(b["t"]))
         if m:
             try:
                 return int(m.group(1).replace(".", ""))
@@ -3613,7 +3929,7 @@ def _bridge_selected(boxes) -> int | None:
     elegido, Bridge no abría la exportación y el paso fallaba 4 veces con «No se abrió Exportación personalizada»)."""
     solo = False
     for b in boxes:
-        t = norm(b["t"])
+        t = _uno(b["t"])
         m = re.search(r"(\d[\d.]*)\s*(?:seleccionad|selected)", t)
         if m:
             try:
@@ -3783,12 +4099,14 @@ def _bridge_menu(s: Screen, *path: str) -> str:
 
 def _bridge_select_all(s: Screen, thumbs: list[dict], want: int) -> None:
     """Selecciona todas las fotos de la carpeta y comprueba en la barra de estado que son `want`."""
-    t = min(thumbs, key=lambda b: (b["y"], b["x"]))
-    sel = None
-    for k in range(4):
-        if k == 0:                                              # (24-dic-2026) primero, sin ratón ni teclado
+    t = min(thumbs, key=lambda b: (b["y"], b["x"])) if thumbs else None
+    sel, pedidas, iguales = None, 0, collections.Counter()
+    for k in range(-6, 4):
+        if k <= 0 or t is None:                                 # (24-dic-2026) primero, sin ratón ni teclado; y siete veces, unos 25 s (31-dic-2026:
+            time.sleep(max(0, min(3, k + 6)))                   # recién abierto dice que sí y aún no elige ninguna; antes, a la cuarta, el ratón)
             if _bridge_menu(s, "Editar", "Seleccionar todo") != "ok":
                 continue
+            pedidas += 1
         else:
             s.click(t["x"] + t["w"] / 2, t["y"] - 3.5 * t["h"])    # la miniatura (encima de su nombre)
             time.sleep(0.6)
@@ -3817,6 +4135,12 @@ def _bridge_select_all(s: Screen, thumbs: list[dict], want: int) -> None:
             sel = _bridge_selected(s.ocr_tiles(3))            # (16-dic-2026) y por trozos ×3
         if sel is not None and sel >= want:
             return
+        iguales[sel] += 1
+        if sel and pedidas >= 3 and iguales[sel] >= 3:        # Bridge dice que sí y se lee siempre el mismo número, que no es: es la lectura («720» → «20»)
+            s.log(f"   ⚠ Bridge parece tener {sel} de {want} fotos seleccionadas: exporto y compruebo foto a foto.")
+            return
+        if sel is None and pedidas >= 2:                      # (31-dic-2026) Bridge ha dicho que sí dos veces y solo falla la lectura: sin ratón. Si
+            return                                            # faltara alguna, se ve foto a foto al exportar
         # 16-dic-2026 (prueba grabada de la 5.23): sin leer la barra se exportaba igual y Bridge sacó 1 de 5 («5
         # elementos, 1 seleccionado»). Sin leerla ya no se da por buena: se vuelve a «Seleccionar todo».
         s.log(f"   (Bridge: solo {sel} de {want} fotos seleccionadas: selecciono todas otra vez)" if sel is not None
@@ -3894,6 +4218,7 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
         core.unlink_retry(p)
     before = {p.name for p in out_dir.glob("*.jpg")}
     stems = [p.stem for p in dng_dir.glob("*.dng")]
+    bridge_directo.limpia(dng_dir)
     _open_bridge(s, dng_dir)
     log(f"Bridge: exportando JPEG a «{out_dir.name}»…")
     t0, reopened = time.time(), 0
@@ -3903,11 +4228,14 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
         _bridge_alive(s)
         _close_extra(s)                               # «Progreso de la exportación» de otra vez, avisos…
         boxes = s.ocr()
-        here = _bridge_here(boxes, dng_dir.name)
+        en = _bridge_en(s, dng_dir.name)
+        here = en or _bridge_here(boxes, dng_dir.name)
         thumbs = _thumbs(s, boxes, stems)
         if thumbs and here:
             break
         el = time.time() - t0
+        if en and (el > 20 or el > 4 and (_bridge_items(boxes) or _bridge_items(s.ocr(scale=2)) or 0) >= len(stems)):
+            break                                     # (está en su carpeta, aunque los nombres no se lean: con 3 fotos pasaba. Los menús no los necesitan)
         if el > 25 * (reopened + 1) and reopened < 2:  # un Bridge que aún arrancaba ignora la carpeta pedida
             reopened += 1
             _open_bridge(s, dng_dir)
@@ -3917,7 +4245,84 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
         time.sleep(0.5)
     _bridge_wait_listed(s, len(stems))
     _bridge_select_all(s, thumbs, len(stems))
-    _bridge_open_export(s, thumbs, len(stems))
+    directo = _bridge_preajuste(s, dng_dir, thumbs, len(stems))
+    if not directo:
+        _bridge_dialogo(s, out_dir, thumbs, len(stems))
+    t0 = last_t = time.time()
+    last_n = 0
+    from rawflow.timing import Countdown, Pace
+    pace = Pace(40)                              # (11-dic-2026) ritmo real de las últimas 40, sin el arranque de Bridge
+    cuenta = Countdown()                         # (14-dic-2026) el «quedan» baja parejo, sin bailar con cada foto
+    checked = 0.0
+    away, moved = expected < LOOK_AWAY_MIN or _AWAY_BAD[0], False
+    while True:                                  # vigilante: sin JPEG nuevo mucho más de lo normal → reintento
+        if directo:
+            before.difference_update(bridge_directo.recoge(dng_dir, out_dir, _jpeg_complete))
+        new = [p for p in out_dir.glob("*.jpg") if p.name not in before]
+        if len(new) >= expected and core.files_settled(new, 0.5):
+            break
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        if len(new) != last_n:
+            last_n, last_t = len(new), time.time()
+            progress(last_n / max(1, expected))
+            el = last_t - t0
+            pace.add(last_n, last_t)
+            per = pace.per() or (el / last_n if last_n else 0)
+            falta = cuenta.update(per * (expected - last_n), time.monotonic()) if pace.per() else None
+            log(f"Bridge: {last_n} de {expected} JPEG" + (f"  ·  quedan {_mmss(falta)}" if last_n and falta else ""))
+            if last_n:
+                live.set("bridge", f"{last_n:,} de {expected:,} JPEG  ·  {per:.1f} s/foto  ·  calidad 12")
+                live.set_eta(core.STEP_IMG, falta if falta is not None else per * (expected - last_n))
+            if last_n and not away:              # ya está exportando: que no prepare a la vez la carpeta entera
+                away = True
+                moved = _bridge_look_away(s, out_dir)
+        per = (last_t - t0) / last_n if last_n else 0
+        if time.time() - last_t > 5 and time.time() - checked > 5:   # (sin JPEG nuevo hace rato: ¿se colgó?)
+            checked = time.time()
+            _bridge_alive(s)
+        if time.time() - last_t > (max(120, per * 8) if last_n else 5 * 60):
+            if moved:                            # (por si fue eso: el intento siguiente, sin cambiarlo de carpeta)
+                _AWAY_BAD[0] = True
+            raise UIError(f"Bridge dejó de exportar ({last_n} de {expected}).")
+        time.sleep(0.5)
+    n = clean_exports(out_dir)
+    time.sleep(1.0)
+    _close_extra(s)                                   # la ventana de progreso que deja abierta
+    bridge_directo.limpia(dng_dir)
+    log(f"✓  Bridge: {n} JPEG en «{out_dir.name}».")
+    live.set("bridge", "")
+    return n
+
+
+def _bridge_preajuste(s: Screen, dng_dir: Path, thumbs: list[dict], want: int) -> bool:
+    """(31-dic-2026) Exporta con el preajuste «RawFlow» pedido por el menú (ver bridge_directo): ni diálogo, ni ratón, ni leer la calidad en pantalla.
+    True si Bridge ya está en ello. False = que siga el diálogo de siempre (Bridge abierto de antes, sin el preajuste)."""
+    if os.environ.get("RAWFLOW_SIN_MANOS") == "0":
+        return False
+    for _ in range(2):
+        got = _bridge_menu(s, "Archivo", "Exportar a", bridge_directo.NOMBRE)
+        if got != "gris":
+            break
+        _bridge_select_all(s, thumbs, want)              # (apagado: no hay fotos elegidas)
+    if got != "ok":
+        return False
+    t0 = time.time()
+    while time.time() - t0 < 20:                         # «ok» es que se lo ha pedido: se espera a verlo empezar (0,3 s, medido)
+        if (dng_dir / bridge_directo.SUB).is_dir() or any("progreso de la exportacion" in norm(w["title"]) or "export progress" in norm(w["title"])
+                                                          for w in ws.windows(exe=s.exe)):
+            s.log("   (Bridge exporta con el preajuste «RawFlow», JPEG de calidad 12: una orden de su menú, sin ratón ni diálogos)")
+            return True
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        time.sleep(0.2)
+    s.log("   (Bridge no empezó con el preajuste «RawFlow»: sigo con su diálogo)")
+    return False
+
+
+def _bridge_dialogo(s: Screen, out_dir: Path, thumbs: list[dict], want: int) -> None:
+    """Archivo → Exportar a → Exportación personalizada: carpeta, JPEG, calidad 12 y «Exportar», leyendo la pantalla."""
+    _bridge_open_export(s, thumbs, want)
     # Guardar en → Carpeta específica → Explorar → ruta
     boxes = s.ocr()
     if not s.find("Carpeta específica", boxes=boxes):
@@ -3988,48 +4393,6 @@ def _bridge_export_dir_(s: Screen, dng_dir: Path, out_dir: Path, expected: int, 
             break
         go = _bridge_export_button(s) or go
         s.click_box(go, after=0.8)
-    t0 = last_t = time.time()
-    last_n = 0
-    from rawflow.timing import Countdown, Pace
-    pace = Pace(40)                              # (11-dic-2026) ritmo real de las últimas 40, sin el arranque de Bridge
-    cuenta = Countdown()                         # (14-dic-2026) el «quedan» baja parejo, sin bailar con cada foto
-    checked = 0.0
-    away, moved = expected < LOOK_AWAY_MIN or _AWAY_BAD[0], False
-    while True:                                  # vigilante: sin JPEG nuevo mucho más de lo normal → reintento
-        new = [p for p in out_dir.glob("*.jpg") if p.name not in before]
-        if len(new) >= expected and core.files_settled(new, 0.5):
-            break
-        if s.should_stop():
-            raise UIError("Cancelado.")
-        if len(new) != last_n:
-            last_n, last_t = len(new), time.time()
-            progress(last_n / max(1, expected))
-            el = last_t - t0
-            pace.add(last_n, last_t)
-            per = pace.per() or (el / last_n if last_n else 0)
-            falta = cuenta.update(per * (expected - last_n), time.monotonic()) if pace.per() else None
-            log(f"Bridge: {last_n} de {expected} JPEG" + (f"  ·  quedan {_mmss(falta)}" if last_n and falta else ""))
-            if last_n:
-                live.set("bridge", f"{last_n:,} de {expected:,} JPEG  ·  {per:.1f} s/foto  ·  calidad 12")
-                live.set_eta(core.STEP_IMG, falta if falta is not None else per * (expected - last_n))
-            if last_n and not away:              # ya está exportando: que no prepare a la vez la carpeta entera
-                away = True
-                moved = _bridge_look_away(s, out_dir)
-        per = (last_t - t0) / last_n if last_n else 0
-        if time.time() - last_t > 5 and time.time() - checked > 5:   # (sin JPEG nuevo hace rato: ¿se colgó?)
-            checked = time.time()
-            _bridge_alive(s)
-        if time.time() - last_t > (max(120, per * 8) if last_n else 5 * 60):
-            if moved:                            # (por si fue eso: el intento siguiente, sin cambiarlo de carpeta)
-                _AWAY_BAD[0] = True
-            raise UIError(f"Bridge dejó de exportar ({last_n} de {expected}).")
-        time.sleep(0.5)
-    n = clean_exports(out_dir)
-    time.sleep(1.0)
-    _close_extra(s)                                   # la ventana de progreso que deja abierta
-    log(f"✓  Bridge: {n} JPEG en «{out_dir.name}».")
-    live.set("bridge", "")
-    return n
 
 
 def close_app(exe: str, wait: float = 10) -> None:
@@ -4128,6 +4491,7 @@ def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False
         record("bridge", len(dngs), nbytes, time.monotonic() - t0)
     _repair_without_imagen(bs, dng_dir, out, dngs, progress)
     close_app(BRIDGE_EXE)
+    bridge_directo.limpia(dng_dir)           # (lo que siguiera haciendo por su cuenta hasta cerrarse)
     import shutil
     shutil.rmtree(WARM_DIR, ignore_errors=True)
     return out
@@ -4141,4 +4505,5 @@ def bridge_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambd
     out = Path(out_dir) if out_dir else event_dir / core.JPEG_SIN_SUBFOLDER
     bridge_export(Screen(log, should_stop, BRIDGE_EXE), dng_dir, out, len(list(dng_dir.glob("*.dng"))), progress)
     close_app(BRIDGE_EXE)
+    bridge_directo.limpia(dng_dir)
     return out

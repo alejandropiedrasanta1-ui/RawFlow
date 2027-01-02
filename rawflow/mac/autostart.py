@@ -7,15 +7,17 @@ abre RawFlow. Las imágenes de disco (.dmg/.iso) y el disco del Mac se ignoran.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from rawflow import core
 
 LABEL = "com.rawflow.usb"
 AGENT = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
-DIR = Path.home() / "Library/Application Support/RawFlow"
+DIR = core.carpeta.datos()                       # (28-dic-2026) en la carpeta de RawFlow, si se instaló con ella
 SCRIPT = DIR / "usb_check.sh"
 
 
@@ -29,18 +31,21 @@ def _app() -> str:
 
 def _script() -> str:
     exts = "|".join(sorted(e.lstrip(".") for e in core.RAW_EXTENSIONS))
+    # (30-dic-2026, auditoría) la carpeta va en el disco que se elija: con «$», «"» o «&» en su nombre («BODAS & XV») este aviso dejaba de funcionar
+    casa, app = shlex.quote(str(core.carpeta.casa() or "/no")), shlex.quote(_app())
     return f'''#!/bin/bash
 # RawFlow: al montarse un disco, abre RawFlow si una memoria externa tiene fotos RAW.
 sleep 2
 for v in /Volumes/*; do
   [ -d "$v" ] || continue
   [ "$(readlink "$v")" = "/" ] && continue
+  [ -e {casa} ] && [ "$(stat -f %d "$v")" = "$(stat -f %d {casa})" ] && continue
   info=$(diskutil info "$v" 2>/dev/null)
   echo "$info" | grep -q "Protocol: *Disk Image" && continue
   echo "$info" | grep -qE "Internal: *Yes" && ! echo "$info" | grep -qE "Protocol: *(USB|Secure Digital|SD)" && continue
   if find "$v" -maxdepth 5 \\( -name ".*" -prune \\) -o -type f -print 2>/dev/null \\
      | grep -m1 -iE "\\.({exts})$" >/dev/null; then
-    open -a "{_app()}"
+    open -a {app}
     exit 0
   fi
 done
@@ -64,7 +69,7 @@ def install() -> bool:
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{LABEL}</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>{SCRIPT}</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>{escape(str(SCRIPT))}</string></array>
   <key>StartOnMount</key><true/>
   <key>ProcessType</key><string>Interactive</string>
 </dict></plist>

@@ -1,5 +1,5 @@
 """Informe para soporte (4-dic-2026, pedido: «si pasa algún problema en el Mac, que se solucione con pasarte el
-reporte»). Un .zip en el Escritorio con TODO lo que hace falta para entender un fallo sin estar delante del equipo:
+reporte»). Un .zip en la carpeta de RawFlow (en el Mac, en el Escritorio) con TODO lo que hace falta para entender un fallo sin estar delante del equipo:
 
   · LEEME.txt — versión de RawFlow, sistema (macOS/Windows, procesador, memoria, disco libre), Python y librerías,
     programas encontrados (y si están listos: Luminar, JPEGmini y sus ajustes), permisos del Mac, pantallas, los
@@ -47,6 +47,19 @@ def desktop() -> Path:
         except Exception:  # noqa: BLE001
             pass
     return d if d.is_dir() else Path.home()
+
+
+def destino() -> Path:
+    """Dónde se deja: en «Informes», en la carpeta de RawFlow (28-dic-2026); en el Mac, en el Escritorio."""
+    from rawflow import carpeta
+    if carpeta.informes() is None and (os.environ.get("RAWFLOW_SIN_APPS") == "1" or os.environ.get("RAWFLOW_DATOS", "").strip()):
+        return carpeta.datos()          # (31-dic-2026: las pruebas dejaron cinco informes en el Escritorio de verdad)
+    return carpeta.informes() or desktop()
+
+
+def donde() -> str:
+    from rawflow import carpeta
+    return "en el Escritorio" if carpeta.informes() is None else "en «Informes», en la carpeta de RawFlow"
 
 
 def _tail(p: Path, n: int = TAIL) -> bytes:
@@ -590,7 +603,7 @@ def build(dest: Path | None = None, settings=None) -> Path:
     """Crea el .zip y devuelve su ruta."""
     from rawflow import __version__
     d = data_dir()
-    dest = Path(dest) if dest else desktop()
+    dest = Path(dest) if dest else destino()
     dest.mkdir(parents=True, exist_ok=True)
     out = dest / f"Informe RawFlow {__version__} {time.strftime('%Y-%m-%d %H.%M')}.zip"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:

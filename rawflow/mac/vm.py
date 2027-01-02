@@ -20,7 +20,6 @@ from collections.abc import Callable
 
 UTM_APP = Path("/Applications/UTM.app")
 UTMCTL = UTM_APP / "Contents/MacOS/utmctl"
-UTM_DOCS = Path.home() / "Library/Containers/com.utmapp.UTM/Data/Documents"
 SEARCH_DIRS = [Path.home() / d for d in ("Documents", "Downloads", "Desktop")]
 
 Log = Callable[[str], None]
@@ -274,12 +273,3 @@ end tell''', seconds + 60)
     except VMError as e:
         log(f"(No pude pulsar la tecla automáticamente: {e})")
 
-
-BOOT_TIPS = (
-    "Si aparece «Press any key to boot from CD or DVD», haz clic dentro de la ventana "
-    "de la VM y pulsa una tecla enseguida.\n\n"
-    "Si llegas tarde y sale «Shell>» (consola UEFI), escribe  fs0:\\efi\\boot\\bootx64.efi  "
-    "y pulsa Intro y luego cualquier tecla. Ojo: en esa consola el teclado es de EE. UU. "
-    "(«:» está en Mayús+Ñ y «\\» en la tecla «Ç»).\n\n"
-    "Cuando termine la instalación, quita la ISO desde el icono de CD de la ventana de UTM."
-)

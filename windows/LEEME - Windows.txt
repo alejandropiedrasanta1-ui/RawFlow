@@ -3,9 +3,13 @@ RAWFLOW PARA WINDOWS (PC)
 
 1. Copia a la PC el archivo «RawFlow X para Windows (Instalador).exe» (por USB, por ejemplo).
    Es el ÚNICO archivo de RawFlow que necesita la PC: no hay que descomprimir nada.
-2. En la PC: doble clic → «Siguiente» → «Instalar».
-   Sin internet, sin Python y sin permisos de administrador; tarda menos de un minuto.
-3. RawFlow se abre solo. Después, con su icono del Escritorio o del menú Inicio.
+2. En la PC: doble clic, elige el disco (o «+» para otra carpeta) y pulsa «Instalar».
+   Sin Python y sin permisos de administrador; el programa tarda menos de un minuto.
+   Todo va en una sola carpeta, la que elijas (se propone C:\RawFlow): el programa, los ajustes, la IA
+   y las fotos de cada evento, en «EVENTOS». Al final descarga la IA (26 GB; hace falta internet y una
+   tarjeta NVIDIA). Se puede dejar para después: al volver a abrir el instalador, sigue donde iba.
+3. Al acabar comprueba pieza por pieza que todo funciona. Si algo no quedó bien, pulsa «Reparar».
+   «Abrir» abre RawFlow. Después, con su icono del Escritorio o del menú Inicio.
 
 Si Windows avisa «Windows protegió tu PC», pulsa «Más información» → «Ejecutar de todas formas».
 Para actualizar: abre el instalador de la versión nueva (reemplaza la anterior, no duplica nada).

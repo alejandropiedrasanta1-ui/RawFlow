@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -24,8 +25,9 @@ from collections.abc import Callable
 
 REPO = "alejandropiedrasanta1-ui/RawFlow"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
-API_LIST = f"https://api.github.com/repos/{REPO}/releases?per_page=15"   # (5.00) las últimas, para el Mac
-PAGE = f"https://github.com/{REPO}/releases/latest"
+API_LIST = f"https://api.github.com/repos/{REPO}/releases?per_page=30"   # (5.00) las últimas, para el Mac (26-dic-2026: eran 15, y las 15 últimas fueron todas de Windows)
+PAGINAS = 4                                              # (31-dic-2026: 100 de una vez son 440 KB, y GitHub a ratos no las daba; de 30 en 30, hasta que salga una)
+INSISTE = (0.8, 2.5)                                     # s de espera entre intentos
 HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/", "https://release-assets.githubusercontent.com/")
 
 
@@ -62,13 +64,19 @@ NO_NET = [False]        # (21-dic-2026) la última consulta no llegó a GitHub (
 
 
 def _get_json(url: str, timeout: float):
+    """(31-dic-2026, visto en un Mac de GitHub y en el PC del usuario a la vez) GitHub falla a ratos un segundo, y RawFlow se quedaba sin saber que había una
+    versión nueva hasta el otro día: se insiste. Lo que no cambia por insistir (no existe, demasiadas preguntas), no."""
     req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "RawFlow"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError):
-        NO_NET[0] = True
-        return None
+    for espera in (*INSISTE, None):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            if espera is None or 400 <= (getattr(e, "code", 0) or 0) < 500:
+                break
+            time.sleep(espera)
+    NO_NET[0] = True
+    return None
 
 
 def _offer(rel, current: str) -> dict | None:
@@ -95,7 +103,7 @@ def check(current: str, timeout: float = 8.0, manual: bool = False) -> dict | No
     {"version", "name", "url", "size", "sha256", "notes"}. None si no hay nada nuevo (o no hay red).
     (5.00, 10-dic-2026, «en Mac no recibe actualizaciones») Antes solo se miraba la ÚLTIMA: la 4.97 y la 4.98 salieron
     sin Mac (GitHub no tenía un Mac libre) y el Mac no veía ni la 4.96, que sí traía su .zip. Ahora, si la última no
-    trae el instalador de este sistema, se busca entre las últimas 15 la más nueva que sí lo traiga.
+    trae el instalador de este sistema, se busca entre las últimas 100 la más nueva que sí lo traiga.
     (21-dic-2026) manual=True (Soporte › «Buscar ahora»): busca aunque la búsqueda automática esté apagada en
     ⚙ › General; NO_NET dice luego si no se pudo llegar a GitHub."""
     NO_NET[0] = False
@@ -107,12 +115,15 @@ def check(current: str, timeout: float = 8.0, manual: bool = False) -> dict | No
     got = _offer(latest, current)
     if got or not newer(str(latest.get("tag_name", "")), current):
         return got
-    rels = _get_json(API_LIST, timeout)
-    if not isinstance(rels, list):
-        return None
-    rels = sorted((r for r in rels if isinstance(r, dict)), key=lambda r: version_tuple(str(r.get("tag_name", ""))),
-                  reverse=True)
-    return next((o for o in (_offer(r, current) for r in rels) if o), None)
+    for n in range(1, PAGINAS + 1):
+        rels = _get_json(API_LIST + (f"&page={n}" if n > 1 else ""), timeout)
+        if not isinstance(rels, list) or not rels:
+            return None
+        rels = sorted((r for r in rels if isinstance(r, dict)), key=lambda r: version_tuple(str(r.get("tag_name", ""))), reverse=True)
+        o = next((o for o in (_offer(r, current) for r in rels) if o), None)
+        if o or not all(newer(str(r.get("tag_name", "")), current) for r in rels):       # (aquí ya salen más viejas que la puesta: las siguientes también lo son)
+            return o
+    return None
 
 
 def download(info: dict, progress: Callable[[float], None] = lambda f: None,
@@ -181,6 +192,9 @@ def install(path: Path) -> None:
         apps = sorted(out.glob("*.app"))
         if r.returncode != 0 or not apps:
             raise UpdateError("No se pudo abrir el instalador descargado.")
-        subprocess.Popen(["/usr/bin/open", str(apps[0])])
+        # (28-dic-2026) a la que ya está en su carpeta la cambia ahí mismo, sin preguntar; una de antes, en Aplicaciones, pasa por la ventana (¿dónde?)
+        from rawflow import carpeta
+        aqui = carpeta.raiz()
+        subprocess.Popen(["/usr/bin/open", "-n", str(apps[0])] + (["--args", "--actualizar", str(aqui / carpeta.APP)] if aqui else []))
         return
     raise UpdateError("Las actualizaciones automáticas son para Windows y Mac.")

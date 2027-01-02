@@ -117,6 +117,10 @@ def ensure_arams(name: str = NAME) -> tuple[bool, str]:
                 return True, ""
             if not src:
                 return False, f"falta el preajuste «{name}» en Arams y RawFlow no trae copia"
+            v = con.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'Metadata'").fetchone() and \
+                con.execute("SELECT max(version) FROM Metadata").fetchone()
+            if v and int(v[0] or 0) >= 29:                 # (28-dic-2026) Arams 1.11 los guarda de otra manera (retouch_engine.como_antes)
+                src = _base(f"arams_{name}_1.11.json") or src
             value = json.loads(src.read_text(encoding="utf-8"))
             value["name"] = name
             with con:
@@ -426,7 +430,7 @@ def _look_arams() -> Chequeo:
     if src:
         on = lambda d: {x.get("id"): (x.get("params") or {}).get("Alpha1", 100) for x in d.get("preset") or []      # noqa: E731
                         if x.get("selected")}
-        ref, cur = on(json.loads(src.read_text(encoding="utf-8"))), on(preset)
+        ref, cur = on(json.loads(src.read_text(encoding="utf-8"))), on(r.como_antes(preset))
         lines.append(_changes([f"{k} {_short(ref[k]) if k in ref else 'apagado'} → {_short(cur[k]) if k in cur else 'apagado'}"
                                for k in sorted({*ref, *cur}) if k not in ref or k not in cur or not _same(ref[k], cur[k])]))
     return _verdict(short, lines)

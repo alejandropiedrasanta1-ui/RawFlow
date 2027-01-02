@@ -83,12 +83,32 @@ def arams() -> Path | None:
     return None
 
 
+def _donde_dice_windows(nombre: str) -> list[Path]:
+    """Las carpetas donde Windows dice que está ese programa (su ficha en «Aplicaciones»): para los que dejan elegir dónde se instalan."""
+    import winreg
+    out: list[Path] = []
+    for raiz in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for vista in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(raiz, r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + nombre, 0, winreg.KEY_READ | vista) as k:
+                    p = Path(str(winreg.QueryValueEx(k, "InstallLocation")[0]).strip('" '))
+            except OSError:
+                continue
+            if p.is_absolute() and p not in out:
+                out.append(p)
+    return out
+
+
 def cineslide_dir() -> Path | None:
-    """Carpeta del programa CineSlide (la que tiene su propio Python)."""
+    """Carpeta del programa CineSlide (la que tiene su propio Python). (28-dic-2026) Desde la 11 se instala donde se elija (C:\\CineSlide): solo
+    se miraba en Archivos de programa, y RawFlow decía «Falta: CineSlide» con él instalado."""
     if MAC:
         d = Path.home() / "Library/Application Support/CineSlide"
         return d if (d / "python/bin/python3").exists() else None
     if WIN:
+        for d in _donde_dice_windows("CineSlide"):
+            if (d / "python" / "python.exe").exists():
+                return d
         for k in ("ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"):
             v = os.environ.get(k, "")
             if v and (Path(v) / "CineSlide" / "python" / "python.exe").exists():

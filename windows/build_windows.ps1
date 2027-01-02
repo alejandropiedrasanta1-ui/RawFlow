@@ -52,24 +52,33 @@ $fallo = $false
 $tandas = @('tests\test_duplicados.py', 'tests\pruebas_rawflow.py') | Where-Object { -not $Prueba }
 # (22-dic-2026) En el PC, las dos a la vez (cada una usa su carpeta temporal): un minuto menos (240 → 182 s). En
 # GitHub, una tras otra: tiene pocos núcleos y hay pruebas que miden tiempos.
-$aparte = $null
-if ($tandas -and -not $env:GITHUB_ACTIONS) {
-    $salida = [IO.Path]::GetTempFileName()
-    $aparte = Start-Process -FilePath $vpy -ArgumentList $tandas[0] -NoNewWindow -PassThru `
-        -RedirectStandardOutput $salida -RedirectStandardError "$salida.err"
-    $null = $aparte.Handle           # sin esto, Windows PowerShell no sabe luego con qué código terminó
-    $tandas = @($tandas[1])
+# (31-dic-2026) Y en el PC, además, las dos con la interfaz nueva, que es la que se usa: hasta hoy solo se pasaban con la antigua. De dos en dos:
+# las cuatro a la vez saturaban el PC y fallaban, cada vez una, las que miden tiempos.
+$vueltas = if ($env:GITHUB_ACTIONS) { @('') } else { @('', 'nueva') }
+foreach ($cual in $vueltas) {
+    if (-not $tandas) { break }
+    $env:RAWFLOW_INTERFAZ = if ($cual) { $cual } else { $null }
+    if ($cual) { Write-Host "--- con la interfaz $cual" }
+    $aparte = $null
+    if (-not $env:GITHUB_ACTIONS) {
+        $salida = [IO.Path]::GetTempFileName()
+        $aparte = Start-Process -FilePath $vpy -ArgumentList $tandas[0] -NoNewWindow -PassThru `
+            -RedirectStandardOutput $salida -RedirectStandardError "$salida.err"
+        $null = $aparte.Handle       # sin esto, Windows PowerShell no sabe luego con qué código terminó
+    }
+    foreach ($t in $(if ($aparte) { $tandas[1] } else { $tandas })) {
+        & $vpy $t
+        if ($LASTEXITCODE -ne 0) { $fallo = $true }
+    }
+    if ($aparte) {
+        $aparte.WaitForExit()
+        Write-Host "--- $($tandas[0])"
+        Get-Content $salida, "$salida.err" -Encoding utf8 | Write-Host
+        Remove-Item $salida, "$salida.err" -ErrorAction SilentlyContinue
+        if ($aparte.ExitCode -ne 0) { $fallo = $true }
+    }
 }
-foreach ($t in $tandas) {
-    & $vpy $t
-    if ($LASTEXITCODE -ne 0) { $fallo = $true }
-}
-if ($aparte) {
-    $aparte.WaitForExit()
-    Get-Content $salida, "$salida.err" -Encoding utf8 | Write-Host
-    Remove-Item $salida, "$salida.err" -ErrorAction SilentlyContinue
-    if ($aparte.ExitCode -ne 0) { $fallo = $true }
-}
+$env:RAWFLOW_INTERFAZ = $null
 $env:QT_QPA_PLATFORM = $qpa
 if ($fallo) { throw 'PRUEBAS FALLIDAS: no se compila' }
 
@@ -125,6 +134,9 @@ $sobra += "$int\PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dl
 $sobra += Get-ChildItem "$int\cv2" -Filter 'opencv_videoio_ffmpeg*.dll' | ForEach-Object FullName
 $sobra += Get-ChildItem "$int\PySide6\translations" -File | Where-Object { $_.Name -notlike '*_es.qm' } | ForEach-Object FullName
 $sobra | Where-Object { Test-Path $_ } | Remove-Item -Force
+# (28-dic-2026) la lista de lo que queda: el instalador comprueba al acabar que no falta ninguna pieza (rawflow\nucleo\comprobar.py)
+& $vpy tools\piezas.py $int
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo hacer la lista de piezas' }
 Write-Host ("    {0:N0} MB sin comprimir" -f ((Get-ChildItem 'dist\windows\RawFlow' -Recurse -File | Measure-Object Length -Sum).Sum / 1MB))
 
 Paso 'La ventana del instalador (windows\ventana)...'

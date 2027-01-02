@@ -548,6 +548,7 @@ class _INPUT(ctypes.Structure):
 
 
 def _send(*inputs: _INPUT) -> None:
+    wall_off()                                       # (con el ratón encerrado en el otro monitor, el clic caería en mal sitio)
     arr = (_INPUT * len(inputs))(*inputs)
     _OURS[0] = kernel32.GetTickCount()            # (21-dic-2026) también ANTES: SendInput suelta el GIL y otro hilo
     user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))   # podía mirar el ratón con el clic a medias
@@ -674,8 +675,7 @@ def keep_users_away() -> int:
     for w in windows():
         if w["min"]:
             continue
-        x, y, ww, hh = w["rect"]
-        if not _inside(r, x + ww / 2, y + hh / 2):
+        if not _enters(r, w["rect"]):                # (26-dic-2026) también la que se quedó a medias entre los dos
             continue
         buf = ctypes.create_unicode_buffer(128)
         user32.GetClassNameW(w["hwnd"], buf, 128)
@@ -686,11 +686,19 @@ def keep_users_away() -> int:
     return n
 
 
+def _enters(r, rect) -> bool:
+    """¿Esa ventana pisa el monitor `r`? (una maximizada en el de al lado asoma 8 píxeles de su borde: eso no cuenta)"""
+    x, y, ww, hh = rect
+    return min(x + ww, r[0] + r[2]) - max(x, r[0]) > 16 and min(y + hh, r[1] + r[3]) - max(y, r[1]) > 16
+
+
 def _target(rect, src, dst) -> tuple[int, int, int, int]:
     """Dónde queda una ventana `rect` llevada del monitor `src` (None: se centra) al `dst`: mismo tamaño si cabe y
-    el mismo sitio relativo, siempre ENTERA dentro de `dst`."""
+    el mismo sitio relativo, siempre ENTERA dentro de `dst`. La que ya estaba casi toda en `dst`, solo lo justo."""
     x, y, ww, hh = rect
     nw, nh = min(ww, dst[2] - 40), min(hh, dst[3] - 40)
+    if src is not None and _inside(dst, x + ww / 2, y + hh / 2):
+        return (int(min(max(x, dst[0]), dst[0] + dst[2] - nw)), int(min(max(y, dst[1]), dst[1] + dst[3] - nh)), int(nw), int(nh))
     if src is None:
         return int(dst[0] + (dst[2] - nw) // 2), int(dst[1] + (dst[3] - nh) // 2), int(nw), int(nh)
     nx = dst[0] + min(max(0, x - src[0]), dst[2] - nw)
@@ -698,7 +706,7 @@ def _target(rect, src, dst) -> tuple[int, int, int, int]:
     return int(nx), int(ny), int(nw), int(nh)
 
 
-def _move_into(hwnd, rect, src, dst, rezoom: bool, fill: bool = False) -> None:
+def _move_into(hwnd, rect, src, dst, rezoom: bool, fill: bool = False, espera: bool = True) -> None:
     """Lleva la ventana al monitor `dst` sin activarla. Si estaba maximizada se restaura sin foco y, con `rezoom`,
     se vuelve a maximizar allí (eso sí la activa: solo para las de la persona). Con `fill` (las apps del evento), una
     maximizada que no se vuelve a maximizar ocupa todo el monitor (sin activarla), no su tamaño de restaurada."""
@@ -712,7 +720,7 @@ def _move_into(hwnd, rect, src, dst, rezoom: bool, fill: bool = False) -> None:
     nx, ny, nw, nh = _target(rect, src, dst)
     if zoomed and fill and not rezoom:
         nx, ny, nw, nh = work_area(dst)
-    user32.SetWindowPos(hwnd, None, nx, ny, nw, nh, 0x0004 | 0x0010)    # NOZORDER | NOACTIVATE
+    user32.SetWindowPos(hwnd, None, nx, ny, nw, nh, 0x0004 | 0x0010 | (0 if espera or zoomed else 0x4000))    # NOZORDER | NOACTIVATE | ASYNCWINDOWPOS
     if zoomed and rezoom:
         user32.ShowWindow(hwnd, 3)                                      # SW_MAXIMIZE (en ese monitor)
 
@@ -738,7 +746,7 @@ def work_area(mon: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
     return tuple(int(v) for v in mon)
 
 
-def place_window(hwnd) -> str:
+def place_window(hwnd, espera: bool = True) -> str:
     """(9-dic-2026, el usuario: «solo deja en el monitor izquierdo los programas que usa RawFlow, siempre que abran
     del monitor izquierdo, así no abren en el derecho y luego lo mueves») Una ventana que ACABA de aparecer o de
     ponerse delante: si es de una app del evento y está fuera del monitor de trabajo, va a él en ese instante (sin
@@ -763,9 +771,9 @@ def place_window(hwnd) -> str:
             return ""
         # (16-dic-2026, «XV años - 13 dic 2026» con la 5.27: «No encuentro «Siguiente»») Imagen se abrió maximizada
         # en el otro monitor y aquí quedaba restaurada (1280 × 750): su asistente no cabía. Ocupa el monitor entero.
-        _move_into(hwnd, rect, None, r, rezoom=False, fill=True)
+        _move_into(hwnd, rect, None, r, rezoom=False, fill=True, espera=espera)
         return "app"
-    if not MOVE_USERS[0] or not _inside(r, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2) or _held():
+    if not MOVE_USERS[0] or not _enters(r, rect) or _held():
         return ""
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -775,7 +783,7 @@ def place_window(hwnd) -> str:
     dst = free_monitor()
     if not dst or not _is_yours(w, buf.value, user32.GetWindowLongW(hwnd, -20) or 0):
         return ""
-    _move_into(hwnd, rect, r, dst, rezoom=not _FOCUS["busy"])
+    _move_into(hwnd, rect, r, dst, rezoom=not _FOCUS["busy"], espera=espera)
     return "tuya"
 
 
@@ -783,19 +791,192 @@ def place_window(hwnd) -> str:
 # coloca en ese momento, antes de que la persona la vea en el monitor equivocado. El repaso de cada 0,5 s
 # (_away_loop) y el de cada 4 s del evento (keep_apps_on_work) quedan de red por si se escapa algún aviso.
 _HOOK = {"thread": None, "tid": 0}
-_WATCH_EVENTS = (0x8002, 0x0003)            # EVENT_OBJECT_SHOW · EVENT_SYSTEM_FOREGROUND
+_SHOW, _FRONT, _MOVED, _DRAG, _DROP, _ORDER = 0x8002, 0x0003, 0x800B, 0x000A, 0x000B, 0x8004
+_WATCH_EVENTS = (_SHOW, _FRONT,             # EVENT_OBJECT_SHOW · EVENT_SYSTEM_FOREGROUND
+                 _MOVED, _DRAG, _DROP,      # (26-dic-2026) EVENT_OBJECT_LOCATIONCHANGE · EVENT_SYSTEM_MOVESIZESTART · …END
+                 _ORDER)                    # EVENT_OBJECT_REORDER: una que ya estaba abierta se sube sola (el arranque de Luminar)
+
+
+# ---- nada delante de la pantalla de RawFlow (26-dic-2026, el usuario: «hay veces que salen las apps enfrente de RawFlow y no
+# debe pasar»). Su pantalla es «siempre encima», pero los menús y el arranque de Luminar y los desplegables de Bridge TAMBIÉN lo
+# son, y entre esas gana la última en salir (medido en un evento real: menús de Luminar hasta 5,6 s a la vista, su arranque tapando el
+# 15 %). En cuanto asoma una, la de RawFlow y sus botones vuelven arriba sin activarse: ni el menú se cierra ni el clic se pierde
+# (la pantalla deja pasar el ratón y no sale en las capturas). No se tapan los avisos que esperan a la persona.
+COVER = [0]                                 # la pantalla de proceso (0: ninguna)
+_FOR_YOU = ("adobe_licensing", "adobe crash processor")            # (hay que verlos y contestarlos)
+_COVER_N = {"t": 0.0, "n": 0}
+COVER_MAX = 400
+
+
+def set_cover(hwnd) -> None:
+    COVER[0] = int(hwnd or 0)
+
+
+def _above_cover() -> tuple[list[int], list[int]]:
+    """(ventanas de RawFlow, ventanas ajenas) que están por delante de su pantalla y encima de ella, de delante atrás."""
+    cover, ours, others = COVER[0], [], []
+    base = windows_rect(cover)
+    if base is None:
+        return ours, others
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.IsWindowVisible.argtypes = user32.IsIconic.argtypes = [wintypes.HWND]
+    me = os.getpid()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(h, _l):
+        if int(h) == cover:
+            return False                                                # (de ahí para atrás ya no importa)
+        if not user32.IsWindowVisible(h) or user32.IsIconic(h):
+            return True
+        r = windows_rect(h)
+        if r is None or min(r[0] + r[2], base[0] + base[2]) - max(r[0], base[0]) <= 8 or min(r[1] + r[3], base[1] + base[3]) - max(r[1], base[1]) <= 8:
+            return True
+        pid, exe = _exe_of_hwnd(h)
+        if pid == me:
+            ours.append(int(h))
+        elif not (user32.GetWindowLongW(h, -20) & 0x20 or exe in SYSTEM_PROMPTS or exe in _SHELL_EXES or exe.startswith(_FOR_YOU)
+                  or _class_of(h) in _SHELL_CLASSES or _cloaked(h)):      # (0x20: deja pasar el ratón, como la capa de NVIDIA)
+            others.append(int(h))
+        return True
+    user32.EnumWindows(each, 0)
+    return ours, others
+
+
+def _cloaked(hwnd) -> bool:
+    """¿Windows la tiene escondida aunque diga que se ve? (apps de la Tienda en pausa, otro escritorio)"""
+    v = wintypes.DWORD()
+    try:
+        ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(v), 4)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(v.value)
+
+
+def cover_again() -> bool:
+    """Si algo se ha puesto delante de la pantalla de RawFlow, ella y sus botones vuelven arriba. → ¿hizo falta?"""
+    cover = COVER[0]
+    if not cover or not QUIET[0] or not user32.IsWindowVisible(wintypes.HWND(cover)):
+        return False
+    ours, others = _above_cover()
+    if not others:
+        return False
+    now = time.monotonic()          # (dos «siempre encima» peleándose, no sin fin; con 40 por segundo, la lista de sugerencias de Windows, que se
+                                    # rehace con cada letra de una ruta, asomaba 0,3 s: medido en un evento real)
+    if now - _COVER_N["t"] > 1.0:
+        _COVER_N["t"], _COVER_N["n"] = now, 0
+    _COVER_N["n"] += 1
+    if _COVER_N["n"] > COVER_MAX:
+        return False
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    for h in [cover, *reversed(ours)]:      # HWND_TOPMOST · NOSIZE NOMOVE NOACTIVATE NOOWNERZORDER ASYNCWINDOWPOS (es de otro hilo)
+        user32.SetWindowPos(h, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200 | 0x4000)
+    return True
+
+
+# ---- el muro (26-dic-2026, el usuario: «me deja pasar ventanas a la izquierda y no debe pasar»). Antes una ventana suya se podía
+# arrastrar al monitor de RawFlow y volvía al soltarla, y si se quedaba a medias entre los dos, ahí seguía. Ahora, mientras arrastra una
+# desde su monitor, el ratón no sale de él; al soltar (o a la primera acción de RawFlow) queda libre otra vez.
+_WALL = [False]
+
+
+def wall_on(hwnd) -> bool:
+    r = WORK[0]
+    if not (QUIET[0] and MOVE_USERS[0] and r) or not hwnd:
+        return False
+    pid, exe = _exe_of_hwnd(hwnd)
+    if not exe or pid == os.getpid() or is_event_app(exe) or exe.startswith(NOT_YOURS):
+        return False
+    p = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(p))
+    m = next((m for m in monitors() if m != r and _inside(m, p.x, p.y)), None)
+    if m is None:                                                       # (la está sacando del de trabajo: que salga)
+        return False
+    q = wintypes.RECT(m[0], m[1], m[0] + m[2], m[1] + m[3])
+    _WALL[0] = bool(user32.ClipCursor(ctypes.byref(q)))
+    return _WALL[0]
+
+
+def wall_off() -> None:
+    if _WALL[0]:
+        _WALL[0] = False
+        user32.ClipCursor(None)
+
+
+_MOVES: dict = {}                           # ventana → (desde cuándo, cuántas veces): una app que insiste en su sitio no se persigue
+
+
+def _watch(event: int, hwnd) -> None:
+    """Lo que hace el vigilante con cada aviso de Windows sobre una ventana."""
+    if event == _DRAG:
+        wall_on(hwnd)
+        return
+    if event == _DROP:
+        wall_off()
+    if event == _MOVED:                     # se movió sola («Progreso de la exportación» de Bridge saltó al monitor de la persona)
+        user32.GetAncestor.argtypes, user32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
+        if int(user32.GetAncestor(hwnd, 2) or 0) != int(hwnd):
+            return
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        if user32.GetWindowLongW(hwnd, -20) & 0x8:                      # «siempre encima»: las etiquetas de ayuda nacen fuera y luego se colocan
+            cover_again()
+        if _WALL[0]:
+            return
+        rect, r = windows_rect(hwnd), WORK[0]
+        if rect is None or r is None or not any(_enters(m, rect) for m in monitors()):      # (fuera de todos: escondida a propósito)
+            return
+        now = time.monotonic()
+        t, n = _MOVES.get(int(hwnd), (now, 0))
+        if now - t > 3.0:
+            t, n = now, 0
+        if n >= 6:
+            return
+        if place_window(hwnd, espera=False):
+            _MOVES[int(hwnd)] = (t, n + 1)
+            if len(_MOVES) > 200:
+                _MOVES.clear()
+        return
+    cover_again()                           # (primero que no se vea; luego, a su sitio)
+    place_window(hwnd, espera=False)
+    if event == _FRONT:
+        _back_at_once(hwnd)
+
+
+SOLO_S = 0.8                                # sin que RawFlow haya tocado nada en este rato, si una app se pone delante es cosa suya
+
+
+def _back_at_once(hwnd) -> bool:
+    """(26-dic-2026, el usuario: «ya no quiero que use mi mouse y teclado, me afecta en el monitor derecho lo que estoy haciendo») Una app del evento se
+    pone delante POR SU CUENTA (Luminar al abrirse, Imagen al acabar de subir): el teclado vuelve a la ventana de la persona en ese instante; antes, a los
+    3 s, y lo que escribía mientras acababa en la app. Si es RawFlow quien la está usando, no: eso lo devuelve end_action."""
+    if not QUIET[0] or not is_event_app(_exe_of_hwnd(hwnd)[1]):
+        return False
+    with _FLOCK:
+        ahora = time.monotonic()
+        if _FOCUS["busy"] or ahora - (_FOCUS.get("hizo") or -99.0) < SOLO_S or not _FOCUS["user"]:
+            return False
+    if user_active(2000) and _inside(WORK[0], *cursor_pos()):       # la abrió ella, para mirar
+        return False
+    return _give_back(True)
 
 
 def _hook_loop() -> None:
     proto = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG,
                                wintypes.DWORD, wintypes.DWORD)
 
-    def cb(_hook, _event, hwnd, id_object, id_child, _thread, _t):
-        if id_object == 0 and id_child == 0 and hwnd:                   # OBJID_WINDOW, la ventana misma
+    def cb(_hook, event, hwnd, id_object, id_child, _thread, _t):
+        if event == _ORDER:                                             # (lo cuenta el escritorio, no la ventana que se movió)
+            if hwnd and int(hwnd) == desk:
+                try:
+                    cover_again()
+                except Exception:  # noqa: BLE001
+                    pass
+        elif id_object == 0 and id_child == 0 and hwnd:                 # OBJID_WINDOW, la ventana misma
             try:
-                place_window(hwnd)
+                _watch(event, hwnd)
             except Exception:  # noqa: BLE001
                 pass
+    user32.GetDesktopWindow.restype = wintypes.HWND
+    desk = int(user32.GetDesktopWindow() or 0)
     proc = proto(cb)                                                    # (referencia viva mientras dure el bucle)
     user32.SetWinEventHook.restype = wintypes.HANDLE
     user32.SetWinEventHook.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, proto, wintypes.DWORD,
@@ -812,6 +993,7 @@ def _hook_loop() -> None:
         for h in hooks:
             if h:
                 user32.UnhookWinEvent(h)
+        wall_off()
         _HOOK["tid"] = 0
 
 
@@ -915,8 +1097,11 @@ def _away_loop() -> None:
         except Exception:  # noqa: BLE001
             pass
         try:
+            if _WALL[0] and not _held():             # (por si Windows no avisó de que la soltó)
+                wall_off()
             if MOVE_USERS[0]:
                 keep_users_away()
+            cover_again()
         except Exception:  # noqa: BLE001
             pass
         time.sleep(AWAY_EVERY)
@@ -1026,6 +1211,12 @@ def _force_foreground(hwnd) -> bool:
     finally:
         if attached:
             user32.AttachThreadInput(me, other, False)
+    if user32.GetForegroundWindow() == hwnd:
+        return True
+    # (28-dic-2026) Windows solo deja cambiar la ventana de delante a quien mandó la última entrada: una vacía (ni mueve, ni pulsa, ni escribe) lo
+    # cumple. Es lo que hacen las PowerToys de Microsoft. Solo si lo de arriba no bastó.
+    _send(_INPUT(type=0))
+    user32.SetForegroundWindow(hwnd)
     return user32.GetForegroundWindow() == hwnd
 
 
@@ -1039,6 +1230,26 @@ def busy_take() -> tuple:
         out = (BUSY["total"], BUSY["n"])
         BUSY["total"], BUSY["n"] = 0.0, 0
     return out
+
+
+PAUSE_MS, PAUSE_MAX_S = 2500, 12.0             # cuánto tiene que llevar quieta, y lo más que se espera por acción
+PAUSE_BUDGET_S, PAUSE_WINDOW_S = 180.0, 600.0  # …y en total: 3 min de espera cada 10 (si no para nunca, el evento tiene que acabar)
+_PAUSES: list = []                             # (cuándo, cuánto se esperó)
+
+
+def courtesy(should_stop=None) -> float:
+    """(26-dic-2026, «me afecta en el monitor derecho lo que estoy haciendo») Antes de tomar el ratón o el teclado, RawFlow espera a que la persona haga
+    una pausa de verdad (2,5 s), no los 0,4 s de antes, que caían entre dos palabras. Si no está usando el PC no se espera nada. → lo que esperó."""
+    t0 = time.monotonic()
+    _PAUSES[:] = [(t, s) for t, s in _PAUSES if t0 - t < PAUSE_WINDOW_S]
+    queda = min(PAUSE_MAX_S, PAUSE_BUDGET_S - sum(s for _t, s in _PAUSES))
+    if queda > IDLE_MS / 1000:
+        wait_user_idle(max_s=queda, should_stop=should_stop, idle_ms=PAUSE_MS)
+    wait_user_idle(max_s=1.0, should_stop=should_stop)
+    s = time.monotonic() - t0
+    if s > .05:
+        _PAUSES.append((t0, s))
+    return s
 
 
 def begin_action(should_stop=None) -> None:
@@ -1055,16 +1266,10 @@ def begin_action(should_stop=None) -> None:
             pid, exe = _exe_of_hwnd(fg)
             if exe and pid != _os.getpid() and not is_event_app(exe):
                 _remember(fg, exe)
-    wait_user_idle(should_stop=should_stop)
+    courtesy(should_stop) if _FOCUS["busy"] == 1 else wait_user_idle(should_stop=should_stop)
     with _FLOCK:                              # (20-dic-2026, nº 147) desde aquí RawFlow tiene el ratón y el teclado
         if not BUSY["since"]:
             BUSY["since"] = time.monotonic()
-
-
-def windows_title(hwnd) -> str:
-    buf = ctypes.create_unicode_buffer(256)
-    user32.GetWindowTextW(wintypes.HWND(hwnd), buf, 256)
-    return buf.value
 
 
 def end_action() -> None:
@@ -1073,7 +1278,7 @@ def end_action() -> None:
     if not QUIET[0]:
         return
     with _FLOCK:
-        _FOCUS["last"] = time.monotonic()
+        _FOCUS["last"] = _FOCUS["hizo"] = time.monotonic()
         _FOCUS["busy"] = max(0, _FOCUS["busy"] - 1)
         if not _FOCUS["busy"] and BUSY["since"]:          # (nº 147) acabó una acción: se suma lo que duró
             BUSY["total"] += time.monotonic() - BUSY["since"]
@@ -1269,8 +1474,83 @@ def _mouse(flags: int, x: int = 0, y: int = 0, data: int = 0) -> _INPUT:
     return _INPUT(0, _U(mi=_MI(x, y, data & 0xFFFFFFFF, flags, 0, None)))
 
 
+# ---- el puntero de RawFlow, a escondidas (26-dic-2026, el usuario: «…y lo que está haciendo el mouse, y eso no debe pasar; todo tiene que
+# estar oculto de la ventana de RawFlow»). Sus clics caen en las apps que trabajan DEBAJO de su pantalla, pero el puntero se dibuja encima de
+# todo: en los menús de Luminar se le veía pasear 16 s. Mientras está en el monitor de trabajo por cuenta de RawFlow no se dibuja; vuelve en
+# cuanto sale de él, si la persona toca su ratón o, como mucho, a los 20 s. (Comprobado con la captura de la tarjeta gráfica: si RawFlow se
+# cierra de golpe, Windows lo devuelve solo.)
+_PTR = {"thread": None, "pide": threading.Event(), "hecho": threading.Event(), "no": False}
+PTR_MAX_S = 20.0
+
+
+def _magnifier():
+    return ctypes.WinDLL("Magnification")
+
+
+def _cover_shown() -> bool:
+    return bool(COVER[0]) and bool(user32.IsWindowVisible(wintypes.HWND(COVER[0])))
+
+
+def _person_on_mouse() -> bool:
+    """¿Lo último que entró por ratón o teclado es de la persona, y ahora mismo?"""
+    lii = _LII(ctypes.sizeof(_LII), 0)
+    user32.GetLastInputInfo(ctypes.byref(lii))
+    return (lii.dwTime - _OURS[0]) & 0xFFFFFFFF > 400 and (kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF < 120
+
+
+def _ptr_loop() -> None:
+    try:
+        mag = _magnifier()
+        if not mag.MagInitialize():
+            raise OSError("MagInitialize")
+    except Exception:  # noqa: BLE001  (este Windows no lo tiene: se ve, como antes)
+        _PTR["no"] = True
+        _PTR["hecho"].set()
+        return
+    pide, hecho = _PTR["pide"], _PTR["hecho"]
+    try:
+        while QUIET[0]:
+            if not pide.wait(1.0):
+                continue
+            t0, fuera = time.monotonic(), 0
+            pide.clear()
+            mag.MagShowSystemCursor(0)
+            hecho.set()
+            try:
+                while fuera < 2 and QUIET[0] and time.monotonic() - t0 < PTR_MAX_S and _cover_shown() and not _person_on_mouse():
+                    time.sleep(0.01)
+                    if pide.is_set():
+                        pide.clear()
+                        t0, fuera = time.monotonic(), 0
+                        hecho.set()
+                        continue
+                    fuera = 0 if _inside(WORK[0], *cursor_pos()) else fuera + 1
+            finally:
+                mag.MagShowSystemCursor(1)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        mag.MagShowSystemCursor(1)
+        mag.MagUninitialize()
+
+
+def hide_pointer() -> None:
+    """Antes de llevar el ratón al monitor de trabajo: que no se vea (espera, como mucho, 30 ms a que Windows lo esconda)."""
+    if not QUIET[0] or _PTR["no"] or not _cover_shown():
+        return
+    th = _PTR["thread"]
+    if th is None or not th.is_alive():
+        th = _PTR["thread"] = threading.Thread(target=_ptr_loop, daemon=True, name="puntero-escondido")
+        th.start()
+    _PTR["hecho"].clear()
+    _PTR["pide"].set()
+    _PTR["hecho"].wait(0.03)
+
+
 def _move_input(x: float, y: float) -> _INPUT:
     dpi_aware()
+    if WORK[0] is not None and _inside(WORK[0], x, y):
+        hide_pointer()
     vx, vy, vw, vh = virtual_rect()
     ax = int(round((x - vx) * 65535 / max(1, vw - 1)))
     ay = int(round((y - vy) * 65535 / max(1, vh - 1)))
@@ -1587,6 +1867,15 @@ def dpi_scale(hwnd: int) -> float:
         return 1.0
 
 
+def _la_traigo_yo() -> None:
+    """(28-dic-2026, evento de prueba en C:\\RawFlow: tres reintentos de Imagen, «otra ventana no la deja») La app que se va a poner delante la trae
+    RawFlow. Sin decirlo, _back_at_once creía que se había puesto sola y le devolvía el teclado a la persona en ese mismo instante: RawFlow se la
+    quitaba a sí mismo y luego culpaba a la otra ventana. El teclado vuelve a la persona después, como tras cualquier acción (GIVE_BACK_S)."""
+    with _FLOCK:
+        _FOCUS["last"] = _FOCUS["hizo"] = time.monotonic()
+        _start_give_back()
+
+
 def activate(hwnd: int, maximize: bool = True, primary: bool = False) -> bool:
     """Trae la ventana delante (y la maximiza: así los botones caen siempre en el mismo sitio). Con `primary`, antes
     la pasa a la pantalla principal (donde está la pantalla de proceso de RawFlow, que no sale en las capturas)."""
@@ -1611,6 +1900,7 @@ def activate(hwnd: int, maximize: bool = True, primary: bool = False) -> bool:
     user32.ShowWindow(hwnd, 3 if maximize else 9)                   # SW_MAXIMIZE / SW_RESTORE
     if user32.GetForegroundWindow() != hwnd:
         if QUIET[0]:
+            _la_traigo_yo()
             _force_foreground(hwnd)                                 # sin el toque de Alt: abría el menú de la
         else:                                                       # ventana de la persona
             _send(_key(0x12), _key(0x12, True))                     # un toque de Alt: Windows deja cambiar de ventana
@@ -1658,55 +1948,6 @@ def close_window(hwnd: int) -> None:
     """Cierra una ventana como si se pulsara su X (no fuerza nada)."""
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.PostMessageW(hwnd, 0x0010, 0, 0)                         # WM_CLOSE
-
-
-# ------------------------------------------------------------------ portapapeles
-def set_clipboard(text: str) -> None:
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
-    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
-    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
-    kernel32.GlobalLock.restype = ctypes.c_void_p
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    data = text.encode("utf-16-le") + b"\x00\x00"
-    for _ in range(10):
-        if user32.OpenClipboard(None):
-            break
-        time.sleep(0.05)
-    else:
-        raise OSError("el portapapeles está ocupado")
-    try:
-        user32.EmptyClipboard()
-        h = kernel32.GlobalAlloc(0x0002, len(data))
-        p = kernel32.GlobalLock(h)
-        ctypes.memmove(p, data, len(data))
-        kernel32.GlobalUnlock(h)
-        user32.SetClipboardData(13, h)                              # CF_UNICODETEXT
-    finally:
-        user32.CloseClipboard()
-
-
-def get_clipboard() -> str | None:
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    kernel32.GlobalLock.restype = ctypes.c_void_p
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    if not user32.OpenClipboard(None):
-        return None
-    try:
-        h = user32.GetClipboardData(13)
-        if not h:
-            return None
-        p = kernel32.GlobalLock(h)
-        try:
-            return ctypes.wstring_at(p) if p else None
-        finally:
-            kernel32.GlobalUnlock(h)
-    finally:
-        user32.CloseClipboard()
 
 
 # ------------------------------------------------------------------ diálogos de Windows sin ratón (11-dic-2026)
@@ -1787,7 +2028,34 @@ def file_dialogs(exe: str, words=("carpeta", "folder", "guardar", "save", "abrir
     return out
 
 
-def dialog_accept(hwnd, path: str, wait_s: float = 6.0) -> bool:
+def _type_in(edit, text: str) -> bool:
+    """Teclea `text` SOLO en el cuadro `edit` (WM_CHAR, letra a letra): sin el teclado de la persona. True = se lee de vuelta igual."""
+    _msg(edit, 0x00B1, 0, -1)                                       # EM_SETSEL: todo lo que había…
+    _msg(edit, 0x0102, 8, 0)                                        # …fuera
+    crudo = str(text).encode("utf-16-le")
+    for i in range(0, len(crudo), 2):
+        _msg(edit, 0x0102, int.from_bytes(crudo[i:i + 2], "little"), 0)
+    got = dialog_text(edit)
+    return got is not None and got.strip().lower() == str(text).strip().lower()
+
+
+def dialog_cancel(hwnd, wait_s: float = 3.0) -> bool:
+    """«Cancelar» de ese diálogo, por mensaje. ¿Se cerró?"""
+    try:
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.IsWindow.argtypes = [wintypes.HWND]
+        user32.PostMessageW(hwnd, 0x0111, 2, 0)                                             # WM_COMMAND IDCANCEL
+        t0 = time.monotonic()
+        while user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd):
+            if time.monotonic() - t0 > wait_s:
+                return False
+            time.sleep(0.05)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def dialog_accept(hwnd, path: str, wait_s: float = 6.0, typed: bool = False, twice: bool = False) -> bool:
     """Escribe `path` en el campo de la ruta del diálogo `hwnd` y pulsa su Aceptar («Elegir carpeta», «Seleccionar
     carpeta», «Guardar»…), todo por mensajes. True = el diálogo se cerró (aceptó la ruta). False = no es un diálogo
     así, la ruta no entró o siguió abierto (entonces, lo de siempre: clic con OCR)."""
@@ -1795,11 +2063,15 @@ def dialog_accept(hwnd, path: str, wait_s: float = 6.0) -> bool:
         edit = _dlg_edit(hwnd)
         if not edit:
             return False
-        buf = ctypes.create_unicode_buffer(str(path))
-        _msg(edit, 0x000C, 0, ctypes.cast(buf, ctypes.c_void_p).value)                    # WM_SETTEXT
-        got = dialog_text(edit)
-        if got is None or got.strip().lower() != str(path).strip().lower():
-            return False
+        if typed:                       # (26-dic-2026) en «Guardar como», puesta de golpe se veía pero Windows no la daba por escrita: Luminar
+            if not _type_in(edit, path):                     # guardaba con su nombre de siempre. Letra a letra, sí
+                return False
+        else:
+            buf = ctypes.create_unicode_buffer(str(path))
+            _msg(edit, 0x000C, 0, ctypes.cast(buf, ctypes.c_void_p).value)                    # WM_SETTEXT
+            got = dialog_text(edit)
+            if got is None or got.strip().lower() != str(path).strip().lower():
+                return False
         user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
         user32.GetDlgItem.restype = wintypes.HWND
         ok = user32.GetDlgItem(hwnd, 1)                                                     # IDOK
@@ -1809,6 +2081,9 @@ def dialog_accept(hwnd, path: str, wait_s: float = 6.0) -> bool:
         t0 = time.monotonic()
         while user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd) and time.monotonic() - t0 < wait_s:
             time.sleep(0.05)
+            if twice and time.monotonic() - t0 > 1.5:                # (al elegir carpeta, el primer Aceptar entra en ella y el segundo la elige)
+                twice = False
+                user32.PostMessageW(hwnd, 0x0111, 1, ctypes.cast(ok, ctypes.c_void_p).value or 0)
         return not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd))
     except Exception:  # noqa: BLE001
         return False

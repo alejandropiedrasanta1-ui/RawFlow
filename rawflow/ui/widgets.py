@@ -16,6 +16,20 @@ from rawflow import theme as T
 from rawflow.core import Drive, human_size
 
 
+def lector(ruta):
+    """(QImageReader, lo que tiene que seguir vivo mientras se lee) de una foto del evento, ya en memoria: el archivo queda libre enseguida y nadie
+    se encuentra con que RawFlow lo tiene abierto (core.sin_estorbar)."""
+    from PySide6.QtCore import QBuffer, QByteArray
+    from PySide6.QtGui import QImageReader
+    from rawflow import core
+    with open(ruta, "rb", opener=core.sin_estorbar) as f:
+        datos = f.read()
+    ba = QByteArray(datos)
+    buf = QBuffer(ba)
+    buf.open(QBuffer.OpenModeFlag.ReadOnly)
+    return QImageReader(buf), (datos, ba, buf)
+
+
 _FONTS: dict = {}       # (tamaño, peso, mono) → QFont ya resuelta
 _FAMILY: dict = {}      # mono → familia elegida ("" = la del sistema); se mira una vez, no en cada pintado
 
@@ -195,54 +209,6 @@ class StatusLabel(ElidedLabel):
             self._tone = tone
             col = {"ok": T.OK, "bad": T.DANGER}.get(tone, T.MUTED)
             self.setStyleSheet(f"color:{col};" + (" font-weight:600;" if tone else ""))
-
-
-class PathLabel(QWidget):
-    """Ruta de la carpeta del evento: la carpeta que se crea, resaltada al final; lo de antes, atenuado. Si no cabe se
-    recorta por el medio de la parte atenuada (el nombre del evento siempre se ve). Entera al pasar el ratón."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._text = ""
-        self._f1, self._f2 = font(13), font(13, QFont.Weight.DemiBold)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(QFontMetrics(self._f2).height() + 4)
-
-    def text(self) -> str:
-        return self._text
-
-    full = text
-
-    def setText(self, text: str) -> None:  # noqa: N802
-        if text != self._text:
-            self._text = text
-            self.setToolTip(text)
-            self.update()
-
-    def paintEvent(self, _):  # noqa: N802
-        t = self._text
-        sep = t.rfind(" › ")                          # (4.81, mejora 27) «Escritorio › 8 dic 2026»
-        if sep >= 0:
-            base, name = t[:sep + 3], t[sep + 3:]
-        else:
-            cut = max(t.rfind("\\"), t.rfind("/"))
-            base, name = (t[:cut + 1], t[cut + 1:]) if cut >= 0 else ("", t)
-        fm1, fm2 = QFontMetrics(self._f1), QFontMetrics(self._f2)
-        w, h = self.width(), self.height()
-        if fm2.horizontalAdvance(name) >= w - 40:                 # ni el nombre cabe: solo él, recortado al final
-            base, name = "", fm2.elidedText(name, Qt.TextElideMode.ElideRight, w)
-        elif fm1.horizontalAdvance(base) > w - fm2.horizontalAdvance(name):
-            base = fm1.elidedText(base, Qt.TextElideMode.ElideMiddle, w - fm2.horizontalAdvance(name))
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        bw = fm1.horizontalAdvance(base)
-        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        p.setFont(self._f1)
-        p.setPen(QColor(T.MUTED))
-        p.drawText(QRectF(0, 0, bw + 2, h), align, base)
-        p.setFont(self._f2)
-        p.setPen(QColor(T.TEXT))
-        p.drawText(QRectF(bw, 0, max(0, w - bw), h), align, name)
 
 
 class SwitchButton(QPushButton):
@@ -576,92 +542,6 @@ def set_button_icon(btn, name: str, color: str, size: int = 15, box: int = 0) ->
         btn.setIconSize(QSize(box, box))
         btn._rf_icon = (name, color, size, box)
 
-
-class SegmentSlider(QWidget):
-    """(4.64) El fondo lima del tipo elegido (Boda / XV años / Otro) como una pieza que SE DESLIZA de uno a otro
-    (antes el fondo saltaba de golpe). Va detrás de los botones, dentro de la barra; no recibe clics."""
-
-    def __init__(self, parent: QWidget):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.target = None
-        self.buttons: list = []           # los botones de la barra: el que tapa la pieza va en oscuro (on_lit)
-        self.on_lit = None
-        self._lit: dict = {}
-        self._a = QVariantAnimation(self, duration=300, easingCurve=QEasingCurve.Type.OutCubic)
-        self._a.valueChanged.connect(self._step)
-        self._a.finished.connect(self._relit)
-        self.hide()
-        self.lower()
-
-    def _step(self, v) -> None:
-        self.setGeometry(v.toRect() if hasattr(v, "toRect") else v)
-        self._relit()
-
-    def _relit(self) -> None:
-        """El texto y el icono pasan a oscuro cuando la pieza lima tapa más de la mitad del botón (no antes: a
-        medio camino salía texto oscuro sobre la barra oscura)."""
-        g = self.geometry()
-        # (8-dic-2026) quieta, en oscuro SOLO el botón elegido: al cambiar la barra de ancho (al entrar una memoria, a
-        # 1280×720) «Boda» se quedaba en oscuro sobre la barra oscura con la pieza en «Otro» (se miraba solo al moverse
-        # el elegido). Mientras se desliza, por lo que tapa.
-        moving = self._a.state() == QVariantAnimation.State.Running
-        for b in self.buttons:
-            bg = b.geometry()
-            if not self.isVisible() or bg.width() <= 0:
-                lit = False
-            elif not moving:
-                lit = b is self.target
-            else:
-                lit = g.intersected(bg).width() > bg.width() * 0.5
-            if self._lit.get(id(b)) != lit:
-                self._lit[id(b)] = lit
-                if self.on_lit:
-                    self.on_lit(b, lit)
-
-    def follow(self, btn: QWidget, animate: bool = True) -> None:
-        """Va al botón `btn` (deslizándose si ya se veía y se puede animar; si no, se pone ya)."""
-        from PySide6.QtCore import QRect
-        from rawflow import theme as T
-        if btn is not self.target:
-            if self.target is not None:
-                self.target.removeEventFilter(self)
-            btn.installEventFilter(self)          # si la barra cambia de tamaño, se recoloca con él
-            self.target = btn
-        goal = QRect(btn.geometry())
-        if animate and self.isVisible() and self.geometry() != goal and not T.reduce_motion() and goal.width() > 0:
-            self._a.stop()
-            self._a.setStartValue(QRectF(self.geometry()))
-            self._a.setEndValue(QRectF(goal))
-            self._a.start()
-        else:
-            self._a.stop()
-            self.setGeometry(goal)
-        self.show()
-        self.lower()
-        self.update()
-        if self._a.state() != QVariantAnimation.State.Running:
-            self._relit()
-
-    def eventFilter(self, obj, ev):  # noqa: N802
-        from PySide6.QtCore import QEvent
-        if obj is self.target:
-            if ev.type() in (QEvent.Type.Move, QEvent.Type.Resize) and self._a.state() != QVariantAnimation.State.Running:
-                self.setGeometry(obj.geometry())
-                self._relit()
-            elif ev.type() == QEvent.Type.EnabledChange:      # durante el evento, apagado: lima apagado
-                self.update()
-        return False
-
-    def paintEvent(self, _):  # noqa: N802
-        from rawflow import theme as T
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        dim = self.target is not None and not self.target.isEnabled()
-        p.setBrush(QColor(T.ACCENT_DIM if dim else T.ACCENT))
-        r = QRectF(self.rect())
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
 
 class RippleButton(QPushButton):
     """Botón que, al pulsarlo, suelta una onda desde donde tocaste (se nota que «entró» el clic)."""

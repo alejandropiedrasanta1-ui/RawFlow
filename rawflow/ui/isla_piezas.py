@@ -13,7 +13,7 @@ import threading
 import time
 from collections import OrderedDict
 
-from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap, QTransform)
 from PySide6.QtWidgets import QCalendarWidget, QWidget
@@ -571,6 +571,16 @@ class Cara:
     def __init__(self, im: QImage, clave=None, cara: tuple | None = None, caras=()):
         self.im, self.clave, self.cara, self.caras = im, clave, cara, tuple(caras)
         self._pix: OrderedDict = OrderedDict()
+        self._hechas: dict = {}                    # (prepara) ya recortadas y reveladas, a falta de pasarlas a la pantalla
+
+    previa = None                                  # la misma foto antes del paso que la hizo (Retouch4me, Luminar)
+    cerca = None                                   # un trozo con todo su detalle (QImage), leído en el hilo de las fotos
+
+    def de_cerca(self) -> QPixmap | None:
+        if isinstance(self.cerca, QImage):
+            self.cerca = None if self.cerca.isNull() else QPixmap.fromImage(self.cerca)
+        return self.cerca
+
 
     def recorte(self, w: float, h: float) -> tuple[float, float, float, float]:
         """El trozo de la foto (x, y, ancho, alto) que llena w × h: con las caras dentro y algo por encima del centro."""
@@ -594,22 +604,69 @@ class Cara:
     def tumbada(self) -> bool:
         return self.im.width() >= self.im.height()
 
+    @staticmethod
+    def _de(w, h, e, dpr, con_grano, i) -> tuple:
+        return max(2, round(w * dpr)), max(2, round(h * dpr)), e, round(con_grano, 2), i
+
+    def _revelada(self, k: tuple) -> QImage:
+        an, al, e, con_grano, i = k
+        x, y, sw, sh = self.recorte(an, al)
+        tr = self.im.copy(round(x), round(y), max(1, round(sw)), max(1, round(sh)))
+        tr = tr.scaled(an, al, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        return revela(tr, e, con_grano, i)
+
+    def prepara(self, w: float, h: float, e=TAL_CUAL, dpr: float = 1.0, con_grano: float = 0.0, i: int = 0) -> None:
+        """(en el hilo que la lee) Lo que cuesta de `pix`, por adelantado: hacerlo al pintarla paraba la animación 188 ms (medido, 26-dic-2026)."""
+        k = self._de(w, h, e, dpr, con_grano, i)
+        if k not in self._pix and k not in self._hechas:
+            self._hechas[k] = self._revelada(k)
+
     def pix(self, w: float, h: float, e=TAL_CUAL, dpr: float = 1.0, con_grano: float = 0.0, i: int = 0) -> QPixmap:
         """Llena w × h (en píxeles de pantalla), recortando; algo por encima del centro, donde suelen estar las caras."""
-        an, al = max(2, round(w * dpr)), max(2, round(h * dpr))
-        k = (an, al, e, round(con_grano, 2), i)
+        k = self._de(w, h, e, dpr, con_grano, i)
         pm = self._pix.get(k)
         if pm is None:
-            x, y, sw, sh = self.recorte(an, al)
-            tr = self.im.copy(round(x), round(y), max(1, round(sw)), max(1, round(sh)))
-            tr = tr.scaled(an, al, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            pm = QPixmap.fromImage(revela(tr, e, con_grano, i))
+            hecha = self._hechas.pop(k, None)
+            pm = QPixmap.fromImage(hecha if hecha is not None else self._revelada(k))
             self._pix[k] = pm
             while len(self._pix) > 26:
                 self._pix.popitem(last=False)
         else:
             self._pix.move_to_end(k)
         return pm
+
+
+HILOS = ("isla-", "foto", "rawflow-foto", "rawflow-miniatura", "rawflow-fondo", "miniaturas-memoria", "mosaico-final")      # los que leen y recortan fotos para enseñarlas
+
+
+def leyendo() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name.startswith(HILOS) and t is not threading.current_thread()]
+
+
+def espera_a_los_hilos(s: float = 4.0) -> bool:
+    """Al salir: que acaben la foto que tienen entre manos. (1-ene-2027: cerrando RawFlow justo al acabar la Selección suelta, el suyo seguía leyendo mientras Qt se
+    desmontaba, y se caía.) ¿Acabaron todos?"""
+    fin = time.monotonic() + s
+    for t in leyendo():
+        t.join(max(0.0, fin - time.monotonic()))
+    return not leyendo()
+
+
+def misma_foto(a: Cara, b: Cara) -> bool:
+    """¿Son la misma foto, con otro nombre o un paso más hecha? (se parecen las dos en pequeño y en gris, sin contar la luz)"""
+    if a.tumbada != b.tumbada:
+        return False
+
+    def huella(c: Cara) -> list:
+        h = getattr(c, "_huella", None)
+        if h is None:
+            q = c.im.scaled(24, 16, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation).convertToFormat(QImage.Format.Format_Grayscale8)
+            v = [bytes(q.constScanLine(y))[x] for y in range(16) for x in range(24)]
+            m = sum(v) / len(v)
+            d = math.sqrt(sum((x - m) ** 2 for x in v)) or 1.0
+            h = c._huella = [(x - m) / d for x in v]
+        return h
+    return sum(x * y for x, y in zip(huella(a), huella(b))) > .6           # (medido con una boda: la misma, .75 a .97; otra, .15)
 
 
 def pinta(p: QPainter, forma: QPainterPath, pm: QPixmap, x: float, y: float, w: float, h: float) -> None:
@@ -650,6 +707,71 @@ def cara_de(ruta, lado: int = 1500) -> Cara | None:
     return Cara(im, str(ruta), cara, todas)
 
 
+def reducida(datos: bytes, lado: int) -> QImage | None:
+    """Un JPEG en memoria, decodificado ya en pequeño y sin su giro. (26-dic-2026) La vista previa de un DNG de DxO son 24 megapíxeles: abrirla
+    entera tenía el programa parado 204 ms —medido— y la animación daba un salto con cada foto."""
+    from PySide6.QtCore import QBuffer, QByteArray
+    from PySide6.QtGui import QImageReader
+    ba = QByteArray(datos)
+    buf = QBuffer(ba)
+    buf.open(QBuffer.OpenModeFlag.ReadOnly)
+    r = QImageReader(buf)
+    sz = r.size()                                  # (solo lee la cabecera)
+    largo = max(sz.width(), sz.height()) if sz.isValid() else 0
+    if largo <= 0:
+        return None
+    try:
+        import cv2
+        import numpy as np
+        f = next((q for q in (8, 4, 2) if largo / q >= lado), 1)
+        como = {8: cv2.IMREAD_REDUCED_COLOR_8, 4: cv2.IMREAD_REDUCED_COLOR_4, 2: cv2.IMREAD_REDUCED_COLOR_2, 1: cv2.IMREAD_COLOR}[f]
+        a = cv2.imdecode(np.frombuffer(datos, np.uint8), como | cv2.IMREAD_IGNORE_ORIENTATION)
+        h, w = a.shape[:2]
+        s = lado / max(w, h)
+        if s < 1:
+            a = cv2.resize(a, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+        a = np.ascontiguousarray(a)
+        h, w = a.shape[:2]
+        return QImage(a.data, w, h, w * 3, QImage.Format.Format_BGR888).copy()
+    except Exception:  # noqa: BLE001  (sin OpenCV, el Mac: Qt también sabe leerla ya reducida)
+        pass
+    if largo > lado:
+        r.setScaledSize(sz.scaled(lado, lado, Qt.AspectRatioMode.KeepAspectRatio))
+    im = r.read()
+    return None if im.isNull() else im
+
+
+def trozo(ruta, x: float, y: float, w: float, h: float, ancho: int) -> QImage | None:
+    """El trozo (x, y, w, h; de 0 a 1) de un JPEG, a unos `ancho` píxeles, sin abrir la foto entera en grande. (En otro hilo.)"""
+    from PySide6.QtCore import QRect, QSize
+    from rawflow.widgets import lector
+    try:
+        r, vivo = lector(ruta)
+    except OSError:
+        return None
+    r.setAutoTransform(True)
+    sz = r.size()
+    if not sz.isValid():
+        return None
+    if r.transformation().value & 4:                          # (girada 90°: el tamaño de la cabecera va sin girar)
+        sz = QSize(sz.height(), sz.width())
+    try:
+        import cv2
+        import numpy as np
+        f = next((q for q in (8, 4, 2) if sz.width() * w / q >= ancho), 1)
+        como = {8: cv2.IMREAD_REDUCED_COLOR_8, 4: cv2.IMREAD_REDUCED_COLOR_4, 2: cv2.IMREAD_REDUCED_COLOR_2, 1: cv2.IMREAD_COLOR}[f]
+        a = cv2.imdecode(np.frombuffer(vivo[0], dtype=np.uint8), como)
+        H, W = a.shape[:2]
+        a = np.ascontiguousarray(a[round(y * H):max(round(y * H) + 1, round((y + h) * H)), round(x * W):max(round(x * W) + 1, round((x + w) * W))])
+        im = QImage(a.data, a.shape[1], a.shape[0], a.shape[1] * 3, QImage.Format.Format_BGR888).copy()
+    except Exception:  # noqa: BLE001  (sin OpenCV, el Mac)
+        im = abre(ruta, round(min(max(sz.width(), sz.height()), max(sz.width(), sz.height()) * ancho / max(1.0, sz.width() * w))))
+        if im is None:
+            return None
+        im = im.copy(QRect(round(x * im.width()), round(y * im.height()), max(1, round(w * im.width())), max(1, round(h * im.height()))))
+    return im if im.width() <= ancho else im.scaledToWidth(ancho, Qt.TransformationMode.SmoothTransformation)
+
+
 def abre(ruta, lado: int = 1500) -> QImage | None:
     """Una foto del evento, derecha y en pequeño: un RAW por su vista previa; un JPEG, tal cual. (En otro hilo.)"""
     from pathlib import Path
@@ -658,11 +780,18 @@ def abre(ruta, lado: int = 1500) -> QImage | None:
         if ruta.suffix.lower() in (".jpg", ".jpeg", ".png", ".tif", ".tiff"):
             from rawflow.ux_dialogos import load_scaled
             return load_scaled(ruta, lado)
-        from rawflow.ux import raw_thumb
-        im = raw_thumb(str(ruta), lado)
+        im = None
+        if ruta.suffix.lower() == ".dng":
+            from rawflow import nivelar
+            datos = nivelar._preview_bytes(ruta)
+            im = reducida(datos, lado) if datos else None
+        if im is None:
+            from rawflow.ux import raw_thumb
+            im = raw_thumb(str(ruta), lado)
         if im is None or im.isNull():
             return None
-        with open(ruta, "rb") as f:
+        from rawflow import core
+        with open(ruta, "rb", opener=core.sin_estorbar) as f:
             g = giro_exif(f.read(96 * 1024))
         if g in (3, 6, 8):
             im = im.transformed(QTransform().rotate({3: 180, 6: 90, 8: 270}[g]))
@@ -723,6 +852,56 @@ def a_los_lados(finales) -> list:
     """Las que acompañan a la grande al terminar: tantas a un lado como al otro (con 2 finales, una sola a la izquierda quedaba coja)."""
     n = min(6, len(finales) - 1) // 2 * 2
     return list(finales[1:1 + n]) if n > 0 else []
+
+
+# ------------------------------------------------------------------ el icono de un aviso corto, que se dibuja solo
+class Firma(QWidget):
+    """El icono de un aviso: el aro da la vuelta y dentro se firma el ✓ (o la !). `tono`: ok, warn, error, info."""
+    DURA = 720
+
+    def __init__(self, tono: str, col, lado: int = 20, padre: QWidget | None = None):
+        super().__init__(padre)
+        self.tono, self.col, self.u = tono, QColor(col), 0.0
+        self.setFixedSize(lado, lado)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.a = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=self.DURA)
+        self.a.valueChanged.connect(self._va)
+        if T.reduce_motion():
+            self.u = 1.0
+        else:
+            self.a.start()
+
+    def _va(self, v) -> None:
+        self.u = float(v)
+        self.update()
+
+    def paintEvent(self, _e):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(self.width() / 24, self.height() / 24)
+        aro, dentro = IGUAL(tope(self.u / .6)), IGUAL(tope((self.u - .4) / .6))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(self.col, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        if aro > 0:
+            p.drawArc(QRectF(2, 2, 20, 20), 90 * 16, -round(360 * 16 * aro))
+        if dentro > 0:
+            if self.tono == "ok":
+                c = QPainterPath(QPointF(7.6, 12.4))
+                c.lineTo(10.8, 15.6)
+                c.lineTo(16.6, 8.9)
+                pen = p.pen()
+                pen.setDashPattern([max(.01, 13.4 * dentro / 2), 99.0])
+                p.setPen(pen)
+                p.drawPath(c)
+            else:                                  # (la «i» es la «!» del revés)
+                if self.tono == "info":
+                    p.translate(12, 12)
+                    p.rotate(180)
+                    p.translate(-12, -12)
+                p.drawLine(QPointF(12, 6.9), QPointF(12, 6.9 + 5.9 * dentro))
+                if dentro > .8:
+                    p.drawPoint(QPointF(12, 16.6))
+        p.end()
 
 
 # ------------------------------------------------------------------ el calendario de la fecha

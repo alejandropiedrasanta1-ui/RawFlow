@@ -637,17 +637,6 @@ def _defect(r: dict, face_med: float = 0.0) -> str:
     return ""
 
 
-def bursts(rows: list[dict]) -> list[list[int]]:
-    """Grupos de tomas seguidas casi iguales (ráfagas), por hora de la cámara y parecido."""
-    groups: list[list[int]] = []
-    for i, r in enumerate(rows):
-        if i and groups and _same_moment(rows[i - 1], r, BURST_DIST):
-            groups[-1].append(i)
-            continue
-        groups.append([i])
-    return groups
-
-
 def _same_moment(a: dict, b: dict, limit: float) -> bool:
     """¿b es la toma SIGUIENTE a «a», casi igual? (hora de la cámara ≤ 3 s y parecido de Vision)"""
     dist = b.get("dist_prev")

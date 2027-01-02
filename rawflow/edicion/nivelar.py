@@ -47,9 +47,10 @@ SKIN = (145.0, 165.0, 90.0, 125.0)           # Cr y Cb de la piel (elegidos midi
 # ------------------------------------------------------------------------------------------------ vista previa
 def _preview_bytes(path: Path) -> bytes | None:
     """La vista previa JPEG más grande que lleva dentro el DNG (o el JPEG entero)."""
+    from rawflow import core
     from rawflow import seleccion_win as sw
     try:
-        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        with open(path, "rb", opener=core.sin_estorbar) as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
             if bytes(m[0:2]) == b"\xff\xd8":
                 return bytes(m)
             t = sw._tiff(m)
@@ -439,7 +440,7 @@ def dino_prints(rgbs, should_stop: Callable[[], bool] = lambda: False):
                              + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf, env=env,
                              creationflags=flags)
-        lim = 120 + 0.5 * len(rgbs)
+        lim = 300 + 0.5 * len(rgbs)
         fin = time.monotonic() + lim
         while p.poll() is None:
             if should_stop() or time.monotonic() > fin:

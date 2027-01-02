@@ -21,7 +21,7 @@ from pathlib import Path
 from collections.abc import Callable
 from xml.sax.saxutils import escape
 
-from rawflow import vm
+from rawflow import carpeta, vm
 
 Log = Callable[[str], None]
 
@@ -29,7 +29,7 @@ Log = Callable[[str], None]
 GUEST_TOOLS_URL = "https://getutm.app/downloads/utm-guest-tools-3d-latest.iso"
 UTM_TOOLS_DIR = (Path.home() / "Library/Containers/com.utmapp.UTM/Data/Library/"
                  "Application Support/GuestSupportTools")
-RAWFLOW_DIR = Path.home() / "Library/Application Support/RawFlow"
+RAWFLOW_DIR = carpeta.datos()
 WIN_PAGE = "https://www.microsoft.com/es-es/software-download/windows11arm64"
 # Clave genérica pública de Microsoft (GVLK) de Windows Pro: solo elige la edición, no activa.
 PRO_KEY = "W269N-WFGWX-YVC9B-4J6C9-T83GX"

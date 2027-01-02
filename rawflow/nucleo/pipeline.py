@@ -75,7 +75,6 @@ def effective_off(off=()) -> set:
 FINAL_DIR = core.FINAL_SUBFOLDER      # «1 Original/Retouch4me» (con Luminar desactivado: «2 Fotos finales»)
 LUM_DIR = core.LUMINAR_SUBFOLDER      # «2 Fotos finales» (luego JPEGmini las aligera en su sitio)
 PRES_DIR = core.PRES_SUBFOLDER        # «3 Presentación de fotos»
-CINESLIDE_DIR = Path.home() / "Library/Application Support/CineSlide"
 PRES_THEME = "4"                      # Tema 4 · Montón de fotos
 PRES_SECONDS = 3.0                    # segundos por foto (pedido 26-nov-2026; igual que cineslide_run.py)
 ALBUM_DIR = core.ALBUM_SUBFOLDER      # (1-dic → 4-dic-2026) el álbum ya NO se pide (pedido: solo 3 carpetas)
@@ -186,14 +185,6 @@ def presentation_current(out: Path, final: Path) -> bool:
         return False
     newest = max((p.stat().st_mtime for p in final.glob("*.jp*g")), default=0.0) if final.is_dir() else 0.0
     return min(v.stat().st_mtime for v in vids) >= newest - 60
-
-
-def album_current(alb: Path, final: Path) -> bool:
-    """(1-dic-2026) ¿Hay álbum y es posterior a TODAS las fotos finales? (si se rehízo alguna foto, se vuelve a elegir)"""
-    if not alb.is_dir() or not any(q for q in alb.glob("*.jp*g") if not q.name.startswith(".")):
-        return False
-    newest = max((p.stat().st_mtime for p in final.glob("*.jp*g")), default=0.0) if final.is_dir() else 0.0
-    return alb.stat().st_mtime >= newest - 60
 
 
 def event_root(path: Path) -> Path | None:
@@ -342,7 +333,7 @@ def folders(event: Path, imagen: bool = True, off=()):
     return event / RAW_DIR, dngs, event / (IMAGEN_DIR if imagen else JPEG_SIN_DIR), retouch_dir(event, off)
 
 
-_SM_FLAG = Path.home() / "Library/Application Support/RawFlow/stage_manager_on"
+_SM_FLAG = core.carpeta.datos() / "stage_manager_on"
 
 
 def stage_manager(on: bool):
@@ -1750,10 +1741,11 @@ class Pipeline(QThread):
                 fatal = msg.startswith(("No encuentro", "RawFlow necesita permiso", "PureRAW no admite", "Adobe no deja usar",
                                           "Luminar pide", "Imagen no deja descargar",    # (18-dic: prueba agotada)
                                           "Imagen pide actualizarse"))                   # (20-dic: obligatoria)
-                if fatal and core.SYSTEM == "Windows" and msg.startswith("No encuentro") and not msg.startswith((
+                if fatal and msg.startswith("No encuentro") and not msg.startswith((
                         "No encuentro la app", "No encuentro Adobe Bridge", "No encuentro DxO", "No encuentro Retouch4me",
                         "No encuentro el perfil", "No encuentro el proyecto")):
-                    # Windows: «No encuentro …» casi siempre es que el OCR no leyó UNA vez un rótulo (no falta ninguna
+                    # «No encuentro …» casi siempre es que no se leyó UNA vez un rótulo (1-ene-2027: en el Mac también; allí aún paraba el evento entero a la
+                    # primera, sin reintentar: un menú de Luminar o un botón de Bridge leído mal bastaba): no falta ninguna
                     # app): eso se arregla reintentando. 25-nov-2026 (revisión): todos los de Luminar paraban el evento
                     # entero en el paso 6 sin reintentar ni apartar nada. Solo es fatal si falta un programa, el perfil
                     # o el proyecto de Imagen (reintentar no lo crea y podría cerrar Imagen mientras sube).
@@ -1949,9 +1941,9 @@ class Pipeline(QThread):
             return
         apps = {STEP_DXO: ["PureRAWv6", "DxO PureRAW 6"], STEP_IMG: ["ImagenAI"] + [Path(p).stem for p in Path("/Applications").glob("Adobe Bridge*/Adobe Bridge*.app")],
                 STEP_RET: ["Retouch4me Arams"], STEP_PRES: []}.get(i, [])
-        for n in apps:
-            subprocess.run(["osascript", "-e", f'if application "{n}" is running then tell application "{n}" to quit'],
-                           capture_output=True, timeout=20)
+        for n in apps:                                     # (1-ene-2027) sin esperar: una colgada, o que pregunta algo, no contesta, y a los 20 s esto
+            subprocess.Popen(["osascript", "-e", f'if application "{n}" is running then tell application "{n}" to quit'],       # daba un error en vez de cerrarla
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(20):
             if not any(subprocess.run(["pgrep", "-x", n], capture_output=True).returncode == 0 for n in apps):
                 break
@@ -2117,10 +2109,19 @@ class Pipeline(QThread):
                     self.status.emit("CineSlide creando la presentación (tema 4 · Montón de fotos)…")
                     from rawflow import tipo_evento               # (7-dic-2026) boda o XV y la fecha: las que ya sabe RawFlow
                     ev_datos = tipo_evento.datos_evento(self.ev_dir.name)
+                    de_las_fotos = False
+                    if not ev_datos["fecha"]:              # (31-dic-2026) el nombre no la lleva: la de las fotos (si no, salía la de hoy)
+                        from rawflow.nucleo import fecha
+                        try:
+                            dia = fecha.de_carpeta(self.ev_dir)
+                        except Exception:  # noqa: BLE001  (sin ella se hace igual)
+                            dia = None
+                        if dia is not None:
+                            ev_datos["fecha"], de_las_fotos = dia.isoformat(), True
                     if ev_datos["ocasion"] or ev_datos["fecha"]:
                         self.detail.emit("CineSlide: " + " · ".join(x for x in (
                             ev_datos["ocasion"], ev_datos.get("nombres"), ev_datos["fecha"] and "fecha " + ev_datos["fecha"])
-                            if x) + " (del nombre del evento)")
+                            if x) + (" (la fecha, de las fotos)" if de_las_fotos else " (del nombre del evento)"))
                     r = s.video(final, tmp, "Presentación", PRES_THEME, PRES_SECONDS, avance, ev_datos)
                     made = [Path(v) for v in r.get("videos") or [] if Path(v).is_file()]
                     if not made:
@@ -2992,7 +2993,7 @@ class Pipeline(QThread):
             shutil.rmtree(self.ev_dir / d / ".rawflow_adelanto", ignore_errors=True)
         for p in list(self.ev_dir.rglob("*.part")) + list(self.ev_dir.rglob(".rf-*")):
             p.unlink(missing_ok=True)
-        shutil.rmtree(Path.home() / "Library/Application Support/RawFlow/retouch", ignore_errors=True)
+        shutil.rmtree(core.carpeta.datos() / "retouch", ignore_errors=True)
         try:
             for d in dict.fromkeys(core._batch_dirs()):
                 for p in d.glob("DxO-BatchFile-RawFlow-*") if d.exists() else []:

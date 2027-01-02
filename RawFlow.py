@@ -10,6 +10,15 @@ if __name__ == "__main__":
     carpeta.preparar()                          # (24-dic-2026) Windows: lo temporal, dentro de la carpeta de RawFlow
     if "--mudar" in sys.argv:                   # lo llama el instalador al acabar: trae ahí todo lo de antes
         sys.exit(carpeta.mudar(sys.argv))
+    if "--comprobar" in sys.argv:               # y al final mira, pieza por pieza, que quedó todo y funciona
+        from rawflow.nucleo import comprobar
+        sys.exit(comprobar.main(sys.argv))
+    if "--poner-ia" in sys.argv:                # y luego baja la IA local, si falta (28-dic-2026)
+        from rawflow import ia_mac
+        sys.exit(ia_mac.poner(sys.argv))
+    if "--instalador" in sys.argv:              # Mac: «Instalar RawFlow.app» abre la RawFlow que lleva dentro, así (28-dic-2026)
+        from rawflow.mac import instalador
+        sys.exit(instalador.main(sys.argv))
     if "--escuchar" in sys.argv or "--bloqueo" in sys.argv:   # Windows (RawFlow.exe): escucha «Esc ×3» para cancelar
         from rawflow.winlock import main as escuchar        # (ya no bloquea ratón ni teclado; «--bloqueo» = nombre viejo)
         sys.exit(escuchar())

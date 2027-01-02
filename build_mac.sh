@@ -1,8 +1,9 @@
 #!/bin/bash
 # Crea dist/RawFlow.app y el instalador de un clic «Instalar RawFlow.app» (dentro lleva RawFlow.app):
-# doble clic → se instala en Aplicaciones, se pone en el Dock, se abre y el instalador se cierra solo.
+# doble clic → se elige el disco y todo queda en una carpeta: la app, sus datos, la IA y los eventos (rawflow/mac/instalador.py).
 set -e
 cd "$(dirname "$0")"
+MINIMO=14.4                                # el macOS más antiguo en que funciona: lo que pide Qt 6.12.1 (también en mac/instalar.sh). tools/mac_minimo.py lo comprueba
 [ -x .venv/bin/python ] || python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade -r requirements.txt pyinstaller -q   # (5.01) al día, como en Windows
 
@@ -21,15 +22,20 @@ for s in (16, 32, 128, 256, 512):
         pm.save(f"build/RawFlow.iconset/icon_{s}x{s}{suf}.png")
 EOF
 iconutil -c icns build/RawFlow.iconset -o build/RawFlow.icns
+# (28-dic-2026) Las letras y el icono de la ventana del instalador: los mismos archivos que la de Windows
+rm -rf build/letras && mkdir -p build/letras
+cp windows/ventana/*.ttf windows/ventana/LICENCIA*.txt build/letras/ && cp build/RawFlow.iconset/icon_256x256.png build/letras/icono.png
 
 # Ayudante nativo (OCR de pantalla + clics) para el paso de Imagen/Bridge
 # ---- pruebas: si alguna falla (duplicados, nombres, proyectos…), no se compila
 FALLO=0                                    # se pasan las dos tandas enteras para ver TODO lo que falla de una vez
 .venv/bin/python tests/test_duplicados.py || FALLO=1
 .venv/bin/python tests/pruebas_rawflow.py || FALLO=1
-[ "$FALLO" = "0" ] || { echo "PRUEBAS FALLIDAS: no se compila"; exit 1; }
+# (1-ene-2027: en el Mac de prueba de GitHub se compila igual, para ver de una vez todo lo demás; termina en fallo lo mismo)
+[ "$FALLO" = "0" ] || [ "${RAWFLOW_COMPILA_IGUAL:-0}" = "1" ] || { echo "PRUEBAS FALLIDAS: no se compila"; exit 1; }
 
-swiftc -O tools/rfui.swift -o build/rfui 2>/dev/null || { echo "rfui (ayudante nativo) no compila: no se sigue"; exit 1; }
+# (31-dic-2026) sin -target salía para el macOS en que se compila (en GitHub, el 26): en un Mac con el 14 o el 15 no arrancaba, y sin él no hay evento
+swiftc -O -target "$(uname -m)-apple-macosx$MINIMO" tools/rfui.swift -o build/rfui 2>/dev/null || { echo "rfui (ayudante nativo) no compila: no se sigue"; exit 1; }
 cp build/rfui tools/rfui                # el mismo ayudante al abrir RawFlow desde el código
 
 # (5.01) IA local del Mac (rawflow/ia_mac.py): los .py que corren con SU Python (CLIP, SigLIP2, Gemma y el ayudante),
@@ -43,9 +49,10 @@ done
   --icon build/RawFlow.icns --add-binary "build/rfui:." --add-data "rawflow/cineslide_run.py:rawflow" --add-data "rawflow/r4m_worker.js:rawflow" \
   --add-data "rawflow/fonts:rawflow/fonts" \
   $IA_PY \
-  --add-data "rawflow/fondo:rawflow/fondo" \
+  --add-data "rawflow/fondo:rawflow/fondo" --add-data "build/letras:rawflow/mac/letras" \
   --add-data "rawflow/preajustes_base:rawflow/preajustes_base" \
-  --add-data "rawflow/modelos/lugar_clip.json:rawflow/modelos" \
+  --add-data "rawflow/modelos/lugar_clip.json:rawflow/modelos" --add-data "rawflow/modelos/face_detection_yunet_2023mar.onnx:rawflow/modelos" \
+  --hidden-import cv2 --hidden-import numpy \
   --collect-data qtawesome --hidden-import qtawesome --collect-submodules rawflow \
   --osx-bundle-identifier com.rawflow.app RawFlow.py
 
@@ -58,9 +65,10 @@ P=dist/RawFlow.app/Contents/Info.plist
   || /usr/libexec/PlistBuddy -c "Set :NSAppSleepDisabled true" "$P"
 VERSION=$(.venv/bin/python -c "import rawflow; print(rawflow.__version__)")
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$P"
-# (5.01) macOS 14: lo que pide PySide6 6.12 (antes decía 12.0 y en un macOS 12-13 se abría y se cerraba sin decir nada)
-/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 14.0" "$P" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 14.0" "$P"
+# (5.01) dicho a macOS, para que lo avise él (antes decía 12.0 y en un macOS 12-13 se abría y se cerraba sin decir nada)
+/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string $MINIMO" "$P" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $MINIMO" "$P"
+.venv/bin/python tools/mac_minimo.py dist/RawFlow.app "$MINIMO"      # (y que ninguna pieza pida más: OpenCV 5.1 pedía el 15, y rfui el 26)
 
 # Firma SIEMPRE con el mismo certificado local («RawFlow Firma Local», en el llavero):
 # macOS reconoce que es la misma app y conserva los permisos en cada actualización.
@@ -73,7 +81,7 @@ codesign --verify --deep dist/RawFlow.app
 rm -f dist/RawFlow-Mac.zip
 ditto -c -k --sequesterRsrc --keepParent dist/RawFlow.app dist/RawFlow-Mac.zip
 
-# ---- Instalador de un clic: «Instalar RawFlow.app» (su programa es mac/instalar.sh; RawFlow.app va dentro)
+# ---- El instalador: «Instalar RawFlow.app» (su programa es mac/instalar.sh, que abre con «--instalador» la RawFlow.app que lleva dentro)
 INST="dist/Instalar RawFlow.app"
 rm -rf "$INST"
 mkdir -p "$INST/Contents/MacOS" "$INST/Contents/Resources"
@@ -94,7 +102,7 @@ cat > "$INST/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION_I</string>
   <key>CFBundleVersion</key><string>$VERSION_I</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>$MINIMO</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -121,7 +129,7 @@ rm -f "$IM"/RawFlow*Mac.zip "$IM"/Instalar*RawFlow*.zip
 cp "dist/Instalar RawFlow (Mac).zip" "$IM/Instalar RawFlow $VER (Mac).zip"
 if [ "${RAWFLOW_WINDOWS:-1}" != "1" ]; then
   echo "Listo: Instaladores/MAC/Instalar RawFlow $VER (Mac).zip (Windows sin tocar)"
-  exit 0
+  exit "$FALLO"
 fi
 # código para la máquina virtual (C:\RawFlow dentro de Windows; no es para la PC)
 rm -f "$IV"/RawFlow-*-Windows-codigo.zip
@@ -165,3 +173,4 @@ if [ -d "$WPY" ] && [ "${RAWFLOW_INSTALADOR_ZIP:-0}" = "1" ]; then
   echo "Instalador de Windows: Instaladores/WINDOWS/$NAME.zip"
 fi
 echo "Listo: Instaladores/MAC/Instalar RawFlow $VER (Mac).zip (el de Windows se compila en Windows: windows/build_windows.bat)"
+exit "$FALLO"

@@ -3,19 +3,28 @@ RAWFLOW PARA MAC
 
 1. Doble clic en «Instalar RawFlow X (Mac).zip»: sale «Instalar RawFlow».
 2. Doble clic en «Instalar RawFlow».
-   Se instala solo en Aplicaciones, se pone en el Dock, se abre RawFlow y el instalador se cierra.
-   No pide nada ni abre la Terminal. Tarda unos segundos.
+3. Elige el disco (o «+» para otra carpeta) y pulsa «Instalar».
+   Todo va en una sola carpeta: «RawFlow», en tu carpeta de inicio o en el disco externo que elijas. Dentro quedan el
+   programa, los ajustes, la IA y las fotos de cada evento, en «EVENTOS». Un disco externo tiene que estar en APFS.
+   Ahí van también las fotos de tus eventos: elige un disco con sitio (una boda de 800 fotos pide unos 100 GB).
+   Al final descarga la IA (hace falta internet, y un Mac con chip Apple y 16 GB de memoria). Se puede dejar para
+   después: al volver a abrir el instalador, sigue donde iba. Si en ese disco no cabe, RawFlow se instala sin ella.
+4. Al acabar comprueba pieza por pieza que todo funciona. Si algo no quedó bien, pulsa «Reparar». «Abrir» abre RawFlow.
 
-Si ya tenías RawFlow, se reemplaza (tus ajustes y tus eventos se conservan).
+Si ya tenías RawFlow en Aplicaciones, se trae con todo lo suyo a esa carpeta (tus ajustes y tus eventos se conservan).
 Si RawFlow estaba abierto, el instalador lo cierra antes; con un evento en marcha no instala: espera a que termine.
+Para cambiarlo de disco, abre otra vez el instalador y elige otro: se muda entero.
 
 Si macOS dice que no puede abrir «Instalar RawFlow» porque no puede comprobar el desarrollador
 (pasa cuando el zip llega por internet, AirDrop o un mensaje):
-   clic derecho sobre «Instalar RawFlow» → «Abrir» → «Abrir».
-   O bien: Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente».
+   1. Cierra ese aviso con «OK» (o «Listo»), no con «Trasladar a la Papelera».
+   2. Abre Ajustes del Sistema → Privacidad y seguridad y baja hasta «Seguridad».
+   3. Junto a «Instalar RawFlow» pulsa «Abrir igualmente» y pon tu contraseña del Mac.
+   (En macOS 14 también vale clic derecho → «Abrir»; desde macOS 15, Apple lo quitó.)
 Solo hace falta la primera vez.
 
-Para quitarlo: arrastra RawFlow de Aplicaciones a la Papelera y sácalo del Dock.
+Para quitarlo: saca de su carpeta lo que quieras guardar de «EVENTOS», arrastra la carpeta «RawFlow» a la Papelera y
+quítalo del Dock.
 
 PARA CREAR EL INSTALADOR (quien compila, en un Mac): ./build_mac.sh dentro de «Programa».
 Deja aquí «Instalar RawFlow X (Mac).zip». Solo Mac, sin rehacer lo de Windows: RAWFLOW_WINDOWS=0 ./build_mac.sh

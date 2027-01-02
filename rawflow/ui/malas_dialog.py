@@ -42,9 +42,9 @@ QListWidget::item, QListWidget::item:selected, QListWidget::item:hover {{ backgr
 #primary {{ padding: 9px 22px; font-size: 14px; border-radius: 10px; }}
 """
 if T.NUEVA:
-    QSS += f"""
-QListWidget {{ background: transparent; border: none; padding: 0; }}
-#primary {{ border-radius: 17px; }}
+    QSS += """
+QListWidget { background: transparent; border: none; padding: 0; }
+#primary { border-radius: 17px; }
 """
 
 
@@ -398,7 +398,11 @@ def preview_image(path: Path, side: int = THUMB) -> QImage | None:
     """La vista previa JPEG incrustada en el RAW, reducida a `side` px de lado mayor y ya derecha. None si no trae.
     (7-dic-2026) Un JPG (Modo selección) se lee tal cual."""
     if Path(path).suffix.lower() in (".jpg", ".jpeg"):
-        r = QImageReader(str(path))
+        from rawflow.widgets import lector
+        try:
+            r, _vivo = lector(path)
+        except OSError:
+            return None
         r.setAutoTransform(True)
         sz = r.size()
         if sz.isValid():
@@ -406,9 +410,10 @@ def preview_image(path: Path, side: int = THUMB) -> QImage | None:
             r.setScaledSize(QSize(max(1, int(sz.width() * k)), max(1, int(sz.height() * k))))
         img = r.read()
         return None if img.isNull() else img
+    from rawflow import core
     from rawflow import seleccion_win as sw                  # (lectura del TIFF en Python puro: no necesita OpenCV)
     try:
-        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        with open(path, "rb", opener=core.sin_estorbar) as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
             t = sw._tiff(m)
             cands = list(t["jpegs"]) if t else []
             cands = [(o, ln) for o, ln in cands if 0 < o < len(m) - 4 and bytes(m[o:o + 2]) == b"\xff\xd8"]

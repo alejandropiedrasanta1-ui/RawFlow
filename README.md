@@ -18,7 +18,7 @@ siempre la misma secuencia (en ⚙ › Pasos de este evento se apaga un paso):
 no se hace álbum. **Desde el 14-dic-2026 (pedido), sin números delante** (los eventos de antes,
 con «1 Original»…, se renombran solos al seguirlos o revisarlos):
 
-    Escritorio/Boda Ana y Luis/
+    EVENTOS/Boda Ana y Luis/     (en la carpeta de RawFlow; hasta la 5.46, en el Escritorio)
         Original/                ← los RAW + Fotos buenas · Fotos malas · DNGs · Imagen AI · Retouch4me
         Fotos finales/           ← lo que se entrega: pasadas por todo, Luminar y al final JPEGmini
         Presentación de fotos/   ← los dos videos de CineSlide
@@ -37,17 +37,20 @@ Si un paso falla, **Reintentar desde el paso N** sigue desde ahí con la misma c
 aunque se cierre: al abrirla, ofrece retomar el evento que quedó a medias).
 El paso 4 maneja Imagen y Bridge con la pantalla: deja el equipo desbloqueado y no toques nada.
 
-## Dónde vive RawFlow en Windows (24-dic-2026)
+## Dónde vive RawFlow (24-dic-2026; en el Mac, desde el 28-dic)
 El instalador pregunta la carpeta o el disco, y **ahí va todo**:
 
     D:\RawFlow\                    ← la que elijas
-        RawFlow.exe, _internal\    el programa
+        Programa\                  RawFlow.exe y lo suyo (en el Mac, RawFlow.app, sin subcarpeta)
+        EVENTOS\, Informes\        tus eventos, y los informes para soporte
         Datos\                     ajustes.ini, registros, historial, diagnóstico, cuentas (cifradas), IA local y modelos (25 GB)
         Datos\temporal\            lo de usar y tirar
 
 Se elige en una ventana que lo enseña todo (`windows/ventana/`): un tanque por disco, lleno hasta donde está ocupado, y «+» para otra
 carpeta. Para cambiar de disco, se vuelve a pasar el instalador y se elige otra: RawFlow se muda entero. También se puede mover la
 carpeta a mano. Fuera solo queda lo que Windows necesita para saber que existe: el acceso directo y su ficha en «Aplicaciones».
+En el Mac es igual (`rawflow/mac/instalador.py`): `~/RawFlow` o `/Volumes/<disco>/RawFlow`; fuera, solo el icono del Dock, el aviso al conectar una memoria si se
+pide, y la clave de Imagen en el Llavero.
 
 ## Abrir
 **Desde el 30-nov-2026** la carpeta RAWFLOW tiene solo dos carpetas: **`INSTALADORES`** con el instalador más nuevo
@@ -90,8 +93,8 @@ ninguna foto. Si tenía `5 Álbum de fotos`, esa carpeta se queda como estaba.
    otro disco, sus fotos se **copian** (el original se queda); si está en el mismo, se mueven
    (instantáneo). Las fotos de eventos ya hechos que haya dentro no se tocan. Si sueltas un **evento
    de RawFlow**, ofrece «Seguir desde el paso N» (o «Revisar» si ya está terminado).
-2. **Evento:** escribe el nombre. La fecha se detecta sola (el día con más fotos);
-   puedes cambiarla.
+2. **Evento:** escribe el nombre. La fecha se detecta sola (el día con más fotos, con el reloj de la
+   cámara corregido si hace falta: `nucleo/fecha.py`); puedes cambiarla.
 3. **Empezar:** Paso 1 mueve los RAW a `Original` (verifica cada archivo antes de borrarlo
    de la memoria). Paso 2 DxO crea los DNG en `DNGs`. Al terminar se abre la carpeta.
 
@@ -106,8 +109,8 @@ Detalles:
   guardada. JPG y videos se quedan en la memoria.
 - Solo salen dispositivos físicos: las imágenes de disco montadas (.dmg, .iso) no aparecen.
 - La carpeta del evento se llama como escribas (evento o persona); si lo dejas vacío,
-  con la fecha de las fotos. Por defecto va al **Escritorio**; cámbialo con
-  **Cambiar** (se recuerda).
+  con la fecha de las fotos. En Windows va en **EVENTOS**, dentro de la carpeta donde
+  instalaste RawFlow; en el Mac, en el **Escritorio**.
 
 ## Imagen AI: paso 4 (opcional, necesita internet)
 Con **«Editar con Imagen»** marcada, al terminar DxO RawFlow sube los DNG a **Imagen AI**
@@ -168,6 +171,212 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   13 % y el 20 % (en el Mac, 17 % y 9 % en los suyos). Lee la vista previa incrustada en NEF, ARW, CR2 y DNG.
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
+
+## 5.47 (26-dic-2026): Windows y Mac. Sin tu ratón ni teclado, nada delante de RawFlow y las fotos de verdad en cada paso
+
+Publicada el 1-ene-2027 para Windows (`v5.47-win`). Será la primera para el Mac desde la 5.06 y lleva todo lo de en medio, también la interfaz nueva.
+- **Todo en una carpeta, sin excepciones, y donde se elija** (28-dic-2026: «verifica si el instalador se instala en una carpeta con todo adentro sin excepciones y donde
+  escoja; hazlo como Tráiler XV automático»). Se comprobó y se salían cuatro cosas: los eventos y los informes para soporte (al Escritorio), los catálogos de Luminar (a
+  Imágenes) y la propia carpeta, que se proponía escondida en `AppData\Local\Programs`. Ahora se propone `C:\RawFlow` (o `D:\RawFlow`…) con el reparto de Tráiler:
+  `Programa`, `Datos`, `EVENTOS`, `Informes` y la marca `RawFlow.casa`. Fuera quedan el acceso directo y la ficha de Windows.
+  - Una carpeta escondida o de Windows ya no se deja elegir: JPEGmini rechaza las fotos que estén en AppData, ProgramData, Archivos de programa o Windows (leído en su programa).
+  - Al cambiar de carpeta o de disco, los eventos van con ella (copiados, comprobados y solo entonces quitados), y los que quedaron a medias, la cola y el historial dicen
+    dónde están ahora (`carpeta.rutas_al_dia`; también si la carpeta se mueve a mano). Lo que no se pueda traer se apunta y se reintenta.
+  - Una instalada antes se actualiza donde está, con el `.exe` donde estaba. Si está en AppData, sus eventos siguen en el Escritorio hasta que se abra el instalador a mano,
+    que propone sacarla de ahí. Los eventos que ya estuvieran en el Escritorio no se tocan, y uno a medias allí se sigue encontrando.
+  - **El instalador baja la IA** («pule el instalador para que lo descargue»). Desde la 5.33 no había forma de ponerla en un Windows nuevo. Con el programa ya puesto, la
+    ventana llama a `RawFlow.exe --poner-ia` (`ia_mac.poner`), que la baja de Astral, PyTorch, PyPI y Hugging Face a la carpeta elegida: 26,3 GB; sin Gemma (11,4) si la tarjeta
+    tiene menos de 11 GB; nada si no es NVIDIA. Dice antes de empezar cuánto es, y luego los GB y los minutos que quedan. Se puede dejar para después (o cerrar la ventana) y al
+    volver a abrir el instalador sigue donde iba; si se corta internet, insiste seis veces. En silencio (actualizaciones), nunca. Su registro, `Datos\ia_instalacion.log`.
+    Los modelos los baja RawFlow por trozos de 32 MB, con seis conexiones y comprobando su SHA-256 (`ia_mac._baja_archivo`): huggingface_hub empieza de cero un archivo
+    cortado, y Gemma es uno solo de 14,9 GB. Pruebas 412 y 413.
+  - **CineSlide, donde esté**: desde la 11 se instala en la carpeta que se elija (`C:\CineSlide`), y RawFlow solo lo buscaba en Archivos de programa: decía «Falta: CineSlide»
+    y se habría saltado la presentación. Ahora lo pregunta a Windows (`programas._donde_dice_windows`). Prueba 414.
+  - **«Actualizaciones» busca de verdad y las instala** («al buscar actualización no hace nada, y Arams tiene actualización y no la descarga ni la instala»). Solo miraba si el
+    programa ya había bajado algo, y si no, decía «está al día»: ese día, Arams 1.10.6 con la 1.11.1 publicada. Ahora pregunta (`gestor/actualizar.py`): Imagen, a su página;
+    Arams, a él mismo (se abre detrás unos segundos, porque su página pide la cuenta). Con «Actualizar» la baja, comprueba la firma, la instala encima y mira que quedó puesta.
+    De los demás dice que no se sabe, nunca «al día». Prueba 415.
+  - **Arams 1.11** guarda los preajustes con otro formato (su base, versión 29) y su motor ya no admite `moles`: el paso 5 se habría parado. `retouch_engine.como_antes` entiende los
+    dos, con la tabla de equivalencias del propio Arams. Probado con la 1.11.1 y fotos reales: los mismos cinco retoques. Prueba 416.
+  - **Imagen, tres reintentos y parada** (evento de prueba del 28-dic, dentro de la carpeta nueva): al traer Imagen delante, RawFlow no se lo decía a su propio vigilante (el que
+    devuelve el teclado si una app se pone delante sola) y se la quitaba a sí mismo (`winscreen._la_traigo_yo`). Y si Imagen pide «Origen de las fotos» en vez de descargar,
+    RawFlow la reinicia en el momento, sin gastar un intento (`imagen_win._reinicia`).
+  - **El instalador comprueba al acabar que quedó todo y que funciona** («pulir el instalador para verificar que tenga todo eso instalado»): `RawFlow --comprobar`
+    (`nucleo/comprobar.py`) mira las piezas del programa contra la lista hecha al compilar (`tools/piezas.py`; en el Mac, la firma), que se pueda escribir en su carpeta y no quede
+    nada fuera, que el Python de la IA arranque y vea la tarjeta, que cada modelo mida lo que dice su cabecera, y pasa una foto por la IA. Sale en «Listo.», renglón a renglón; si algo
+    está mal pone «Casi.» y qué es. Abrir otra vez el instalador repone solo lo dañado. Queda en `Datos\comprobacion.log`. Prueba 417.
+  - **En el Mac, igual**: «Instalar RawFlow.app» pregunta el disco y lo deja todo en una carpeta (`~/RawFlow` o `/Volumes/<disco>/RawFlow`: `RawFlow.app`, `Datos`, `EVENTOS`), baja
+    la IA y comprueba. Antes: Aplicaciones, la Biblioteca y el Escritorio, sin preguntar. Trae lo de antes y quita la de Aplicaciones. Discos en APFS o HFS+ (en exFAT no
+    funcionaría); en Aplicaciones no se puede, que JPEGmini no acepta fotos de ahí. El disco donde está RawFlow no cuenta como memoria de la cámara (tampoco en Windows).
+    `mac/instalador.py`, `mac/instalador_ventana.py`; pruebas 418 y 419, y `tests/mac_instalador.py` en un Mac de verdad.
+  - Al desinstalar, «EVENTOS» no se borra nunca. Prueba 411, y el instalador completo en C: y en D: (instalar, mudar, actualizar, abrir, desinstalar) vigilando qué se escribe fuera.
+- **Cada cosa termina a su manera** (31-dic-2026, «más motion graphics, más procesos terminados de animaciones»; `ui/isla_cierres.py`). Los ocho pasos acababan con el mismo ✓.
+  Ahora: las fotos caen en una (Mover), el diafragma se cierra (DxO), el visor atrapa la foto (Selección), saltan estrellas (Imagen), pasa el brillo (Retouch4me), sale el sol
+  (Luminar), la cuenta de las películas (CineSlide) y los marcos se aprietan (JPEGmini); de ahí nace el ✓ y vuela a su tramo de la barra. Mientras revisa, las fotos se van
+  ordenando sobre la mesa; al terminar, los ocho tramos se estiran a lo que tardó cada paso; si se para, un aro dice hasta dónde llegó. En el inicio: vacío, entra una memoria y
+  salen sus fotos; un evento a la cola vuela a su botón; un programa instalado enseña su ✓; las finales se cambian de sitio; el icono de los avisos se dibuja solo. Con «Reducir
+  movimiento», nada de eso. Pruebas 429 a 431; para verlas, `arnes/pantallas/isla_cierres.py` e `isla_finales.py`.
+- **Luminar, sin quitarle el teclado** (31-dic). En el evento de prueba se lo tuvo 41 s para 2 fotos. `pasos/luminar_directo.py` abre Preajustes, copia, elige todas, pega y exporta
+  por el nombre de cada control, y Ctrl+A solo para Luminar (`uia.tecla_a`). Comprobado con el 1.29.3 a la vista, sin mandar ni una tecla ni un clic: el ajuste llega a todas. Solo el
+  preajuste quiere un clic de verdad; después se mira que quedó aplicado, cosa que antes no se miraba. El menú Exportar dice cuántas hay elegidas, así que ya no depende de leer
+  «1111» en la pantalla. Si algo no obedece, como siempre. Prueba 434. Falta un evento real con ello.
+- **Un fallo al dibujar ya no para un evento** (`ui/a_salvo.py`, prueba 435): si una ventana fallaba a mitad de pintarse se caía RawFlow entero. Ahora se escribe en `fallos.log` y sigue.
+  Lo enseñó `arnes/azar/azar_proceso.py`, que pasa la pantalla de proceso por miles de órdenes al azar.
+- Al instalar un programa, el aro se llena con lo que lleva bajado de verdad (antes solo daba vueltas).
+- **La fecha de la presentación, de las fotos** (evento de prueba del 31-dic): si el nombre del evento no la llevaba, CineSlide ponía la de hoy. `fecha.de_carpeta`, prueba 432.
+- **El Mac, desde macOS 14.4 de verdad** (31-dic, «de verdad verifica que en Mac todo corra bien»). La app decía valer desde el 14.0 y no era así: el ayudante que lee la pantalla y
+  pulsa (`rfui`) salía compilado solo para el macOS 26 del Mac de GitHub, y en uno con el 14 o el 15 no arrancaba: ningún evento habría pasado de Imagen. OpenCV 5.1 pedía el 15 (en
+  el Mac va la 5.0) y Qt 6.12.1, el 14.4. Ahora hay un solo sitio que dice el mínimo (`MINIMO` en `build_mac.sh`), `tools/mac_minimo.py` mira cada binario al compilar, y la app ya
+  compilada se abre además en un Mac con macOS 15 (`probar-mac.yml`, 4g). La IA local del Mac, con las versiones de Windows: Python 3.15, PyTorch 2.16 y transformers 5.27.1; una de
+  antes se pone al día con «Actualizar» sin volver a bajar los modelos. Prueba 433.
+- El cursor del nombre se queda donde estés escribiendo: 0,4 s después de abrir, RawFlow se lo llevaba al final (salía como un fallo intermitente de la prueba 424 en el Mac).
+- **Fuera 560 líneas que ya nadie usaba** (de cuando la máquina virtual se creaba a mano, dos piezas de la interfaz antigua, el portapapeles).
+- **Sin su ratón ni su teclado** («ya no quiero que use mi mouse y teclado, me afecta en el monitor derecho lo que estoy haciendo»; Windows). Imagen y Luminar se manejan por
+  su accesibilidad, pulsando cada control por su nombre (`sistema/uia.py`, `imagen_win.Screen._directo`, `luminar_win._menu_directo`). Si uno no obedece, esa vez con el ratón,
+  tras esperar una pausa de la persona (`winscreen.courtesy`). Una app que se pone delante sola devuelve el teclado en el acto. Falta Bridge, y el preajuste y la exportación
+  de Luminar. `RAWFLOW_SIN_MANOS=0`: como antes.
+- **Nada delante de RawFlow** («hay veces que salen las apps enfrente de RawFlow y no debe pasar»). Los menús de Luminar y Bridge también son «siempre encima»: 27 s por delante en
+  un evento de 2 fotos. `winscreen.cover_again` la devuelve arriba sin activar nada; en el Mac, el nivel 1001 (`overlays.LEVEL_COVER`). Un muro impide arrastrar ventanas al
+  monitor izquierdo, y el puntero no se dibuja mientras RawFlow lo tiene allí.
+- **Las fotos de verdad en cada paso**: las del evento, leídas de su carpeta, también al retomarlo sin la memoria. En Retouch4me y Luminar, el antes y el después; cada apartada
+  dice por qué se va; JPEGmini, lo que pesaba y lo que pesa.
+- **Mac**: OpenCV y numpy también allí (caras, etiquetas, nivelado, vista de las fotos); los modelos, en `~/Library/Application Support/RawFlow` y no en una ruta de Windows; el botón
+  de la IA local, de vuelta en Ajustes; `scan_drive` ordena los archivos (macOS los da en cualquier orden); «Parar» y «Ver carpeta» ya no desaparecen cuando otra app pasa
+  delante (macOS esconde esas ventanitas: `WA_MacAlwaysShowToolWindow`).
+- **Mac, actualizar**: buscaba su instalador solo entre las 15 últimas versiones, y las 15 fueron de Windows: no veía ninguna. Ahora, entre 100. Y «Permisos» cabe en una
+  pantalla pequeña: «Pedir todos» quedaba debajo del Dock. Los botones normales salían cuadrados: su letra los deja en 28 puntos y el redondeo pedía 30.
+- **Con un solo monitor**, «Fotos malas» se abría debajo de la pantalla de proceso y el evento esperaba 2 minutos.
+- **Auditoría** (30-dic-2026: «auditoría completa en busca de fallos o inconsistencias, pruebas de todo tipo tanto en Mac y Windows»). 1,235 eventos al azar, cada paso
+  fallando de cuatro maneras (32 de 32), los 166 botones de las dos interfaces y los tipos contra Windows y macOS: limpios. Los fallos estaban en lo nuevo de la 5.47, y salieron
+  con 4,444 mudanzas y 1,521 descargas al azar (`arnes\azar`):
+  - **Un corte de luz al cambiar RawFlow de disco**: no se perdía nada, pero lo que quedaba en la carpeta vieja (eventos incluidos) no se volvía a buscar nunca, porque Windows
+    ya solo sabía de la nueva. Se apunta antes de mover nada (`carpeta._apunta_pendientes`); también si la anterior aún esperaba algo de otra, o si su disco no está puesto.
+    Comprobado con el programa compilado: 30 fotos (1.5 GB) de E: a C:, cortado a mitad y recuperado, idénticas. Prueba 420.
+  - Con la RawFlow vieja en `%LOCALAPPDATA%\RawFlow`, su programa (600 MB) acababa dentro de `Datos`.
+  - **Un modelo de la IA dañado sin cambiar de tamaño** (un apagón deja ceros) no se reponía nunca, aunque la ventana dijera «Abre otra vez este instalador y lo repara». Prueba 421.
+  - **Un evento podía empezar con ⚙ › Programas instalando Imagen o Arams** (solo, con «Empezar sola»): se los cambiaba a mitad. Ahora espera y sigue él solo. Prueba 422.
+  - **Mac**: en un disco llamado «BODAS & XV» no funcionaba el aviso que abre RawFlow al conectar una memoria; la ventana del Finder con el evento nunca se centraba (para
+    AppleScript, `w` y `W` son la misma variable); «Permisos» y su LEEME mandaban a Aplicaciones, donde ya no está. Prueba 423.
+  - El desinstalador dejaba vacía la carpeta `Programa` si RawFlow se había actualizado alguna vez, y a veces quedaba un `rawflow-clip-….txt` en lo temporal.
+- **La fecha del nombre, de las fotos** (31-dic-2026: «sigue puliendo y mejorando»). Salía siempre la de hoy, y de sus 16 últimos eventos con fecha 15 llevaban otra, puesta a mano; con
+  «Empezar sola» no daba tiempo. Ahora es el día con más fotos (`nucleo/fecha.py`). Medido en 74 eventos ya entregados: 45 bien y ninguna equivocada; en los otros 29 el reloj
+  de la cámara marca un día imposible (2018, 2019, 2022) y se queda la de hoy. Ese desfase es fijo —una Sony A7 III, 2,903 días en 20 eventos—, así que se aprende la primera
+  vez que se elige el día en el calendario (ajuste `relojes_camaras`): con eso, 71 de 74 y ninguna equivocada. La elegida a mano y los nombres escritos no se tocan. El
+  calendario se abre en el día que dice el nombre. Prueba 424.
+  - De paso: con un evento en marcha, al pasar la medianoche cambiaba la fecha del nombre, y al acabar «Boda» y los novios se quedaban puestos para la memoria siguiente.
+- **El calendario** de la interfaz nueva salía sin fondo (Qt no le pinta a una ventana transparente el de su hoja de estilo): los atajos y el mes, sueltos sobre la foto. Y los
+  **avisos cortos** se apilaban contando solo su propia altura: uno de una línea detrás de otro de cuatro salía encima de él. Prueba 425.
+- **Las pruebas, también con la interfaz nueva** (31-dic-2026): al compilar se pasaban solo con la antigua. Las nueve que miran cómo está hecha la antigua salen «saltadas»
+  (`de_la_antigua`).
+- **Ver una foto ya no impide borrarla** (31-dic-2026, lo encontraron las pruebas al compilar, con la interfaz nueva: 2 de 12 veces). En Windows, una foto abierta con el open()
+  de siempre no se deja borrar ni sustituir, y la pantalla enseña las del evento: un RAW ya revelado se podía quedar sin borrar al acabar. Ahora se lee de una vez y permitiendo
+  borrarla (`core.sin_estorbar`): con la pantalla leyendo sin parar, de no poder nunca (40 de 40) a poder siempre, y se ve igual de rápido.
+- **Luminar, tras llevar sus catálogos a la carpeta de RawFlow** (31-dic-2026, evento de prueba con la instalada: DxO, Selección, Imagen y Retouch4me bien, y parado en Luminar).
+  Se abre con «No se ha encontrado el catálogo», y RawFlow no lo veía: en un monitor al 150 % su pantalla de carga mide 1092 px, pasaba por la ventana principal (más de 900) y ahí ya
+  no se miraba. Tres intentos de 96 s y parado; le habría pasado a cualquiera en su primer evento con la 5.47. Ahora la carga se reconoce por su clase de ventana, y el aviso se busca
+  también mientras se espera. Con el Luminar de verdad en un escritorio oculto: visto y resuelto a los 10 s, sin ratón ni teclado.
+- **Mac de verdad** (31-dic-2026): el Dock guarda «&» tal cual, no «%26»; con RawFlow en «BODAS & XV», el instalador creía que el icono era de otra y reiniciaba el Dock cada vez.
+  Y al cambiar RawFlow de disco, la carpeta vieja se quedaba, vacía, si alguna vez se había abierto en el Finder (deja un `.DS_Store`; en Windows, `desktop.ini`). Prueba 420.
+- **La comprobación final no confunde una IA lenta con una rota** (31-dic-2026, visto en el Mac de GitHub, sin tarjeta gráfica: 118 s una vez y más de 180 la siguiente). Decía
+  «no quedó bien, abre otra vez el instalador y lo repara», y no había nada que reparar. Ahora espera hasta 7 min y, si sigue en ello, es un aviso. Prueba 426.
+- **Imagen cambió el 31-dic-2026, desde su servidor y sin versión nueva** (27.10.23: por la mañana iba, por la tarde el evento de prueba se paró en el paso 4 tras 18 min y 4 intentos).
+  Tres cosas a la vez: al crear un proyecto a veces ENTRA en él y no queda en la lista (se sale por su miga, «Proyectos /»: 9 s, antes 90 s y reiniciarla); el botón «Revisa
+  ediciones» ya no abre la descarga, despliega «Revisa en Adobe» (la de siempre) y «Revisa en Imagen» (su editor); y su registro llama de otra manera a empezar y acabar
+  (`unified_download_started`, `unified_xmp_download_finished`): sin entenderlo se esperaba el tope con las ediciones ya puestas, 5 min con 2 fotos y 27 con 800. Se conocen los nombres nuevos y los
+  viejos. Visto y descargado con la Imagen de verdad en un escritorio oculto, sin ratón. Pruebas 436 y 437.
+- **Buscar versiones nuevas insiste** (31-dic-2026, visto a la vez en un Mac de GitHub y en el PC): GitHub falla a ratos un segundo y RawFlow se quedaba sin saberlo hasta otro día. Tres intentos (ninguno
+  más si dice que no existe o que son demasiadas preguntas), y la lista para el Mac, de 30 en 30 en vez de 440 KB de golpe. Y en el Mac ya no queda el archivo vacío de sus preferencias de antes. Prueba 442.
+- **Cuándo ha terminado Imagen** (31-dic-2026, el mismo cambio). El botón «Revisa ediciones», que solo salía al terminar, está ahora desde «Subiendo fotos · 0%»; si RawFlow llegaba a leerlo (blanco
+  sobre rojo: casi nunca), se iba a descargar sin nada editado. Ya solo vale el estado, y se toma de la tabla que da la propia Imagen por accesibilidad (`pasos/imagen_directo.py`: 0,06 s, exacto; la
+  pantalla no leía «Edición · Casi listo» y se esperaron 3 min a ciegas). De ahí sale también cuánto dice Imagen que falta. Sin esa tabla, la pantalla, como siempre. En el Mac, lo mismo por pantalla. Prueba 441.
+- **Bridge, sin su diálogo ni el ratón** (31-dic-2026, `pasos/bridge_directo.py`). RawFlow deja en Bridge un preajuste de exportación suyo, «RawFlow» (JPEG, calidad 12, en una subcarpeta junto al
+  DNG), y lo pide por el menú; cada JPEG acabado, y con sus metadatos, pasa a «Imagen AI». Píxel por píxel lo mismo que por el diálogo (comparado con el Bridge de verdad). Bridge solo lee los preajustes al
+  abrirse: por eso el preajuste es fijo y se escribe antes. Si un intento se corta, Bridge sigue solo y el siguiente aprovecha lo hecho. Y que Bridge está en la carpeta lo dice el título de su
+  ventana: con una o dos fotos que faltaran, sus nombres mal leídos («DSQ5», «I elemento») paraban el paso. Prueba 439.
+- **Los dos instaladores, más a fondo** (31-dic-2026: «que todo funcione sin detalles y que todo debe estar en la carpeta que seleccione»). Instalado de verdad, entero, con
+  `arnes/instalador/entera.py` (por su ventana, abrir, reinstalar, mudar de disco con un corte a la mitad, nombres raros, lo que no debe dejar y quitar), mirando cada vez qué queda fuera:
+  - Salían dos restos a la temporal: la copia del desinstalador (5 MB cada vez: sin ser administrador, Inno no puede borrarla) y un «Setup Log». Ya no.
+  - Los eventos van en esa misma carpeta: antes de instalar se dice si, tras RawFlow y su IA, ahí no cabe una boda (unos 100 GB, lo que pide RawFlow para empezarla), y al acabar también.
+  - Ni en Dropbox, iCloud o Google Drive (antes solo OneDrive), ni, en el Mac, en un Escritorio o unos Documentos que iCloud sube: la ruta es la de siempre y no se notaba.
+  - Al mudar dice qué hace y cuánto falta («Trayendo lo tuyo · 7.8 GB de 25.1 GB · quedan unos 4 min»).
+  - En el Mac, `Datos/instalacion.log` también con la ventana, y «Copiar detalles» si algo falla. Su LÉEME explica el aviso de macOS 15 (el truco del clic derecho ya no existe).
+  - Un evento con la RawFlow instalada no deja nada en Windows fuera de su carpeta (397,295 archivos mirados antes y después): solo su acceso, su ficha y, en cada programa, su preajuste. Prueba 440.
+- **Un rótulo a 2 px** (31-dic-2026): «Proyectos» de Imagen se pulsa por su sitio calculado y, por caer justo fuera del texto, acababa usando el ratón. `uia.en_punto` acepta lo que tenga nombre a 14 px. Prueba 438.
+- **Las etiquetas, con el equipo ocupado** (31-dic-2026, evento real de las 23:42 con el Tráiler trabajando a la vez): su IA iba con prioridad baja y lo que tarda 6 s tardó 173, a 7 del límite; se habría
+  quedado sin ellas. Es lo último del evento: prioridad normal y más margen (también al cargar CLIP y Gemma, que se habrían dejado fuera de la Selección).
+- **Pruebas con el equipo a tirones** (31-dic-2026): con otra sesión a tope el PC da pausas de hasta 1,5 s y las que miden animaciones fallaban al azar (13 distintas en dos compilaciones). La que
+  falla se repite y solo vale si pasa dos veces seguidas; el resultado dice cuáles fueron (`td.a_la_otra`).
+- **Bancos al azar para Imagen y Bridge** (31-dic-2026, `arnes/azar/azar_imagen.py` y `azar_bridge.py`: miles de pasos contra una Imagen y un Bridge de mentira caprichosos). Salieron cinco cosas: sin leer el
+  botón rojo «Descargar ediciones» se pulsaba «Solo ediciones» y el sitio calculado ya no era (Imagen alargó ese diálogo: ahora, por su nombre); Imagen se metía en el proyecto justo entre mirar y pulsar
+  (18 atascos de 203; ahora 0 de 641); Bridge recién abierto tarda en elegir las fotos y a la cuarta se usaba el ratón; una lectura fija y equivocada («720» → «20»), también; y lo que Bridge seguía
+  haciendo tras un «Parar» quedaba entre los DNG. Prueba 443.
+- **Luminar, contra uno de mentira caprichoso** (1-ene-2027, `azar_luminar.py`: 25,000 pasos al azar): si Luminar perdía la orden de «Pegar ajustes», se exportaba la boda entera sin CINEMA y solo
+  se notaba al final; ahora se ve (ni «Pegando…» ni el menú Exportar en gris) y se pega otra vez antes. Si pierde la de «Exportar», se pide otra vez. Un menú que se cierra solo, una foto que aún
+  carga o un control que tarda ya no acaban en el ratón: de 67 de cada 100 pasos con plan B a 7. Y el preajuste se busca por el rótulo que lleva dentro, no por «los de al lado». Prueba 444.
+- **JPEGmini, contra uno de mentira caprichoso** (1-ene-2027, `azar_jpegmini.py`; es el único paso que reescribe las fotos finales en su sitio): con otra tanda tuya en JPEGmini a la vez, su
+  «terminado» se tomaba por el del evento, se cerraba a medias y quedaban fotos sin aligerar marcadas como hechas. Ahora cada tanda va por su identificador, sus fotos y lo que de verdad cambió en
+  el disco. Una foto que añades mientras trabaja ya no se da por hecha. Ninguna foto perdida ni rota en ninguna tanda. Prueba 445.
+- **Retouch4me, contra motores de mentira caprichosos** (1-ene-2027, `azar_retouch.py`: mueren, se cuelgan, se frenan, no cargan): si el primero acababa una foto mientras los otros cargaban, salía
+  «0 s por foto · quedan 0 s». Un motor que se queda callado se cambia por otro sin gastar un intento del paso. Ninguna foto a medias, repetida ni perdida. Prueba 446.
+- **Interfaz, 1-ene-2027** («mejora la interfaz y sus animaciones»; `rawflow/ui/isla_criba.py`). Las tres pantallas que desentonaban:
+  - *Modo selección*: dentro de la pieza iba la animación de la interfaz antigua, pequeña y con mucho negro. Ahora, la foto que la IA mira en grande (1100 px, una cada 1,2 s), cada apartada con su
+    motivo volando a su contador, y el evento entero en una hoja (las buenas cogen color, las malas se apagan). En el Mac, que no manda miniaturas, con las fotos de la carpeta.
+  - *La cola*: la foto de cada evento en la lista; y con solo la cola, sus fotos en el inicio en vez de un hueco.
+  - *«Se detuvo»*: la foto se queda, apagada, y la pieza dice debajo qué pasó (antes, una pieza sola en medio de la pantalla).
+  - En el inicio, las fotos se corren un pelo con el ratón, cada una según lo lejos que esté.
+  - Fallo de siempre, en las dos interfaces: «Revisar descartadas» se escondía en cuanto salía. Y la carpeta de las descartadas se abría encima de lo que se estaba enseñando: ahora, al acabar.
+  - Cerrar RawFlow mientras se leen fotos para la pantalla podía acabar en caída (se vio con la Selección suelta; el riesgo ya estaba en las demás): ahora se espera a esos hilos.
+  - Visto con 48 RAW de una boda real. Medido: 2 a 7 ms por cuadro en 1920 × 1080 y hasta 11 en 4K; quieta, nada. Pruebas 447 y 448.
+- **«Elegir todas» en Luminar** (1-ene-2027, evento real de 2 fotos con la instalada: 8 pasos en 9:58, pero 18 s de ratón y teclado). Entre enfocar la cuadrícula y mandarle Ctrl+A, RawFlow
+  le devuelve el primer plano a la persona; Luminar cree entonces que no tiene el teclado y la orden se pierde. Reproducido con el Luminar 1.29.3 de verdad en un escritorio oculto (falla siempre en
+  ese orden y nunca en otro). Ahora va pegado a cada tecla el aviso de Windows «tienes el teclado» (`WM_SETFOCUS`), que no trae nada al frente: 8 de 8, seis de ellas quitándole el primer plano 50
+  veces por segundo. Y un menú abierto se cierra apagando su botón: con Esc, el de Exportar se quedaba encima de las fotos. Prueba 449.
+- **«Guardar como» de Luminar** (1-ene-2027, recorrido real de las 04:25): Windows no atendió el primer «Guardar»; RawFlow no insistía, miraba 30 s la ventana grande en vez del diálogo y
+  perdía un intento del paso (46 s). Ahora se pide hasta cinco veces y a la tercera cierra el diálogo y abre otro: con el Luminar de verdad ignorando cuatro seguidos, 4,5 s. Prueba 450.
+- **«CINEMA», a la primera** (1-ene-2027, recorrido real de las 05:25: 23 s y más de un clic, frente a 6 s y uno). RawFlow pulsaba en cuanto veía el preajuste, con la foto aún cargando.
+  Ahora mira la foto (solo la pantalla, sin tocar nada) hasta que se ve y deja de cambiar, como mucho 6 s. Además: una orden perdida dentro de un menú se repite ahí mismo, la cuadrícula se
+  pide otra vez y «Pegar ajustes» insiste cinco veces; en el Luminar de mentira caprichoso, acabar en el ratón baja del 7,2 % al 1,1 % de las veces. Y dos ventanitas que Windows 11 pone dentro de
+  cada programa («UAC input indicator») se tomaban por menús abiertos: se iban hasta 2 s en querer cerrarlas cada vez. Prueba 451.
+- **Pasos, Programas y Ajustes** (1-ene-2027, «sigue puliendo»). En Pasos las cinco últimas tiras eran la misma foto: ahora cada una acaba su motion con su seña (`isla_motion.sena`): DxO a medio
+  limpiar, la Selección enfocada y con su ✓, Imagen a medio dar color, Retouch4me con la cara de cerca, Luminar con su luz, CineSlide en fotogramas y JPEGmini encogida. Programas dice la versión
+  de cada uno (y cuál es la nueva) y cada círculo enseña en tu foto lo que hace, uno tras otro al abrirse y con el ratón encima. Ajustes se abría con un cuarto de segundo en negro: el engranaje
+  de la barra sube rodando hasta su título, y al cerrar vuelve. Prueba 452.
+- **CineSlide y DxO, al azar** (1-ene-2027): `arnes/azar/azar_cineslide.py` y `azar_dxo.py`. DxO, sin fallos. En CineSlide, una sola respuesta lenta tiraba el video entero, y «Parar» podía
+  tardar un minuto en notarse si no contestaba. Prueba 453.
+- **Los dos instaladores** (1-ene-2027, «mejora el instalador tanto en Mac como Windows»). La descarga de la IA (26 GB, unos 20 min) era un solo número: ahora se ve pieza por pieza (motor, CLIP,
+  SigLIP2, DINOv2, Gemma 4), cada una con su aro y su ✓, y a cuántos MB/s. Lo que no queda bien se arregla ahí mismo: «Reparar», o «Seguir con la IA» si se dejó a medias (antes, cerrar y volver a
+  abrir). Un disco que se conecta con el instalador abierto sale solo. En el Mac, además: **tras elegir un disco y volver atrás, «¿Dónde?» se quedaba en blanco y sin salida** (lo sacó
+  `arnes/azar/azar_instalador.py`); si la IA no cabía no dejaba instalar nada (ahora va sin ella, como en Windows); con un evento en marcha lo dice antes de empezar; el avance sale en el icono del
+  Dock; y un RawFlow que había acabado pero tardaba en cerrarse ya no es «No se pudo». Las guías de Windows aún hablaban de «Siguiente». Pruebas 374, 412, 413 y 454.
+- **Luminar en el Mac, como en Windows** (1-ene-2027, «sigue mejorando»; `arnes/azar/azar_luminar_mac.py`, miles de pasos contra uno de mentira caprichoso). Se escribió sin un Mac y le
+  faltaba lo aprendido aquí: si no encontraba su último catálogo (pasa siempre tras cambiar los catálogos de carpeta) el evento se paraba; si se perdía la orden de ir a la carpeta,
+  el selector se quedaba en la de Retouch4me y Luminar exportaba encima de ellas; una foto cortada podía llegar a las finales; y si se cerraba exportando una boda, RawFlow lo esperaba
+  40 minutos (esto último, también en Windows: `luminar_win.paciencia` y mirar si sigue abierto). Las órdenes que se pierden se repiten. Una app colgada que no contesta a «ciérrate» ya no
+  tira el evento (`pipeline._reset_app`, `imagen_ui._orden`). Arams con ventana, el repuesto de Retouch4me: tampoco da por buena una cortada. Prueba 455.
+- **Las ventanas que solo hay en el Mac** (1-ene-2027, vistas en las fotos del Mac de GitHub; `mac/pieza.py`): «IA local», «Permisos» y «Máquina virtual» eran las últimas con la barra del
+  sistema, el título en mayúsculas y un párrafo antes de poder hacer nada. Ahora son la misma pieza negra: la IA baja por partes, con sus aros; Permisos cuenta los que hay, solo ofrece lo que
+  falta y se entera sola al volver de Ajustes; Máquina virtual, también, de que ya descargaste Windows. En Ajustes › Pasos, un Mac sin Luminar decía «8 de 8». Prueba 456; para verlas sin Mac,
+  `arnes/pantallas/mac_ventanas.py`.
+- **En el Mac, la carpeta que se pide** (1-ene-2027; `imagen_ui.Screen.goto_folder`): antes de aceptar se mira que la ruta esté escrita. Si ⌘⇧G se perdía, el selector se quedaba en la
+  última carpeta, la del evento anterior, y Imagen habría subido (y cobrado) aquellos DNG. Prueba 455.
+- **Imagen no sube las fotos de otro evento** (1-ene-2027; `imagen_ui.otra_carpeta` y `ruta_ajena`): el registro de Imagen apunta la carpeta exacta que recibe («files.isDirectory»); si no es
+  la de este evento, el paso se para antes de subir nada, en Windows y en el Mac. Y el candado del diálogo de descarga, lo último antes de pagar, en Windows no servía: le bastaba leer «DNGs».
+  En el Mac era al revés, podía pararse con el evento bien porque la ruta sale a trozos. Prueba 457.
+- **El último ✓ de la IA** (visto allí también): el instalador no llegaba a enseñar completa la última pieza, porque RawFlow terminaba antes de que la leyera.
+- **«IA local» en el Mac no se cerraba** (1-ene-2027): ni con «Cerrar», ni con Esc, ni con el botón rojo, también en la 5.46. `reject` llamaba a `close` y Qt, al cerrar, llama a `reject`.
+  Por eso tampoco aparecía «Análisis profundo» tras instalar Gemma. Prueba 456.
+- **Ajustes › Pasos, en la pantalla de un Mac pequeño**, se salía por la derecha (visto en las fotos del Mac de GitHub): las barras de tiempo se encogen (`dibujos.Tiempo`). Prueba 173.
+- **«Se detuvo en el paso…»** lleva «Reintentar» (1-ene-2027): el aviso lo nombraba, y el botón estaba detrás, tapado.
+- **Imagen en el Mac, con la lógica de Windows** (1-ene-2027; `pasos/imagen_mac.py`). Llevaba su propia copia de noviembre, con los botones buscados en los puntos de una pantalla de 1280 × 832: en
+  otro Mac, o con un monitor, no estaban ahí, y el número de fotos dejó de leerse el 31-dic. Ahora todo se decide en `imagen_win` y el Mac solo pone las manos: gana el perfil y las herramientas
+  de siempre, los anuncios, salir del proyecto si Imagen se mete en él, la prueba agotada… Lo mismo con Bridge (`bridge_explorar`, `bridge_exportar`) y Arams con ventana. Con dos pantallas, la
+  ventana ocupa la principal (`imagen_ui.pantalla`): se estiraba por las dos y media quedaba donde RawFlow no mira. Prueba 458.
+- **Lo que sacaron los bancos nuevos** (`arnes/azar/azar_imagen_mac.py`, `azar_bridge_mac.py`, `azar_arams_mac.py`). En los dos sistemas: un clic perdido en «Crear proyecto» dejaba apuntado uno que
+  no existía y el evento, sin salida; leer una vez «80» por «800» creaba otro proyecto, que se paga; en un monitor de 1440 puntos de alto no se veía la primera fila de la lista; y la 27.10.23 ya no
+  apunta con qué cuenta se creó un proyecto como antes, así que tras cambiar de cuenta «No encuentro el proyecto» no tenía arreglo. En el Mac: Bridge daba por buena la carpeta «DNGs» de cualquier
+  evento, podía exportar en calidad 10 y tras un atasco repetía toda la boda; Arams fallaba con el evento en otro disco; y un rótulo sin leer una vez paraba el evento sin reintentar. Pruebas 459 y 460.
+- Pruebas 402-460. En un Mac de GitHub (`probar-mac.yml`): las dos tandas, la compilación, la app abierta, `tests/mac_delante.py`, `tests/mac_luminar.py` (el paso de Luminar entero
+  contra uno de mentira) y `tests/mac_fotos.py` (cada pantalla fotografiada y sus cuadros por segundo).
 
 ## 5.46 (26-dic-2026): interfaz nueva en blanco y negro, instalador nuevo, todo en la carpeta que elijas y las IA más ligeras (solo Windows)
 
@@ -2262,7 +2471,7 @@ tiempo estimado.
   - la hora estimada del menú se quedaba de antes con 2 eventos; el aviso «7 pasos · sin…» ya no ensancha la barra;
   - leyendo una memoria, la pantalla ya no salta entre «evento» y «nombre».
 
-## Instalador de Mac (4.59, 4-dic-2026)
+## Instalador de Mac (4.59, 4-dic-2026; desde la 5.47 pregunta el disco: ver arriba)
 **`INSTALADORES/Instalar RawFlow X (Mac).zip`**: se descomprime y doble clic en «Instalar RawFlow»: copia RawFlow a
 Aplicaciones (reemplaza la anterior; ajustes y eventos se conservan), lo pone en el Dock, lo abre y el instalador se
 cierra solo (`mac/instalar.sh`). Se compila en GitHub con cada versión (desde la 4.60 se publica junto al de

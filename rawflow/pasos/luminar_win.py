@@ -191,7 +191,7 @@ def _run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fa
         local = lambda what, fn, again=lambda: True: _local(s, log, should_stop, what, fn, again)   # noqa: E731
         local("añadir las fotos", lambda: _add_folder(s, src, n, log), lambda: _nothing_added(s))
         for vez in range(2):
-            local("aplicar el preajuste", lambda: (_select_all(s), _apply_preset(s, log)))
+            local("aplicar el preajuste", lambda: _aplica(s, log))
             local("copiar el preajuste", lambda: _sync_all(s, n, log))
             k = local("exportar", lambda: _export(s, tmp, n, log, should_stop, progress), lambda: not _jpgs(tmp))
             if k < n:
@@ -219,12 +219,12 @@ def _run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fa
         core.swap_finals(tmp, out, core.delivered_finals(event_dir))      # (las que un evento terminado ya entregó se quedan)
         log(f"✓  Luminar: {n:,} fotos con «{PRESET}» en «{out.name}».")
         return len(_jpgs(out))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    finally:                                         # (1-ene-2027: primero se cierra; aún exportando, tenía abierta una y la carpeta a medias se quedaba)
         try:
             iw.close_app(EXE, wait=30)
         except Exception:  # noqa: BLE001
             pass
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _local(s, log: Log, should_stop, what: str, fn, again=lambda: True):
@@ -266,9 +266,9 @@ def _nothing_added(s) -> bool:
 
 
 def catalog_dir() -> Path:
-    """Donde quedan los catálogos de cada evento («Imágenes\\Catálogos Luminar RawFlow»)."""
-    pics = Path(os.environ.get("USERPROFILE") or Path.home()) / "Pictures"
-    return pics / "Catálogos Luminar RawFlow"
+    """Donde quedan los catálogos de cada evento: «Catálogos Luminar RawFlow», en los datos de RawFlow (28-dic-2026; antes, en Imágenes)."""
+    from rawflow import carpeta
+    return carpeta.catalogos()
 
 
 # ------------------------------------------------------------------------------------------------- pantalla
@@ -387,10 +387,20 @@ def _wait_ui(s, log: Log) -> None:
     hasta BLANK_MAX (puede estar cargando o esperando al disco) en vez de reabrirlo; y si no se arregla, el error lo
     dice tal cual y, si hay una unidad con avería, cuál."""
     from rawflow import imagen_win as iw
-    t0, said = time.time(), False
+    t0, said, creado = time.time(), False, []
+
+    def falta(boxes) -> bool:                         # (31-dic-2026) «No se ha encontrado el catálogo», dentro de su ventana grande
+        if creado or not _lost_catalog(s, log, boxes):
+            return False
+        creado.append(True)                           # (una vez: si vuelve a salir, que lo diga el error)
+        return True
     while True:
         try:
-            s.wait("Exportar", "Añadir fotos", timeout=UI_WAIT if not said else 45)
+            s.de_paso = falta
+            try:
+                s.wait("Exportar", "Añadir fotos", timeout=UI_WAIT if not said else 45)
+            finally:
+                s.de_paso = None
             if said:
                 log(f"   (Luminar ya responde, tras {int(time.time() - t0)} s en blanco)")
             return
@@ -424,33 +434,60 @@ def _wait_ui(s, log: Log) -> None:
                 said = True
 
 
-LOST_CATALOG = ("no se ha encontrado el catalogo", "catalog not found", "no se puede encontrar el catalogo")
+LOST_CATALOG = ("no se ha encontrado el cat", "catalog not found", "no se puede encontrar el cat")      # («catálogc», «caté…»: la lectura los parte)
 
 
-def _lost_catalog(s, log: Log) -> bool:
+def _lost_catalog(s, log: Log, boxes=None) -> bool:
     """(11-dic-2026, prueba de 5 fotos) Si se borró el último catálogo que usó Luminar, al abrirse NO sale su ventana:
     sale un aviso pequeño «No se ha encontrado el catálogo Luminar… Crear nuevo catálogo… / Selecciona un Catálogo
     Diferente…» y se quedaba ahí hasta «Luminar no llegó a abrirse» (2:30 por intento, los 3 intentos). Ahora se pulsa
     «Crear nuevo catálogo» y se guarda uno de arranque en «Catálogos Luminar RawFlow» (el del evento se crea después,
-    como siempre). True = era ese aviso y se resolvió."""
+    como siempre). True = era ese aviso y se resolvió.
+    (31-dic-2026, evento de prueba) También sale DENTRO de su ventana grande, y ahí no se miraba: tres intentos de 96 s y el evento, parado. Pasa
+    siempre la primera vez tras llevar los catálogos a la carpeta de RawFlow. `boxes`: lo que ya se leyó (_wait_ui lo mira en cada lectura)."""
     from rawflow import core
     from rawflow import imagen_win as iw
+
+    def arranque() -> None:
+        catalog_dir().mkdir(parents=True, exist_ok=True)
+        start = core.unique_folder(catalog_dir() / "RawFlow arranque")
+        _save_as(s, start.parent / (start.name + ".luminarneo"))
+    if boxes is not None and not _dice_que_falta(boxes):
+        return False
+    if _sin_su_catalogo():                                 # (26-dic-2026) sin ratón ni leer la pantalla
+        log("   (Luminar no encuentra su último catálogo —se borró—: creo uno nuevo para que arranque)")
+        if _espera_a(s, lambda: _save_dialog_open(s), 8.0):
+            arranque()
+            return True
     try:
-        boxes = s.ocr()
+        boxes = s.ocr() if boxes is None else boxes
     except Exception:  # noqa: BLE001
         return False
-    text = " ".join(iw.norm(b["t"]) for b in boxes)
-    if not any(k in text for k in LOST_CATALOG):
+    if not _dice_que_falta(boxes):
         return False
-    btn = [b for b in boxes if "crear nuevo catalogo" in iw.norm(b["t"]) or "create new catalog" in iw.norm(b["t"])]
+    btn = [b for b in boxes if "crear nuevo cat" in iw.norm(b["t"]) or "create new cat" in iw.norm(b["t"])]
     if not btn:
         return False
     log("   (Luminar no encuentra su último catálogo —se borró—: creo uno nuevo para que arranque)")
     s.click_box(btn[0], after=1.5)
-    catalog_dir().mkdir(parents=True, exist_ok=True)
-    start = core.unique_folder(catalog_dir() / "RawFlow arranque")
-    _save_as(s, start.parent / (start.name + ".luminarneo"))
+    arranque()
     return True
+
+
+def _dice_que_falta(boxes) -> bool:
+    from rawflow.imagen_win import norm
+    text = " ".join(norm(b["t"]) for b in boxes)
+    return any(k in text for k in LOST_CATALOG)
+
+
+def _presentacion(w) -> bool:
+    """¿Es la pantalla de carga de Luminar? (31-dic-2026) Por su clase, no por su tamaño: en un monitor al 150 % mide 1092 px, pasaba por la ventana
+    principal (más de 900), se maximizaba ella y ya no se miraba si faltaba el catálogo."""
+    from rawflow import winscreen as ws
+    try:
+        return "splashscreen" in ws._class_of(w["hwnd"])
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _open(s, log: Log) -> None:
@@ -472,7 +509,7 @@ def _open(s, log: Log) -> None:
             raise iw.UIError("Cancelado.")
         wins = ws.windows(exe=EXE)
         big = [w for w in wins if w["rect"][2] > 900 or w["min"]]
-        if big and not any(w["rect"][2] < 900 and not w["min"] for w in wins):   # ya no está la pantalla de carga
+        if big and not any(w["rect"][2] < 900 and not w["min"] or _presentacion(w) for w in wins):   # ya no está la pantalla de carga
             break
         if wins and time.time() - t0 > 8 and not lost_done:
             lost_done = _lost_catalog(s, log)
@@ -518,7 +555,7 @@ def _blocked(boxes) -> str:
         return SIGN_IN_MSG
     # 7-dic-2026 (prueba completa, tras iniciar sesión): «Luminar está en modo de prueba · ya has activado tu licencia
     # en el número máximo de dispositivos · Administrar mi licencia / Continuar Prueba · 7 días restantes».
-    if "modo de prueba" in t or "continuar prueba" in t or "maximo de dispositivos" in t:
+    if any(k in t for k in ("modo de prueba", "continuar prueba", "maximo de dispositivos", "continue trial", "maximum number of devices")):
         return TRIAL_MSG
     return ""
 
@@ -529,7 +566,7 @@ def _signed_out(boxes) -> bool:
     "Archivo"» tres veces. Iniciar sesión lo hace la persona: se avisa claro y no se gastan los reintentos."""
     from rawflow.imagen_win import norm
     t = norm(" ".join(b["t"] for b in boxes))
-    return "continuar con email" in t or "introduce el correo" in t or "introdujiste al comprar" in t
+    return any(k in t for k in ("continuar con email", "introduce el correo", "introdujiste al comprar", "continue with email", "enter your email"))
 
 
 LUM_PROMO = ("luminar ultimate", "pasate a", "actualiza a", "hazte pro", "cyber monday", "rebajas", "% off",
@@ -894,10 +931,34 @@ def _save_as(s, path: Path) -> None:
     from rawflow import winscreen as ws
     # (11-dic-2026, probado: aquí NO vale escribir la ruta por mensaje como en el selector de carpetas de Imagen
     # —ws.dialog_accept—: el campo la mostraba, pero Luminar guardó con su nombre «Luminar Neo Catalog (1)»)
+    # (26-dic-2026, probado con Luminar 1.29 en un escritorio oculto) …letra a letra (typed) sí vale: guarda donde se le dice, con tildes y todo
+    # (1-ene-2027, recorrido real de las 04:25: Windows no atendió el primer «Guardar»; no se volvía a pedir, se miraba 30 s la ventana grande en vez del diálogo, y se
+    # perdía un intento del paso) Se pide varias veces; y a la tercera, el diálogo se cierra y se abre otro
+    from rawflow.pasos import luminar_directo as ld
+    visto = False
+    for k in range(5):
+        if s.should_stop():
+            raise iw.UIError("Cancelado.")
+        d = next(iter(ws.file_dialogs(EXE, ("guardar", "save"))), None)
+        if d is None:
+            if visto:
+                return                               # (lo aceptó, solo que tarde: que el catálogo esté vacío lo mira _new_catalog)
+            break
+        visto = True
+        if ws.dialog_accept(d["hwnd"], str(path), typed=True, twice=True):
+            return
+        if k == 2:
+            ws.dialog_cancel(d["hwnd"])
+            if not (ld.menu("main_menu_file_item", "main_menu_file_catalog_item", "main_menu_file_catalog_new_item") and _espera_a(s, lambda: _save_dialog_open(s), 8.0)):
+                iw.diag(s, "luminar-guardar-como")
+                raise iw.UIError("Luminar no volvió a abrir «Guardar como» para el catálogo nuevo.")
+        time.sleep(.5)
     t0 = time.time()
     while time.time() - t0 < 30:
-        w = s.window()
-        if w and "guardar" in iw.norm(w["title"]):
+        w = next((v for v in ws.windows(exe=EXE) if "guardar" in iw.norm(v["title"])), None)
+        if w is None and visto:
+            return
+        if w:
             ws.activate(w["hwnd"], maximize=False)
             time.sleep(0.8)
             if not s.find("Nombre de archivo", boxes=s.ocr()):
@@ -945,12 +1006,78 @@ def _save_dialog_open(s) -> bool:
         return False
 
 
+def _menu_directo(*ids: str) -> bool:
+    """(26-dic-2026, el usuario: «ya no quiero que use mi mouse y teclado») El menú de Luminar por su accesibilidad: cada opción, por su nombre interno
+    (main_menu_file_item…), sin ratón, sin teclado y sin que Luminar esté delante. Antes había que pasear el puntero por él, y un clic de la persona en
+    su monitor lo cerraba. False: este Luminar no se deja (entonces, como siempre)."""
+    import os
+
+    from rawflow.sistema import uia
+    if not uia.OK or os.environ.get("RAWFLOW_SIN_MANOS") == "0":
+        return False
+    logo = None
+    try:
+        logo = uia.con_id(EXE, "topbar_menu_toggle")
+        if logo is None or not logo.marca(True):
+            return False
+        if uia.espera(lambda: uia.con_id(EXE, ids[0]), 1.5) is None:      # (31-dic-2026) cerrado con Esc se queda marcado sin estarlo: otra vez
+            logo.marca(False)
+            logo.marca(True)
+        from rawflow.pasos import luminar_directo as ld
+        c = ld.despliega(*ids)
+        if c is None or not c.vivo or not c.pulsa():
+            raise LookupError(ids[-1])
+        return True
+    except Exception:  # noqa: BLE001
+        try:
+            if logo is not None:
+                logo.marca(False)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
+def _sin_su_catalogo() -> bool:
+    """(26-dic-2026) Borrado o movido el último catálogo, Luminar se abre con «No se ha encontrado el catálogo» y nada más: ni menú ni ventana. Su botón
+    «Crear nuevo catálogo…» es justo lo que hace falta aquí."""
+    import os
+
+    from rawflow.sistema import uia
+    if not uia.OK or os.environ.get("RAWFLOW_SIN_MANOS") == "0":
+        return False
+    try:
+        b = uia.con_id(EXE, "message_box_yes_btn")
+        return b is not None and "cat" in b.nombre.lower() and b.pulsa()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _espera_a(s, que, seg: float) -> bool:
+    from rawflow import imagen_win as iw
+    t0 = time.time()
+    while time.time() - t0 < seg:
+        if s.should_stop():
+            raise iw.UIError("Cancelado.")
+        if que():
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def _open_save_dialog(s) -> None:
     """Archivo → Catálogo → Nuevo… hasta que aparezca «Guardar como». (10-dic-2026, «Boda - 9 dic 2026» con la 4.97:
     la persona veía una película en Chrome en el otro monitor; su clic cerró el menú de Luminar justo al pulsar
     «Nuevo…», el diálogo no salió, se esperaron 30 s y se gastó un intento del paso. Ahora: si no sale en 12 s y la
     persona usaba el PC, se espera a que pare y se repite el menú, sin gastar intentos.)"""
     from rawflow import imagen_win as iw
+    from rawflow.pasos import luminar_directo as ld
+    for _ in range(3):                                 # (1-ene-2027) una orden perdida o un menú que se cierra solo no es para pasar al ratón
+        if not (_sin_su_catalogo() or ld.menu("main_menu_file_item", "main_menu_file_catalog_item", "main_menu_file_catalog_new_item")):
+            break
+        if _espera_a(s, lambda: _save_dialog_open(s), 8.0):
+            return
+    if _save_dialog_open(s):
+        return
     told, other = 0.0, 0
     for _ in range(SAVE_DIALOG_TRIES):
         if s.should_stop():
@@ -1021,6 +1148,15 @@ def _select_all(s) -> None:
     time.sleep(1.0)
 
 
+def _aplica(s, log: Log) -> None:
+    """(31-dic-2026) Por su nombre, con un solo clic de verdad (luminar_directo); si este Luminar no se deja, como siempre."""
+    from rawflow.pasos import luminar_directo as ld
+    log(f"Luminar: aplicando «{PRESET}»…")
+    if not ld.preajuste(s, PRESET):
+        _select_all(s)
+        _apply_preset(s, log)
+
+
 def _apply_preset(s, log: Log, name: str | None = None) -> None:
     """Pestaña Preajustes (barra derecha) → Mis Preajustes → el preajuste (con las fotos seleccionadas)."""
     from rawflow import imagen_win as iw
@@ -1053,7 +1189,6 @@ def _apply_preset(s, log: Log, name: str | None = None) -> None:
     if not item:
         iw.diag(s, "luminar-preajuste")
         raise iw.UIError(f"No encuentro el preajuste «{name}» en Mis preajustes de Luminar.")
-    log(f"Luminar: aplicando «{name}»…")
     s.click_box(item[0], after=1.0)
     from rawflow import winscreen as ws                    # 4.65: hasta que la foto deja de cambiar (1-3 s; antes 3 fijos)
     ws.wait_stable(s.rect, min_s=1.0, max_s=2.0, settle=0.8, should_stop=s.should_stop)
@@ -1114,24 +1249,45 @@ def _acciones_walk(s, item: str) -> None:
 def _sync_all(s, n: int, log: Log) -> None:
     """Los ajustes de la foto activa (con el preajuste) a TODAS: Copiar Ajustes → todas seleccionadas → Pegar
     Ajustes (como en el video del usuario). Espera a que termine «Pegando ajustes»."""
-    from rawflow import imagen_win as iw
+    from rawflow.pasos import luminar_directo as ld
     log(f"Luminar: copiando «{PRESET}» a las {n:,} fotos…")
-    _acciones(s, "Copiar Ajustes")
-    _select_all(s)
-    _acciones(s, "Pegar Ajustes")
+    solo = ld.copia_y_pega(n)
+    if not solo:
+        _acciones(s, "Copiar Ajustes")
+        _select_all(s)
+        _acciones(s, "Pegar Ajustes")
+    # (1-ene-2027) Ni una vez «Pegando ajustes…»: o fue un suspiro o la orden se perdió, y entonces se exportaba la boda entera sin CINEMA para notarlo al
+    # final. Pegar lo mismo otra vez no cambia nada.
+    for _ in range(5 if n >= 40 else 1):               # (con 40 o más tarda lo bastante para verse)
+        if _pegando(s, n) or not solo or ld.ocupado():
+            return
+        if not ld.pega():
+            if n < 40:                                 # (pocas: si no se pegó, se ve al comparar lo exportado y se repite en segundos)
+                return
+            _acciones(s, "Pegar Ajustes")
+            break
+    _pegando(s, n)
+
+
+def _pegando(s, n: int) -> bool:
+    """Espera a que acabe «Pegando ajustes…». ¿Se llegó a ver?"""
+    from rawflow import imagen_win as iw
+    vio = False
     t0 = time.time()
-    time.sleep(2)
+    time.sleep(.4)                                         # (1-ene-2027) antes 2 s: con pocas fotos ya había acabado y se tomaba por una orden perdida
     # 25-nov-2026 (revisión): salía a la PRIMERA lectura sin «pegando» (el OCR la falla a veces, o Luminar aún no la
-    # dibujó): ahora hacen falta 3 lecturas seguidas sin ella (alternando tamaño), y se mira si pulsaron «Parar».
+    # dibujó): ahora hacen falta 4 lecturas seguidas sin ella (alternando tamaño), y se mira si pulsaron «Parar».
     quiet, j = 0, 0
-    while time.time() - t0 < max(60, n * 1.5) and quiet < 3:     # mientras se ve «Pegando ajustes…»
+    while time.time() - t0 < max(60, n * 1.5) and quiet < 4:     # mientras se ve «Pegando ajustes…»
         if s.should_stop():
             raise iw.UIError("Cancelado.")
         busy = any("pegando" in iw.norm(b["t"]) for b in s.ocr(scale=2 if j % 2 else 1))
+        vio = vio or busy
         j += 1
         quiet = 0 if busy else quiet + 1
         time.sleep(1)
     time.sleep(2)
+    return vio
 
 
 def _changed(src: Path, out: Path, min_diff: float = 2.0) -> tuple[int, list[str]]:
@@ -1243,12 +1399,10 @@ def _menu_all(boxes: list[dict], ocr=None) -> bool:
     return False
 
 
-def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=lambda f: None) -> int:
-    """Exportar → «JPEG · 100 % de calidad» → carpeta `out`. Espera a que estén las `n` fotos enteras."""
+def _abre_exportar(s, n: int, log: Log, should_stop) -> None:
+    """Todas elegidas y Exportar → «JPEG · 100 % de calidad», leyendo la pantalla y con el ratón (si luminar_directo no pudo)."""
     import re
     from rawflow import imagen_win as iw
-    out.mkdir(parents=True, exist_ok=True)
-    before = {p.name for p in _jpgs(out)}
     for _ in range(3):
         _select_all(s)
         s.tap("Exportar", exact=True, timeout=15, region=(0.85, 0, 0.97, 0.06), after=1.5)
@@ -1294,11 +1448,28 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
     if not q:
         iw.diag(s, "luminar-exportar")
         raise iw.UIError("No encuentro «JPEG · 100 % de calidad» en Exportar de Luminar.")
-    log(f"Luminar: exportando {n:,} JPEG (100 %) a «{out.name}»…")
     s.click_box(min(q, key=lambda b: b["y"]), after=1.5)
+
+
+def paciencia(n: int, k: int, lleva: float) -> float:
+    """Los segundos sin ninguna foto nueva que se le aguantan a Luminar exportando. (1-ene-2027) Con su ritmo ya visto (`lleva` s entre la primera y la última
+    de `k`), 60 veces lo que tarda una, y nunca menos de 5 min: con una boda de 800 eran 40 minutos parado antes de darse cuenta."""
+    de_siempre = max(180.0, 30.0 + n * 3)
+    return min(de_siempre, max(300.0, 60 * lleva / (k - 1))) if k >= 5 else de_siempre
+
+
+def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=lambda f: None) -> int:
+    """Exportar → «JPEG · 100 % de calidad» → carpeta `out`. Espera a que estén las `n` fotos enteras."""
+    from rawflow import imagen_win as iw
+    from rawflow.pasos import luminar_directo as ld
+    out.mkdir(parents=True, exist_ok=True)
+    before = {p.name for p in _jpgs(out)}
+    if not ld.exporta(s, n):
+        _abre_exportar(s, n, log, should_stop)
+    log(f"Luminar: exportando {n:,} JPEG (100 %) a «{out.name}»…")
     iw._pick_folder(s, out)
     t0, last, last_t = time.time(), -1, time.time()
-    first_t = t0
+    first_t, mira_t, muerto = t0, t0, 0
     while True:                                      # hasta que estén todas y ninguna esté a medio escribir
         if should_stop():
             raise iw.UIError("Cancelado.")
@@ -1323,7 +1494,11 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
             _settled(fs)                             # la última termina de escribirse (antes 3 s fijos)
             _whole(fs, log, should_stop)             # (14-dic-2026) y TODAS enteras, no solo quietas 3 s
             return len(_jpgs(out))
-        if time.time() - last_t > max(180, 30 + n * 3):
+        if time.time() - mira_t > 8:                 # (1-ene-2027) si Luminar se cerró, se sabe ya: en una boda de 800 se le esperaba 40 minutos
+            mira_t, muerto = time.time(), 0 if iw._running(s.exe) or s.main_window() else muerto + 1
+            if muerto > 1:
+                raise iw.UIError(f"Luminar se cerró mientras exportaba ({k} de {n}).")
+        if time.time() - last_t > paciencia(n, k, last_t - first_t):
             iw.diag(s, "luminar-exportando")
             raise iw.UIError(f"Luminar dejó de exportar ({k} de {n}).")
         time.sleep(1.5)
@@ -1331,6 +1506,7 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
 
 def _add_folder(s, src: Path, n: int, log: Log) -> None:
     from rawflow import imagen_win as iw
+    from rawflow.pasos import luminar_directo as ld
     log(f"Luminar: añadiendo las {n:,} fotos de «{src.name}»…")
     from rawflow import winscreen as ws
     picker = lambda: [w for w in ws.windows(exe=s.exe)                                 # noqa: E731
@@ -1343,6 +1519,8 @@ def _add_folder(s, src: Path, n: int, log: Log) -> None:
         # mandar el atajo; ahora se vuelve a traer delante y se intenta otra vez.
         if picker():
             break
+        if not intento and any(ld.menu("main_menu_file_item", "main_menu_file_add_folder_item") and _espera_a(s, picker, 8.0) for _ in range(3)):
+            break                                    # (26-dic-2026) sin ratón ni teclado; si no, el atajo de siempre
         try:
             s.front(force=True)                      # (26-nov-2026: front da UIError si no queda delante; aquí
         except iw.UIError:                           # ya hay sus propios reintentos)

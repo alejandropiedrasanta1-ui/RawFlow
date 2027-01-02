@@ -182,10 +182,14 @@ class Toast(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(16, 10, 12 if action else 18, 10)
         lay.setSpacing(10)
-        ic = QLabel()
         try:
-            from rawflow.ui.iconos import qta
-            ic.setPixmap(qta.icon(icon or self.ICONS.get(kind, "ph.info"), color=c).pixmap(18, 18))
+            if T.NUEVA and not icon:               # (31-dic-2026) en la interfaz nueva, el icono se dibuja solo
+                from rawflow.ui.isla_piezas import Firma
+                ic = Firma(kind if kind in self.ICONS else "info", c)
+            else:
+                from rawflow.ui.iconos import qta
+                ic = QLabel()
+                ic.setPixmap(qta.icon(icon or self.ICONS.get(kind, "ph.info"), color=c).pixmap(18, 18))
             lay.addWidget(ic)
         except Exception:  # noqa: BLE001
             pass
@@ -316,9 +320,12 @@ class Toast(QWidget):
         return live.index(self) if self in live else 0
 
     def _target_y(self) -> int:
+        """(31-dic-2026) Detrás de los que ya están, con lo que mide cada uno: se contaba la altura de este, y uno corto detrás de otro de
+        varias líneas salía encima de él."""
+        antes = Toast._de(self.host)[:self._slot()]
         if T.NUEVA:
-            return 14 + self._slot() * (self.height() + 8)
-        return self.host.height() - 70 - self.height() - self._slot() * (self.height() + 10)
+            return 14 + sum(t.height() + 8 for t in antes)
+        return self.host.height() - 70 - self.height() - sum(t.height() + 10 for t in antes)
 
     def _place(self):
         try:
@@ -690,6 +697,28 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.47": ["RawFlow entero en una sola carpeta, en el disco que elijas. Ahí van también tus eventos, en «EVENTOS».",
+             "El instalador descarga la IA él solo (hasta 26 GB). Puedes dejarla para después: al volver a abrirlo, sigue donde iba.",
+             "Al acabar, el instalador comprueba pieza por pieza que quedó todo y que funciona; si algo falla, lo repara al abrirlo otra vez.",
+             "En el Mac, igual: ya no va a Aplicaciones. Eliges el disco y todo queda junto.",
+             "El instalador te avisa si en ese disco ya no cabría una boda, y al mudar de disco dice cuánto falta.",
+             "Mientras descarga la IA ves cada pieza, y si algo no queda bien, «Reparar» lo arregla ahí mismo.",
+             "⚙ › Programas busca de verdad las versiones nuevas de Imagen y Retouch4me, y las pone con «Actualizar».",
+             "También para el Mac: la interfaz nueva, las caras en tus fotos y la IA local, otra vez en Ajustes.",
+             "En cada paso ves las fotos de ese evento, también si lo sigues otro día sin la memoria puesta.",
+             "El nombre ya lleva la fecha de la boda, sacada de las fotos, y no la del día en que las copias.",
+             "Cada paso termina a su manera, y su ✓ vuela a la barra. Al acabar, ves en qué se fue la noche.",
+             "RawFlow maneja Imagen, Bridge y Luminar sin tu ratón ni tu teclado; si alguno no obedece, espera a que hagas una pausa.",
+             "Imagen cambió sus botones de descarga el 31 de diciembre: RawFlow ya conoce los nuevos y los de antes.",
+             "Nada se pone delante de la pantalla de proceso, y tus ventanas no se cuelan en su monitor.",
+             "Retouch4me y Luminar enseñan el antes y el después de verdad, y cada foto apartada dice por qué.",
+             "Modo selección, en grande: cada foto apartada dice por qué, y al final ves el evento entero, con las buenas a color.",
+             "Pasos y Programas enseñan en tu foto lo que hace cada uno, y en Programas ves su versión.",
+             "Al acabar sale «Revisar», para recuperar alguna de las apartadas: se escondía nada más aparecer.",
+             "La cola enseña la foto de cada evento. Y si algo se para, tu foto sigue ahí, con lo que pasó debajo.",
+             "Con un solo monitor, «Fotos malas» sale delante: se abría debajo y el evento esperaba dos minutos.",
+             "Si se va la luz mientras cambias RawFlow de disco, al volver sigue donde iba y no olvida ningún evento.",
+             "Arreglado en el Mac: «Parar» desaparecía durante el evento, y «Permisos» no cabía en pantallas pequeñas."],
     "5.46": ["Interfaz nueva, en blanco y negro: tu foto en grande y una pieza negra que cambia de forma. La de siempre sigue en ⚙ › General.",
              "Instalador nuevo: eliges el disco o la carpeta, y ahí va todo RawFlow, también la IA y los ajustes. Nada queda fuera.",
              "Cada paso enseña en tu foto lo que está haciendo: la lupa de DxO, el encuadre de Imagen, la luz de Luminar…",
@@ -961,7 +990,8 @@ def _embedded_jpeg(path, side: int):
     escala (rápido: el decodificador reduce al leer). None si no hay."""
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize
     from PySide6.QtGui import QImageReader
-    with open(path, "rb") as f:
+    from rawflow import core
+    with open(path, "rb", opener=core.sin_estorbar) as f:
         data = f.read(8 * 1024 * 1024)
     best, best_w, i = None, 0, 0
     for _ in range(16):                                    # (como mucho 16 candidatos: no se recorre todo)

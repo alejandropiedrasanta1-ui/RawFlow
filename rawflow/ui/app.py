@@ -45,7 +45,6 @@ SPACE_MARGIN = 10 * 1024 ** 3
 
 
 IMAGEN_APP = Path("/Applications/ImagenAI.app")
-ARAMS_APP = Path("/Applications/Retouch4me Arams.app")
 
 
 # ==========================================================================
@@ -1367,6 +1366,7 @@ class MainWindow(QMainWindow):
         self._pend_no: set = set()                 # eventos a medias que dejaste con «Proyecto nuevo»: sus fotos, para otro
         self._event_queue: list = []               # los demás eventos de una memoria que traía varios, esperando su turno
         self._next_due = False                     # va a empezar uno de esos: entre uno y otro no se empieza nada más
+        self._tras_obras = None                    # el evento que espera a que acabe una instalación de ⚙ › Programas (_run)
         self._off_wish = False                     # «Apagar la PC al terminar»: al acabar el ÚLTIMO de los que van seguidos
         self._off_due = False                      # acabó bien y toca apagar (cuando no venga nada detrás)
         self._off_box = None                       # la tarjeta de «se apaga en 60 s», con el apagado ya programado
@@ -1563,7 +1563,8 @@ class MainWindow(QMainWindow):
                                    "quieres, Gemma 4) para apartar mejor las fotos movidas o desenfocadas.")
         self.btn_ia_mac.clicked.connect(self._ia_mac)
         self.ia_mac_dialog = None
-        self.btn_ia_mac.hide()                           # (18-dic-2026, «elimina eso») fuera del menú del engranaje
+        if core.SYSTEM != "Darwin":                      # (18-dic-2026, «elimina eso») fuera de Ajustes. (26-dic-2026, «sí, solo en el Mac»)
+            self.btn_ia_mac.hide()                       # allí es la única forma de instalarla, y desde la 5.33 no se podía
         self.btn_perms = QPushButton("Permisos", objectName="chipButton")
         self.btn_perms.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_perms.clicked.connect(self._show_permissions)
@@ -1583,7 +1584,8 @@ class MainWindow(QMainWindow):
         self.btn_imagen.clicked.connect(self._config_imagen)
         # (4-dic-2026) si algo falla (sobre todo en el Mac): un .zip con todo para arreglarlo sin estar delante
         self.btn_report = dibujos.Loseta("paquete", "Informe .zip")
-        self.btn_report.setToolTip("Un .zip en el Escritorio con todo lo necesario para arreglarlo (sin fotos ni claves)")
+        from rawflow import informe
+        self.btn_report.setToolTip(f"Un .zip {informe.donde()} con todo lo necesario para arreglarlo (sin fotos ni claves)")
         self.btn_report.clicked.connect(self._make_report)
         # (5.00, «mejora los logs para solo copiarlos y mandarte el reporte») el reporte en texto, para pegarlo
         self.btn_copy_report = dibujos.Loseta("reporte", "Copiar reporte")
@@ -1713,9 +1715,10 @@ class MainWindow(QMainWindow):
         self.name_edit.setObjectName("lobbyName")
         self.name_edit.setFont(font(26, QFont.Weight.DemiBold))
         self.name_edit.setAcceptDrops(False)        # soltar una carpeta encima no escribe su ruta en el nombre
-        self.auto_name = core.date_name()          # se actualiza solo si cambia el día y no lo editaste
+        self.auto_name = core.date_name()          # la fecha que pone RawFlow: la de las fotos (_pon_fecha); la tuya no se toca
+        self._fecha_a_mano = ""
         self.name_edit.setPlaceholderText(core.date_name())
-        self.name_edit.setToolTip("Ya lleva la fecha de hoy. Puedes añadir algo (ej. «Ana y Luis») o empezar así.")
+        self.name_edit.setToolTip("Ya lleva la fecha del evento. Puedes añadir algo (ej. «Ana y Luis») o empezar así.")
         if os.environ.get("RAWFLOW_EVENTO", "").strip():          # prueba: nombre del evento (no se guarda)
             self.name_edit.setText(os.environ["RAWFLOW_EVENTO"].strip())
         self.name_edit.textChanged.connect(self._sync_kind)
@@ -2035,12 +2038,14 @@ class MainWindow(QMainWindow):
             return                                  # durante el proceso manda la pantalla de proceso
         if self.sel_mode():                         # (7-dic-2026) Modo selección: solo «arrastra tu carpeta»
             cv = self.cullview
-            if (any(w.isVisible() for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn,
-                                            self.bad_btn)) or cv.isVisibleTo(self) != bool(cv.phase)):
+            # (1-ene-2027) «Revisar descartadas» se escondía en cuanto salía: nadie lo llegó a ver
+            revisar = cv.phase == "result" and bool(getattr(self, "_cull_folders", None))
+            if (any(w.isVisible() for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn)) or self.bad_btn.isVisibleTo(self) and not revisar
+                    or cv.isVisibleTo(self) != bool(cv.phase)):
                 self._scene_fade()                  # (14-dic-2026) cambia la escena: fundido, no salto
-            for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.bad_btn,
-                      self.queue_btn):
+            for w in (self.go, self.lobby_bar, self.retry, self.new_btn, self.open_btn, self.queue_btn):
                 w.setVisible(False)
+            self.bad_btn.setVisible(revisar)
             cv.setVisible(bool(cv.phase))
             self.sel_dibujo.setVisible(not cv.phase)
             self.lobby_title.setText(f"Analizando «{cv.label}»" if cv.phase == "scan" else
@@ -2142,7 +2147,8 @@ class MainWindow(QMainWindow):
         hl.setSpacing(12)
         self.menu_wheel = dib.Engrane(26)
         hl.addWidget(self.menu_wheel, 0, Qt.AlignmentFlag.AlignVCenter)
-        hl.addWidget(QLabel("Ajustes", objectName="setTitle"), 1)
+        self.menu_rotulo = QLabel("Ajustes", objectName="setTitle")
+        hl.addWidget(self.menu_rotulo, 1)
         # (21-dic-2026) buscador: filtra las filas de todas las pestañas a la vez (Ctrl+F)
         self.menu_search = QLineEdit(objectName="setSearch")
         self.menu_search.setPlaceholderText("Buscar   " + key_label("Ctrl+F"))
@@ -2387,6 +2393,9 @@ class MainWindow(QMainWindow):
             n = QLabel(name)
             n.setProperty("rf_extra", "font-size:15px; font-weight:600;")
             n.setStyleSheet(f"color:{T.TEXT}; font-size:15px; font-weight:600;")
+            n.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)     # (todas miden lo mismo: si no, al encoger, cada barra saldría distinta)
+            n.ensurePolished()
+            n.setMinimumWidth(max(n.fontMetrics().horizontalAdvance(f"{STEPS[k_][0]}  · no disponible aquí") for k_ in (STEP_SEL, STEP_LUM)) + 2)
             r.addWidget(n, 1)
             tl = self.menu_times[i] = dib.Tiempo()     # (4.81, mejora 25) lo que suma de tiempo
             r.addWidget(tl, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2442,8 +2451,10 @@ class MainWindow(QMainWindow):
         row(cl, "Imagen AI", "Su perfil, el tipo de foto y la clave: con su app y Bridge, o por internet.", self.btn_imagen, "ajustar",
             ve=False)
         if core.SYSTEM == "Darwin":
-            for b, d_ in ((self.btn_perms, "permiso"), (self.btn_vm, "maquina")):
-                row(cl, b.text(), "", b, d_, ve=False)
+            for b, d_, que in ((self.btn_ia_mac, "mirar", "Las mismas que en Windows: apartan mejor las movidas y las desenfocadas."),
+                               (self.btn_perms, "permiso", "Lo que macOS tiene que dejarle a RawFlow para manejar los programas."),
+                               (self.btn_vm, "maquina", "Un Windows dentro del Mac, para los programas que solo hay allí.")):
+                row(cl, b.text(), que, b, d_, ve=False)
         self.opt_widgets, self.opt_filas = {}, {}
 
         def option_row(cl_: QVBoxLayout, o) -> None:
@@ -3027,6 +3038,7 @@ class MainWindow(QMainWindow):
         m.show()
         self._glide(False)
         if not quieto:
+            self._engrane_sube()
             a = self._menu_asoma = QPropertyAnimation(m, b"windowOpacity", m)
             a.setDuration(260)
             a.setStartValue(0.0)
@@ -3044,6 +3056,23 @@ class MainWindow(QMainWindow):
             self._pc_load()
         elif self.menu_stack.currentWidget() is self.menu_tabs.get("pasos", (None, None))[1]:
             self._pasos_despiertan(420)
+
+    def _engrane_sube(self) -> None:
+        """El engranaje de la barra, rodando hasta el título de Ajustes (lo dibuja la isla, debajo de esta ventana, que aún no se ve)."""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPainter, QPixmap
+        rueda, rot = self.menu_wheel, self.menu_rotulo
+        g = self.devicePixelRatioF()
+        ancho = min(rot.width(), rot.sizeHint().width() + 4)
+        pm = QPixmap(round(ancho * g), round(rot.height() * g))
+        pm.setDevicePixelRatio(g)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setFont(rot.font())
+        p.setPen(QColor(T.TEXT))
+        p.drawText(QRect(0, 0, ancho, rot.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, rot.text())
+        p.end()
+        self.isla.vuela_engrane(rueda.mapToGlobal(rueda.rect().center()), rueda.width(), rueda._pm, pm, QRect(rot.mapToGlobal(QPoint(0, 0)), rot.size().boundedTo(QSize(ancho, rot.height()))))
 
     def _steps_all_on(self):
         """(21-dic-2026) «Encender todos»: los pasos apagados vuelven (los que este equipo puede hacer)."""
@@ -3171,12 +3200,14 @@ class MainWindow(QMainWindow):
         p = make_report(self)
         self._log(f"Informe para soporte: «{p}»" if p else "⚠ No se pudo crear el informe para soporte.")
         if p:
-            ux.toast(self.centralWidget(), "Informe para soporte en el Escritorio.", "ok")
+            from rawflow import informe
+            ux.toast(self.centralWidget(), f"Informe para soporte {informe.donde()}.", "ok")
             self.btn_report.hecho()
 
     def _sync_menu(self):
         """Interruptores = pasos guardados; resumen en el menú y aviso junto al engranaje si hay alguno apagado."""
         running = bool(self.pipe and self.pipe.isRunning())
+        sin = set(self.steps_off)                       # (1-ene-2027, visto en un Mac sin Luminar) los que no se harán: apagados o imposibles aquí; decía «8 de 8»
         for i, (sw, n) in getattr(self, "menu_switches", {}).items():
             sw.blockSignals(True)
             sw.setChecked(i not in self.steps_off)
@@ -3185,6 +3216,7 @@ class MainWindow(QMainWindow):
             gone = ((i == STEP_SEL and not getattr(self, "sel_engine", "x"))  # este equipo no puede (falta su motor)
                     or (i == STEP_LUM and core.SYSTEM == "Darwin" and not luminar_on()))   # Mac sin Luminar
             if gone:
+                sin.add(i)
                 sw.blockSignals(True)
                 sw.setChecked(False)
                 sw._step(0.0)
@@ -3194,10 +3226,10 @@ class MainWindow(QMainWindow):
                                      "  · lo hace RawFlow" if i == STEP_IMG and editor() == "rawflow" else ""))
             self._fade_color(n, T.FAINT if i in self.steps_off or gone else T.TEXT)   # (4.81, mejora 26) suave
         est = getattr(self, "_lobby_est", None) or []
-        vale = [est[i] if i < len(est) and i not in self.steps_off else 0 for i in range(len(STEPS))]
+        vale = [est[i] if i < len(est) and i not in sin else 0 for i in range(len(STEPS))]
         noche, tope = sum(vale) or 1, max(vale)
         for i, tl in getattr(self, "menu_times", {}).items():      # (4.81, mejoras 24 y 25) icono y tiempo de cada paso
-            off_i = i in self.steps_off
+            off_i = i in sin
             self.menu_icons[i].enciende(not off_i, False)
             tl.pon(sum(vale[:i]) / noche, vale[i] / noche, self._short_time(vale[i]) if vale[i] >= 20 else "", 0 < vale[i] == tope)
             num_ = self.menu_nums[i]
@@ -3206,7 +3238,7 @@ class MainWindow(QMainWindow):
                 num_.style().unpolish(num_)
                 num_.style().polish(num_)
         if hasattr(self, "menu_camino"):
-            self.menu_camino.pon(self.steps_off)
+            self.menu_camino.pon(sin)
         if hasattr(self, "editor_switch"):
             rf = editor() == "rawflow"
             self.editor_switch.blockSignals(True)
@@ -3239,7 +3271,7 @@ class MainWindow(QMainWindow):
             self._menu_badges()
         if hasattr(self, "steps_stat_on"):
             tot = getattr(self, "_lobby_total", 0.0)
-            self.steps_stat_on.setText(f"{len(STEPS) - len(off)} de {len(STEPS)}")
+            self.steps_stat_on.setText(f"{len(STEPS) - len(sin)} de {len(STEPS)}")
             self.steps_stat_time.setText(approx(tot) if tot else "—")
             self.steps_stat_editor.setText("RawFlow" if editor() == "rawflow" else "Imagen AI")
             if hasattr(self, "btn_steps_all"):
@@ -3278,11 +3310,14 @@ class MainWindow(QMainWindow):
         return bool(self.pipe is not None and self.pipe.isRunning()) or bool(getattr(self, "_next_due", False))
 
     def _focus_name(self):
-        """(mejora 4) El cursor ya está en el nombre, al final: se escribe sin pulsar antes."""
+        """(mejora 4) El cursor ya está en el nombre, al final: se escribe sin pulsar antes. (31-dic-2026) Si ya habías escrito, se queda donde
+        lo tengas: esto llega 0,4 s después de abrir y se lo llevaba al final."""
         try:
             if self.name_edit.isVisible() and self.name_edit.isEnabled() and not self._busy():
+                escribe = self.name_edit.hasFocus() or self.name_edit.text().strip() != self.auto_name
                 self.name_edit.setFocus(Qt.FocusReason.OtherFocusReason)
-                self.name_edit.end(False)
+                if not escribe:
+                    self.name_edit.end(False)
         except RuntimeError:
             pass
 
@@ -3325,7 +3360,7 @@ class MainWindow(QMainWindow):
         d = CardDialog(self, f"Lo nuevo de RawFlow {__version__}", "<br>".join(parts), "ok", "Entendido", None,
                        detail.strip())
         d.body.setTextFormat(Qt.TextFormat.RichText)
-        d.body.setMaximumWidth(620)
+        d.body.setFixedWidth(560)
         self._news_dlg = d
         d.open()
 
@@ -3353,7 +3388,7 @@ class MainWindow(QMainWindow):
         self._hide_result()
         self.open_btn.hide()
         self.bad_btn.hide()
-        self.name_edit.setText(core.date_name() + " ")
+        self._nombre_limpio()
         self._update_summary()
         self._sync_actions()
         self._focus_name()
@@ -3417,7 +3452,7 @@ class MainWindow(QMainWindow):
         _, rest = self._split_kind(text)
         m = self.DATE_RE.match(rest)
         suffix = (rest[m.end():] if m else rest).strip(" -")
-        if not suffix or suffix == core.date_name():
+        if not suffix or suffix in (core.date_name(), self.auto_name):
             return
         lst = [suffix] + [x for x in self._recent_names() if x.lower() != suffix.lower()]
         self.settings.setValue("nombres_recientes", lst[:30])
@@ -3447,7 +3482,7 @@ class MainWindow(QMainWindow):
         """(9-dic-2026, propuesta 3 «Atajos primero») Encima del mes, tres botones para los casos de siempre:
         Ayer, Sábado y Domingo (los últimos antes de hoy). Hoy no lleva botón: ya sale elegido al abrir."""
         from PySide6.QtWidgets import QCalendarWidget
-        pop = self._cal_pop = QFrame(self, objectName="calPop")
+        pop = self._cal_pop = QFrame(self, objectName="calVentana" if T.NUEVA else "calPop")
         pop.setWindowFlags(Qt.WindowType.Popup)
         pop.setStyleSheet(f"""
             QFrame#calPop {{ background-color: {T.SURFACE_2}; border: 1px solid {T.BORDER_HI}; }}
@@ -3461,14 +3496,19 @@ class MainWindow(QMainWindow):
         if T.NUEVA:                                # (26-dic-2026) otra pieza negra, y el día elegido, un círculo blanco
             pop.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
             pop.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            pop.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             pop.setStyleSheet(pop.styleSheet() + f"""
                 QFrame#calPop {{ background-color: {T.BG}; border: none; border-radius: 30px; }}
                 QPushButton#calQuick {{ background-color: {T.SURFACE_2}; border: none; border-radius: 18px; }}
                 QLabel#calQuickTop {{ font-weight: 500; }}
                 QFrame#calSep {{ background-color: transparent; }}
             """)
-        lay = QVBoxLayout(pop)
+        caja = pop
+        if T.NUEVA:                                # (31-dic-2026) a una ventana transparente Qt no le pinta el fondo de su hoja de estilo: los
+            fuera = QVBoxLayout(pop)               # atajos y el mes salían sueltos sobre la foto. El fondo, en una pieza de dentro
+            fuera.setContentsMargins(0, 0, 0, 0)
+            caja = QFrame(objectName="calPop")
+            fuera.addWidget(caja)
+        lay = QVBoxLayout(caja)
         lay.setContentsMargins(*((18, 18, 18, 14) if T.NUEVA else (12, 12, 12, 4)))
         lay.setSpacing(8)
         row = QHBoxLayout()
@@ -3532,7 +3572,8 @@ class MainWindow(QMainWindow):
         off.setForeground(QColor(self.CAL_OFF))
         for k in range(1, 46):
             cal.setDateTextFormat(today.addDays(k), off)
-        cal.setSelectedDate(today)
+        puesta = self._fecha_puesta()              # (31-dic-2026: se abría siempre en hoy, aunque el nombre dijera otro día)
+        cal.setSelectedDate(QDate(puesta.year, puesta.month, puesta.day) if puesta else today)
         pop.adjustSize()
         g = self.date_btn.mapToGlobal(self.date_btn.rect().bottomLeft())
         scr = (self.screen() or QApplication.primaryScreen()).availableGeometry()
@@ -3581,7 +3622,7 @@ class MainWindow(QMainWindow):
         import datetime as _dt
         if getattr(self, "_cal_pop", None) is not None:
             self._cal_pop.hide()
-        new = core.date_name(_dt.date(qd.year(), qd.month(), qd.day()))
+        new = self._fecha_a_mano = core.date_name(_dt.date(qd.year(), qd.month(), qd.day()))
         kind, rest = self._split_kind(self.name_edit.text())
         m = self.DATE_RE.match(rest)
         rest2 = (new + rest[m.end():]) if m else (new + " " + rest.lstrip())
@@ -3590,6 +3631,66 @@ class MainWindow(QMainWindow):
         self.name_edit.setText(f"{kind} - {rest2}" if kind else rest2)
         self.name_edit.setFocus()
         self.name_edit.end(False)
+
+    # ------------------------------------------------------------ la fecha del nombre, de las fotos (31-dic-2026, nucleo/fecha.py)
+    def _fecha_puesta(self):
+        """El día que dice ahora el nombre (None si no lleva)."""
+        from rawflow.nucleo import fecha
+        m = self.DATE_RE.match(self._split_kind(self.name_edit.text())[1])
+        return fecha.de_texto(m.group(0)) if m else None
+
+    def _nombre_limpio(self) -> None:
+        """El nombre, para otro evento: solo la fecha (la de hoy, hasta que haya fotos que digan otra)."""
+        self.auto_name, self._fecha_a_mano = core.date_name(), ""
+        self.name_edit.setPlaceholderText(self.auto_name)
+        self.name_edit.setText(self.auto_name + " ")
+
+    def _pon_fecha(self, files) -> None:
+        """La fecha que pone RawFlow: el día del evento según las fotos o, si no lo dicen, hoy. La que elegiste tú, y lo que hayas
+        escrito detrás, se quedan."""
+        from rawflow.nucleo import fecha
+        dia = None
+        if files:
+            clave = (core.date_name(), len(files), *((f.path, f.size, f.mtime) for f in (files[0], files[-1])))      # (otra memoria puede traer
+            # los mismos nombres en la misma letra)
+            if getattr(self, "_dia_fotos", (None, None))[0] != clave:
+                tomas = [(core.camera(f), core.shot_time(f)) for f in files]
+                self._dia_fotos = (clave, fecha.del_evento(tomas, fecha.lee(self.settings.value("relojes_camaras", ""))))
+            dia = self._dia_fotos[1]
+        nueva = core.date_name(dia)
+        if nueva == self.auto_name:
+            return
+        antes, self.auto_name = self.auto_name, nueva
+        self.name_edit.setPlaceholderText(nueva)
+        texto = self.name_edit.text()
+        kind, rest = self._split_kind(texto)
+        m = self.DATE_RE.match(rest)
+        if not m or m.group(0).strip() != antes or antes == self._fecha_a_mano:
+            return
+        cola_ = len(texto) - self.name_edit.cursorPosition()        # (si estás escribiendo los nombres, el cursor no se mueve)
+        self.name_edit.setText((f"{kind} - " if kind else "") + nueva + (rest[m.end():] or " "))
+        self.name_edit.setCursorPosition(max(0, len(self.name_edit.text()) - cola_))
+
+    def _aprende_reloj(self, groups) -> None:
+        """Empieza un evento y se sabe su día (lo elegiste tú, o lo dice otra cámara): el reloj que marca un día imposible queda
+        apuntado, y la próxima vez esa cámara también da la fecha buena."""
+        from rawflow.nucleo import fecha
+        dia = self._fecha_puesta()
+        if dia is None or len(groups) != 1:        # (dos eventos en la memoria: la fecha es de uno)
+            return
+        if core.date_name(dia) == self.auto_name != self._fecha_a_mano and getattr(self, "_dia_fotos", (None, None))[1] is None:
+            return                                 # la de hoy, que nadie tocó: no dice nada
+        tomas = [(core.camera(f), core.shot_time(f)) for f in groups[0]]
+        antes = fecha.lee(self.settings.value("relojes_camaras", ""))
+        ahora = fecha.aprende(tomas, dia, antes)
+        if ahora == antes:
+            return
+        self.settings.setValue("relojes_camaras", fecha.escribe(ahora))
+        self._dia_fotos = (None, None)
+        for cam in ahora.keys() - antes.keys():
+            suyo = fecha.dia_de([t for c, t in tomas if c == cam])
+            self._log(f"    El reloj de la cámara «{cam}» va mal: marca {core.date_name(suyo) if suyo else 'un día imposible'} y el evento fue el "
+                      f"{core.date_name(dia)}. La fecha del nombre ya sale corregida; conviene ponerla en hora.")
 
     def _fade_color(self, lbl, color: str) -> None:
         """(mejora 26) El color de un texto cambia con una transición corta (no de golpe)."""
@@ -3994,6 +4095,12 @@ class MainWindow(QMainWindow):
         else:
             self._log("Programas: sin actualizaciones pendientes ni cambios de versión.")
         # (20-dic-2026) …y que cada programa tenga su preajuste «CINEMA»: el que falte se crea aquí, no a medio evento
+        if sys.platform == "win32" and os.environ.get("RAWFLOW_SIN_APPS") != "1":      # (31-dic-2026) el de exportar de Bridge: solo los lee al abrirse
+            from rawflow import programas
+            from rawflow.pasos import bridge_directo
+            exe = programas.bridge()
+            if exe:
+                bridge_directo.prepara(exe)
         try:
             from rawflow import preajustes
             made, bad = preajustes.check(getattr(self, "dxo_path", "") or "")
@@ -4357,8 +4464,11 @@ class MainWindow(QMainWindow):
         w.start()
 
     def _event_bases(self) -> list:
-        """Dónde puede haber eventos a medias: donde se crean, y donde esté cualquiera de los que se pararon."""
+        """Dónde puede haber eventos a medias: donde se crean, donde esté cualquiera de los que se pararon y (28-dic-2026) el Escritorio,
+        donde se creaban hasta la 5.46."""
         out = [str(self.base_dir)]
+        if os.environ.get("RAWFLOW_SIN_APPS") != "1" and core.desktop_dir() not in out:       # (en las pruebas, nunca el de verdad)
+            out.append(core.desktop_dir())
         for ev in (self.last_event, *(p for p, _ in pending_list(self.settings))):
             if ev and str(Path(ev).parent) not in out:
                 out.append(str(Path(ev).parent))
@@ -4617,15 +4727,10 @@ class MainWindow(QMainWindow):
                 chip.show()
                 anim.fade_in(chip, 260, delay=40 * k)      # entran una tras otra
 
-        today = core.date_name()
-        if today != self.auto_name:                # cambió el día con la app abierta
-            kind, rest = self._split_kind(self.name_edit.text())
-            if rest.strip() == self.auto_name:       # (también con «Boda - » o «XV años - » delante)
-                self.name_edit.setText((f"{kind} - " if kind else "") + today + " ")
-            self.auto_name = today
-            self.name_edit.setPlaceholderText(today)
         if self.pipe and self.pipe.isRunning():
             return
+        if not scanning:                           # (aquí y no antes: con un evento en marcha, al pasar la medianoche cambiaba el nombre y,
+            self._pon_fecha(files)                 # al acabar, el tipo y los novios se quedaban puestos para la memoria siguiente)
         if scanning:
             self.status.setText("Analizando memorias…")        # (24-dic-2026: la luz que lo acompaña recorre «Empezar»; la rayita de
         self.progress.setIndeterminate(False)                  # antes salía suelta, por fuera del panel)
@@ -4815,7 +4920,7 @@ class MainWindow(QMainWindow):
         if kind and not self._split_kind(self.name_edit.text())[0]:
             focused = self.name_edit.hasFocus()
             _, rest = self._split_kind(self.name_edit.text())
-            rest = rest if rest.strip() else core.date_name() + " "
+            rest = rest if rest.strip() else self.auto_name + " "
             self.name_edit.setText(f"{kind} - {rest}")
             if not focused:
                 self.name_edit.clearFocus()
@@ -4959,29 +5064,10 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _mini_mode(self, on: bool):
-        """Pasos 3-4 (manejan otras apps): RawFlow pasa a un panel compacto flotante encima de todo."""
-        if on == self.mirrored:
-            return
-        self.mirrored = on
-        if on:                 # la ventana se oculta (no roba el foco a la app que se maneja) y el fondo la pinta
-            self.curtain.mirror(self, "RawFlow está manejando Imagen AI, Bridge y Retouch4me por debajo: "
-                                      "no toques el ratón ni el teclado hasta que termine.")
-            self.hide()
-        else:
-            self.curtain.mirror(None)
-            self._pin(bool(self.pipe and self.pipe.isRunning()))
-
-    def _mini_tick(self):
-        if self.mini.isVisible():
-            tp = self.timepanel
-            left = tp.total.text()
-            self.mini.set(right=left, frac=tp.frac if 0 <= tp.frac <= 1 else -1)
-
     # ------------------------------------------------------------ destino
     def _dest(self) -> Path:
-        """Escritorio/<nombre> (por defecto la fecha de hoy); si ya existe: «… 2», «… 3»."""
-        name = core.clean_name(self.name_edit.text()) or core.date_name()
+        """<donde van los eventos>/<nombre> (por defecto la fecha del evento); si ya existe: «… 2», «… 3»."""
+        name = core.clean_name(self.name_edit.text()) or self.auto_name
         return core.unique_folder(Path(self.base_dir) / name)
 
     def _event_groups(self, files) -> list:
@@ -5037,7 +5123,7 @@ class MainWindow(QMainWindow):
 
     def _dests(self, n: int) -> list[Path]:
         """Una carpeta por evento: «<nombre> - Evento 1», «<nombre> - Evento 2»… (sin pisar ninguna que ya exista)."""
-        name = core.clean_name(self.name_edit.text()) or core.date_name()
+        name = core.clean_name(self.name_edit.text()) or self.auto_name
         out: list[Path] = []
         for i in range(1, n + 1):
             p = core.unique_folder(Path(self.base_dir) / f"{name} - Evento {i}")
@@ -5068,7 +5154,7 @@ class MainWindow(QMainWindow):
 
     def _set_kind(self, kind: str):
         _, rest = self._split_kind(self.name_edit.text())
-        rest = rest if rest.strip() else core.date_name() + " "
+        rest = rest if rest.strip() else self.auto_name + " "
         self.name_edit.setText(f"{kind} - {rest}" if kind else rest)
         self.name_edit.setFocus()
         self.name_edit.end(False)
@@ -5416,8 +5502,15 @@ class MainWindow(QMainWindow):
                     pipe.review_done.set()
             dlg.finished.connect(closed)
             self._review_dlg = dlg
+            tapada = scr is work                   # (26-dic-2026) con un solo monitor —casi todos los Mac— se abría DEBAJO de la pantalla de
+            if tapada:                             # proceso: nadie la veía y el evento esperaba sus 2 minutos para nada
+                dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
             dlg.show()
             dlg.raise_()
+            if tapada:
+                from rawflow.overlays import LEVEL_COVER, set_level
+                set_level(dlg, LEVEL_COVER + 1)
+                dlg.activateWindow()
         except Exception as e:  # noqa: BLE001  (nunca para el evento)
             self._log(f"    ⚠ No se pudo abrir la revisión de «Fotos malas»: {e}")
             if pipe is not None:
@@ -5691,6 +5784,7 @@ class MainWindow(QMainWindow):
         self.autorun_keys = tuple(sorted(k for k, c in self.cards.items() if c.selected and self.results.get(k)))
         self._run_keys = set(self.autorun_keys)
         groups = self._event_groups(files)
+        self._aprende_reloj(groups)
         if self.btn_events.isChecked():            # (era para ESTA memoria: se quedaba pulsado y partía en dos la boda siguiente)
             self.btn_events.setChecked(False)
         espera = self._waiting_events()
@@ -5811,7 +5905,8 @@ class MainWindow(QMainWindow):
         groups = self._event_groups(files)
         if len(groups) < 2:
             groups = [sorted(files, key=core.shot_time)]
-        name = core.clean_name(self.name_edit.text()) or core.date_name()
+        name = core.clean_name(self.name_edit.text()) or self.auto_name
+        self._aprende_reloj(groups)
         base = Path(self.base_dir)
         taken = [j.dest for j in self.night_queue]
         dests: list[Path] = []
@@ -5831,7 +5926,7 @@ class MainWindow(QMainWindow):
                 self._remove_drive(k)
         if getattr(self, "btn_events", None) is not None and self.btn_events.isChecked():
             self.btn_events.setChecked(False)      # (el siguiente empieza como UN evento)
-        self.name_edit.setText(core.date_name() + " ")
+        self._nombre_limpio()
         for j in jobs:
             self._log(f"Cola nocturna: añadido «{j.nombre}» ({j.n:,} fotos · {j.origen})"
                       + (f" · ≈ {cola.dur(j.est_s)}" if j.est_s >= 60 else ""))
@@ -6299,6 +6394,7 @@ class MainWindow(QMainWindow):
         self.cull.begin.connect(self.cullview.start)
         self.cull.begin.connect(lambda *_: self._sync_actions())
         self.cull.seen.connect(self.cullview.add)
+        self.cull.grande.connect(self.cullview.pon_grande)
         self.cull.finished_cull.connect(self._cull_done)
         for w in (self.go, self.retry, self.new_btn, self.open_btn, self.bad_btn):
             w.hide()
@@ -6335,13 +6431,15 @@ class MainWindow(QMainWindow):
         if d and not err:                          # se abre la «Descartadas» (la primera, si hay varias)
             for f, _b, dd in res.get("carpetas", []):
                 if dd:
-                    core.reveal_in_file_manager(Path(f) / descartar.DIR_NAME)
+                    isla = getattr(self, "isla", None)      # (1-ene-2027: el Explorador se abría encima de lo que se está enseñando)
+                    (isla.abre_al_acabar if isla is not None else core.reveal_in_file_manager)(Path(f) / descartar.DIR_NAME)
                     break
         # (7-dic-2026, «aplica todo», mejora 5) «Revisar descartadas»: cada una al lado de la buena de su momento
         self._cull_folders = [Path(f) for f, _b, dd in res.get("carpetas", []) if dd]
         if self._cull_folders:
             self.bad_btn.setText(f"Revisar descartadas ({d:,})")
             anim.reveal(self.bad_btn)
+        self._sync_actions()
 
     def _event_gone(self) -> bool:
         """(23-dic-2026) «Reintentar», y la carpeta del evento no está: su disco se desconectó, o la moviste. Se dice; antes
@@ -6499,8 +6597,32 @@ class MainWindow(QMainWindow):
                 out.add(key)
         return out
 
+    def _mira_obras(self) -> None:
+        """Cada segundo, mientras un evento espera: ¿ya acabó ⚙ › Programas?"""
+        job = self._tras_obras
+        if job is None:
+            return
+        pg = self.programs_page
+        if pg is not None and pg.en_obras():
+            QTimer.singleShot(1000, self, self._mira_obras)
+            return
+        self._tras_obras, self._next_due = None, False
+        self._run(*job)
+
     def _run(self, event: Path, files, eject, start: int, copy_roots=(), premoved: bool = False):
         if self.pipe is not None and self.pipe.isRunning():   # un doble clic no arranca el mismo evento dos veces
+            return
+        # (30-dic-2026, auditoría) con «Actualizar» o «Instalar» de ⚙ › Programas a medias se podía empezar un evento (o empezaba solo, al meter la
+        # memoria): a mitad de él, el instalador cerraba Imagen o cambiaba Arams. Ahora espera a que acabe y sigue él solo
+        pg = getattr(self, "programs_page", None)
+        obras = pg.en_obras() if pg is not None else ""
+        if obras:
+            nuevo, self._tras_obras = self._tras_obras is None, (event, files, eject, start, copy_roots, premoved)
+            self._next_due = True
+            self.status.setText(f"«{Path(event).name}» empieza solo en cuanto termine {obras} (⚙ › Programas).")
+            if nuevo:
+                self._log(f"«{Path(event).name}» espera a que termine {obras}")
+                QTimer.singleShot(1000, self, self._mira_obras)
             return
         self.last_event = event
         self._offered_drop = None
@@ -6618,7 +6740,7 @@ class MainWindow(QMainWindow):
         self.runscreen.steps = [("Nivelar · RawFlow" if i == STEP_IMG and editor() == "rawflow" else n, s)
                                 for i, (n, s) in enumerate(STEPS)]
         if self.isla is not None:                          # (25-dic-2026) la nueva empieza con las fotos de la memoria, ya leídas
-            self.runscreen.mazo = self.isla.fotos_para_el_proceso()
+            self.runscreen.mazo = self.isla.fotos_para_el_proceso() if start == 0 else []      # (retomado: las del propio evento)
             self.runscreen.retrato = self.isla.retrato()
         self.runscreen.open(event.name, f"{self.run_n:,} fotos  ·  {event}", start, desde=desde)
         if core.SYSTEM == "Windows":                       # (20-dic-2026, nº 147) ratón ocupado: desde cero
@@ -6662,6 +6784,12 @@ class MainWindow(QMainWindow):
         self._late = set()
         for w in (self.runscreen, self.mini, self.curtain):
             hide_from_capture(w)
+        if core.SYSTEM == "Windows":               # (26-dic-2026) y ninguna app del evento se queda por delante de ella
+            try:
+                from rawflow import winscreen as _ws
+                _ws.set_cover(int(self.runscreen.winId()))
+            except Exception:  # noqa: BLE001
+                pass
         for k in effective_off(self.steps_off):
             if k >= start:
                 self.runscreen.set_step(k, "off")
@@ -7357,9 +7485,9 @@ class MainWindow(QMainWindow):
                 # (4-dic-2026) con el informe a un clic: mandándolo se puede arreglar
                 from rawflow.ux_dialogos import ask   # (4.81, mejora 51) qué pasó, qué hacer y su botón
                 if ask(self, f"Se detuvo en el paso {self.failed_step + 1}: {STEPS[self.failed_step][0]}",
-                       err, yes="Copiar reporte", no="Cerrar", kind="error",
-                       detail="«Reintentar» sigue desde ese paso. «Copiar reporte», para pegárselo a quien te ayuda."):
-                    self._copy_report()
+                       err, yes="Reintentar", no="Cerrar", kind="error", detail="Lo ya hecho se queda.",
+                       extra=("Copiar reporte", self._copy_report)):      # (1-ene-2027: hablaba de «Reintentar» y su botón estaba detrás, tapado)
+                    QTimer.singleShot(0, self, lambda: self.retry.isVisibleTo(self) and self.retry.isEnabled() and self.retry.click())      # (como pulsarlo: si ya no toca, nada)
         else:
             _, _, img, _ = folders(ev, STEP_IMG not in self.steps_off, self.steps_off)
             final = deliver_dir(ev, self.steps_off)
@@ -7407,8 +7535,8 @@ class MainWindow(QMainWindow):
         if self.status.full() != self._result_msg:
             self.status.setText(self._result_msg)
         # (23-dic-2026, revisión) la segunda memoria heredaba el nombre y el tipo del anterior (también si se paró; si ya escribiste otro, se queda):
-        if ev.name.startswith(core.clean_name(self.name_edit.text()) or core.date_name()):
-            self.name_edit.setText(core.date_name() + " ")      # el video de unos XV decía «Boda», o los novios de otra boda
+        if ev.name.startswith(core.clean_name(self.name_edit.text()) or self.auto_name):
+            self._nombre_limpio()                  # el video de unos XV decía «Boda», o los novios de otra boda
             self._kind_keys = None
         if not getattr(self, "_queue_on", False) and (err or not getattr(self, "_event_queue", None)):
             self._rescan_used(ev)              # (antes de ver si empieza otra memoria sola: su lista era la de antes)
@@ -7643,6 +7771,10 @@ class MainWindow(QMainWindow):
         if cull is not None and cull.isRunning():
             cull.stop()
             cull.wait(15000)
+        if self.isla is not None:
+            self.isla.criba.cierra()
+        from rawflow.ui import isla_piezas
+        isla_piezas.espera_a_los_hilos()
         try:
             self._premove_stop()              # (4.65) la copia adelantada de la memoria (cada foto queda entera)
         except Exception:  # noqa: BLE001
@@ -7697,6 +7829,9 @@ class MainWindow(QMainWindow):
         return out
 
     def threads_alive(self) -> bool:
+        from rawflow.ui import isla_piezas
+        if isla_piezas.leyendo():
+            return True
         for th in self._hilos() + _SUELTOS:
             try:
                 if th.isRunning():
@@ -7793,6 +7928,7 @@ def _autoprueba(out: str) -> int:
     """(5.03) Solo para la prueba en un Mac de GitHub (RAWFLOW_AUTOPRUEBA=<archivo>): la app YA COMPILADA carga sus
     módulos, encuentra rfui y escribe el texto de «Copiar reporte» en <archivo>; sin abrir la ventana. 0 = bien."""
     import importlib
+    import subprocess
     import traceback
     import rawflow
     lines, bad = [], 0
@@ -7807,11 +7943,21 @@ def _autoprueba(out: str) -> int:
             lines.append(f"FALLO módulo {m}: {traceback.format_exc()}")
     if sys.platform == "darwin":
         try:
-            from rawflow.imagen_ui import _rfui
-            lines.append(f"OK rfui {_rfui()}")
+            from rawflow.imagen_ui import _rfui      # (31-dic-2026: y que arranque en ESTE macOS; estaba, pero compilado solo para el 26)
+            r = subprocess.run([_rfui(), "check"], capture_output=True, text=True, timeout=60)
+            if r.returncode or "ax=" not in r.stdout:
+                raise RuntimeError(f"no arranca ({r.returncode}): {(r.stderr or r.stdout).strip()[:300]}")
+            lines.append(f"OK rfui {_rfui()} · {r.stdout.strip()}")
         except Exception as e:  # noqa: BLE001
             bad += 1
             lines.append(f"FALLO rfui: {e}")
+    try:
+        import cv2
+        import numpy
+        lines.append(f"OK OpenCV {cv2.__version__} · numpy {numpy.__version__}")
+    except Exception as e:  # noqa: BLE001
+        bad += 1
+        lines.append(f"FALLO OpenCV: {e}")
     try:
         from rawflow import core, informe
         txt = informe.copy_text(core.user_settings())

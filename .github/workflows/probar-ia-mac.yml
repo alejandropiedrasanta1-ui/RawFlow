@@ -31,6 +31,28 @@ jobs:
           print("raíz:", ia_mac.raiz(), "script clip:", ia_mac.script("clip_run.py"))
           EOF
           du -sh "$HOME/Library/Application Support/RawFlow/IA local" ~/.cache/huggingface/hub
+      - name: Un motor de antes (Python 3.14) se pone al día al lado, sin volver a bajar los modelos
+        env:
+          RAWFLOW_IA_SIN_REQUISITOS: '1'
+        run: |
+          python - <<'EOF'
+          import subprocess, time
+          from rawflow import ia_mac
+          def version(p):
+              return subprocess.run([p, "-c", "import sys, torch, transformers; print(sys.version.split()[0], torch.__version__, transformers.__version__, torch.backends.mps.is_available())"],
+                                    capture_output=True, text=True).stdout.strip()
+          assert not ia_mac.viejo() and ia_mac.size_gb(False) == 0
+          print("nuevo:", version(ia_mac.python()))
+          assert version(ia_mac.python()).startswith(ia_mac.PY_VER), version(ia_mac.python())
+          listo = ia_mac.base() / "python" / ".listo"
+          listo.write_text("2026-12-11 20:00", encoding="utf-8")            # como lo dejaba la 5.46: sin decir qué motor es
+          assert ia_mac.viejo() and "Actualizar" in ia_mac.describe()
+          t = time.monotonic()
+          ia_mac.install(False, print, lambda f: None)
+          print(f"al día en {time.monotonic() - t:.0f} s:", version(ia_mac.python()))
+          assert not ia_mac.viejo() and version(ia_mac.python()).startswith(ia_mac.PY_VER)
+          assert not (ia_mac.base() / "python-nuevo").exists() and not (ia_mac.base() / "python-viejo").exists()
+          EOF
       - name: Pasar fotos por el ayudante (CLIP y SigLIP2 en este Mac)
         run: |
           PY="$HOME/Library/Application Support/RawFlow/IA local/python/bin/python3"

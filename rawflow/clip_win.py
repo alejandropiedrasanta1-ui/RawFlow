@@ -43,7 +43,7 @@ ARCHIVOS_DINO = ("model.safetensors", "config.json")
 DINO_CORTO, DINO_LARGO = 224, 336        # múltiplos de 14 (los parches de DINOv2); 3:2 como las cámaras
 CARA_MIN_PX = 60        # caras más pequeñas no se mandan (igual que seleccion.BLUR_FACE_PX)
 ESPERA_FIN = 120.0       # s, al terminar, para las fotos que aún no contestó (normalmente < 2 s)
-ESPERA_LISTO = 180.0     # s para cargar CLIP (frío, desde el disco); si no, se sigue sin él
+ESPERA_LISTO = 300.0     # s para cargar CLIP (frío, desde el disco); si no, se sigue sin él (31-dic-2026: eran 180, y con otra sesión a tope todo iba 4 veces más lento)
 
 
 def _python() -> str | None:
@@ -107,8 +107,8 @@ def hub_propio() -> str:
     vació ~/.cache/huggingface y RawFlow se quedó sin SigLIP2 (caras y ojos) ni Gemma, sin avisar. Aquí no la toca
     ningún otro programa. Misma forma que la de Hugging Face (models--x--y/snapshots/...). (24-dic-2026) En Windows, en la
     carpeta elegida al instalar (carpeta.py)."""
-    if sys.platform == "win32":
-        from . import carpeta
+    from . import carpeta
+    if sys.platform == "win32" or carpeta.nueva():
         return str(carpeta.grande("modelos"))
     return os.path.join(os.environ.get("LOCALAPPDATA", "") or os.path.expanduser("~"), "RawFlow", "modelos")
 
@@ -116,8 +116,9 @@ def hub_propio() -> str:
 def _snapshot(repo: str, archivos: tuple = ARCHIVOS) -> str | None:
     hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
         os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
-    # en Windows, SOLO la propia (la de Hugging Face era la de CineCaptions); en el Mac la IA local baja a la de HF
-    for h in ((hub_propio(),) if sys.platform == "win32" else (hub_propio(), hub)):
+    # SOLO la propia (la de Hugging Face era la de CineCaptions); en un Mac de los de antes, sin carpeta, la IA local baja a la de HF
+    from . import carpeta
+    for h in ((hub_propio(),) if sys.platform == "win32" or carpeta.nueva() else (hub_propio(), hub)):
         snaps = os.path.join(h, repo, "snapshots")
         try:
             carpetas = sorted((os.path.join(snaps, d) for d in os.listdir(snaps)), key=os.path.getmtime, reverse=True)
@@ -286,10 +287,14 @@ class Clip:
 
     def _drop_err(self) -> None:
         if self.errp:
-            try:
-                os.unlink(self.errp)
-            except OSError:
-                pass
+            for _ in range(20):                          # (30-dic-2026) su proceso tarda un instante en soltarlo tras cerrar la salida: se quedaba ahí
+                try:
+                    os.unlink(self.errp)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    time.sleep(0.05)
             self.errp = None
 
     def add(self, i: int, rgb) -> None:
@@ -358,14 +363,17 @@ class Clip:
         except Exception:  # noqa: BLE001
             pass
 
-    def finish(self) -> dict[int, dict]:
-        """Espera a que CLIP conteste todas las fotos enviadas y lo cierra (suelta la GPU)."""
+    lenta, por_que = False, ""
+
+    def finish(self, espera: float = 0.0) -> dict[int, dict]:
+        """Espera a que CLIP conteste todas las fotos enviadas y lo cierra (suelta la GPU). `espera`: cuánto, si no es lo de siempre."""
         self.cerrado = True
         self.q.put(None)
-        if not self.listo.wait(ESPERA_LISTO):
+        if not self.listo.wait(espera or ESPERA_LISTO):
             self.log("Selección IA: CLIP tardó demasiado en cargar; sigo sin él")
-        self.lector.join(ESPERA_FIN if self.listo.is_set() else 1.0)
+        self.lector.join((espera or ESPERA_FIN) if self.listo.is_set() else 1.0)
         crashed = self.p.poll() not in (None, 0)       # (21-dic-2026) se cayó solo (no lo cerramos nosotros)
+        self.lenta = self.lector.is_alive() and not self.res     # (31-dic-2026: seguía en ello; no está rota, es que tarda)
         if self.p.poll() is None:
             self.p.kill()
         try:
@@ -377,7 +385,8 @@ class Clip:
                      f"en {tardo(self.t0, self.t_listo, self.t_fin)}"
                      + (f"; se cayó antes de terminar{self._why()}" if crashed else ""))
         else:
-            self.log(f"Selección IA: CLIP no contestó{self._why()}; sigo sin él")
+            self.por_que = self._why()
+            self.log(f"Selección IA: CLIP no contestó{self.por_que}; sigo sin él")
         self._drop_err()
         return self.res
 

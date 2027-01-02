@@ -20,7 +20,8 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 
 from rawflow import theme as T
-from rawflow.runscreen import THUMB_EVERY, RunScreen, _decode_thumb, _newest_jpeg
+from rawflow.runscreen import THUMB_EVERY, RunScreen, _decode_thumb
+from rawflow.ui import isla_cierres as ci
 from rawflow.ui import isla_motion as mo
 from rawflow.ui import isla_piezas as z
 from rawflow.ui.isla import CASA, FORMAS, LADOS
@@ -29,11 +30,15 @@ from rawflow.ui.isla_piezas import ALTO, ANCHO, BLANCO, G1, G2, G3, NEGRO, V, Ap
 PIEZA = (370, 56, 860, 776, 100)                  # abrazando la foto
 FOTO = (398, 84, 804, 536, 74)
 CAIDA = (420, 300, 760, 236, 92)                  # si se para: qué pasó
+CAIDA_FOTO = (360, 552, 880, 196, 92)             # …y con foto, debajo de ella: luego el inicio la enseña ahí mismo
 AVANCE = (418, 722, 764, 6)
 BOTON = (988, 606, 232, 84)
+GRANO, GRANO_COPIA = .55, .2                       # el ruido: antes de DxO, mucho; al copiar, poco (con el mismo, 26-dic-2026, no se reconocía la foto)
+CALMA = 5.0                                        # s entre foto y foto en la Selección cuando la cuenta ya no se mueve
 SALTO, LLEGA = 1.6, 1.05                          # s entre foto y foto: en la Selección, y al copiar la memoria
 BRILLO = 3.4                                      # cada cuánto recorre una luz el tramo en marcha (señal de vida en un paso de horas)
-CAE, CAE_CADA = .85, .3                           # lo que tarda en caer una apartada, y cada cuánto sale la siguiente
+POSA = .8                                          # lo que se queda delante una apartada, con su motivo, antes de caer
+CAE, CAE_CADA = POSA + .85, 1.0                           # lo que tarda en caer una apartada, y cada cuánto sale la siguiente
 
 
 def segundos(t: str) -> float:
@@ -60,6 +65,92 @@ def corto(t: str) -> str:
             t = re.sub(a, b, t)
             return t[:1].upper() + t[1:]
     return t
+
+
+# ---- las fotos de verdad de cada paso (26-dic-2026, el usuario, viendo un evento retomado: «deben verse las fotos reales, porque se está
+# haciendo cada paso». Sin la memoria puesta —reintentar, retomar, la cola— salían las de muestra de RawFlow, y con ella, siempre las mismas seis)
+VARIAS = 6                                         # cuántas se tienen a mano en los pasos que las pasan solas
+_JPG, _DNG = (".jpg", ".jpeg"), (".dng",)
+
+
+def _en(d, exts, nombre=None) -> dict:
+    """{nombre de la foto: (ruta, fecha)} de una carpeta, en su orden; las que llevan menos de 1,5 s escritas (a medias), no."""
+    out, limite = {}, time.time() - 1.5
+    try:
+        with os.scandir(d) as it:
+            for q in it:
+                base, ext = os.path.splitext(q.name)
+                if q.name.startswith(".") or ext.lower() not in exts or not q.is_file() or (m := q.stat().st_mtime) > limite:
+                    continue
+                out[(nombre(q.path) if nombre else base).lower()] = (q.path, m)
+    except OSError:
+        pass
+    return dict(sorted(out.items()))
+
+
+def motivo_corto(m: str) -> str:
+    """«repetida, con ojos cerrados: se queda DSC1.ARW (…)» → «Ojos cerrados»: lo que cabe sobre la foto que cae."""
+    m = str(m or "").lower().split(":")[0]
+    for busca, dice in (("ojos cerrados", "Ojos cerrados"), ("repetida", "Repetida"), ("movida", "Movida"), ("desenfocada", "Desenfocada"), ("negra", "Negra"),
+                        ("piso", "Al piso"), ("oscura", "Muy oscura"), ("quemada", "Quemada"), ("fallida", "Toma fallida")):
+        if busca in m:
+            return dice
+    return ""
+
+
+def megas(b: float) -> str:
+    return f"{b / 1e6:.1f} MB" if b < 99.5e6 else f"{b / 1e6:.0f} MB"
+
+
+def fotos_del_paso(ev, cur: int, n: int = -1) -> tuple[list, bool]:
+    """([(foto, la misma antes de este paso o None)], ¿van pasando?) de lo que el paso `cur` tiene ahora entre manos; `n`: por cuántas va.
+    Solo mira las carpetas del evento; se llama en otro hilo."""
+    from rawflow import core
+    ev = os.fspath(ev)
+
+    def sub(nombre):
+        return os.path.join(ev, *nombre.split("/"))
+
+    def reparte(ls):                               # unas cuantas, de todo el evento
+        return ls[:: max(1, len(ls) // VARIAS)][:VARIAS]
+    ori = sub(core.RAW_SUBFOLDER)
+    raws = {**_en(ori, core.RAW_EXTENSIONS), **_en(os.path.join(ori, core.GOOD_SUBFOLDER), core.RAW_EXTENSIONS)}
+    raws = dict(sorted((k, v) for k, v in raws.items() if "-dxo" not in k))
+    dngs = _en(sub(core.OUTPUT_SUBFOLDER), _DNG, core.dng_base) if cur >= 1 else {}
+    crudas = [v[0] for v in raws.values()]
+    dng = [v[0] for v in dngs.values()]
+    if cur <= 0:
+        ult = sorted(raws.values(), key=lambda v: -v[1])[:VARIAS]
+        return [(v[0], None) for v in ult], True
+    if cur == 1:                                   # DxO: el último DNG hecho; aún sin ninguno, el RAW que toca
+        hechas = {**dngs, **_en(ori, _DNG, core.dng_base)}
+        hechas = {k: v for k, v in hechas.items() if "-dxo" in v[0].lower()}
+        if hechas:
+            return [(max(hechas.values(), key=lambda v: v[1])[0], None)], False
+        return [(q, None) for q in crudas[:1]], False
+    if cur == 2:                                   # la Selección: por donde va mirando
+        ls = dng or crudas
+        i = min(max(0, n), max(0, len(ls) - 1))
+        return [(q, None) for q in (ls[i:] + ls[:i])[:VARIAS]], True
+    editadas = _en(sub(core.IMAGEN_SUBFOLDER), _JPG) or _en(sub(core.JPEG_SIN_SUBFOLDER), _JPG)
+    if cur == 3:                                   # Imagen: las que ha subido; en cuanto Bridge las saca, la última ya editada
+        if editadas:
+            return [(max(editadas.values(), key=lambda v: v[1])[0], None)], False
+        return [(q, None) for q in reparte(dng or crudas)], True
+    retocadas = _en(sub(core.FINAL_SUBFOLDER), _JPG)
+    finales = _en(sub(core.LUMINAR_SUBFOLDER), _JPG)
+    if cur in (4, 5):                              # Retouch4me y Luminar: el antes y el después de verdad de la última hecha
+        antes, ahora = (editadas, retocadas or finales) if cur == 4 else (retocadas or editadas, _en(sub(core.LUMINAR_SUBFOLDER) + ".exportando", _JPG) or finales)
+        if antes and not (ahora and set(ahora) & set(antes)):
+            return [(next(iter(antes.values()))[0], None)], False
+        if ahora:
+            k = max((x for x in ahora if x in antes), key=lambda x: ahora[x][1], default=None) or max(ahora, key=lambda x: ahora[x][1])
+            return [(ahora[k][0], antes[k][0] if k in antes else None)], False
+        return [(q, None) for q in (dng or crudas)[:1]], False
+    ls = finales or retocadas or editadas
+    if cur == 6 and len(ls) > 1:                   # CineSlide: las finales, una tras otra
+        return [(v[0], None) for v in reparte(list(ls.values()))], True
+    return [(v[0], None) for v in sorted(ls.values(), key=lambda v: -v[1])[:1]] or [(q, None) for q in (dng or crudas)[:1]], False
 
 
 class ProcesoIsla(RunScreen):
@@ -95,14 +186,20 @@ class ProcesoIsla(RunScreen):
         self._vieja, self.funde = None, V(1.0)     # la foto del paso anterior, que se deshace en la nueva
         self._nombre_ant = ("", 0.0)
         self.rueda, self.rueda_f = z.Rueda(), z.Rueda()
+        self._pedido = None                        # de qué paso se leyeron las últimas
+        self._leidas: dict = {}                    # ruta → Cara (solo la toca el hilo que lee, uno a la vez)
+        self._pesos: dict = {}                     # nombre → lo que pesaba cada final antes de JPEGmini
+        self._peso_t = 0.0
+        self._prox = None                          # el mazo que entra en cuanto la que pasa termina de pasar
+        self._hecho_t, self._hecho_i = 0.0, 0      # cuándo acabó el último paso, y cuál (su remate y su ✓ sobre la foto: isla_cierres)
+        self._duro: dict[int, float] = {}          # paso → lo que ha tardado (los de esta vez; al terminar, en qué se fue la noche)
+        self._mesa, self._mesa_t = None, 0.0       # «Terminando»: las fotos que se van ordenando, y desde cuándo
 
     # ------------------------------------------------------------------ control (lo demás, de RunScreen)
     def open(self, event: str, subtitle: str, start_at: int = 0, desde=None):
         self._zera()
         self.fotos = []
-        if not self.mazo:
-            self.mazo = z.de_muestra(6)
-        self.cara = self.mazo[0] if self.mazo else None
+        self.cara = self.mazo[0] if self.mazo else None        # (sin la memoria: las del evento, en cuanto se leen; nunca las de muestra)
         super().open(event, subtitle, start_at, desde=None)
         self._nace_t = time.monotonic()
         self._abraza()
@@ -152,16 +249,17 @@ class ProcesoIsla(RunScreen):
         cur = self._cur()
         return cur if cur >= 0 else self._ult_paso
 
-    _hecho_t = 0.0                                 # cuándo acabó el último paso (el ✓ sobre la foto)
-
     def set_step(self, i: int, state: str):
         era = self._cur()
-        if state == "done" and 0 <= i < len(self.state) and self.state[i] == "run" and time.monotonic() - (self.changed[i] or 0.0) > .8:
-            self._hecho_t = time.monotonic()       # (uno que ya estaba hecho pasa sin más)
+        if state == "done" and 0 <= i < len(self.state) and self.state[i] == "run" and (d := time.monotonic() - (self.changed[i] or 0.0)) > .8:
+            self._hecho_t, self._hecho_i = time.monotonic(), i       # (uno que ya estaba hecho pasa sin más)
+            self._duro[i] = self._duro.get(i, 0.0) + d
         if state == "run" and 0 <= i < len(self.state) and self.state[i] != "run":
             self._guarda_foto()
+            self._mesa = None
             if self._ult_paso >= 0:
                 self._nombre_ant = (self._nombre(self._ult_paso), time.monotonic())
+                self._cuenta_ant = self._ult_cuenta if self._ult_paso >= 0 else ("", "")
             if self._ult_paso in (0, 2) and len(self.mazo) > 1 and not self._listas:      # sigue con la que se estaba viendo
                 # (al copiar, la que entra se ve casi entera desde el primer momento; en la Selección, a la mitad)
                 cada, ya = (LLEGA, .07) if self._ult_paso == 0 else (SALTO, .31)
@@ -218,7 +316,8 @@ class ProcesoIsla(RunScreen):
     def finish(self, ok, title, text, done, hold: float = 2.6, total: int = 0, fotos=()):
         if ok and self.fin is None:
             self._guarda_foto()                    # (26-dic-2026) la del último paso, con su raya a medias, se deshace: antes se quitaba de golpe
-        super().finish(ok, title, text, done, hold=hold + (.8 if ok and fotos else 0), total=total)
+        reparte = .7 if ok and len(self._duras()) > 1 and T.decorative() else 0.0       # (que dé tiempo a ver en qué se fue la noche)
+        super().finish(ok, title, text, done, hold=hold + (.8 if ok and fotos else 0) + reparte, total=total)
         self.gota.ir(0.0, .4)
         self.barras.ir(0.0, .2)
         if ok:
@@ -230,16 +329,38 @@ class ProcesoIsla(RunScreen):
             if fotos:
                 threading.Thread(target=self._lee_finales, args=(list(fotos)[:7], self._prints_n), daemon=True, name="fotos-del-final").start()
         else:
-            self.pz.ir(tuple(float(v) for v in CAIDA), .8)
+            # (1-ene-2027) la foto se quitaba y quedaba un hueco blanco con la pieza en medio: ahora sale de ella, se apaga y se queda
+            con = self.cara is not None
+            self.pz.ir(tuple(float(v) for v in (CAIDA_FOTO if con else CAIDA)), .8)
+            if con:
+                self.fr.ir(tuple(float(v) for v in CASA), .9)
+                self.dentro.ir(0.0, .6, z.SUAVE, .05)
         self.linea.ir(1.0, .3)
 
     _recien = None
     _pie_ult = ("", "")
 
+    def _duras(self) -> list[tuple[int, float]]:
+        """Lo que ha tardado cada paso de los que se han visto acabar: [(paso, segundos)]."""
+        return [(i, d) for i, d in sorted(self._duro.items()) if i < 8]
+
+    def _a_ordenar(self, now: float) -> None:
+        """Hechos todos los pasos, mientras revisa y ordena: las fotos, sobre la mesa (en cuanto el ✓ del último ha volado)."""
+        t0 = self._remata() if self.fin is None and self.cara is not None and T.decorative() else 0.0
+        if not t0:
+            self._mesa = None
+        elif self._mesa is None and now >= max(t0, self._hecho_t + ci.VUELA) + .35:
+            ls = [(self.cara, z.TAL_CUAL if self._listas else z.ESTADOS[7])]
+            for c, e in (*((c, z.TAL_CUAL) for c in reversed(self.fotos)), *((c, z.ESTADOS[7]) for c in self.mazo)):
+                if all(c.clave != q.clave for q, _e in ls):
+                    ls.append((c, e))
+            self._guarda_foto()                    # (si la última pantalla era un montón, se deshace)
+            self._mesa, self._mesa_t = ls[:8] if ci.mesa(len(ls)) == 3 else ls[:3], now
+
     def _lee_finales(self, rutas, n: int) -> None:
         out = []
         for r in rutas:
-            c = z.cara_de(r, 1500 if not out else 900)
+            c = z.cara_de(r, 1500)                # (todas: en el inicio, luego, van pasando por el centro)
             if c is not None:
                 out.append(c)
         if out and n == self._prints_n:
@@ -247,39 +368,122 @@ class ProcesoIsla(RunScreen):
             out.insert(0, out.pop(i))
             self._recien = out
 
-    # ------------------------------------------------------------------ la foto terminada más reciente
+    # ------------------------------------------------------------------ las fotos de este paso
     def _thumb_tick(self, now: float):
-        """Como en la de siempre, cada pocos segundos y en otro hilo: la última foto terminada, aquí en grande."""
+        """Cada pocos segundos (y al cambiar de paso) y en otro hilo: las fotos que este paso tiene entre manos."""
         nxt, self._thumb_next = self._thumb_next, None
-        if nxt is not None and nxt[0] == self._ev_dir:
-            self._thumb = nxt[1:]
-            c = z.Cara(nxt[3], nxt[1][0], self._donde_cara, self._donde_caras)
-            self.fotos = [*self.fotos[-7:], c]
-            self._pon(c, now)
-            self._listas = True
-        if self._ev_dir is None or self.fin is not None or self._thumb_busy or not self.isVisible() or now - self._thumb_poll < THUMB_EVERY:
+        cur = max(0, self._paso_visto())
+        if nxt is not None and nxt[0] == self._ev_dir and nxt[1] == cur and self.fin is None:
+            self._recibe(*nxt[2:], now)
+        if self._prox is not None and self._en_reposo():
+            self._entra_mazo()
+        if self._ev_dir is None or self.fin is not None or self._thumb_busy or not self.isVisible():
             return
-        self._thumb_poll, self._thumb_busy = now, True
-        ev, ult = self._ev_dir, (self._thumb[0] if self._thumb else None)
-        lado = int(min(2200, FOTO[2] * self.k * self.devicePixelRatioF() * 1.1))
+        cada = {0: LLEGA * VARIAS, 2: SALTO * VARIAS}.get(cur, 0.0) if len(self.mazo) > 1 and not self._listas else 0.0
+        if cur == self._pedido and now - self._thumb_poll < (1.0 if cur == 7 else max(THUMB_EVERY, cada)):      # (las que pasan solas, cuando ya se han visto todas)
+            return
+        self._thumb_poll, self._thumb_busy, self._pedido = now, True, cur
+        ev, n = self._ev_dir, int(self._ult_n)
+        lado = int(min(2200, max(900, FOTO[2] * self.k * self.devicePixelRatioF() * 1.1)))
+        threading.Thread(target=self._lee_paso, args=(ev, cur, n, lado, self._leidas, getattr(self, "px", 0)), daemon=True, name="rawflow-foto").start()
 
-        def trabaja():
-            try:
-                f = _newest_jpeg(str(ev))
-                if f is not None and f != ult:
-                    im = _decode_thumb(f[0], lado)
-                    if im is not None and not im.isNull():
-                        todas: list = []
-                        self._donde_cara = z.busca_cara(im, todas)
-                        self._donde_caras = todas
-                        self._thumb_next = (ev, f, os.path.basename(f[0]), im)
-            except Exception:  # noqa: BLE001  (sin foto nueva: se queda la que hay)
-                pass
-            finally:
-                self._thumb_busy = False
-        threading.Thread(target=trabaja, daemon=True, name="rawflow-foto").start()
+    def _lee_paso(self, ev, cur: int, n: int, lado: int, leidas: dict, px: float = 0.0) -> None:
+        def una(ruta, como=None):
+            c = leidas.get(ruta)
+            if c is None:
+                im = _decode_thumb(ruta, lado) if ruta.lower().endswith(_JPG) else z.abre(ruta, lado)
+                if im is None or im.isNull():
+                    return None
+                todas: list = []
+                donde = z.busca_cara(im, todas)
+                if como is not None and como.tumbada == (im.width() >= im.height()):
+                    donde, todas = como.cara, como.caras       # (el mismo recorte que su «antes»: si no, saltaba al pasar la línea)
+                c = leidas[ruta] = z.Cara(im, ruta, donde, todas)
+                while len(leidas) > 3 * VARIAS:
+                    leidas.pop(next(iter(leidas)))
+            return c
+        try:
+            if cur >= 5:                           # (lo que pesa cada final la primera vez que se ve: aún sin JPEGmini)
+                from rawflow import core
+                for ruta, _m in _en(os.path.join(os.fspath(ev), core.LUMINAR_SUBFOLDER), _JPG).values():
+                    self._pesos.setdefault(os.path.basename(ruta).lower(), os.path.getsize(ruta))
+            rutas, pasan = fotos_del_paso(ev, cur, n)
+            salen: list = []
+            for ruta, antes in rutas:
+                a = una(antes) if antes else None
+                c = una(ruta, a)
+                if c is None:
+                    continue
+                c.previa = a
+                if cur == 7 and (pesaba := self._pesos.get(os.path.basename(ruta).lower())) and (pesa := os.path.getsize(ruta)) < pesaba * .97:
+                    c.peso = (pesaba, pesa)
+                if px:                             # (cómo se va a ver en este paso: recortada y revelada ya, para que no se pare nada al entrar)
+                    e0, e1 = self._mira_de(cur, ruta.lower().endswith(_JPG))
+                    for q, e, g in ((a, z.TAL_CUAL, 0.0), (c, z.TAL_CUAL, 0.0)) if a is not None else ((c, e0, GRANO if cur == 1 else 0.0), (c, e1, GRANO_COPIA if cur == 0 else 0.0)):
+                        q.prepara(FOTO[2], FOTO[3], e, px, g)
+                if cur == 4 and a is not None and c.cerca is None and px and (v := mo.ventana_cerca(c, FOTO[2], FOTO[3])) is not None:
+                    rx, ry, rw, rh = c.recorte(FOTO[2], FOTO[3])      # (la cara de cerca, antes y después, con todo su detalle)
+                    iw, ih = c.im.width(), c.im.height()
+                    de = ((rx + v.x() / FOTO[2] * rw) / iw, (ry + v.y() / FOTO[3] * rh) / ih, v.width() / FOTO[2] * rw / iw, v.height() / FOTO[3] * rh / ih)
+                    for q, r_ in ((a, antes), (c, ruta)):
+                        q.cerca = z.trozo(r_, *de, round(FOTO[2] * px))
+                salen.append(c)
+                if len(salen) == 1 or len(salen) == len(rutas):
+                    self._thumb_next = (ev, cur, list(salen), pasan)
+        except Exception:  # noqa: BLE001  (sin foto nueva: se queda la que hay)
+            pass
+        finally:
+            self._thumb_busy = False
 
-    _donde_cara, _donde_caras = None, ()
+    def _recibe(self, caras: list, pasan: bool, now: float) -> None:
+        c = caras[0]
+        lista = str(c.clave).lower().endswith(_JPG)
+        if lista and all(q.clave != c.clave for q in self.fotos):
+            self.fotos = [*self.fotos[-7:], c]
+        if self.cara is None:                      # la primera: aparece fundida
+            self._guarda_foto()
+            self.cara, self._clave = c, None
+        if pasan:
+            if len(caras) > 1 and [q.clave for q in caras] != [q.clave for q in self.mazo]:
+                self._prox = caras
+            if self._paso_visto() == 6 and len(caras) > 1:        # (las que va a llevar la presentación, y cada una una vez)
+                self.fotos = list(caras)
+            if self._paso_visto() == 3 and all(self.cara.clave != q.clave for q in caras):
+                self._entra(c, now)
+        elif c.clave != self.cara.clave:
+            self._entra(c, now)
+        self._listas = lista
+        if getattr(c, "peso", None) and not self._peso_t:
+            self._peso_t, self._clave = now, None
+
+    def _entra(self, c: z.Cara, now: float) -> None:
+        """Otra foto empuja a la que está; la misma, un paso más hecha, se transforma en su sitio (al numerarlas, Luminar la veía «nueva»)."""
+        if self.cara is not None and z.misma_foto(self.cara, c):
+            self._guarda_foto()
+            self.antes, self.cara, self._clave = None, c, None
+        else:
+            self._pon(c, now)
+
+    def _en_reposo(self) -> bool:
+        """¿Está quieta la foto? (el mazo no se cambia con una a medio pasar)"""
+        cur = self._paso_visto()
+        if cur not in (0, 2) or self._fase <= 0 or len(self.mazo) < 2:
+            return True
+        cada, mueve = {0: (LLEGA, .9), 2: (SALTO, .62)}[cur]
+        return (self._fase % 1) * cada >= mueve
+
+    def _entra_mazo(self) -> None:
+        """El mazo nuevo, con la que se está viendo en su mismo sitio: la siguiente en pasar ya es de las nuevas."""
+        nuevo, self._prox = self._prox, None
+        if self._paso_visto() in (0, 2) and self.mazo:
+            i = int(self._fase) + (1 if self._fase > 0 and len(self.mazo) > 1 else 0)
+            ve = self.mazo[i % len(self.mazo)]
+            nuevo = [q for q in nuevo if q.clave != ve.clave]
+            sale = [ve] * (len(nuevo) + 1)
+            for k, q in enumerate(nuevo):
+                sale[(i + 1 + k) % len(sale)] = q
+            nuevo = sale
+        self.mazo, self._i_mazo, self._clave = nuevo, 0, None
 
     def _pon(self, c: z.Cara, now: float) -> None:
         if c is self.cara:
@@ -297,7 +501,7 @@ class ProcesoIsla(RunScreen):
         return (any(v.vivo(now) for v in (self.pz, self.fr, self.bt, self.dentro, self.linea, self.cambio, self.aviso_v, self.gota, self.lados_v,
                                           self.barras, self.num, self.funde))
                 or self.rueda.vivo(now) or self.rueda_f.vivo(now) or now - self._golpe < .6 or now < self._abraza_t + 1.6 or now - self._nace_t < .5
-                or any(c and now - c < 1.4 for c in self.changed) or now - self._hecho_t < 1.3 or any(now < t + CAE + .1 for t, _ in self._caen) or self.retrato is not None and now - self.t0 < .8 or self.fin is not None and now - self.fin[3] < 3.3)
+                or any(c and now - c < 1.4 for c in self.changed) or now - self._hecho_t < ci.CIERRE or self._mesa and ci.ordena_vivo(now - self._mesa_t) or self._peso_t and now - self._peso_t < 1.5 or any(now < t + CAE + .1 for t, _ in self._caen) or self.retrato is not None and now - self.t0 < .8 or self.fin is not None and now - self.fin[3] < 3.3)
 
     def _pasan(self) -> bool:
         """¿Hay fotos pasando solas? (al copiar, en la Selección y en CineSlide)"""
@@ -313,11 +517,16 @@ class ProcesoIsla(RunScreen):
         dt, self._fase_t = min(.1, now - self._fase_t) if self._fase_t else 0.0, now
         en = (self._fase % 1) * cada
         parada = cur != 6 and self._ult_n >= 0 and now - max(self._golpe, self.changed[cur]) > 5.0
-        if parada and en >= mueve:
-            return False
+        if parada and en >= mueve:                 # (26-dic-2026, prueba real: contadas todas, la IA las mira otra vez y luego espera a que veas
+            if cur != 2 or self._de_la_cuenta(2) < 1 or now - self._calma_t < CALMA:      # las malas: la foto se quedaba clavada 2 minutos. Ahí siguen
+                # pasando, despacio. Parada A MEDIAS se queda quieta: es la señal de que algo no avanza)
+                return False
+            self._calma_t, self._fase = now, math.floor(self._fase) + 1.0      # (la siguiente, de una vez)
+            return True
         self._fase += dt / cada
         return en < mueve or (self._fase % 1) * cada < mueve
 
+    _calma_t = 0.0
     _acto_de, _acto_t = -1, 0.0
 
     def _toca_acto(self, now: float) -> None:
@@ -370,6 +579,7 @@ class ProcesoIsla(RunScreen):
         if self._malas_leidas is not None:
             self._caen, self._malas_leidas = tuple((now + .15 + j * CAE_CADA, c) for j, c in enumerate(self._malas_leidas)), None
         self._toca_acto(now)
+        self._a_ordenar(now)
         vivo = self._vivo(now) or self._acto(now) >= 0
         pasa = self._se_mueven = self._avanza_fase(now)
         clave = self._que_dice()
@@ -415,7 +625,7 @@ class ProcesoIsla(RunScreen):
         if not self._listas and cur not in (0, 2) and len(self.mazo) > 1:
             if clave != str(cur):
                 self._visto = (str(cur), now)
-            elif now - t > 6.0 and n > 0 and T.decorative():
+            elif now - t > 6.0 and (cur == 3 or n > 0 and self._ev_dir is None) and T.decorative():      # (Imagen no cuenta: mientras edita, van pasando)
                 self._visto = (clave, now)
                 self._i_mazo = (self._i_mazo + 1) % len(self.mazo)
                 self._pon(self.mazo[self._i_mazo], now)
@@ -456,7 +666,7 @@ class ProcesoIsla(RunScreen):
         return self._int(c[0]) if c and c[1].startswith("/ ") else -1.0
 
     # ------------------------------------------------------------------ lo que dice
-    _ult_cuenta = ("", "")
+    _ult_cuenta = _cuenta_ant = ("", "")
 
     def _cuenta(self, cur: int) -> tuple[str, str]:
         if self.state[cur] != "run":               # (terminado: la última que se vio, mientras se va)
@@ -491,7 +701,11 @@ class ProcesoIsla(RunScreen):
 
     def _estados(self, cur: int) -> tuple[tuple, tuple]:
         """Cómo se ve la foto antes y después de este paso."""
-        if self._listas:                          # (una terminada: ya trae lo suyo; lo que falta, algo más apagado)
+        return self._mira_de(cur, self._listas)
+
+    @staticmethod
+    def _mira_de(cur: int, lista: bool) -> tuple[tuple, tuple]:
+        if lista:                                  # (una terminada: ya trae lo suyo; lo que falta, algo más apagado)
             return ((1, .92, .96, 1) if cur <= 3 else (0, .93, .95, .84)), z.TAL_CUAL
         return z.ESTADOS[max(0, cur - 1)], z.ESTADOS[tope(cur, 0, 7)]
 
@@ -539,7 +753,7 @@ class ProcesoIsla(RunScreen):
         if ju >= 0:
             s = 1 - mo.apretada(ju)
             fx, fy, fw, fh = fx + fw * s / 2, fy + fh * s / 2, fw * (1 - s), fh * (1 - s)
-        a_foto = 1 - tramo(now, self.fin[3], .3) if cae else 1.0
+        a_foto = 1 - tramo(now, self.fin[3], .3) if cae and self.cara is None else 1.0
         caja = (fx, fy, fw, fh, fr)
         if den < 1 and a_foto > 0:
             with Aparte(p, a_foto):
@@ -556,7 +770,8 @@ class ProcesoIsla(RunScreen):
         if ju >= 0:
             mo.aprieta(p, entera, ju)
         if self._hecho_t and self.fin is None and T.decorative():
-            mo.sello(p, fx + fw / 2, fy + fh / 2, now - self._hecho_t)
+            ci.cierra(p, z.cont(*caja), caja, self._hecho_i, now - self._hecho_t, (418 + self._hecho_i * ((764 - 70) / 8 + 10) + (764 - 70) / 16, 725)
+                      if self.barras.b >= 1 else None)
         self._cae_mala(p, caja, cur, now)
         if self.fin is None and self._cur() >= 0 and T.decorative() and den > .5:
             mo.contorno(p, z.cont(*caja), (now - self.changed[self._cur()] - .2) / 1.15)
@@ -602,6 +817,11 @@ class ProcesoIsla(RunScreen):
         forma = z.cont(x, y, w, h, r)
         W, H = FOTO[2], FOTO[3]
         c = self.cara
+        if self.fin is not None and not self.fin[0]:
+            if c is not None:
+                z.pinta(p, forma, c.pix(CASA[2], CASA[3], self._estados(max(0, cur))[1], self.px), x, y, w, h)
+                p.fillPath(forma, QColor(0, 0, 0, round(125 * tramo(now, self.fin[3] + .1, .7))))
+            return
         if self.fin is not None:
             c = self.finales[0] if self.finales else c
             if c is not None:
@@ -612,6 +832,8 @@ class ProcesoIsla(RunScreen):
             return
         if cur < 0:                                # aún no empieza ninguno: la del inicio, en gris
             z.pinta(p, forma, c.pix(W, H, z.GRIS, self.px), x, y, w, h)
+            return
+        if self._mesa and ci.ordena(p, forma, caja, now - self._mesa_t, self._mesa, self.px):
             return
         a, b = self._estados(cur)
         if cur == 0 and self._pasan() and len(self.mazo) > 1:
@@ -631,21 +853,22 @@ class ProcesoIsla(RunScreen):
                 p.fillPath(forma, QColor("#161618"))
                 p.save()
                 p.setClipRect(QRectF(x, y + h * (1 - hasta), w, h), Qt.ClipOperation.IntersectClip)
-                z.pinta(p, forma, cc.pix(W, H, b, self.px, .55), x, y, w, h)
+                z.pinta(p, forma, cc.pix(W, H, b, self.px, GRANO_COPIA), x, y, w, h)
                 p.restore()
                 return
-            z.pinta(p, suelo, cc.pix(W, H, a, self.px, .55 if cur == 1 else 0.0), x, y, w, h)
+            v = cc.previa if cur in (4, 5) else None                # (el antes de verdad: la misma foto, sin este paso)
+            z.pinta(p, suelo, v.pix(W, H, z.TAL_CUAL, self.px) if v is not None else cc.pix(W, H, a, self.px, GRANO if cur == 1 else 0.0), x, y, w, h)
             if hasta > 0:
                 p.save()
                 p.setClipRect(QRectF(x, y, w * hasta, h), Qt.ClipOperation.IntersectClip)
-                z.pinta(p, suelo, cc.pix(W, H, b, self.px), x, y, w, h)
+                z.pinta(p, suelo, cc.pix(W, H, z.TAL_CUAL if v is not None else b, self.px), x, y, w, h)
                 p.restore()
         if cam < 1 and self.antes is not None:     # llega otra: entra por la derecha, empujando
             for cc, dx in ((self.antes, -w * cam), (c, w * (1 - cam))):
                 p.save()
                 f0 = forma
                 p.setClipPath(f0, Qt.ClipOperation.IntersectClip)
-                z.pinta(p, f0, cc.pix(W, H, a if k < .5 else b, self.px, .55 if cur <= 1 and k < .5 else 0.0), x + dx, y, w, h)
+                z.pinta(p, f0, cc.pix(W, H, a if k < .5 else b, self.px, (GRANO_COPIA, GRANO)[cur] if cur <= 1 and k < .5 else 0.0), x + dx, y, w, h)
                 p.restore()
         elif cur == 3 and u >= 0 and (g := mo.torcida(u)):       # Imagen: la foto se tuerce y se endereza
             suelo = QPainterPath()
@@ -658,6 +881,11 @@ class ProcesoIsla(RunScreen):
             p.translate(-x - w / 2, -y - h / 2)
             media(c, k)
             p.restore()
+        elif cur in (4, 5) and u >= 0 and c.previa is not None and (cur == 5 or mo.ventana_cerca(c, W, H) is not None):
+            de_verdad = c.previa.pix(W, H, z.TAL_CUAL, self.px), c.pix(W, H, z.TAL_CUAL, self.px)
+            if cur == 4:
+                return mo.de_cerca(p, forma, caja, *de_verdad, c, u, k)
+            return mo.descubre(p, forma, caja, *de_verdad, u, k)
         else:
             media(c, k)
         if u >= 0:
@@ -681,6 +909,10 @@ class ProcesoIsla(RunScreen):
             else:
                 p.fillRect(QRectF(x + w * k - 1.5, y, 3, h), QColor(BLANCO))
             p.restore()
+        if cur == 7 and (peso := getattr(c, "peso", None)) and self._peso_t:      # JPEGmini: lo que pesaba y lo que pesa esa misma foto
+            k7 = tope((now - self._peso_t) / .4)
+            baja = mezcla(peso[0], peso[1], z.IGUAL(tope((now - self._peso_t - .35) / .9)))
+            self._pastilla(p, f"{megas(peso[0])}  →  {megas(baja)}", x + w / 2, y + h - 54, 28, z.REBOTE(k7) if T.decorative() else 1.0)
         g = now - self._golpe                      # Retouch4me y Luminar: con cada foto, el pincel o la luz pasan por ella
         if cur in (4, 5) and 0 <= g < .5 and cam >= 1 and u < 0 and T.decorative():
             q = g / .5
@@ -707,19 +939,19 @@ class ProcesoIsla(RunScreen):
         i = int(self._fase)
         if i % 2:
             m, W, H = self.mazo, FOTO[2], FOTO[3]
-            z.pinta(p, forma, m[i % len(m)].pix(W, H, e, self.px, .55), x, y, w, h)
-            return mo.mosaico(p, forma, caja, m[(i + 1) % len(m)].pix(W, H, e, self.px, .55), tope((self._fase - i) * LLEGA / .88))
+            z.pinta(p, forma, m[i % len(m)].pix(W, H, e, self.px, GRANO_COPIA), x, y, w, h)
+            return mo.mosaico(p, forma, caja, m[(i + 1) % len(m)].pix(W, H, e, self.px, GRANO_COPIA), tope((self._fase - i) * LLEGA / .88))
         f = z.SUAVE(tope((self._fase - i) * LLEGA / .62)) if self._fase > 0 else 0.0
         m, W, H = self.mazo, FOTO[2], FOTO[3]
         s = 1 - .05 * f                            # (la que queda debajo se echa un poco atrás)
         p.fillPath(forma, QColor("#161618"))
-        z.pinta(p, z.cont(x + w * (1 - s) / 2, y + h * (1 - s) / 2, w * s, h * s, r), m[i % len(m)].pix(W, H, e, self.px, .55), x + w * (1 - s) / 2,
+        z.pinta(p, z.cont(x + w * (1 - s) / 2, y + h * (1 - s) / 2, w * s, h * s, r), m[i % len(m)].pix(W, H, e, self.px, GRANO_COPIA), x + w * (1 - s) / 2,
                 y + h * (1 - s) / 2, w * s, h * s)
         if f > 0:
             p.save()
             p.setClipPath(forma, Qt.ClipOperation.IntersectClip)
             dx = w * 1.03 * (1 - f)
-            z.pinta(p, z.cont(x + dx, y, w, h, r), m[(i + 1) % len(m)].pix(W, H, e, self.px, .55), x + dx, y, w, h)
+            z.pinta(p, z.cont(x + dx, y, w, h, r), m[(i + 1) % len(m)].pix(W, H, e, self.px, GRANO_COPIA), x + dx, y, w, h)
             p.restore()
 
     def _pasa_mazo(self, p, forma, caja, now, e) -> None:
@@ -749,8 +981,12 @@ class ProcesoIsla(RunScreen):
 
         def lee():
             from rawflow import core, seleccion
-            fs = [q[0] for q in seleccion.bad_photos(core.raw_dir(ev))]
-            salen = [c for q in fs[::max(1, len(fs) // 3)][:3] if (c := z.cara_de(str(q), 900)) is not None]
+            fs = list(seleccion.bad_photos(core.raw_dir(ev)))
+            salen = []
+            for q, por_que, *_ in fs[::max(1, len(fs) // 3)][:3]:
+                if (c := z.cara_de(str(q), 1100)) is not None:
+                    c.motivo = motivo_corto(por_que)
+                    salen.append(c)
             if salen and vez == self._prints_n and self.fin is None:
                 self._malas_leidas = salen
         if ev is not None and T.decorative():
@@ -760,24 +996,44 @@ class ProcesoIsla(RunScreen):
     _caen: tuple = ()                              # (cuándo empieza a caer cada una, su foto)
 
     def _cae_mala(self, p, caja, cur, now) -> None:
-        """Las apartadas, una tras otra, a la gota."""
+        """Las apartadas, una tras otra: se pone delante, dice por qué y cae en la gota."""
+        velo = max((min(tope((now - t) / .3), 1 - tope((now - t - POSA) / (CAE - POSA))) for t, _c in self._caen if 0 < now - t < CAE), default=0.0)
+        if velo > 0:                               # (lo de detrás, más apagado mientras tanto)
+            p.fillPath(z.cont(*caja), QColor(0, 0, 0, round(135 * velo)))
         for t0, c in self._caen:
-            f = z.IGUAL(tope((now - t0) / CAE)) if now > t0 else 0.0
-            if not 0 < f < 1:
+            t = now - t0
+            if not 0 < t < CAE:
                 continue
+            pone, f = z.SUAVE(tope(t / .32)), z.IGUAL(tope((t - POSA) / (CAE - POSA)))
             x, y, w, h, r = caja
-            s = mezcla(.86, .05, f)
+            s = mezcla(mezcla(1.0, .88, pone), .05, f)
             p.save()
-            p.setOpacity(p.opacity() * tope(f * 9) * (1 - tope(f * 5 - 4)))
+            p.setOpacity(p.opacity() * tope(t / .14) * (1 - tope(f * 5 - 4)))
             p.translate(mezcla(x + w / 2, 1351.0, f * f), y + h / 2 - 90 * math.sin(math.pi * f))
-            p.rotate(11 * f)
+            p.rotate(mezcla(-1.6 * pone, 11, f))
             p.scale(s, s)
             forma = z.cont(-w / 2, -h / 2, w, h, r)
             z.pinta(p, forma, c.pix(FOTO[2], FOTO[3], z.ESTADOS[2], self.px), -w / 2, -h / 2, w, h)
-            p.fillPath(forma, QColor(0, 0, 0, round(120 * tope(f * 2.5))))          # (se va apagando según cae)
+            p.fillPath(forma, QColor(0, 0, 0, round(mezcla(46 * pone, 150, tope(f * 2.5)))))          # (se va apagando según cae)
+            que = getattr(c, "motivo", "")
+            if que:
+                self._pastilla(p, que, 0.0, h / 2 - 62, 34, z.REBOTE(tope((t - .14) / .3)))
             p.restore()
             if f > .9:
                 self._bote = now
+
+    def _pastilla(self, p, texto: str, cx: float, cy: float, px: float, k: float) -> None:
+        """Una pastilla negra con texto, centrada en (cx, cy); `k`: de 0 a 1, cuánto ha salido."""
+        if k <= .02:
+            return
+        w, h = z.ancho(texto, px) + px * 1.5, px * 1.9
+        p.save()
+        p.translate(cx, cy)
+        p.scale(mezcla(.6, 1.0, k), mezcla(.6, 1.0, k))
+        p.setOpacity(p.opacity() * tope(k))
+        p.fillPath(z.cont(-w / 2, -h / 2, w, h, h / 2), QColor(NEGRO))
+        tx(p, texto, 0, px * .35, px, al="cen")
+        p.restore()
 
     def _pasa_cine(self, p, forma, caja, now, e) -> None:
         """CineSlide: las del evento caen en un montón, como en la presentación que está haciendo."""
@@ -835,8 +1091,10 @@ class ProcesoIsla(RunScreen):
                 nombre, (ido, t) = self._nombre(cur), self._nombre_ant
                 if ido and now - t < .24:          # el de antes sube y se va, y entra el nuevo
                     q = tramo(now, t, .22)
-                    with Aparte(p, 1 - q):
+                    with Aparte(p, 1 - q):     # (con su cuenta: antes se quitaba de golpe)
                         tx(p, ido, 418, 690 - 30 * q, 46)
+                        a = tx(p, self._cuenta_ant[1], 1182, 690 - 30 * q, 46, "#6E6E76", al="der")
+                        tx(p, self._cuenta_ant[0], 1182 - a, 690 - 30 * q, 46, al="der")
                 with Aparte(p, k):
                     tx(p, nombre, 418, 690 + (1 - k) * 22, 46, w=764 - ad - z.ancho(n, 46) - 30)
                     if de:
@@ -847,7 +1105,10 @@ class ProcesoIsla(RunScreen):
             for i, s in enumerate(self.state):
                 X = 418 + i * (u + 10)
                 g = now - self.changed[i] if s in ("done", "skip") and self.changed[i] else 9.0
-                gr = 6 + (5 * math.sin(math.pi * g / .5) if g < .5 and T.decorative() else 0)       # recién acabado: el tramo se hincha y vuelve
+                if i == self._hecho_i and now - self._hecho_t < ci.CIERRE:       # recién acabado: le llega su ✓ volando y se hincha
+                    gr = 6 + (6 * ci.se_hincha(now - self._hecho_t) if T.decorative() else 0)
+                else:
+                    gr = 6 + (5 * math.sin(math.pi * g / .5) if g < .5 and T.decorative() else 0)
                 z.barra(p, X, 725 - gr / 2, u, gr, "#1D1D20" if s == "off" else G2)
                 v = 1.0 if s in ("done", "skip") else self.linea.en(now) if i == cur else 0.0
                 if v > 0:
@@ -906,21 +1167,26 @@ class ProcesoIsla(RunScreen):
                 tx(p, "Listo", 408, y0 + 64, 46)
                 tx(p, self.ev_name, 408, y0 + 97, 23, G1, w=520)
             tx(p, self.elapsed, 1182, y0 + 74, 34, al="der")
+        duras = self._duras()
+        if len(duras) > 1:
+            ci.reparto(p, 418, 744, 764, duras, now - self.fin[3] - .95 if not T.reduce_motion() else 9.0)
 
     def _t_parado(self, p, now, x, y, w, h) -> None:
         k = tramo(now, self.fin[3] + .3, .45)
         if k <= 0:
             return
         i = next((j for j, s in enumerate(self.state) if s == "error"), self._ult_paso)
+        y0 = y + (h - CAIDA[3]) / 2 + (14 if z.ancho(self.fin[2], 24) < w - 250 else 0)      # (con una línea sola, todo un poco más abajo)
         with Aparte(p, k):
             z.redondo(p, x + 104, y + h / 2, 48, G3)
+            ci.hasta_aqui(p, x + 104, y + h / 2, 62, i, now - self.fin[3] - .45 if not T.reduce_motion() else 9.0, T.DANGER)
             icono(p, z.PASO_IC[i] if 0 <= i < 8 else "aviso", x + 104, y + h / 2, 48, T.DANGER, 1.5, tramo(now, self.fin[3] + .35, .8, z.IGUAL))
             x0, an = x + 184, w - 244
             titulo = self.fin[1] if z.ancho(self.fin[1], 42) <= an else self.fin[1].replace("Se detuvo en ", "").strip("«»")
-            tx(p, titulo, x0, y + 92, 42, w=an)
+            tx(p, titulo, x0, y0 + 92, 42, w=an)
             p.setFont(z.letra(24))
             p.setPen(QColor(G1))
-            p.drawText(QRectF(x0, y + 112, an, 96), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), self.fin[2])
+            p.drawText(QRectF(x0, y0 + 112, an, 96), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), self.fin[2])
 
     def _lados(self, p, now) -> None:
         orden = (0, 3, 1, 4, 2, 5)

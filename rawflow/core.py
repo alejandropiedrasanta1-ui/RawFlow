@@ -255,9 +255,6 @@ def _win_probe(root: str):
         k.CloseHandle(h)
 
 
-def _win_bus_type(root: str) -> int:
-    return _win_probe(root)[0]
-
 _MAC_INFO_CACHE: dict = {}
 
 
@@ -305,7 +302,7 @@ def list_drives() -> list[Drive]:
         presentes = set()
         for i, letter in enumerate(string.ascii_uppercase):
             root = f"{letter}:\\"
-            if not (mask >> i) & 1 or root == sys_drive:
+            if not (mask >> i) & 1 or root == sys_drive or carpeta.es_su_disco(root):
                 continue
             dtype = k.GetDriveTypeW(ctypes.c_wchar_p(root))
             if dtype not in (2, 3):  # red, CD, disco RAM…
@@ -340,7 +337,7 @@ def list_drives() -> list[Drive]:
             continue
         # "Macintosh HD" en /Volumes suele ser un enlace a "/"
         try:
-            if os.path.realpath(mp) == "/":
+            if os.path.realpath(mp) == "/" or carpeta.es_su_disco(mp):
                 continue
         except OSError:
             continue
@@ -389,21 +386,6 @@ class ScanResult:
 
     def by_format(self) -> collections.Counter:
         return collections.Counter(f.ext for f in self.files)
-
-    def event_date(self) -> dt.date | None:
-        """Fecha más frecuente de las fotos (= día del evento)."""
-        if not self.files:
-            return None
-        days = collections.Counter(
-            dt.date.fromtimestamp(f.mtime) for f in self.files
-        )
-        return days.most_common(1)[0][0]
-
-    def date_range(self):
-        if not self.files:
-            return None, None
-        ts = [f.mtime for f in self.files]
-        return dt.date.fromtimestamp(min(ts)), dt.date.fromtimestamp(max(ts))
 
 
 EVENT_DIRS = ("1 original", "2 dngs", "3 imagen ai", "3 jpeg sin imagen", "4 fotos finales", "5 fotos finales luminar",
@@ -492,7 +474,7 @@ def scan_drive(root: str,
     while stack:
         if should_stop():
             break
-        d = stack.pop()
+        d, desde = stack.pop(), len(found)
         subdirs: list[str] = []
         try:
             with os.scandir(d) as it:
@@ -522,6 +504,7 @@ def scan_drive(root: str,
         except OSError as e:                         # (lo que ya se vio de ella vale)
             if unread is not None and _is_unread(d, root, e):
                 unread.append(d)
+        found[desde:] = sorted(found[desde:], key=lambda f: f.path)      # (26-dic-2026: el Mac da los archivos en cualquier orden)
         stack.extend(reversed(sorted(subdirs)))     # mismo orden que antes (carpetas en orden de nombre)
     if on_progress:
         on_progress(visited, len(found))
@@ -566,6 +549,33 @@ EVENT_MIN = 20           # un grupito de menos fotos (pruebas de cámara…) no 
 
 
 _SHOT_CACHE: dict = {}
+_CAMERA_CACHE: dict = {}
+
+
+def camera(f: RawFile) -> str:
+    """(31-dic-2026) La cámara que la hizo: modelo y número de serie, si lo trae («» si no se sabe). Se lee con la hora."""
+    shot_time(f)
+    return _CAMERA_CACHE.get((f.path, f.size, f.mtime), "")
+
+
+def sin_estorbar(path, flags: int = 0) -> int:
+    """Para open(…, "rb", opener=core.sin_estorbar): leer una foto del evento dejando que otro la borre, la mueva o la cambie mientras tanto.
+    (31-dic-2026) En Windows, una foto abierta con el open() de siempre no se deja borrar ni sustituir: la pantalla, que enseña las del evento, la
+    tenía abierta justo cuando tocaba borrarla (en las pruebas, 2 de 12 veces). En el Mac no pasa."""
+    if os.name != "nt":
+        return os.open(path, flags)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    h = k.CreateFileW(os.fspath(path), 0x80000000, 1 | 2 | 4, None, 3, 0x80, None)      # leer; los demás: leer, escribir y borrar
+    if h is None or h == wintypes.HANDLE(-1).value:
+        e = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(e).strip(), os.fspath(path), e)          # (FileNotFoundError, PermissionError… según el número)
+    return msvcrt.open_osfhandle(h, os.O_RDONLY | getattr(os, "O_BINARY", 0))
 
 
 def shot_time(f: RawFile) -> float:
@@ -578,9 +588,11 @@ def shot_time(f: RawFile) -> float:
         try:
             import mmap
             from . import seleccion_win as _sw          # (lectura del TIFF en Python puro: vale en Mac y Windows)
-            with open(f.path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            with open(f.path, "rb", opener=sin_estorbar) as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
                 tf = _sw._tiff(m)
             t = _sw._exif_time(tf["exif"]) if tf else None
+            if t is not None:                          # (sin hora propia, la del archivo: esa no es de la cámara)
+                _CAMERA_CACHE[k] = f"{tf['exif'].get('modelo') or ''} {tf['exif'].get('serie') or ''}".strip()
         except (OSError, ValueError, KeyError):
             t = None
         _SHOT_CACHE[k] = t if t is not None else f.mtime
@@ -674,15 +686,16 @@ def _gap_groups(files: list[RawFile], gap: float, min_size: int, when) -> list[l
     return groups
 
 
-def event_folder(base: str, date: dt.date, event_name: str) -> Path:
-    """<base>/<Nombre del evento>  (si no hay nombre: <base>/2026-11-18)"""
-    clean = clean_name(event_name)
-    return Path(base) / (clean or date.strftime("%Y-%m-%d"))
-
-
 def default_base_dir() -> str:
-    """Escritorio (ahí se crea la carpeta del evento). En Windows se pregunta al sistema dónde está de verdad
-    (con OneDrive suele ser «OneDrive\\Escritorio», no «C:\\Users\\…\\Desktop»)."""
+    """Donde se crea la carpeta de cada evento. (28-dic-2026) «EVENTOS», en la carpeta elegida al instalar RawFlow; mientras RawFlow siga donde
+    se ponía antes (carpeta.eventos), el Escritorio."""
+    d = carpeta.eventos()
+    return str(d) if d is not None else desktop_dir()
+
+
+def desktop_dir() -> str:
+    """El Escritorio. En Windows se pregunta al sistema dónde está de verdad (con OneDrive suele ser «OneDrive\\Escritorio», no
+    «C:\\Users\\…\\Desktop»)."""
     if SYSTEM == "Windows":
         try:
             import ctypes
@@ -1441,23 +1454,6 @@ def _version_of(path: str) -> int:
     return int(digits[-1]) if digits else 0
 
 
-def dxo_display_name(path: str) -> str:
-    return os.path.splitext(os.path.basename(path))[0]
-
-
-def open_in_dxo(app_path: str, folder: Path) -> None:
-    """Abre la carpeta del evento en DxO (PureRAW la mete en la cola directo)."""
-    folder = str(folder)
-    if SYSTEM == "Darwin":
-        subprocess.Popen(["open", "-a", app_path, folder])
-    elif SYSTEM == "Windows":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([app_path, folder], creationflags=flags, close_fds=True)
-    else:
-        subprocess.Popen([app_path, folder])
-
-
 def reveal_in_file_manager(folder: Path) -> None:
     if SYSTEM == "Darwin":                     # una ventana del Finder delante, grande y centrada
         p = str(folder).replace("\\", "\\\\").replace('"', '\\"')
@@ -1467,9 +1463,9 @@ tell application "Finder"
   set w to make new Finder window to (POSIX file "{p}" as alias)
   set current view of w to icon view
   set b to bounds of window of desktop
-  set W to item 3 of b
-  set H to item 4 of b
-  set bounds of w to {{(W - 1000) div 2, (H - 620) div 2, (W + 1000) div 2, (H + 620) div 2}}
+  set ancho to item 3 of b
+  set alto to item 4 of b
+  set bounds of w to {{(ancho - 1000) div 2, (alto - 620) div 2, (ancho + 1000) div 2, (alto + 620) div 2}}
 end tell'''
         r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=20)
         if r.returncode != 0:
@@ -1903,17 +1899,6 @@ def pureraw_presets_file(app_path: str = "") -> Path | None:
         if hits:
             return hits[0]
     return None
-
-
-def list_pureraw_presets(app_path: str = "") -> list[str]:
-    p = pureraw_presets_file(app_path)
-    if not p:
-        return []
-    try:
-        import json
-        return [x.get("name", "") for x in json.loads(p.read_text(encoding="utf-8"))]
-    except Exception:
-        return []
 
 
 # (7-dic-2026) DNG siempre comprimido: 1 = JPEG XL (10 MB por foto de 24 MP); 0 = JPEG sin pérdida (86 MB).
@@ -3118,7 +3103,6 @@ def adopt_delivered(event_dir: Path, final: Path) -> int:
     sus RAW, no se revela y se retoca otra vez entero, y lo que añadas va detrás. El número lo dan los mismos DNG: vale aunque
     renombraras las finales para el cliente, las repartieras en carpetas o te las llevaras. Devuelve cuántas; 0 si no es el caso."""
     ev, fin = Path(event_dir), Path(final)
-    raw = raw_dir(ev)
     suyos = named_dngs(ev)
     if _done_mark(ev):            # (una marca ilegible, en ceros por un corte de luz, no cuenta)
         return 0
@@ -3208,6 +3192,8 @@ def clean_original(event_dir: Path, final: Path) -> tuple[int, int]:
     final = Path(final).resolve()
     if not final.is_dir() or not any(not q.name.startswith(".") for q in final.glob("*.jp*g")):
         return 0, 0
+    from rawflow.pasos import bridge_directo
+    bridge_directo.limpia(ev / OUTPUT_SUBFOLDER)          # (31-dic-2026) los que Bridge siguió haciendo por su cuenta tras un «Parar» en mal momento
     gone = [ev / IMAGEN_SUBFOLDER, ev / JPEG_SIN_SUBFOLDER, ev / FINAL_SUBFOLDER]
     gone = [d for d in gone if d.resolve() != final and d.resolve() not in final.parents]
     n = size = 0

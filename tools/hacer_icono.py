@@ -136,7 +136,6 @@ def hacer_lateral(destino: Path, ancho: int, alto: int, version: str, icon_pixma
 def main() -> int:
     app = QGuiApplication.instance() or QGuiApplication(["icono", "-platform", "offscreen"])  # noqa: F841
     from rawflow import __version__
-    from rawflow import theme as T
     from rawflow.widgets import icon_pixmap
     _fuentes()
     hacer_ico(RAIZ / "rawflow" / "RawFlow.ico", icon_pixmap)

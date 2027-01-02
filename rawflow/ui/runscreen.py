@@ -22,13 +22,13 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QFontMetrics, QGuiApplication, QIcon, QImage,
-                           QImageReader, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion,
+                           QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion,
                            QTransform)
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from rawflow import theme as T
-from rawflow.overlays import LEVEL_MAIN, set_level
-from rawflow.widgets import font
+from rawflow.overlays import LEVEL_COVER, set_level
+from rawflow.widgets import font, lector
 
 
 FRAME_MS = 33                         # 30 fps con animación
@@ -180,7 +180,10 @@ def _newest_jpeg(ev: str):
 def _decode_thumb(path: str, side: int) -> QImage | None:
     """La foto en pequeño (lado largo ≈ `side`). Con OpenCV (Windows) se lee y se decodifica ya reducida a 1/2, 1/4 u
     1/8 SOLTANDO el intérprete (no frena la pantalla); sin él (Mac), QImageReader ya escalado. Con su giro (EXIF)."""
-    r = QImageReader(path)
+    try:
+        r, vivo = lector(path)                           # (31-dic-2026: leída de una vez y soltada; abierta, no se dejaba borrar ni sustituir)
+    except OSError:
+        return None
     sz = r.size()                                        # (solo lee la cabecera)
     long_ = max(sz.width(), sz.height()) if sz.isValid() else 0
     cv = _cv_resize()
@@ -191,7 +194,7 @@ def _decode_thumb(path: str, side: int) -> QImage | None:
             red = next((f for f in (8, 4, 2) if long_ / f >= side), 1)
             flag = {8: cv2.IMREAD_REDUCED_COLOR_8, 4: cv2.IMREAD_REDUCED_COLOR_4, 2: cv2.IMREAD_REDUCED_COLOR_2,
                     1: cv2.IMREAD_COLOR}[red]
-            a = cv2.imdecode(np.fromfile(path, dtype=np.uint8), flag)   # (fromfile: rutas con tildes en Windows)
+            a = cv2.imdecode(np.frombuffer(vivo[0], dtype=np.uint8), flag)
             if a is not None and a.size:
                 h, w = a.shape[:2]
                 s = side / max(w, h)
@@ -202,7 +205,6 @@ def _decode_thumb(path: str, side: int) -> QImage | None:
                 return QImage(a.data, w, h, w * 3, QImage.Format.Format_BGR888).copy()
         except Exception:  # noqa: BLE001  (con Qt, abajo)
             pass
-    r = QImageReader(path)
     r.setAutoTransform(True)
     if long_ > side:
         r.setScaledSize(sz.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio))
@@ -608,7 +610,7 @@ class RunScreen(QWidget):
         self._base_key = None
         self.t0 = time.monotonic()
         self.show()
-        set_level(self, LEVEL_MAIN)
+        set_level(self, LEVEL_COVER)
         self.timer.start(FAST_MS if self._ola else self.timer.interval())
 
     def set_step(self, i: int, state: str):
@@ -2635,6 +2637,7 @@ class MonitorsButton(QWidget):
         flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                  | Qt.WindowType.WindowDoesNotAcceptFocus)
         super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)      # (26-dic-2026) sin esto macOS la esconde en cuanto otra app pasa delante
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.btn = QPushButton("⏻  Apagar monitores")
@@ -2697,7 +2700,7 @@ class MonitorsButton(QWidget):
         self.move(g.right() - _inset(g) - self.width() - 28, g.bottom() - self.height() - 28)
         self.show()
         self.raise_()
-        set_level(self, LEVEL_MAIN + 1)
+        set_level(self, LEVEL_COVER + 1)
         import sys
         if sys.platform == "win32":
             try:
@@ -2769,7 +2772,7 @@ def _float_on_top(w: QWidget):
     los clics de RawFlow que caigan encima van a la app de debajo (winscreen.AVOID)."""
     w.show()
     w.raise_()
-    set_level(w, LEVEL_MAIN + 1)
+    set_level(w, LEVEL_COVER + 1)
     if sys.platform == "win32":
         try:
             from rawflow import winscreen
@@ -2960,6 +2963,7 @@ class StopButton(QWidget):
         flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                  | Qt.WindowType.WindowDoesNotAcceptFocus)
         super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)      # (26-dic-2026) sin esto macOS la esconde en cuanto otra app pasa delante
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.btn = _HoldButton()
@@ -3026,6 +3030,7 @@ class FolderButton(QWidget):
         flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                  | Qt.WindowType.WindowDoesNotAcceptFocus)
         super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)      # (26-dic-2026) sin esto macOS la esconde en cuanto otra app pasa delante
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.btn = QPushButton("Ver carpeta")

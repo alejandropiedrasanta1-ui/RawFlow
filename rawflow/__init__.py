@@ -25,23 +25,23 @@ import importlib.util
 import sys
 from pathlib import Path
 
-__version__ = "5.46"
+__version__ = "5.47"
 
 RAIZ = Path(__file__).resolve().parent          # la carpeta del paquete (en la app compilada, _MEIPASS/rawflow)
 
 _GRUPOS = {
     "nucleo": ("pipeline", "timing", "live", "metrics", "informe", "problemas", "update", "descartar", "tipo_evento",
-               "opciones", "cpu_limite", "cola"),
-    "pasos": ("imagen", "imagen_ui", "imagen_win", "imagen_datos", "arams_ui", "retouch_engine", "luminar_mac",
-              "luminar_win", "sesion", "jpegmini_win", "cineslide_mcp", "etiquetas", "partes"),
+               "opciones", "cpu_limite", "cola", "comprobar", "fecha"),
+    "pasos": ("imagen", "imagen_ui", "imagen_win", "imagen_mac", "imagen_datos", "arams_ui", "retouch_engine", "luminar_mac",
+              "luminar_win", "luminar_directo", "bridge_directo", "imagen_directo", "sesion", "jpegmini_win", "cineslide_mcp", "etiquetas", "partes"),
     "edicion": ("nivelar", "nivelar_modelo", "nivelar_modelo_dino", "balance"),
-    "gestor": ("programas", "programas_admin", "programas_ui", "preajustes", "cuentas", "actualizaciones"),
+    "gestor": ("programas", "programas_admin", "programas_ui", "preajustes", "cuentas", "actualizaciones", "actualizar"),
     "ui": ("app", "anim", "runscreen", "theme", "ux", "ux_dialogos", "widgets", "stepicons", "titlebar", "muro",
            "cullview", "malas_dialog", "overlays", "envivo", "imagen_dialog", "colapanel", "iconos", "piezas", "dibujos",
-           "isla_piezas", "isla", "isla_proceso", "isla_motion"),
+           "isla_piezas", "isla", "isla_proceso", "isla_motion", "isla_cierres", "isla_criba", "a_salvo"),
     "sistema": ("winscreen", "winopt", "inputlock", "huella"),
-    "mac": ("autostart", "permissions", "permissions_dialog", "vm", "vm_auto", "vm_dialog", "vm_programas",
-            "ia_mac_dialog"),
+    "mac": ("autostart", "permissions", "permissions_dialog", "vm", "vm_auto", "vm_dialog", "vm_programas", "instalador", "instalador_ventana",
+            "ia_mac_dialog", "pieza"),
 }
 NOMBRES = {m: f"{grupo}.{m}" for grupo, mods in _GRUPOS.items() for m in mods}   # «app» → «ui.app»
 

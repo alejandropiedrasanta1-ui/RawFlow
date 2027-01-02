@@ -15,9 +15,11 @@ Grabación de pantalla para RawFlow. Si algo no aparece, se detiene y dice en qu
 from __future__ import annotations
 from rawflow import RAIZ
 
+import difflib
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -35,26 +37,12 @@ BRIDGE_ID = "com.adobe.bridge"
 Log = Callable[[str], None]
 
 
-_UP_LEFT: dict = {}                # (14-dic-2026) el «quedan» de cada subida a Imagen, suavizado
-
-
 class UIError(Exception):
     pass
 
 
 PROG = [lambda f: None]
 _CLIP = [None]                   # portapapeles del usuario antes del evento
-STEP3 = [False]                  # True mientras corre el paso 3 (run): sus fases dicen cuánto le falta al paso
-
-
-def _bridge_est(n: int) -> float:
-    """Segundos que tardará Bridge en exportar n JPEG en este Mac (medido)."""
-    try:
-        from rawflow.timing import model
-        f, spp, _ = model("bridge")
-        return f + spp * n
-    except Exception:  # noqa: BLE001
-        return 22.0 + 3.0 * n
 
 
 def restore_clipboard():
@@ -211,6 +199,15 @@ def act(msg: str):
         pass
 
 
+def _orden(script: str, timeout: float = 20) -> str:
+    """Una orden a macOS y lo que contesta; «» si no contesta a tiempo. (1-ene-2027) Con la app colgada no volvía en minutos, o daba un error que tiraba el paso:
+    lo que hacía falta se ve después en la pantalla."""
+    try:
+        return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 class Screen:
     def __init__(self, log: Log, should_stop=lambda: False):
         self._last = ("", [])
@@ -232,11 +229,10 @@ class Screen:
             return
         self._fcheck = time.time()
         proc, target = self.front
-        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to get name of first process '
-                            'whose frontmost is true'], capture_output=True, text=True, timeout=10).stdout.strip()
+        r = _orden('tell application "System Events" to get name of first process whose frontmost is true', 10)
         if r and r != proc and r not in ("Open and Save Panel Service", "SecurityAgent"):
             dismiss_crash_dialogs()
-            subprocess.run(["osascript", "-e", f"tell {target} to activate"], capture_output=True, timeout=15)
+            _orden(f"tell {target} to activate", 15)
             time.sleep(0.8)
 
     def ocr(self) -> list[dict]:
@@ -261,19 +257,6 @@ class Screen:
     def click(self, x, y, n=1):
         self.run("click", round(x), round(y), n)
 
-    def paste(self, text: str):
-        """Pega el texto de una vez (mucho más rápido que escribirlo letra a letra). El portapapeles del
-        usuario se guarda la primera vez y se devuelve al terminar el evento (restore_clipboard): devolverlo
-        al instante hacía que una app lenta pegara el contenido viejo."""
-        try:
-            if _CLIP[0] is None:
-                _CLIP[0] = subprocess.run(["pbpaste"], capture_output=True, timeout=5).stdout
-            subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=5)
-            self.keys("v", "command")                    # ⌘V
-            time.sleep(0.3)
-        except Exception:  # noqa: BLE001
-            self.type(text)
-
     def type(self, text: str):
         self.run("type", text)
 
@@ -281,12 +264,12 @@ class Screen:
         """Atajos con modificadores por System Events (las apps Electron no aceptan los de CGEvent)."""
         using = f" using {{{', '.join(m + ' down' for m in mods.split(','))}}}" if mods else ""
         k = f'key code {key}' if key.isdigit() else f'keystroke "{key}"'
-        subprocess.run(["osascript", "-e", f'tell application "System Events" to {k}{using}'], check=False)
+        _orden(f'tell application "System Events" to {k}{using}')
 
     def activate(self, app: str = "", bundle: str = "", process: str = ""):
         target = f'application id "{bundle}"' if bundle else f'application "{app}"'
         self.front = (process or app, target)
-        subprocess.run(["osascript", "-e", f"tell {target} to activate"], check=False)
+        _orden(f"tell {target} to activate")
         time.sleep(1.0)
         self.fill(process or app)
 
@@ -295,18 +278,12 @@ class Screen:
         para que los botones estén siempre en el mismo sitio, la hayas movido o no."""
         if not process:
             return
-        try:
-            b = subprocess.run(["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'],
-                               capture_output=True, text=True, timeout=10).stdout
-            w, h = [int(x) for x in b.replace(" ", "").split(",")][2:4]
-        except Exception:  # noqa: BLE001
-            w, h = 1280, 832
-        subprocess.run(["osascript", "-e",
-                        f'tell application "System Events" to tell process "{process}"\n'
-                        f'  if (count of windows) > 0 then\n'
-                        f'    set position of window 1 to {{0, 29}}\n'
-                        f'    set size of window 1 to {{{w}, {h - 29}}}\n'
-                        f'  end if\nend tell'], capture_output=True, timeout=15)
+        x, y, w, h = pantalla()
+        _orden(f'tell application "System Events" to tell process "{process}"\n'
+               f'  if (count of windows) > 0 then\n'
+               f'    set position of window 1 to {{{x}, {y}}}\n'
+               f'    set size of window 1 to {{{w}, {h}}}\n'
+               f'  end if\nend tell', 15)
         time.sleep(0.6)
 
     # ---- por texto
@@ -347,21 +324,56 @@ class Screen:
         time.sleep(after)
         return b
 
-    def goto_folder(self, path: Path):
-        """En un selector de carpetas de macOS: Cmd+Mayús+G, escribe la ruta, Intro."""
-        self.keys("g", "command,shift")
-        time.sleep(0.9)
-        self.keys("a", "command")
-        self.type(str(path).rstrip("/") + "/")          # «/» final: entra en la carpeta (no solo la selecciona)
-        time.sleep(0.8)                                 # (pegar con ⌘V falla en el diálogo de Bridge: se escribe)
+    def goto_folder(self, path: Path) -> bool:
+        """En un selector de carpetas de macOS: Cmd+Mayús+G, escribe la ruta, Intro.
+        (1-ene-2027) Antes del Intro se mira que la ruta esté escrita. Si ⌘⇧G se perdía, el selector se quedaba en la última carpeta que usó, que es la del evento
+        anterior: Imagen subía (y cobraba) aquellos DNG, y Bridge dejaba los JPEG en otra boda. → si se llegó a leer (en el Mac de GitHub se leyó siempre)."""
+        leida = False
+        for k in range(3):
+            self.keys("g", "command,shift")
+            time.sleep(0.9 + k)
+            self.keys("a", "command")
+            self.type(str(path).rstrip("/") + "/")      # «/» final: entra en la carpeta (no solo la selecciona)
+            time.sleep(0.8)                             # (pegar con ⌘V falla en el diálogo de Bridge: se escribe)
+            leida = ruta_escrita(self.ocr(), path)
+            if leida:
+                break
+            act(f"no leo la ruta de «{Path(path).name}» en el selector ({k + 1})")
         self.keys("36")
         time.sleep(1.0)
         act(f"carpeta {path.name}")
+        return leida
+
+
+def ruta_escrita(boxes, path) -> bool:
+    """¿Se lee esa ruta, escrita, en la pantalla? Basta su final con una barra al lado: el nombre suelto de la carpeta también sale en otros sitios, y en un
+    campo estrecho solo cabe el final."""
+    nn = "".join(norm(Path(path).name).split())
+    return any(nn + "/" in t or "/" + nn in t for t in ("".join(norm(b["t"]).split()) for b in boxes))
+
+
+def pantalla() -> tuple[int, int, int, int]:
+    """(x, y, ancho, alto) de lo que se puede usar de la pantalla PRINCIPAL: sin la barra de menús ni el Dock. (1-ene-2027) Se preguntaba al Finder por su
+    escritorio, que con dos monitores da los dos juntos: la ventana se estiraba por encima del segundo y sus botones de la derecha quedaban donde RawFlow no mira
+    (solo lee la principal). Y el Dock, si no se esconde, tapaba los de abajo."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        sc = QGuiApplication.primaryScreen() if QGuiApplication.instance() is not None else None
+        if sc is not None:
+            g = sc.availableGeometry()
+            if g.width() > 600 and g.height() > 400:
+                return g.x(), g.y(), g.width(), g.height()
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                              # (sin la ventana de RawFlow: las pruebas)
+        w, h = [int(v) for v in _orden('tell application "Finder" to get bounds of window of desktop', 10).replace(" ", "").split(",")][2:4]
+        return 0, 29, w, h - 29
+    except Exception:  # noqa: BLE001
+        return 0, 29, 1280, 803
 
 
 def _win(process: str = "ImagenAI"):
-    out = subprocess.run(["osascript", "-e", f'tell application "System Events" to tell process "{process}" '
-                          'to get {position, size} of window 1'], capture_output=True, text=True).stdout
+    out = _orden(f'tell application "System Events" to tell process "{process}" to get {{position, size}} of window 1')
     n = [int(v) for v in out.replace(" ", "").split(",") if v.strip().lstrip("-").isdigit()]
     return n if len(n) == 4 else [0, 29, 1280, 803]
 
@@ -383,177 +395,17 @@ def _key(t: str) -> str:
     return "".join(c for c in norm(t) if c.isalnum() or c == "#")
 
 
-def _row(s: Screen, project: str, boxes=None) -> dict | None:
-    """Caja OCR del nombre EXACTO del proyecto en la lista (sin parecidos: «20 nov 2026» nunca vale por
-    «20 nov 2026 3 #2»). Solo si Imagen recorta un nombre largo con «…», vale el principio."""
-    want = _key(project)
-    hits = []
-    cand = [b for b in (boxes if boxes is not None else s.ocr()) if b["x"] < 420 and 140 < b["y"] < 900]
-
-    def match(t: str) -> bool:
-        t, k = t.strip(), _key(t)
-        return k == want or (t.endswith(("…", "...")) and len(k) >= 8 and want.startswith(k))
-    for b in cand:
-        if match(b["t"]):
-            hits.append(b)
-    # un nombre largo («Tanda 1 20 nov 2026 2») a veces sale partido en dos cajas de la MISMA fila: se unen
-    rows: list[list[dict]] = []
-    for b in sorted(cand, key=lambda x: (x["y"], x["x"])):
-        for r in rows:
-            if abs(r[0]["y"] - b["y"]) < 8:
-                r.append(b)
-                break
-        else:
-            rows.append([b])
-    for r in rows:
-        if len(r) > 1:
-            r.sort(key=lambda x: x["x"])
-            t = " ".join(x["t"].strip() for x in r)
-            if match(t):
-                hits.append(dict(r[0], t=t, w=max(x["x"] + x["w"] for x in r) - r[0]["x"]))
-    return min(hits, key=lambda b: b["y"]) if hits else None
-
-
-def _close_uploads(s: Screen):
-    """El panel «Gestionar subidas» tapa la columna de botones (p. ej. «Revisar Ediciones»): se cierra con
-    su propio botón de contraer (arriba a la derecha del panel) y se comprueba que se fue."""
-    for _ in range(3):
-        boxes = s.ocr()
-        title = s.find("Gestionar subidas", boxes=boxes)
-        if not title and not s.find("Upload for editing", boxes=boxes):
-            return
-        if title:
-            tb = title[0]
-            right = max((b["x"] + b["w"] for b in boxes
-                         if tb["y"] - 10 < b["y"] < tb["y"] + 260 and b["x"] > tb["x"]), default=tb["x"] + 558)
-            s.click(right - 4, tb["y"] + tb["h"] / 2)
-        else:
-            s.keys("53")
-        time.sleep(1.0)
-
-
 def dismiss_crash_dialogs():
     """Cierra las ventanas «X se cerró inesperadamente» de macOS: se ponen delante y tapan la app que se maneja."""
     for n in ("Problem Reporter", "ReportCrash"):
         subprocess.run(["pkill", "-x", n], capture_output=True)
 
 
-_HIST = core.carpeta.datos() / "imagen_proyectos.txt"
-
-
-def _remember_project(name: str):
-    try:
-        _HIST.parent.mkdir(parents=True, exist_ok=True)
-        with open(_HIST, "a", encoding="utf-8") as f:
-            f.write(name + "\n")
-    except OSError:
-        pass
-
-
-def _free_project_name(s: Screen, base: str) -> str:
-    """Nombre de proyecto que no exista ya en Imagen: «20 nov 2026», si no «20 nov 2026 #2», «#3»…
-    Mira los proyectos que se ven en la lista de Imagen y los que RawFlow ya creó antes."""
-    return free_name(base, [b["t"] for b in s.ocr()])
-
-
-def free_name(base: str, visible: list[str]) -> str:
-    """Primer nombre libre: base, «base #2», «base #3»… (comparando sin espacios ni signos, como lo lee el OCR)."""
-    seen = {_key(t) for t in visible}
-    try:
-        seen |= {_key(l) for l in _HIST.read_text(encoding="utf-8", errors="replace").splitlines()}
-    except OSError:
-        pass
-    name, n = base, 1
-    while _key(name) in seen:
-        n += 1
-        name = f"{base} #{n}"
-    return name
-
-
-def _clear_imagen(s: Screen, timeout: int = 90):
-    """Deja Imagen en su pantalla principal: si quedó abierta una ventana (p. ej. «actualizar ajustes» de un
-    perfil, una subida, un menú), la cierra con Esc / «Cancelar» / «Cerrar» hasta ver «Proyectos»."""
-    t0 = time.time()
-    while True:
-        if s.should_stop():
-            raise UIError("Cancelado.")
-        boxes = s.ocr()
-        side = [b for b in boxes if norm(b["t"]) == "proyectos" and b["x"] < 200]
-        if side and not s.find("actualizar ajustes", boxes=boxes):
-            break
-        if time.time() - t0 > timeout:
-            raise UIError("Imagen no muestra su pantalla principal («Proyectos»).")
-        dismiss_crash_dialogs()
-        if not boxes or not s.find("imagen", boxes=boxes):        # otra ventana le quitó el sitio: traerla
-            subprocess.run(["osascript", "-e", f'tell application "{IMAGEN_APP}" to activate'], capture_output=True)
-            time.sleep(1)
-            continue
-        if boxes:                                   # la app ya pinta algo: hay algo abierto encima
-            s.keys("53")
-            time.sleep(0.6)
-            close = [b for b in boxes if norm(b["t"]) in ("cancelar", "cerrar", "descartar", "cancel", "close", "discard")]
-            if close:
-                b = max(close, key=lambda b: b["y"])
-                s.log("Imagen: cerrando una ventana que quedó abierta…")
-                s.click(b["x"] + b["w"] / 2, b["y"] + b["h"] / 2)
-        time.sleep(1.2)
-    for _ in range(2):                              # menús/paneles sueltos
-        s.keys("53")
-        time.sleep(0.3)
-
-
 def imagen_edit(s: Screen, dng_dir: Path, project: str, photo_type: str = "Bodas",
                 charge_ok: bool = True, wait_minutes: int = 90) -> bool:
-    """Edita en Imagen y descarga. True si hizo todo (crear + subir + editar + descargar); False si retomó un
-    proyecto ya creado (su tiempo no es el de un evento normal: no se aprende)."""
-    log = s.log
-    _open_projects(s)
-    pfile = dng_dir / ".rawflow_imagen_proyecto"      # proyecto ya creado para este evento (reintento)
-    prev = pfile.read_text(encoding="utf-8").strip() if pfile.exists() else ""
-    n_dng = len(list(dng_dir.glob("*.dng")))
-    if prev:
-        old, boxes = _find_row(s, prev)
-        if old is None:
-            # ya se creó (y se subió) ese proyecto: NUNCA se crea otro igual, que se cobraría dos veces
-            raise UIError(f"No encuentro el proyecto «{prev}» en la lista de Imagen.")
-        got = _row_count(boxes, old["y"])
-        if got is not None and got < n_dng:
-            pfile.unlink(missing_ok=True)
-            raise UIError(f"Imagen solo tiene {got} de {n_dng} fotos en «{prev}»: se crea un proyecto nuevo con todas.")
-        project = prev
-        log(f"Imagen: retomo el proyecto «{project}» (no se crea otro).")
-    else:
-        project = _free_project_name(s, project)
-        project = _create_project(s, dng_dir, project, photo_type, pfile)
-    _wait_and_download(s, dng_dir, project, charge_ok, wait_minutes)
-    return not prev
-
-
-def _open_projects(s: Screen):
-    """Imagen delante, sin ventanas a medias, en la lista de proyectos."""
-    if not Path("/Applications/ImagenAI.app").exists():
-        raise UIError("No encuentro la app ImagenAI en Aplicaciones.")
-    subprocess.run(["open", "-a", IMAGEN_APP], check=False)
-    s.activate(IMAGEN_APP)
-    _clear_imagen(s)
-    side = [b for b in s.ocr() if norm(b["t"]) == "proyectos" and b["x"] < 200]
-    if not side:
-        raise UIError("No encuentro «Proyectos» en la barra lateral de Imagen.")
-    s.click(side[0]["x"] + side[0]["w"] / 2, side[0]["y"] + side[0]["h"] / 2)
-    s.wait("Archivados", "Nuevo proyecto", timeout=20)
-    _close_uploads(s)                  # con otra tanda subiendo, su panel tapa botones de la lista
-
-
-def _find_row(s: Screen, project: str, tries: int = 4):
-    """Fila del proyecto en la lista, con varias lecturas (la lista se está dibujando o moviendo)."""
-    boxes = []
-    for k in range(tries):
-        boxes = s.ocr()
-        r = _row(s, project, boxes)
-        if r is not None:
-            return r, boxes
-        time.sleep(1.2)
-    return None, boxes
+    """Edita en Imagen y descarga (ver imagen_mac: la misma lógica que en Windows). True si hizo todo; False si retomó un proyecto ya creado."""
+    from rawflow.pasos import imagen_mac
+    return imagen_mac.edita(s.log, s.should_stop, dng_dir, project, photo_type, charge_ok, wait_minutes)
 
 
 def start_project(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False, project: str = "",
@@ -567,11 +419,8 @@ def start_project(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lam
     miss = check_permissions()
     if miss:
         raise UIError(f"RawFlow necesita permiso de {miss} (botón «Permisos»).")
-    s = Screen(log, should_stop)
-    dismiss_crash_dialogs()
-    _open_projects(s)
-    name = _free_project_name(s, project or event_dir.name)
-    return _create_project(s, dng_dir, name, photo_type, pfile, bridge=False)
+    from rawflow.pasos import imagen_mac
+    return imagen_mac.empieza(log, should_stop, dng_dir, project or event_dir.name, photo_type)
 
 
 def edit_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False, project: str = "",
@@ -604,59 +453,6 @@ def edit_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda:
     mark.write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
 
 
-def _create_project(s: Screen, dng_dir: Path, project: str, photo_type: str, pfile: Path, bridge: bool = True) -> str:
-    log = s.log
-    log(f"Imagen: creando el proyecto «{project}»…")
-    for attempt in range(3):                       # una notificación de macOS puede tapar el botón
-        try:
-            s.tap("Nuevo proyecto", timeout=12)
-        except UIError:
-            act = s.wait("Archivados", timeout=5)
-            x, y, w, h = _win()
-            s.click(x + w - 92, act["y"] + act["h"] / 2)
-        try:
-            s.wait("Elige origen", "Dónde están tus fotos", timeout=8)
-            break
-        except UIError:
-            s.keys("53")
-            time.sleep(4)
-    else:
-        raise UIError("No se abrió «Nuevo proyecto» en Imagen.")
-    s.tap("Carpeta", exact=True, timeout=20)
-    s.tap("Explorar", timeout=20, after=1.2)
-    s.goto_folder(dng_dir)
-    s.tap("Elegir carpeta", timeout=20, after=1)
-    s.wait("Nombra tu proyecto", timeout=60)
-
-    name_box = s.wait("Nombra tu proyecto")
-    s.click(name_box["x"] + 120, name_box["y"] + 28)  # campo debajo del rótulo
-    time.sleep(0.4)
-    s.keys("a", "command")
-    s.type(project)
-    time.sleep(0.8)
-    for n in range(2, 8):                          # si Imagen dice que el nombre ya existe: «… 2», «… 3»…
-        if not (s.find("ya existe") or s.find("already exists") or s.find("nombre en uso")):
-            break
-        project = f"{project.rsplit(' #', 1)[0]} #{n}"
-        log(f"Imagen: ese nombre ya existe, uso «{project}».")
-        s.keys("a", "command")
-        s.type(project)
-        time.sleep(0.8)
-    _remember_project(project)
-    pfile.write_text(project, encoding="utf-8")       # si se corta aquí, el reintento lo busca antes de crear otro
-    s.tap(photo_type, exact=True, timeout=10)
-    s.tap("guiente", timeout=10, region=(850, 600, 1300, 900), after=1)   # «Siguiente»
-    s.wait("Perfil IA", "Tu flujo de trabajo", timeout=30)
-    s.tap("guiente", timeout=10, region=(850, 600, 1300, 900), after=1)
-    s.wait("Herramientas", timeout=30)
-    s.tap("crear proyecto", timeout=10, after=2)
-    pfile.write_text(project, encoding="utf-8")
-    log(f"Imagen: subiendo y editando «{project}»…")
-    if bridge:
-        prelaunch_bridge()                      # mientras Imagen edita en la nube, Bridge ya va abriendo
-    return project
-
-
 def prelaunch_bridge():
     """Abre Bridge en segundo plano (sin ponerlo delante) para que esté listo cuando toque exportar: en frío
     tarda ~25 s en mostrar la carpeta; ya abierto, 2-3 s. La ventana de Arams solo si el paso 4 la necesita."""
@@ -672,262 +468,92 @@ def prelaunch_bridge():
         pass
 
 
-def _row_count(boxes, y) -> int | None:
-    """Número de la columna «Fotos» en la fila del proyecto."""
-    fix = str.maketrans({"З": "3", "з": "3", "О": "0", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1",
-                         "S": "5", "B": "8", "Б": "6", "Ч": "4"})
-    for b in boxes:
-        t = b["t"].strip().translate(fix)
-        if abs(b["y"] - y) < 14 and 600 < b["x"] < 780 and t.isdigit():
-            return int(t)
-    return None
+READY = ("resena", "revisar", "revision", "review", "listo", "lista")
+BUSY = ("subiendo", "edicion", "editando", "procesando", "cargando", "en cola", "preparando")
 
 
-def _wait_and_download(s: Screen, dng_dir: Path, project: str, charge_ok: bool, wait_minutes: int):
-    log = s.log
-    prelaunch_bridge()                         # también al retomar un proyecto: Bridge listo para exportar
-    dngs = list(dng_dir.glob("*.dng"))
-    n_dng = len(dngs)
-    total = sum(p.stat().st_size for p in dngs) or 1
-    from rawflow.timing import model
-    f_img, spp_img, _ = model("imagen")
-    expect_edit = max(30.0, (f_img + spp_img * n_dng) * 0.6)     # parte de edición en la nube (medido)
-    up0 = None                                                     # (momento, %) al empezar a ver la subida
-    edit_t0 = None
-    import re as _re
-
-    t0, last = time.time(), ""
-    while True:
-        if s.should_stop():
-            raise UIError("Cancelado.")
-        if time.time() - t0 > wait_minutes * 60:
-            raise UIError("Imagen tardó demasiado en editar. Revisa el proyecto en la app.")
-        _close_uploads(s)
-        boxes = s.ocr()
-        r = _row(s, project, boxes)
-        row = [r] if r else []
-        if row:
-            y = row[0]["y"]
-            st = " ".join(b["t"] for b in boxes if abs(b["y"] - y) < 14 and 450 < b["x"] < 1400)
-            m = _re.search(r"(\d{1,3})\s*%", st)
-            if "subiendo" in norm(st) and m:                       # subida: % real, MB/s y lo que falta
-                pct = min(100, int(m.group(1))) / 100
-                now = time.time()
-                if up0 is None:
-                    up0 = (now, pct)
-                dt, dp = now - up0[0], pct - up0[1]
-                speed = dp * total / dt if dt > 0.5 and dp > 0 else 0
-                left = (1 - pct) * total / speed if speed else 0
-                # (14-dic-2026, «pule los datos reales») Imagen da el % entero: entre uno y otro la velocidad calculada
-                # bajaba y al saltar subía («quedan 3:11 · 3:18 · 3:13 · 3:03 · 3:09»): ahora baja parejo
-                if left:
-                    from rawflow.timing import Countdown
-                    left = _UP_LEFT.setdefault(up0[0], Countdown()).update(left, now) or left
-                _prog(0.02 + 0.30 * pct)
-                vel = f"{speed / 1e6:.1f} MB/s  ·  " if speed else ""     # (23-dic-2026: «0.0 MB/s» sin medir aún, no)
-                log(f"Subiendo a Imagen: {int(pct * 100)}%  ·  {vel}"
-                    f"{(pct * total) / 1e6:.0f} de {total / 1e6:.0f} MB" + (f"  ·  quedan {_mmss(left)}" if left else ""))
-                live.set("subida", f"{vel}{pct * total / 1e6:,.0f} de {total / 1e6:,.0f} MB  ·  "
-                                   f"{int(pct * 100)} %" + (f"  ·  quedan {_mmss(left)}" if left else ""))
-                if STEP3[0] and left:
-                    live.set_eta(core.STEP_IMG, left + expect_edit + _bridge_est(n_dng))
-                last = st
-            elif "edicion" in norm(st) or "procesando" in norm(st) or "editando" in norm(st):
-                if edit_t0 is None and up0 is not None and time.time() - up0[0] > 2:   # subida terminada:
-                    from rawflow.timing import record                                         # guardar su velocidad real
-                    record("subida", n_dng, int((1 - up0[1]) * total), time.time() - up0[0])
-                edit_t0 = edit_t0 or time.time()
-                el = time.time() - edit_t0
-                _prog(0.32 + 0.43 * min(0.97, el / expect_edit))
-                log(f"Imagen editando en la nube · {_mmss(el)}  ·  normalmente ~{_mmss(expect_edit)}")
-                live.set("subida", "")
-                live.set("imagen", f"editando en la nube  ·  {_mmss(el)} (lo normal ~{_mmss(expect_edit)})")
-                if STEP3[0]:
-                    live.set_eta(core.STEP_IMG, max(0.0, expect_edit - el) + _bridge_est(n_dng))
-                last = st
-            elif st != last:
-                log(f"   Imagen: {st.strip(' •')}")
-                last = st
-            if "resena" in norm(st) or "revisar ediciones" in norm(st):
-                got = _row_count(boxes, y)
-                if got is not None and got < n_dng:       # ANTES de descargar (que es lo que cobra)
-                    (dng_dir / ".rawflow_imagen_proyecto").unlink(missing_ok=True)
-                    raise UIError(f"Imagen solo recibió {got} de {n_dng} fotos en «{project}»: "
-                                  "se crea un proyecto nuevo con todas.")
-                break
-        time.sleep(1.5 if up0 and not edit_t0 else 3)   # durante la subida se mira más seguido
-
-    if not charge_ok:
-        raise UIError("Imagen terminó de editar; falta descargar las ediciones (cobra).")
-    _download_edits(s, dng_dir, project)
+def lista_para_bajar(st: str) -> bool:
+    """¿Dice la fila del proyecto que ya se puede descargar? (31-dic-2026) En el Mac solo valía «reseña» o «Revisar Ediciones» a la letra: Imagen dice ahora
+    «Lista para revisión» y «Revisa ediciones», y allí no habría acabado nunca. El botón se aparta: su «ediciones» no es que siga editando, y que esté no es
+    que haya acabado (desde ese día está siempre, con la subida al 0 % también). Solo vale el estado."""
+    resto = _BOTON.sub(" ", norm(st))
+    return any(k in resto for k in READY) and not any(k in resto for k in BUSY)
 
 
-def _download_edits(s: Screen, dng_dir: Path, project: str):
-    """Baja las ediciones del proyecto a sus DNG. CANDADO: no sale de aquí sin las ediciones de Imagen en TODOS los
-    DNG, comprobadas una a una (JUTIAPA, 22-nov: la descarga de la tanda 1 falló DENTRO de Imagen —DOWNLOAD_XMP_ERROR,
-    0 de 120, mientras otra tanda subía— y RawFlow siguió: 120 fotos llegaron a Bridge y a Retouch4me sin Imagen)."""
-    log = s.log
-    dngs = sorted(dng_dir.glob("*.dng"))
-    falta: list[Path] = list(dngs)
-    for intento in range(1, DL_TRIES + 1):
-        _open_download_dialog(s, dng_dir, project)
-        _prog(0.78)
-        mark = _imagen_log_mark()
-        s.tap("Descargar ediciones", exact=True, timeout=20, pick=-1, after=1)   # el botón, no el título
-        log("Imagen: descargando ediciones a los DNG…" + (f" (intento {intento} de {DL_TRIES})" if intento > 1 else ""))
-        live.set("imagen", "descargando las ediciones a los DNG…")
-        res = _await_download(s, dng_dir, mark, dngs)
-        falta = core.without_imagen(dngs)                  # foto a foto: ¿lleva DE VERDAD las ediciones?
-        t_w = time.time()                                  # «SUCCESS»: dar unos segundos a que acabe de escribir
-        while falta and (res is None or res[0].upper() == "SUCCESS") and time.time() - t_w < SETTLE_WAIT:
-            if s.should_stop():
-                raise UIError("Cancelado.")
-            time.sleep(2)
-            falta = core.without_imagen(falta)
-        if not falta:
-            log(f"Imagen: ediciones en {len(dngs)} de {len(dngs)} DNG (comprobadas una a una).")
-            return
-        why = " ".join(x for x in (res or ("sin respuesta de Imagen",)) if isinstance(x, str) and x).strip()
-        log(f"⚠ Imagen: la descarga de ediciones falló ({why}): {len(dngs) - len(falta)} de {len(dngs)} DNG "
-            "con ediciones. No se sigue sin Imagen.")
-        _diag(s, "imagen-descarga-fallida")
-        if intento < DL_TRIES:
-            _open_projects(s)                                # cierra el aviso de error de Imagen
-            _wait_uploads_idle(s)                            # otra tanda subiendo llena la red: que acabe antes
-            wait = DL_WAIT * intento
-            log(f"   Vuelvo a pedir las ediciones del mismo proyecto en {wait} s (no se crea otro)…")
-            t_w = time.time()
-            while time.time() - t_w < wait:
-                if s.should_stop():
-                    raise UIError("Cancelado.")
-                time.sleep(1)
-    raise UIError(f"Imagen no puso sus ediciones en {len(falta)} de {len(dngs)} fotos de «{project}» "
-                  f"(probé {DL_TRIES} veces): sin Imagen no se sigue.")
+_BOTON = re.compile(r"\brevisar?\s+(?:ediciones|en\s+\w+)")
+SIN_ESTADO = 40              # lecturas seguidas (unos 2 min) con el botón a la vista y el estado sin leer: se sigue, y la descarga ya mira foto a foto
 
 
-DL_TRIES = 3          # descargas de ediciones de un mismo proyecto antes de dar el paso por fallido
-DL_WAIT = 15          # segundos entre una y otra (×1, ×2…), después de que acaben las subidas
-PROMPT_WAIT = 15      # tras «SUCCESS», segundos esperando la pregunta «¿Dónde quieres revisar?»
-SETTLE_WAIT = 60      # tras «SUCCESS», segundos para que los DNG terminen de llevar las ediciones
-IMAGEN_LOGS = Path.home() / "Library/Application Support/ImagenAI/logs"
+# Cómo apunta Imagen en su registro que una descarga de ediciones acabó: hasta el 31-dic-2026 («path», «total») y desde ese día («folderPath», «images»).
+# Sin el nombre nuevo, RawFlow no se enteraba y esperaba el tope con las ediciones ya puestas (5 min con 2 fotos; con 800, 27).
+FIN_DESCARGA = ("edit_download_directory_xmp_finished", "unified_xmp_download_finished")
 
 
-def _open_download_dialog(s: Screen, dng_dir: Path, project: str):
-    """Lista de proyectos → «Revisar Ediciones» del proyecto → diálogo «Descargar ediciones» (comprobando que
-    descarga en la carpeta de este evento)."""
-    _close_uploads(s)
-    row, _ = _find_row(s, project)
-    if not row:
-        raise UIError(f"No encuentro el proyecto «{project}» en Imagen.")
-    s.tap("Revisar Ediciones", region=(1000, row["y"] - 25, 1400, row["y"] + 30), after=1)
-    # a veces sale un menú («Descargar todas las ediciones») y a veces directamente el diálogo
-    b = s.wait("Descargar todas las ediciones", "Tus fotos siguen", timeout=20)
-    if "todas" in norm(b["t"]):
-        s.tap("Descargar todas las ediciones", timeout=10, after=1)
-        s.wait("Tus fotos siguen", "Descargar ediciones", timeout=20)
-    boxes = s.ocr()
-    paths = [b["t"] for b in boxes if "/" in b["t"] and ("users" in norm(b["t"]) or "dngs" in norm(b["t"]))]
-    if paths and not any(n in norm(t) for t in paths for n in _dest_names(dng_dir)):
-        raise UIError(f"Imagen quiere descargar en otra carpeta ({paths[0]}), no en «{core.event_of_dngs(dng_dir).name}».")
-
-
-def _wait_uploads_idle(s: Screen, max_s: int = 600):
-    """Mientras otra tanda SUBE, la descarga de ediciones puede fallar (JUTIAPA: la tanda 5 subía y la descarga de la
-    tanda 1 dio DOWNLOAD_XMP_ERROR a los 30 s). Espera a que en la lista no quede nada «Subiendo» (máx. max_s)."""
-    t0, said = time.time(), False
-    while time.time() - t0 < max_s:
-        if s.should_stop():
-            raise UIError("Cancelado.")
-        _close_uploads(s)
-        if not any("subiendo" in norm(b["t"]) for b in s.ocr()):
-            return
-        if not said:
-            s.log("   Imagen está subiendo otra tanda: espero a que termine para volver a descargar…")
-            said = True
-        time.sleep(5)
-
-
-def _imagen_log() -> Path | None:
-    """El registro de la ventana de Imagen (el del día): ahí anota cómo terminó cada descarga de ediciones."""
-    try:
-        logs = sorted(IMAGEN_LOGS.glob("renderer.*.log"), key=lambda p: p.stat().st_mtime)
-    except OSError:
+def fin_de_descarga(line: str) -> tuple[str, str, int, int, str] | None:
+    """(carpeta, estado, correctas, total, código de error) de una línea del registro de Imagen que diga que acabó una descarga, o None."""
+    if not any(k in line for k in FIN_DESCARGA):
         return None
-    return logs[-1] if logs else None
-
-
-def _imagen_log_mark():
-    p = _imagen_log()
+    m = re.search(r'"(?:path|folderPath)":"((?:[^"\\]|\\.)*)"', line)
     try:
-        return (p, p.stat().st_size) if p else (None, 0)
-    except OSError:
-        return (None, 0)
+        path = json.loads('"' + m.group(1) + '"') if m else ""
+    except ValueError:
+        path = m.group(1) if m else ""
+    st, code = (re.search(rf'"{k}":"(\w+)"', line) for k in ("status", "errorCode"))
+    okn, tot = re.search(r'"totalSuccess":(\d+)', line), re.search(r'"(?:total|images)":(\d+)', line)
+    return path, st.group(1) if st else "", int(okn.group(1)) if okn else 0, int(tot.group(1)) if tot else 0, code.group(1) if code else ""
 
 
-def download_result(mark, dng_dir: Path):
-    """Cómo terminó (según Imagen) la descarga de ediciones a `dng_dir` pedida después de `mark`:
-    (estado, correctas, total, código de error), p. ej. ("FAILURE", 0, 120, "DOWNLOAD_XMP_ERROR"). None = aún nada."""
-    import re
-    p0, size0 = mark
-    p = _imagen_log()
-    chunks = []
-    for f, start in ((p0, size0), (p, 0)) if p0 and p and p != p0 else ((p or p0, size0 if p == p0 else 0),):
-        if not f:
+def otra_carpeta(registro: str, dng_dir: Path) -> str:
+    """La carpeta que Imagen acaba de recibir, si NO es la de este evento; «» si lo es o si no lo dice. (1-ene-2027) Su registro la apunta exacta al elegirla,
+    antes de subir nada («files.isDirectory», en todas sus versiones): si el selector se quedó en otra, subía las fotos de otro evento."""
+    vistas = re.findall(r'"id":"files\.isDirectory","args":\["((?:[^"\\]|\\.)*)"', registro)
+    if not vistas:
+        return ""
+    try:
+        ruta = json.loads(f'"{vistas[-1]}"')
+        clave = [unicodedata.normalize("NFC", os.path.normcase(os.path.realpath(t))).rstrip("\\/").casefold() for t in (ruta, str(dng_dir))]
+        return "" if clave[0] == clave[1] or os.path.samefile(ruta, dng_dir) else ruta
+    except ValueError:
+        return ""
+    except OSError:                                    # (alguna de las dos no existe: son distintas, salvo que no se pueda mirar la del evento)
+        return ruta if Path(dng_dir).is_dir() else ""
+
+
+def ruta_ajena(boxes, dng_dir: Path) -> str:
+    """La ruta del diálogo «Descargar ediciones», si se lee ENTERA y no lleva el nombre de este evento; «» si lo lleva o no se puede saber.
+    (1-ene-2027) Es el último candado antes de pagar. En Windows no servía: le bastaba leer «DNGs», que está en todas. En el Mac pedía el nombre en un solo trozo, y
+    Windows enseñó que la ruta sale a trozos («nov 2026\\2 DNGS»): se habría parado con el evento bien."""
+    solo = lambda t: "".join(c for c in norm(t) if c.isalnum())                      # noqa: E731
+    ev = solo(core.event_of_dngs(dng_dir).name)
+    for b in boxes:
+        if len(ev) < 5 or not re.match(r"\s*(?:/\s?\w|[A-Za-z]\s?[:;]\s?[\\/])", b["t"]):
             continue
-        try:
-            with open(f, "rb") as h:
-                h.seek(start)
-                chunks.append(h.read().decode("utf-8", "replace"))
-        except OSError:
-            pass
-    want = unicodedata.normalize("NFC", str(dng_dir)).rstrip("/").lower()
-    res = None
-    for line in "\n".join(chunks).splitlines():
-        if "edit_download_directory_xmp_finished" not in line:
-            continue
-        m = re.search(r'"path":"((?:[^"\\]|\\.)*)"', line)
-        try:
-            path = json.loads('"' + m.group(1) + '"') if m else ""
-        except ValueError:
-            path = m.group(1) if m else ""
-        if unicodedata.normalize("NFC", path).rstrip("/").lower() != want:
-            continue
-        st = re.search(r'"status":"(\w+)"', line)
-        okn = re.search(r'"totalSuccess":(\d+)', line)
-        tot = re.search(r'"total":(\d+)', line)
-        code = re.search(r'"errorCode":"(\w+)"', line)
-        res = (st.group(1) if st else "", int(okn.group(1)) if okn else 0, int(tot.group(1)) if tot else 0,
-               code.group(1) if code else "")
-    return res
+        t = ""
+        for q in sorted((q for q in boxes if q["x"] >= b["x"] and abs(q["y"] - b["y"]) <= max(6, 0.6 * b["h"])), key=lambda q: q["x"]):
+            if "explorar" in norm(q["t"]) or "browse" in norm(q["t"]):
+                break
+            t += q["t"]
+        k = solo(t)
+        if "dng" not in k or "…" in t or ".." in t:
+            continue                                   # cortada: no se sabe
+        if sum(m.size for m in difflib.SequenceMatcher(None, ev, k, autojunk=False).get_matching_blocks() if m.size > 2) < 0.7 * len(ev):
+            return t
+    return ""
 
 
-def _await_download(s: Screen, dng_dir: Path, mark, dngs: list[Path]):
-    """Espera a que Imagen termine de bajar las ediciones. Su registro dice al momento si fue bien o mal (no hace
-    falta esperar minutos para saber que falló). Si fue bien, Imagen pregunta dónde revisar → «Bridge (Adobe
-    Camera Raw)». Sin registro: hasta que todos los DNG lleven las ediciones (o se acabe el tiempo)."""
-    t0, t_ok, asked = time.time(), None, False
-    limit = max(300, 2 * len(dngs))
-    res = None
-    while time.time() - t0 < limit:
-        if s.should_stop():
-            raise UIError("Cancelado.")
-        res = download_result(mark, dng_dir) if mark[0] else None
-        if not asked:
-            b = s.find("Bridge (Adobe Camera Raw)")
-            if b:
-                s.click(b[0]["x"] + b[0]["w"] / 2, b[0]["y"] + b[0]["h"] / 2)
-                asked = True
-                time.sleep(1)
-        if res and res[0].upper() != "SUCCESS":
-            return res                                        # falló: se sabe ya, sin esperar
-        if res:
-            t_ok = t_ok or time.time()
-            if asked or time.time() - t_ok > PROMPT_WAIT:     # si Imagen recuerda la elección, no pregunta
-                return res
-        elif not mark[0] and not core.without_imagen(dngs):   # sin registro de Imagen: los propios DNG
-            return None
-        time.sleep(1)
-    return res
+def opcion_adobe(boxes, boton: dict | None = None) -> dict | None:
+    """(31-dic-2026, evento de prueba: el paso 4 agotó sus 4 intentos) Desde hoy el botón «Revisa ediciones» de Imagen no abre la descarga: despliega un
+    menú con «Revisa en Adobe» (la descarga de siempre) y, justo debajo, «Revisa en Imagen» (su editor). → la caja de «Revisa en Adobe», o None si ese
+    menú no está. Se reconoce por ir los dos juntos: otro proyecto de la lista puede tener un BOTÓN que diga «Revisa en Adobe», y ese no se toca."""
+    for a in boxes:
+        if "adob" not in norm(a["t"]) or (boton is not None and abs(a["y"] - boton["y"]) > 12 * a["h"]):
+            continue
+        for c in boxes:
+            n = norm(c["t"])
+            if (0.9 * a["h"] < c["y"] - a["y"] < 4 * a["h"] and abs(c["x"] - a["x"]) < 5 * a["h"] and "adob" not in n and "edicion" not in n
+                    and ("revis" in n or "review" in n)):
+                return a
+    return None
 
 
 def dxo_modules_dialog(log: Log, should_stop=lambda: False) -> str | None:
@@ -961,22 +587,6 @@ def dxo_modules_dialog(log: Log, should_stop=lambda: False) -> str | None:
     return gear[0] if gear else "un equipo nuevo"
 
 
-def _dest_names(dng_dir: Path) -> list[str]:
-    """Lo que tiene que verse en la ruta de descarga de Imagen: el nombre del evento y, si es una tanda
-    («1 Original/DNGs/Tanda 2»), también vale el de la tanda (la ruta larga puede salir cortada por el medio)."""
-    ev = norm(core.event_of_dngs(dng_dir).name)
-    return [ev, norm(dng_dir.name)] if dng_dir.name.startswith("Tanda ") else [ev]
-
-
-def _edits_in_one(p: Path) -> bool:
-    """¿Tiene ya las ediciones de Imagen? (foto a foto, ver core.has_imagen_edits)"""
-    return core.has_imagen_edits(p)
-
-
-def _edits_in(dng_dir: Path) -> bool:
-    return not core.without_imagen(dng_dir.glob("*.dng"))
-
-
 def _bridge_app() -> str:
     apps = sorted(Path("/Applications").glob("Adobe Bridge*/Adobe Bridge*.app"))
     if not apps:
@@ -1007,41 +617,9 @@ def _bridge_prompts(s: Screen):
 
 
 def archive_project(s: Screen, project: str) -> bool:
-    """Archiva en Imagen el proyecto del evento (ya descargado y exportado) para que la lista quede limpia.
-    Se puede recuperar desde «Archivados». Comprueba que la fila no se mueve antes de abrir su menú y que,
-    después, ese proyecto (y solo ese) desapareció de la lista."""
-    s.activate(IMAGEN_APP)
-    _close_uploads(s)
-    for _ in range(3):
-        r1 = _row(s, project)
-        if not r1:
-            return False
-        time.sleep(0.7)
-        boxes = s.ocr()
-        r2 = _row(s, project, boxes)
-        if not r2 or abs(r2["y"] - r1["y"]) > 3:          # la lista aún se está moviendo
-            continue
-        before = {_key(b["t"]) for b in boxes if b["x"] < 420 and 140 < b["y"] < 900}
-        x, y, w, h = _win()
-        s.click(x + w - 51, r2["y"] + r2["h"] / 2)          # «⋮» al final de esa fila
-        try:
-            s.wait("Archivar", timeout=4)
-        except UIError:
-            s.keys("53")
-            continue
-        opt = [b for b in s.ocr() if norm(b["t"]).strip(" •·") == "archivar"]
-        if not opt:
-            s.keys("53")
-            continue
-        s.click(opt[0]["x"] + opt[0]["w"] / 2, opt[0]["y"] + opt[0]["h"] / 2)
-        time.sleep(1.5)
-        after = {_key(b["t"]) for b in s.ocr() if b["x"] < 420 and 140 < b["y"] < 900}
-        gone = before - after
-        if _key(project) in gone:
-            s.log(f"Imagen: proyecto «{project}» archivado (la lista queda limpia).")
-            return True
-    s.log(f"   (no pude archivar «{project}» en Imagen)")
-    return False
+    """Archiva en Imagen el proyecto del evento para que la lista quede limpia (ver imagen_mac.archiva)."""
+    from rawflow.pasos import imagen_mac
+    return imagen_mac.archiva(s.log, s.should_stop, project)
 
 
 BRIDGE_PROG = [lambda f: None]
@@ -1086,7 +664,80 @@ def quality_is_12(boxes: list[dict], label: dict) -> bool:
                for b in boxes)
 
 
+def _centro(b: dict) -> tuple[float, float]:
+    return b["x"] + b["w"] / 2, b["y"] + b["h"] / 2
+
+
+def bridge_explorar(boxes) -> dict | None:
+    """El «Explorar…» de «Carpeta específica» en el diálogo de exportar de Bridge: el que está más cerca de ese rótulo, no más arriba. (1-ene-2027) Se buscaba entre
+    los puntos (300, 350) y (700, 500), que es donde cae en una pantalla de 1280 × 832: el diálogo va centrado, y en cualquier otra está en otro sitio."""
+    ancla = [b for b in boxes if "carpeta especifica" in norm(b["t"])] or [b for b in boxes if norm(b["t"]).strip(" :") == "guardar en"]
+    cand = [b for b in boxes if norm(b["t"]).strip(" .…").startswith("explorar")]
+    if not ancla:
+        return None
+    ax, ay = _centro(ancla[0])
+    cand = [b for b in cand if -20 < _centro(b)[1] - ay < 160 and abs(_centro(b)[0] - ax) < 480]
+    return min(cand, key=lambda b: (_centro(b)[0] - ax) ** 2 + (_centro(b)[1] - ay) ** 2) if cand else None
+
+
+def bridge_exportar(boxes) -> dict | None:
+    """El botón azul «Exportar» de ese diálogo: el que está justo encima de «Cancelar»; si «Cancelar» no se lee, el de más arriba a la derecha de «Opciones de
+    guardado». El título del diálogo, el panel de Bridge y su menú también dicen «Exportar»: esos no."""
+    exp = [b for b in boxes if norm(b["t"]).strip() == "exportar"]
+    for c in (b for b in boxes if norm(b["t"]).strip() == "cancelar"):
+        cx, cy = _centro(c)
+        cerca = [b for b in exp if 10 < cy - _centro(b)[1] < 80 and abs(_centro(b)[0] - cx) < 50]
+        if cerca:
+            return max(cerca, key=lambda b: b["y"])
+        if any("opciones de guardado" in norm(b["t"]) and abs(_centro(b)[1] - cy) < 420 for b in boxes):
+            return {"t": "Exportar", "x": c["x"], "y": c["y"] - 3.4 * c["h"], "w": c["w"], "h": c["h"]}      # no se lee: su sitio es ese
+    og = next((b for b in boxes if "opciones de guardado" in norm(b["t"])), None)
+    if og is None:
+        return None
+    cerca = [b for b in exp if b["x"] > og["x"] + 250 and abs(_centro(b)[1] - _centro(og)[1]) < 260 and b["x"] - og["x"] < 760]
+    return min(cerca, key=lambda b: abs(_centro(b)[1] - _centro(og)[1])) if cerca else None
+
+
+def _bridge_abierto(s: Screen, boxes) -> bool:
+    """¿Está delante el diálogo de exportar?"""
+    return any(s.find(t, exact=e, boxes=boxes) for t, e in (("Opciones de guardado", False), ("Calidad de imagen", False), ("Guardar en", True)))
+
+
+def _hasta_ver(s: Screen, busca, que: str, timeout: float = 10) -> dict:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        b = busca(s.ocr())
+        if b is not None:
+            return b
+        time.sleep(0.2)
+    _diag(s, "bridge-sin-" + norm(que), s.ocr())
+    raise UIError(f"No veo «{que}» en el diálogo de exportar de Bridge.")
+
+
 def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int) -> int:
+    """Bridge exporta a `out_dir` los JPEG que FALTAN de los DNG de `dng_dir`. → cuántos hay. (1-ene-2027, como en Windows) Tras un atasco se repetían todos desde
+    el principio: en una boda de 800, un parón de Bridge en la 600 eran otra vez 800, y con dos parones no se acababa nunca."""
+    import shutil
+    from rawflow.pasos.imagen_win import MISSING_DIR, _link_missing, _missing_dngs
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(dng_dir / MISSING_DIR, ignore_errors=True)          # resto de un intento cortado
+    dngs, faltan = sorted(dng_dir.glob("*.dng")), _missing_dngs(dng_dir, out_dir)
+    if dngs and not faltan:
+        s.log(f"Bridge: los {len(dngs)} JPEG ya estaban exportados en «{out_dir.name}».")
+        return clean_exports(out_dir)
+    sub = _link_missing(dng_dir, faltan) if 0 < len(faltan) < len(dngs) else None
+    if sub is None:
+        return _bridge_export_dir(s, dng_dir, out_dir, expected)
+    s.log(f"Bridge: ya había {len(dngs) - len(faltan)} de {len(dngs)} JPEG (se quedan); exporto " + (f"los {len(faltan)} que faltan." if len(faltan) != 1 else "el que falta."))
+    try:
+        return _bridge_export_dir(s, sub, out_dir, len(faltan))
+    finally:
+        shutil.rmtree(sub, ignore_errors=True)
+
+
+def _bridge_export_dir(s: Screen, dng_dir: Path, out_dir: Path, expected: int) -> int:
     log = s.log
     out_dir.mkdir(parents=True, exist_ok=True)
     for p in out_dir.glob("*-DxO*.jpg"):              # restos de un intento anterior a medias
@@ -1095,12 +746,18 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int) -> int
     subprocess.run(["open", "-a", _bridge_app(), str(dng_dir)], check=False)
     time.sleep(0.5)
     s.activate(bundle=BRIDGE_ID, process=Path(_bridge_app()).stem)
+    for _ in range(4):                  # (1-ene-2027) el diálogo de un intento anterior, aún abierto: en un portátil tapa «Contenido: …» y cada intento fallaba
+        boxes = s.ocr()
+        if not _bridge_abierto(s, boxes) and not s.find("Elegir", exact=True, boxes=boxes):      # (o su selector de carpetas)
+            break
+        s.keys("53")
+        time.sleep(0.8)
     for k in range(9):                  # ya abierto (se abrió mientras Imagen editaba): 2-3 s; en frío ~25 s
         try:
-            s.wait(f"Contenido: {dng_dir.name}", timeout=10)
+            s.wait(f"Contenido: {dng_dir.name if len(dng_dir.name) <= 12 else dng_dir.name[:4]}", timeout=10)      # (un nombre largo sale cortado en la pestaña)
             break
-        except UIError:
-            if k == 8:
+        except UIError as e:
+            if k == 8 or "Cancelado" in str(e):       # (1-ene-2027) «Parar» se tomaba por «aún no sale» y se insistía ocho veces más
                 raise
             # un Bridge que aún estaba arrancando ignora la carpeta pedida: se vuelve a pedir
             subprocess.run(["open", "-a", _bridge_app(), str(dng_dir)], check=False)
@@ -1111,10 +768,16 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int) -> int
     # con Bridge ya abierto, «Contenido: X» sale al instante pero las miniaturas tardan unos segundos más (más aún
     # si Retouch4me está usando la GPU, como pasa por tandas): esperar a que se vean los nombres de los DNG
     t0w, reopened, diag = time.time(), 0, False
+    wx, wy, ww, _wh = _win(Path(_bridge_app()).stem)
+    # (1-ene-2027) «Contenido: DNGs» lo dice la carpeta de CUALQUIER evento: un Bridge que no hiciera caso a la que se le pide seguía en la del anterior y se
+    # exportaban sus fotos. Ahora tienen que ser las de este.
+    from rawflow.pasos.imagen_win import _bridge_items, _bridge_selected, son_de
+    mia = son_de([p.stem for p in dng_dir.glob("*.dng")])
     while True:
         boxes = s.ocr()
-        thumbs = [b for b in boxes if ".dng" in norm(b["t"]) and 250 < b["x"] < 1040 and b["y"] > 180]
-        if thumbs:
+        vistas = [b for b in boxes if ".dng" in norm(b["t"]) and wx + 250 < b["x"] < wx + ww - 240 and b["y"] > wy + 150]      # (entre los dos paneles)
+        thumbs = [b for b in vistas if mia(b["t"])]
+        if thumbs and ((_bridge_items(boxes) or expected) >= expected or time.time() - t0w > 15):      # (y todas: si aún las está listando, espera)
             break
         if s.should_stop():
             raise UIError("Cancelado.")
@@ -1122,55 +785,86 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int) -> int
         if el > 4 and not diag:                       # para entender el caso si vuelve a pasar
             diag = True
             _diag(s, "bridge-sin-dng", boxes)
-        if el > 8 * (reopened + 1) and reopened < 2:  # recuperar: volver a pedir la carpeta y traer Bridge delante
+        if el > 8 * (reopened + 1) and reopened < 2 and not thumbs:  # recuperar: volver a pedir la carpeta y traer Bridge delante
             reopened += 1
             act(f"Bridge sin DNG a la vista: reabro «{dng_dir.name}» ({reopened})")
             subprocess.run(["open", "-a", _bridge_app(), str(dng_dir)], check=False)
             s.activate(bundle=BRIDGE_ID, process=Path(_bridge_app()).stem)
         if el > 30:
             _diag(s, "bridge-sin-dng-final", s.ocr())
-            raise UIError("Bridge no muestra los DNG.")
+            raise UIError("Bridge enseña las fotos de otra carpeta, no las de este evento: no exporto." if vistas else "Bridge no muestra los DNG.")
         time.sleep(0.3)
     t = min(thumbs, key=lambda b: (b["y"], b["x"]))
-    s.click(t["x"] + 35, t["y"] - 60)            # una miniatura
-    time.sleep(0.6)
-    s.keys("a", "command")                        # todas
-    time.sleep(1)
+
+    def todas():
+        """Todas elegidas, mirando su barra de estado («800 elementos, 800 seleccionados»): con ⌘A perdido se exportaba UNA y se esperaba a las demás."""
+        for k in range(4):
+            s.click(t["x"] + 35, t["y"] - 60)    # una miniatura
+            time.sleep(0.6)
+            s.keys("a", "command")
+            time.sleep(1.0)
+            n = _bridge_selected(s.ocr())
+            if n is None or n >= expected:       # (sin leerla, se sigue: lo que falte se ve al exportar)
+                return
+            act(f"Bridge: {n} de {expected} elegidas ({k + 1})")
+    todas()
     # destino del arrastre: «Exportación personalizada» (el OCR a veces no la lee por su icono;
     # está justo encima de «Exportar a DNG»)
-    boxes = s.ocr()
-    cp = s.find("Exportación personalizada", boxes=boxes) or s.find("Exportacion personalizada", boxes=boxes)
-    if cp:
-        tx, ty = cp[0]["x"] + cp[0]["w"] / 2, cp[0]["y"] + cp[0]["h"] / 2
+    for k in range(4):
+        boxes = s.ocr()
+        cp, ed = s.find("Exportación personalizada", boxes=boxes), s.find("Exportar a DNG", boxes=boxes)
+        if cp:
+            tx, ty = _centro(cp[0])
+            break
+        if ed:
+            tx, ty = ed[0]["x"] + 60, ed[0]["y"] + ed[0]["h"] / 2 - 30
+            break
+        time.sleep(0.5)
     else:
-        ed = s.find("Exportar a DNG", boxes=boxes)
-        if not ed:
-            raise UIError("No encuentro el panel «Exportar» de Bridge (Ventana → Exportar).")
-        tx, ty = ed[0]["x"] + 60, ed[0]["y"] + ed[0]["h"] / 2 - 30
+        raise UIError("No encuentro el panel «Exportar» de Bridge (Ventana → Exportar).")
     for k in range(3):                 # si Bridge aún cargaba miniaturas, el arrastre no cuenta: repetirlo aquí
         s.run("drag", round(t["x"] + 35), round(t["y"] - 70), round(tx), round(ty))
         try:
             s.wait("Guardar en", "Opciones de guardado", timeout=8)
             break
-        except UIError:
-            if k == 2:
+        except UIError as e:
+            if k == 2 or "Cancelado" in str(e):
                 raise
             log("   Bridge no recibió el arrastre: lo repito…")
             s.keys("53")
-            s.click(t["x"] + 35, t["y"] - 60)
-            time.sleep(0.6)
-            s.keys("a", "command")
-            time.sleep(1.0)
+            todas()
     time.sleep(0.3)
     # Guardar en → Carpeta específica → Explorar → ruta
-    g = s.wait("Ubicación del archivo original", "Carpeta específica", timeout=10)
-    if "ubicacion" in norm(g["t"]):
-        s.click(g["x"] + 100, g["y"] + g["h"] / 2)
-        s.tap("Carpeta específica", timeout=5, after=0.3)
-    s.tap("Explorar", timeout=10, region=(300, 350, 700, 500), after=0.2)
-    s.wait("Elegir", exact=True, timeout=10)          # el selector de carpetas ya está abierto
-    s.goto_folder(out_dir)
-    s.tap("Elegir", exact=True, timeout=15, after=0.5)
+    for _ in range(6):
+        boxes = s.ocr()
+        if bridge_explorar(boxes):                    # («Explorar…» solo está con «Carpeta específica» elegida)
+            break
+        op = s.find("Carpeta específica", boxes=boxes) or s.find("Ubicación del archivo original", boxes=boxes)      # la de la lista, o la casilla que la abre
+        og = s.find("Opciones de guardado", boxes=boxes)
+        if op:
+            s.click(op[0]["x"] + min(100, op[0]["w"] / 2), _centro(op[0])[1])
+        elif og and not s.find("Guardar en", exact=True, boxes=boxes):      # (1-ene-2027) plegado, como lo deja RawFlow al exportar: sin abrirlo, no hay carpeta que elegir
+            s.click(og[0]["x"] - 20, og[0]["y"] + og[0]["h"] / 2)
+        time.sleep(0.6)
+    for k in range(3):
+        s.click(*_centro(_hasta_ver(s, bridge_explorar, "Explorar")))
+        time.sleep(0.2)
+        try:
+            s.wait("Elegir", exact=True, timeout=10 if k == 2 else 5)     # el selector de carpetas ya está abierto
+            break
+        except UIError as e:
+            if "Cancelado" in str(e) or k == 2:
+                raise
+    if not s.goto_folder(out_dir):                    # (1-ene-2027) en Bridge nadie dice después a qué carpeta fue: sin verla, no se exporta
+        _diag(s, "bridge-otra-carpeta")
+        for _ in range(3):
+            s.keys("53")
+            time.sleep(0.6)
+        raise UIError(f"El selector de Bridge no fue a «{out_dir.name}»: no exporto, que podría escribir en la carpeta de otro evento.")
+    for k in range(3):
+        s.tap("Elegir", exact=True, timeout=15, after=0.8)
+        if not s.find("Elegir", exact=True):
+            break                                     # (si el clic se perdió, el selector sigue delante)
     # contraer «Opciones de guardado» para ver la calidad y ponerla en 12
     og = s.wait("Opciones de guardado", timeout=10)
     for _ in range(3):
@@ -1178,34 +872,51 @@ def bridge_export(s: Screen, dng_dir: Path, out_dir: Path, expected: int) -> int
             break
         s.click(og["x"] - 20, og["y"] + og["h"] / 2)     # la flecha ˅ a la izquierda
         time.sleep(0.6)
-    fmt = s.wait("Formato", exact=True, timeout=10)
-    boxes = s.ocr()
-    if not [b for b in boxes if norm(b["t"]) == "jpeg" and abs(b["y"] - fmt["y"]) < 50]:
-        s.click(fmt["x"] + 200, fmt["y"] + 26)
-        s.tap("JPEG", exact=True, timeout=5, after=1)
-    q = s.wait("Calidad de imagen", timeout=10)
-    qboxes = s.ocr()
-    lv = [b for b in qboxes if norm(b["t"]) in ("baja", "media", "alta", "maxima")
-          and 0 < b["y"] - q["y"] < 45 and b["x"] > q["x"] + 150]
-    if not lv:
-        raise UIError("No encuentro la calidad JPEG en el diálogo de Bridge.")
-    if not quality_is_12(qboxes, lv[0]):                         # Bridge suele recordar el 12 de la última vez
-        s.click(lv[0]["x"] - 14, lv[0]["y"] + lv[0]["h"] / 2, 2)   # casilla numérica a la izquierda
-        time.sleep(0.3)
-        s.keys("a", "command")
-        s.type("12")
-        s.keys("48")
-        time.sleep(0.8)
-        if not s.find("Máxima"):
-            raise UIError("No pude poner la calidad JPEG en máxima en Bridge.")
-    else:
-        act("calidad ya en 12")
-    s.tap("Exportar", exact=True, region=(780, 180, 1100, 260), after=0.5)
+    for k in range(3):
+        fmt = s.wait("Formato", exact=True, timeout=10)
+        boxes = s.ocr()
+        if [b for b in boxes if norm(b["t"]) == "jpeg" and abs(b["y"] - fmt["y"]) < 50] or s.find("Calidad de imagen", boxes=boxes):
+            break                                     # (la calidad solo está con JPEG)
+        op = [b for b in boxes if norm(b["t"]) == "jpeg" and b["x"] > fmt["x"] - 20]
+        if not op:
+            s.click(fmt["x"] + 200, fmt["y"] + 26)
+            time.sleep(0.6)
+            op = [b for b in s.ocr() if norm(b["t"]) == "jpeg" and b["x"] > fmt["x"] - 20]
+        if op:
+            s.click(*_centro(op[0]))
+            time.sleep(1)
+    for k in range(4):
+        q = s.wait("Calidad de imagen", timeout=10)
+        qboxes = s.ocr()
+        lv = [b for b in qboxes if norm(b["t"]) in ("baja", "media", "alta", "maxima")
+              and 0 < b["y"] - q["y"] < 45 and b["x"] > q["x"] + 150]
+        if lv and quality_is_12(qboxes, lv[0]):       # Bridge suele recordar el 12 de la última vez
+            act("calidad en 12")
+            break
+        if lv and k < 3:
+            s.click(lv[0]["x"] - 14, lv[0]["y"] + lv[0]["h"] / 2, 2)   # casilla numérica a la izquierda
+            time.sleep(0.3)
+            s.keys("a", "command")
+            s.type("12")
+            s.keys("48")
+            time.sleep(0.8)
+    else:                                             # (1-ene-2027) bastaba con leer «Máxima», que también la dicen 10 y 11: si el clic se perdía, salía en 10
+        _diag(s, "bridge-calidad", qboxes)
+        raise UIError("No pude poner la calidad JPEG en 12 en Bridge." if lv else "No encuentro la calidad JPEG en el diálogo de Bridge.")
+    boton = _hasta_ver(s, bridge_exportar, "Exportar")
+    for k in range(4):                                # (1-ene-2027) si el clic se pierde, el diálogo sigue ahí: antes se esperaban 5 minutos a unos JPEG que no iban a salir
+        s.click(*_centro(boton))
+        time.sleep(1.5)
+        boxes = s.ocr()
+        boton = bridge_exportar(boxes) if _bridge_abierto(s, boxes) else None
+        if boton is None:
+            break
+        act(f"el diálogo de exportar sigue abierto ({k + 1})")
     t0 = last_t = time.time()
     last_n = 0
     while True:                                  # vigilante: sin JPEG nuevo mucho más de lo normal → reintento
         new = [p for p in out_dir.glob("*.jpg") if p.name not in before]
-        if len(new) >= expected and files_settled(new, 0.5):
+        if len(new) >= expected and files_settled(new, 0.5) and not any(core.jpeg_cut(p) for p in new):
             break
         if s.should_stop():
             raise UIError("Cancelado.")
@@ -1249,11 +960,9 @@ def run(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambda: False
     """Imagen (si aún no editó) + Bridge para los DNG de event_dir/dng_subfolder. `dng_subfolder` puede ser
     «2 DNGs» (todo el evento) o «2 DNGs/Tanda N» (una tanda); `project` = nombre del proyecto en Imagen."""
     PROG[0] = progress
-    STEP3[0] = True
     try:
         return _run(event_dir, dng_subfolder, log, should_stop, photo_type, out_dir, archive, project)
     finally:
-        STEP3[0] = False
         live.set("imagen", "")
 
 
@@ -1261,7 +970,6 @@ def bridge_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambd
                 out_dir: Path | None = None, progress=lambda f: None) -> Path:
     """Imagen AI DESACTIVADO (doble clic en su paso): solo Bridge, con los DNG tal cual, sin pedir nada a Imagen."""
     PROG[0] = progress
-    STEP3[0] = True
     try:
         miss = check_permissions()
         if miss:
@@ -1281,7 +989,6 @@ def bridge_only(event_dir: Path, dng_subfolder: str, log: Log, should_stop=lambd
         record("bridge", len(dngs), sum(p.stat().st_size for p in dngs), time.monotonic() - t0)
         return out
     finally:
-        STEP3[0] = False
         live.set("imagen", "")
 
 

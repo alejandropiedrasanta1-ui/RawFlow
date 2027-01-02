@@ -15,7 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPat
 from rawflow.ui import isla_piezas as z
 from rawflow.ui.isla_piezas import BLANCO, NEGRO, mezcla, tope
 
-DURA = {1: 3.6, 2: 2.8, 3: 3.0, 4: 3.0, 5: 2.6, 7: 1.5}       # lo que dura el de cada paso, en segundos
+DURA = {1: 3.6, 2: 2.8, 3: 3.0, 4: 4.8, 5: 3.4, 7: 1.5}       # lo que dura el de cada paso, en segundos
 LUPA = 1.45                                                    # cuánto aumenta la de DxO
 
 
@@ -238,6 +238,64 @@ def repasa(p: QPainter, forma: QPainterPath, caja, c, u: float, ventana=None) ->
     p.restore()
 
 
+def ventana_cerca(c, w: float, h: float) -> QRectF | None:
+    """Qué trozo de la foto (en un marco de w × h) se ve al acercarse a la cara mayor: ella, a un cuarto del ancho. None: sin caras."""
+    cs = caras_en(c, (0.0, 0.0, w, h, 0.0), 1)
+    if not cs:
+        return None
+    q = cs[0]
+    s = tope(.27 * w / max(1.0, q.width()), 1.35, 3.6)
+    vw, vh = w / s, h / s
+    return QRectF(tope(q.center().x() - vw / 2, 0, w - vw), tope(q.center().y() - vh * .46, 0, h - vh), vw, vh)
+
+
+def de_cerca(p: QPainter, forma: QPainterPath, caja, antes, despues, c, u: float, k: float) -> None:
+    """(26-dic-2026) La cámara se acerca a la cara y la línea le pasa por encima: a un lado la piel como venía, al otro ya retocada. De verdad:
+    son las dos fotos del evento, y de cerca se cargan con todo su detalle (a foto entera, el retoque no se aprecia)."""
+    x, y, w, h, _r = caja
+    v = ventana_cerca(c, w, h)
+    if v is None:
+        return
+    e = entre(u, 0, .22) * (1 - entre(u, .82, 1))
+    hasta = mezcla(k, .06, entre(u, 0, .2)) if u < .26 else mezcla(.06, .94, entre(u, .26, .7)) if u < .76 else mezcla(.94, k, entre(u, .8, 1))
+    vx, vy, vw = mezcla(0.0, v.x(), e), mezcla(0.0, v.y(), e), mezcla(w, v.width(), e)
+    s = w / vw
+    todo = QPainterPath()
+    todo.addRect(QRectF(0, 0, w, h))
+    p.save()
+    p.setClipPath(forma, Qt.ClipOperation.IntersectClip)
+    for foto, pm, x0, x1 in ((c.previa, antes, 0.0, 1.0), (c, despues, 0.0, hasta)):
+        if x1 <= 0:
+            continue
+        p.save()
+        p.setClipRect(QRectF(x + w * x0, y, w * (x1 - x0), h), Qt.ClipOperation.IntersectClip)
+        p.translate(x, y)
+        p.scale(s, s)
+        p.translate(-vx, -vy)
+        z.pinta(p, todo, pm, 0, 0, w, h)
+        cerca = foto.de_cerca() if foto is not None else None
+        a = tope((e - .93) / .07)                              # (solo cuando ya llena el marco: antes se le veía el borde)
+        if cerca is not None and a > 0:                        # (el mismo trozo, con su detalle)
+            p.setOpacity(p.opacity() * a)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            p.drawPixmap(v, cerca, QRectF(cerca.rect()))
+        p.restore()
+    p.fillRect(QRectF(x + w * hasta - 1.5, y, 3, h), QColor(BLANCO))
+    b = entre(u, .24, .32) * (1 - entre(u, .7, .78))           # el tirador de la línea, mientras pasa
+    if b > .01:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, round(255 * b)))
+        p.drawEllipse(QPointF(x + w * hasta, y + h * .5), 17, 17)
+        p.setPen(QPen(QColor(0, 0, 0, round(255 * b)), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        for d in (-1, 1):
+            p.drawPolyline([QPointF(x + w * hasta + d * 4, y + h * .5 - 5), QPointF(x + w * hasta + d * 9, y + h * .5), QPointF(x + w * hasta + d * 4, y + h * .5 + 5)])
+    for i, (ax, ay) in enumerate(((-.24, -.16), (.1, -.3), (.24, .08), (-.08, .2), (.02, -.05))):      # por donde ya ha pasado, un destello
+        t = tope((hasta - (.5 + ax) - .02) / .2) if .26 < u < .8 else 0.0
+        if 0 < t < 1:
+            chispa(p, x + w * (.5 + ax), y + h * (.5 + ay), 15 * math.sin(math.pi * t), math.sin(math.pi * t), 60 * t)
+    p.restore()
+
+
 def chispa(p: QPainter, x: float, y: float, r: float, a: float, gira: float = 0.0) -> None:
     """Una estrella de cuatro puntas."""
     if r <= .3 or a <= .01:
@@ -268,6 +326,11 @@ def rayo(p: QPainter, forma: QPainterPath, caja, u: float) -> None:
         for t, q in ((0, 0), (.5, f), (1, 0)):
             g.setColorAt(t, QColor(255, 248, 236, q))
         p.fillRect(QRectF(x, y, w, h), g)
+    _bokeh(p, x, y, w, h, u)
+    p.restore()
+
+
+def _bokeh(p: QPainter, x: float, y: float, w: float, h: float, u: float) -> None:
     for j, (bx, by, br, t0) in enumerate(((.2, .28, 66, .1), (.72, .2, 92, .26), (.56, .7, 54, .38), (.88, .58, 40, .46))):
         v = tope((u - t0) / .5)                                # destellos redondos del objetivo
         if 0 < v < 1:
@@ -279,6 +342,42 @@ def rayo(p: QPainter, forma: QPainterPath, caja, u: float) -> None:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(g)
             p.drawEllipse(c, br, br)
+
+
+def descubre(p: QPainter, forma: QPainterPath, caja, antes, despues, u: float, k: float) -> None:
+    """(26-dic-2026) La luz cruza la foto y, por donde ha pasado, ya es la de Luminar: las dos son las del evento. `k`: por dónde va la línea."""
+    x, y, w, h, _r = caja
+    borde = mezcla(k, -.2, entre(u, 0, .2)) if u < .22 else mezcla(-.2, 1.2, entre(u, .22, .8, z.recta)) if u < .82 else mezcla(1.2, k, entre(u, .86, 1))
+    cae = .16 * w * entre(u, .04, .2) * (1 - entre(u, .86, .98))      # (la luz va inclinada; la línea del avance, recta)
+    arriba, abajo = x + w * borde + cae, x + w * borde - cae
+    p.save()
+    p.setClipPath(forma, Qt.ClipOperation.IntersectClip)
+    z.pinta(p, forma, antes, x, y, w, h)
+    hecha = QPainterPath(QPointF(x - w, y))
+    for q in (QPointF(arriba, y), QPointF(abajo, y + h), QPointF(x - w, y + h)):
+        hecha.lineTo(q)
+    hecha.closeSubpath()
+    p.save()
+    p.setClipPath(hecha, Qt.ClipOperation.IntersectClip)
+    z.pinta(p, forma, despues, x, y, w, h)
+    p.restore()
+    f = entre(u, .16, .26) * (1 - entre(u, .76, .86))
+    if f > .01:
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+        largo = math.hypot(h, 2 * cae) or 1.0
+        nx, ny = h / largo, 2 * cae / largo                    # (a través de la luz)
+        mx, my = (arriba + abajo) / 2, y + h / 2
+        for ancho, fuerza in ((.3, 90), (.1, 170), (.018, 255)):
+            g = QLinearGradient(mx - nx * w * ancho, my - ny * w * ancho, mx + nx * w * ancho * .5, my + ny * w * ancho * .5)
+            for t, q in ((0, 0), (.66, round(fuerza * f)), (1, 0)):
+                g.setColorAt(t, QColor(255, 248, 236, q))
+            p.fillRect(QRectF(x, y, w, h), g)
+        _bokeh(p, x, y, w, h, tope((u - .1) / .8))
+        p.restore()
+    if f < 1:
+        p.setPen(pluma(1 - f, 3))
+        p.drawLine(QPointF(arriba, y), QPointF(abajo, y + h))
     p.restore()
 
 
@@ -371,6 +470,125 @@ def mini(p: QPainter, i: int, forma: QPainterPath, tira, foto, c, pix, u: float,
     p.setOpacity(base)
 
 
+def sena(p: QPainter, i: int, forma: QPainterPath, tira, foto, c, pix, a: float, otras=(), px: float = 1.0) -> None:
+    """(1-ene-2027) Cómo queda la tira del paso `i` cuando acaba lo suyo: las cinco últimas eran la misma foto y solo las distinguía el nombre. DxO, medio limpia; la
+    Selección, enfocada y elegida; Imagen, a medio dar color; Retouch4me, la cara de cerca; Luminar, con su luz; CineSlide, en fotogramas; JPEGmini, encogida.
+    `a`: cuánto se ha puesto ya (0..1)."""
+    if a <= .004 or not 1 <= i <= 7 or c is None:
+        return
+    x, y, w, h, r = tira
+    fx, fy, fw, fh = foto[:4]
+    base, m = p.opacity(), w * .07
+    bola = r >= min(w, h) * .49                                # (en Programas, un círculo: nada en las esquinas)
+    cs = caras_en(c, (*foto[:4], r), 2, tira)
+    ojo = max(cs, key=lambda q: q.width()).center() if cs else QPointF(x + w / 2, y + h * .36)
+    p.save()
+    p.setClipPath(forma, Qt.ClipOperation.IntersectClip)
+    if i in (1, 3):                                            # a medias: a un lado, como entró; al otro, como sale
+        cx = x + w * mezcla(0.0, .5, a)
+        p.save()
+        p.setClipRect(QRectF(x - 2, y - 2, cx - x + 2, h + 4), Qt.ClipOperation.IntersectClip)
+        z.pinta(p, forma, pix(z.ESTADOS[0], .55) if i == 1 else pix(z.ESTADOS[2], 0.0), fx, fy, fw, fh)
+        p.restore()
+        p.setPen(pluma(a, 2.5))
+        p.drawLine(QPointF(cx, y), QPointF(cx, y + h))
+        cy, ra = y + h * .84, w * .085 * z.REBOTE(a)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, round(255 * tope(a * 2))))
+        p.drawEllipse(QPointF(cx, cy), ra, ra)
+        p.setPen(pluma(a, 2.2, NEGRO))
+        for s in (-1, 1):
+            p.drawLine(QPointF(cx + s * ra * .5, cy), QPointF(cx + s * ra * .22, cy - ra * .28))
+            p.drawLine(QPointF(cx + s * ra * .5, cy), QPointF(cx + s * ra * .22, cy + ra * .28))
+    elif i == 2:
+        q = QRectF(x + w * .2, y + h * .2, w * .6, w * .6)
+        if cs:
+            todas = cs[0].united(cs[-1])
+            lado = max(w * .52, min(w * .8, max(todas.width(), todas.height()) * 1.5))
+            q = QRectF(todas.center().x() - lado / 2, todas.center().y() - lado / 2, lado, lado)
+        q.moveLeft(tope(q.x(), x + m, x + w - m - q.width()))
+        g = (1 - a) * w * .12
+        visor(p, q.adjusted(-g, -g, g, g), a, 3.2)
+        disco(p, x + w - m - 15, y + h - m - 15, 15 * z.REBOTE(a), a)
+    elif i == 4:                                               # se acerca a la cara
+        cerca = tope(h * .44 / max(1.0, max((q.height() for q in cs), default=h * .2)), 1.3, 2.4)      # (una cara ya grande no se acerca tanto)
+        k = mezcla(1.0, cerca, z.SUAVE(a))
+        an, al = fw * k, fh * k
+        ox = tope(x + w / 2 - (ojo.x() - fx) * k, x + w - an, x)
+        oy = tope(y + h * .44 - (ojo.y() - fy) * k, y + h - al, y)
+        p.setOpacity(base * tope(a * 4))
+        z.pinta(p, forma, c.pix(round(fw * cerca), round(fh * cerca), z.ESTADOS[4], px), ox, oy, an, al)
+        chispa(p, x + w * (.74 if bola else .8), y + h * (.2 if bola else .14), 11 * a, a, 40 * (1 - a))
+        chispa(p, x + w * (.6 if bola else .66), y + h * (.13 if bola else .2), 5.5 * a, a, -40 * (1 - a))
+    elif i == 5:
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+        sx, sy = (x + w * .84, y + h * .14) if bola else (x + w * .96, y + h * .02)
+        g = QRadialGradient(QPointF(sx, sy), h * .78)
+        for t, f in ((0, 235), (.16, 150), (.45, 60), (1, 0)):
+            g.setColorAt(t, QColor(255, 214, 150, round(f * a)))
+        p.fillRect(QRectF(x, y, w, h), g)
+        p.translate(sx, sy)
+        for an, ancho, f in ((118, 7, 62), (136, 11, 84), (157, 6, 52)):                     # tres rayos que bajan de la esquina
+            p.save()
+            p.rotate(an + 10 * (1 - a))
+            g = QLinearGradient(0, 0, h * .95 * a + 1, 0)
+            g.setColorAt(0, QColor(255, 232, 190, round(f * a)))
+            g.setColorAt(1, QColor(255, 232, 190, 0))
+            t = math.tan(math.radians(ancho / 2)) * h
+            c_ = QPainterPath(QPointF(0, 0))
+            c_.lineTo(h, -t)
+            c_.lineTo(h, t)
+            c_.closeSubpath()
+            p.fillPath(c_, g)
+            p.restore()
+    elif i == 6:                                               # un trozo de película
+        p.setOpacity(base * tope(a * 2))
+        p.fillPath(forma, QColor("#0B0B0C"))
+        lado, sep = w * .135, h * .022
+        alto = (h - sep * 2) / 2.6
+        baja = (1 - z.SUAVE(a)) * alto * .8
+        y0 = y + h / 2 - alto * 1.5 - sep + baja
+        for j in range(3):
+            o = otras[j % len(otras)] if len(otras) > 2 else c
+            q = QRectF(x + lado, y0 + j * (alto + sep), w - 2 * lado, alto)
+            ve = QPainterPath()
+            ve.addRoundedRect(q, 7, 7)
+            z.pinta(p, ve, o.pix(round(q.width()), round(q.height()), z.ESTADOS[5], px), q.x(), q.y(), q.width(), q.height())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#E9E9EC"))
+        paso = alto / 4 + sep / 4
+        n = int(h / paso) + 4
+        for j in range(n):
+            yy = y0 + (j - 2) * paso + paso / 2 - 4.5
+            for cx in (x + lado * .5, x + w - lado * .5):
+                p.drawRoundedRect(QRectF(cx - 3.6, yy, 7.2, 9), 2.2, 2.2)
+        ra = w * .13 * z.REBOTE(a)
+        p.setBrush(QColor(0, 0, 0, 150))
+        p.drawEllipse(QPointF(x + w / 2, y + h / 2 + baja * .2), ra, ra)
+        p.setBrush(QColor(BLANCO))
+        t = QPainterPath(QPointF(x + w / 2 - ra * .3, y + h / 2 - ra * .45 + baja * .2))
+        t.lineTo(x + w / 2 + ra * .5, y + h / 2 + baja * .2)
+        t.lineTo(x + w / 2 - ra * .3, y + h / 2 + ra * .45 + baja * .2)
+        t.closeSubpath()
+        p.drawPath(t)
+    elif i == 7:                                               # la misma foto, en menos sitio
+        p.setOpacity(base * tope(a * 4))
+        p.fillPath(forma, QColor("#1A1A1C"))
+        p.setOpacity(base)
+        k = mezcla(1.0, .58, z.REBOTE(a))
+        q = QRectF(x + w / 2 * (1 - k), y + h / 2 * (1 - k), w * k, h * k)
+        z.pinta(p, z.cont(q.x(), q.y(), q.width(), q.height(), r * k), pix(z.ESTADOS[5], 0.0), q.x() + (fx - x) * k, q.y() + (fy - y) * k, fw * k, fh * k)
+        if not bola:
+            visor(p, QRectF(x + m, y + m, w - 2 * m, h - 2 * m), .55 * a, 2.4)
+        p.setPen(pluma(.9 * a, 2.6))
+        for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):                                  # las cuatro flechas que la aprietan
+            cx, cy = (x + w / 2 - sx * w * .25, y + h / 2 - sy * h * .25) if bola else (x + w / 2 - sx * (w * k / 2 + 7), y + h / 2 - sy * (h * k / 2 + 9))
+            p.drawLine(QPointF(cx - sx * 9, cy - sy * 9), QPointF(cx, cy))
+            p.drawLine(QPointF(cx, cy), QPointF(cx - sx * 7, cy))
+            p.drawLine(QPointF(cx, cy), QPointF(cx, cy - sy * 7))
+    p.restore()
+
+
 # ------------------------------------------------------------------ la cuenta atrás, un paso terminado y el latido de la barra
 def cuenta_atras(p: QPainter, forma: QPainterPath, caja, n: int, s: float, lleva: float = 9.0) -> None:
     """3, 2, 1 sobre la foto, con el segundo que corre alrededor. `s`: hace cuánto salió este número; `lleva`: hace cuánto empezó la cuenta."""
@@ -395,31 +613,17 @@ def cuenta_atras(p: QPainter, forma: QPainterPath, caja, n: int, s: float, lleva
     p.restore()
 
 
-def sello(p: QPainter, x: float, y: float, s: float, ra: float = 58.0) -> None:
-    """El ✓ de un paso terminado, hace `s` segundos."""
-    if not 0 < s < 1.25:
-        return
-    k, sale = z.REBOTE(tope(s / .42)), entre(s, .92, 1.25)
+def disco(p: QPainter, x: float, y: float, ra: float, dibujado: float = 1.0) -> None:
+    """El ✓: un disco blanco con la palomita; `dibujado`: cuánto de ella se ha trazado ya."""
     p.save()
-    base = p.opacity()
-    for j in range(2):                                         # dos ondas, al ponerse
-        v = tope((s - .12 - j * .1) / .6)
-        if 0 < v < 1:
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(pluma(.6 * (1 - v), mezcla(5, 1, v)))
-            q = ra * mezcla(1.0, 2.1, z.SUAVE(v))
-            p.drawEllipse(QPointF(x, y), q, q)
-    p.setOpacity(base * tope(s / .12) * (1 - sale))
     p.translate(x, y)
-    t = mezcla(.3, 1.0, k) * (1 + .18 * sale)
-    p.scale(t, t)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(0, 0, 0, 60))
-    p.drawEllipse(QPointF(0, 6), ra + 5, ra + 5)
+    p.drawEllipse(QPointF(0, ra * .1), ra * 1.09, ra * 1.09)
     p.setBrush(QColor(BLANCO))
     p.drawEllipse(QPointF(0, 0), ra, ra)
     a, b, c = QPointF(-ra * .42, ra * .03), QPointF(-ra * .1, ra * .35), QPointF(ra * .45, -ra * .3)
-    v = z.IGUAL(tope((s - .14) / .38)) * 2.9                   # la palomita, a trazo
+    v = dibujado * 2.9                                         # la palomita, a trazo
     if v > 0:
         pal = QPainterPath(a)
         f = tope(v)
@@ -430,6 +634,24 @@ def sello(p: QPainter, x: float, y: float, s: float, ra: float = 58.0) -> None:
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(pluma(1, ra * .16, NEGRO))
         p.drawPath(pal)
+    p.restore()
+
+
+def sello(p: QPainter, x: float, y: float, s: float, ra: float = 58.0, queda: bool = False) -> None:
+    """El ✓ de algo terminado, hace `s` segundos. `queda`: sin irse (de quitarlo se encarga quien lo pide)."""
+    if s <= 0 or s >= 1.25 and not queda:
+        return
+    k, sale = z.REBOTE(tope(s / .42)), 0.0 if queda else entre(s, .92, 1.25)
+    p.save()
+    for j in range(2):                                         # dos ondas, al ponerse
+        v = tope((s - .12 - j * .1) / .6)
+        if 0 < v < 1:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(pluma(.6 * (1 - v), mezcla(5, 1, v)))
+            q = ra * mezcla(1.0, 2.1, z.SUAVE(v))
+            p.drawEllipse(QPointF(x, y), q, q)
+    p.setOpacity(p.opacity() * tope(s / .12) * (1 - sale))
+    disco(p, x, y, ra * mezcla(.3, 1.0, k) * (1 + .18 * sale), z.IGUAL(tope((s - .14) / .38)))
     p.restore()
 
 

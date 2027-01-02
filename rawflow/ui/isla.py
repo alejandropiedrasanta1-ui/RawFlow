@@ -23,23 +23,29 @@ from PySide6.QtWidgets import QCompleter, QLineEdit, QWidget
 
 from rawflow import anim
 from rawflow import theme as T
+from rawflow.ui import isla_cierres as ci
+from rawflow.ui import isla_criba as cr
 from rawflow.ui import isla_motion as mo
 from rawflow.ui import isla_piezas as z
 from rawflow.ui.isla_piezas import ALTO, ANCHO, BLANCO, G1, G2, G3, NEGRO, SUAVE, V, Aparte, icono, mezcla, tope, tramo, tx
 
 FORMAS = {"vacio": (590, 404, 420, 92, 46), "solo": (360, 388, 880, 124, 62), "cerca": (530, 322, 540, 256, 92),
           "barra": (360, 586, 880, 124, 62), "pasos": (96, 66, 1408, 622, 92), "prog": (330, 104, 940, 566, 96),
-          "cola": (380, 200, 840, 420, 84), "sel": (470, 330, 660, 240, 92), "criba": (300, 130, 1000, 520, 96)}
+          "cola": (380, 200, 840, 420, 84), "sel": (470, 330, 660, 240, 92), "criba": cr.PIEZA}
 CASA = (340, 56, 920, 552, 48)                    # la foto del inicio
 LADOS = tuple((x, y, 284, 248, 40) for x in (40, 1276) for y in (84, 348, 612))      # al terminar, más fotos a los lados
 PILA = (-.05, .04, -.022)                         # las que asoman por detrás
 TURNO_S = 8.0                                     # cada cuánto pasa a otra foto de la memoria
+TRUECA = 1.0                                      # al terminar: lo que tarda la grande en cambiarse con una de los lados
 VISTAS = ("inicio", "pasos", "prog", "cola")
 PROG_IC = {"rawflow": "marca", "dxo": "dxo", "imagen": "ima", "bridge": "puente", "arams": "ret", "luminar": "lum",
            "cineslide": "cin", "jpegmini": "jpg"}
 PROG_NOMBRE = {"rawflow": "RawFlow", "dxo": "DxO", "imagen": "Imagen", "bridge": "Bridge", "arams": "Retouch4me", "luminar": "Luminar",
                "cineslide": "CineSlide", "jpegmini": "JPEGmini"}
+PROG_PASO = {"rawflow": 0, "dxo": 1, "imagen": 3, "bridge": 8, "arams": 4, "luminar": 5, "cineslide": 6, "jpegmini": 7}      # qué le hace a la foto (isla_motion.sena)
+OLA_PROG = (1.0, .1, 1.5)                         # Programas, al abrirse: cuándo empieza cada uno a enseñarlo, cada cuánto el siguiente y lo que dura
 MIRA_MS = 110                                     # cada cuánto se mira cómo está lo de debajo
+SENA_S = .55                                      # lo que tarda cada tira de Pasos en quedarse con su seña
 
 
 @dataclass(frozen=True)
@@ -70,9 +76,18 @@ class Estado:
     criba: str = ""                               # Modo selección: la fase de su animación
 
 
+def corta(v: str) -> str:
+    """La versión, sin su cola de ceros ni de números que no dicen nada: «1.29.3.0» → «1.29.3»."""
+    ps = re.sub(r"[^\d.]", "", str(v or "")).strip(".").split(".")[:3]
+    while len(ps) > 2 and ps[-1].strip("0") == "":
+        ps.pop()
+    return ".".join(ps)
+
+
 class Isla(QWidget):
     llega = Signal(str, object, object)           # (de qué tanda, cuál, su Cara) desde su hilo
     prog_listo = Signal(object)
+    _criba_avisa = Signal()                       # (desde el hilo de la Selección: ya hay otra foto lista)
 
     def __init__(self, mw, padre: QWidget):
         super().__init__(padre)
@@ -108,15 +123,26 @@ class Isla(QWidget):
         self._prog_t, self._prog_busca = 0.0, False
         self.pasa_t = -9.0                         # cuándo empezó a pasar a la siguiente
         self.golpes: dict[str, float] = {}         # clave → cuándo se pulsó (el corazón late, la corona salta, el engranaje gira)
-        self.t_guino = -9.0                        # la tarjetita de «Pon la memoria» recuerda qué hay que hacer
+        self.t_guino = -9.0                        # «Pon la memoria»: cuándo empezó a enseñarlo (entra una memoria y salen sus fotos)
+        self.t_trueca, self.trueca_j = -9.0, 0     # al terminar: cuándo empezó la grande a cambiarse con una de los lados, y con cuál
+        self.de_cola: dict[str, z.Cara | None] = {}      # una foto de cada evento que espera (None: pedida, o no hay)
+        self.fila_v: dict[str, V] = {}             # …y su sitio en el inicio, cuando solo hay cola
+        self.mir = V((0.0, 0.0))                   # hacia dónde está el ratón (de -1 a 1): las fotos se corren un pelo, cada una según lo lejos que esté
+        self.vuela = None                          # la foto del evento que va camino de la cola (None: ninguna; se dibuja)
+        self.instala = ("", -9.0)                  # el programa que se acaba de instalar, y cuándo
+        self.baja_v = V(0.0)                       # …y, mientras, cuánto lleva bajado (0..1)
+        self._acaba: tuple | None = None           # (cuál, si estaba, si tenía versión nueva, veces mirado) del que acaba de terminar
         self.t_cuenta = self.t_num = 0.0           # cuándo empezó la cuenta atrás, y cuándo salió el número que va
         self.t_mini: dict[int, float] = {}         # Pasos: cuándo hace cada tira lo de su programa (isla_motion.mini)
+        self.con_sena: set[int] = set()            # …y las que ya la hicieron: tienen puesta su seña
         self.redibuja = (-1, 0.0)                  # Programas: qué icono se dibuja otra vez, y cuándo empezó
         self._sig = 0
         self.t_tecla, self.t_activo = 0.0, ahora   # la última tecla, y el último movimiento por aquí
         self.suelta_v, self.suelta_n = V(0.0), ""  # arrastrando algo encima
+        self.px = 1.0                              # píxeles de verdad por cada uno del lienzo (lo pone cada pintada)
         self.panel: tuple | None = None            # Ajustes está abierto: la pieza ocupa su sitio
         self.oculta, self.vela_v = V(0.0), V(0.0)  # la barra de abajo, escondida; y todo aclarado detrás de un aviso
+        self.engrane: dict | None = None           # el de Ajustes, de la barra a su título (o de vuelta): de dónde a dónde, y desde cuándo
         self.r_total, self.r_n = z.Rueda(), z.Rueda()
         self.zonas: list[tuple] = []               # (forma, clave, qué hacer)
         self.sobre, self.baja, self.foco = "", "", ""
@@ -132,14 +158,16 @@ class Isla(QWidget):
         self.edit.textEdited.connect(self._escrito)
         self.edit.returnPressed.connect(self._enter)
         self.edit.hide()
-        self.caja_cv = QWidget(self)               # (la animación de la Selección, dentro de la pieza)
+        self.caja_cv = QWidget(self)               # (la animación de la Selección de la interfaz antigua: aquí solo da los datos, a isla_criba)
         self.caja_cv.hide()
+        self.criba = cr.Criba(mw.cullview, self._de_la_criba, self._criba_avisa.emit, self._apartada)
         oculto = mw.cullview.isHidden()
         mw.cullview.setParent(self.caja_cv)
         mw.cullview.setVisible(not oculto)
         self._nombres = None
         self.llega.connect(self._foto_llega)
         self.prog_listo.connect(self._progs_llegan)
+        self._criba_avisa.connect(self._anda)
         self.reloj = anim.frame_timer(self, 16, self._tic)
         self.vigia = QTimer(self, interval=MIRA_MS, timeout=self.mira)
         self.turno = QTimer(self, interval=int(TURNO_S * 1000), timeout=self._turno)
@@ -179,7 +207,7 @@ class Isla(QWidget):
         if mw.sel_mode():
             fase = mw.cullview.phase or ""
             acc = tuple((c, ic, t, False) for w, c, ic, t in ((mw.cancel, "cancel", "equis", "Parar"), (mw.open_btn, "open_btn", "carp", "Carpeta"),
-                                                              (mw.bad_btn, "bad_btn", "foto", "Malas")) if ve(w))
+                                                              (mw.bad_btn, "bad_btn", "foto", "Revisar")) if ve(w))
             return Estado(modo="sel", titulo=mw.lobby_title.text(), aviso=(re.sub(r"^Selección IA: analizando.*", "", mw.status.full().strip()) if fase else mw.lobby_sub.text()), criba=fase,
                           acciones=acc if fase else (), **comun)
         texto, tipo_nombre = mw.name_edit.text(), ""
@@ -256,6 +284,8 @@ class Isla(QWidget):
             self._pide_portadas(c)
         if self.vista == "prog":
             self._mira_trabajo()
+        if self.e.criba and self.criba.toca(time.monotonic()):
+            self._anda()
 
     def _modo_de(self, e: Estado) -> str:
         """El modo que se ENSEÑA: tras leer la memoria espera (como mucho 1,2 s) a que llegue su foto, y sin memoria se puede ir
@@ -266,7 +296,8 @@ class Isla(QWidget):
             return "nombre"
         return "vacio" if e.modo == "cola" else e.modo
 
-    t_listo = t_lee = t_cola = t_onda = 0.0
+    t_listo = t_lee = t_onda = 0.0
+    t_cola = -9.0                                 # cuándo se puso el último evento a la cola
 
     def _foto_de(self, e: Estado):
         for c, _n, _k, sel in e.memorias:
@@ -288,7 +319,9 @@ class Isla(QWidget):
         if e.modo != "vacio" and e.modo != "cola":
             self.escribe = False
         if e.cola != ant.cola:
-            self.t_cola = ahora if len(e.cola) > len(ant.cola) else self.t_cola
+            self._pide_cola()
+            if len(e.cola) > len(ant.cola) and self.vista == "inicio" and T.decorative():
+                self.t_cola, self.vuela = ahora, self._foto_de(ant) or self._foto_de(e)
             if self.vista == "cola":
                 self.pz.ir(self._caja("cola"), .55) if e.cola else self.ve("inicio")
         if e.n != ant.n:
@@ -336,6 +369,8 @@ class Isla(QWidget):
             return "criba" if self.e.criba else "sel"
         if m == "evento":
             return "barra" if self.finales else "solo"
+        if m == "nombre" and self._fila():
+            return "barra"
         return {"vacio": "vacio", "nombre": "solo", "lee": "cerca"}.get(m, "barra")
 
     def _capa(self) -> str:
@@ -384,14 +419,68 @@ class Isla(QWidget):
         elif self.vista in ("pasos", "prog"):
             self.t_a.ir(1.0, .35, espera=.22)
         self.oculta.ir(0.0, .55, z.REBOTE, .18)
+        if self.engrane is not None and T.decorative():
+            self.engrane.update(t=time.monotonic(), va=False)
         self._anda()
+
+    GIRA_S = (.5, .36)                             # lo que tarda el engranaje en volver a la barra, y en llegar a su título
+
+    def vuela_engrane(self, eje, lado: float, pm, rotulo, sitio) -> None:
+        """(1-ene-2027) Mientras la pieza crece hasta ser Ajustes se veía un cuarto de segundo en negro. Ahora el engranaje de la barra sube rodando hasta su título,
+        y el título sale de él. `eje`, `sitio`: dónde quedan, en la pantalla; `pm`, `rotulo`: sus dibujos de verdad, para que el cambio no se note."""
+        if not T.decorative():
+            self.engrane = None
+            return
+        k = self.k
+        a = lambda q: ((q.x() - self.ox) / k, (q.y() - self.oy) / k)                     # noqa: E731
+        self.engrane = {"t": time.monotonic(), "va": True, "a": a(self.mapFromGlobal(eje)), "lado": lado / k, "pm": pm, "rotulo": rotulo,
+                        "sitio": (*a(self.mapFromGlobal(sitio.topLeft())), sitio.width() / k, sitio.height() / k)}
+        self._anda()
+
+    def _rueda(self, ahora: float) -> bool:
+        """¿Va el engranaje de camino ahora mismo? (entonces no está en la barra)"""
+        return self.engrane is not None and ahora - self.engrane["t"] < self.GIRA_S[self.engrane["va"]] + .5 * self.engrane["va"]
+
+    def _t_engrane(self, p, ahora: float) -> None:
+        if not self._rueda(ahora):
+            return
+        g = self.engrane
+        dura = self.GIRA_S[g["va"]]
+        t = tope((ahora - g["t"]) / dura)
+        u = z.IGUAL(t) if g["va"] else 1 - z.IGUAL(t)                                      # 0, en la barra; 1, en el título
+        ms = self._muelles()
+        bx, by = 800 - 33.5 * (len(ms) - 1) + ms.index("ajustes") * 67, 822 + (0 if g["va"] else 160 * self.oculta.en(ahora))
+        tx_, ty = g["a"]
+        mx, my = mezcla(bx, 800.0, .5), mezcla(by, ty, .62)                                # sube por el medio y luego se va a su rincón
+        x = (1 - u) ** 2 * bx + 2 * u * (1 - u) * mx + u * u * tx_
+        y = (1 - u) ** 2 * by + 2 * u * (1 - u) * my + u * u * ty
+        lado = mezcla(28.0, g["lado"], u) * (1 + 1.5 * math.sin(math.pi * u))
+        cambia = tope((u - .25) / .4)
+        z.redondo(p, x, y, lado * .95, NEGRO)                                              # la gota en la que viaja: solo se nota fuera de la pieza y de la barra
+        if cambia < 1:
+            with Aparte(p, 1 - cambia):
+                icono(p, "ajustes", x, y, lado, z.color("#8A8A92", BLANCO, tope(u / .2)), giro=-360 * u)
+        if cambia > 0:
+            p.save()
+            p.setOpacity(cambia)
+            p.translate(x, y)
+            p.rotate(-360 * u)
+            p.drawPixmap(QRectF(-lado / 2, -lado / 2, lado, lado), g["pm"], QRectF(g["pm"].rect()))
+            p.restore()
+        if g["va"] and (a := tope((ahora - g["t"] - dura * .74) / .2)) > 0:           # el título, desde el engranaje hacia la derecha
+            rx, ry, rw, rh = g["sitio"]
+            p.save()
+            p.setClipRect(QRectF(rx, ry, rw * SUAVE(a), rh))
+            p.setOpacity(a)
+            p.drawPixmap(QRectF(rx - 14 * (1 - SUAVE(a)), ry, rw, rh), g["rotulo"], QRectF(g["rotulo"].rect()))
+            p.restore()
 
     def vela(self, on: bool) -> None:
         self.vela_v.ir(1.0 if on else 0.0, .3)
         self._anda()
 
     def _hay_foto(self) -> bool:
-        return self.modo == "listo" or self.modo in ("final", "evento") and bool(self.finales)
+        return self.modo == "listo" or self.modo in ("final", "evento") and bool(self.finales) or bool(self._fila())
 
     def _cambia_modo(self, modo: str) -> None:
         antes, self.modo = self.modo, modo
@@ -416,7 +505,6 @@ class Isla(QWidget):
         self.tono.ir(1.0 if modo in ("final", "evento") else 0.0, .5)
         if self.vista == "inicio":
             self._posa()
-        self._pon_criba()
         if modo == "nombre":
             QTimer.singleShot(420, self, self._enfoca)
 
@@ -432,6 +520,7 @@ class Isla(QWidget):
             self._pide_progs()
         if vista == "pasos" and T.decorative():    # al abrirse, una ola: cada tira enseña lo que hace su programa
             self.t_mini = {i: ahora + 1.0 + k * mo.MINI_CADA for k, i in enumerate(i for i in range(8) if i not in self.e.fuera)}
+            self.con_sena.clear()
             self._sig = 0
         if vista in ("pasos", "prog"):
             if not self.en_tiras:
@@ -465,7 +554,6 @@ class Isla(QWidget):
             self.sale.ir(1.0, .8)
         con_pila = vista == "inicio" and self.modo == "listo"
         self.pila.ir(1.0 if con_pila else 0.0, .5 if con_pila else .16, z.REBOTE if con_pila else SUAVE, .6 if con_pila else 0.0)
-        self._pon_criba()
         self._anda()
 
     def _fin_tiras(self) -> None:
@@ -543,6 +631,30 @@ class Isla(QWidget):
         self.portadas.pop(clave, None)
         self._lee_fotos("mem:" + clave, rutas)
 
+    def _pide_cola(self) -> None:
+        """Una foto de cada evento que espera: la que ya se enseñaba de su memoria o, si no, una de sus archivos."""
+        js = list(getattr(self.mw, "night_queue", ()) or ())
+        for n in [n for n in self.de_cola if n not in {j.nombre for j in js}]:
+            del self.de_cola[n]
+            self.fila_v.pop(n, None)
+        for j in js:
+            if j.nombre in self.de_cola:
+                continue
+            self.de_cola[j.nombre] = next((ls[0] for k in j.keys if (ls := self.portadas.get(k))), None)
+            if self.de_cola[j.nombre] is None:
+                def busca(j=j):
+                    from rawflow import core
+                    fs = [f.path for f in j.files] or sorted(p for p in (Path(j.dest) / core.RAW_SUBFOLDER).glob("*.*") if p.suffix.lower() in (".jpg", ".dng", ".nef", ".arw", ".cr2", ".cr3", ".raf"))
+                    return [fs[int(len(fs) * .42)]] if fs else []
+                self._lee_fotos("cola:" + j.nombre, busca)
+
+    def _fila(self) -> list:
+        """Sin memoria puesta y con eventos esperando: los tres primeros, para enseñarlos en vez de un hueco. [(nombre, fotos, Cara)]"""
+        if self.modo != "nombre" or self.e.modo != "cola":
+            return []
+        ls = [(n, k, c) for n, k, *_ in self.e.cola[:3] if (c := self.de_cola.get(n)) is not None]
+        return ls if len(ls) == min(3, len(self.e.cola)) else []      # (todas o ninguna: de una en una, saltaban de sitio)
+
     def _es_del_evento(self, c: z.Cara) -> bool:
         d = getattr(self.mw, "_open_target", None)
         try:
@@ -582,7 +694,9 @@ class Isla(QWidget):
     def _lee_fotos(self, tanda: str, rutas) -> None:
         def trabaja():
             for i, r in enumerate(rutas() if callable(rutas) else rutas):
-                c = z.cara_de(r, 1700 if i == 0 else 1000)
+                if getattr(self.mw, "_cerrada", False):
+                    return
+                c = z.cara_de(r, 1700 if i == 0 or tanda.startswith("fin:") else 1000)       # (al terminar, todas pasan por el centro)
                 if c is None:
                     continue
                 try:
@@ -606,6 +720,12 @@ class Isla(QWidget):
                 self._cambia_modo(self._modo_de(self.e))
             if ls[0] is c:
                 self._prepara(c, 0)
+        elif tanda.startswith("trueca:"):
+            self._ya_trueca(tanda, cual, c)
+        elif tanda.startswith("cola:"):
+            self.de_cola[tanda[5:]] = c
+            if self.modo == "nombre":
+                self._cambia_modo(self.modo)
         elif tanda == f"fin:{self._tanda}":
             if self.finales and c.tumbada and not self.finales[0].tumbada:
                 self.finales.insert(0, c)
@@ -640,10 +760,12 @@ class Isla(QWidget):
         for c, _n, _k, sel in self.e.memorias:
             if sel and self.portadas.get(c):
                 return list(self.portadas[c])
-        return list(self.finales)
+        return []                                  # (26-dic-2026: antes, las finales del evento ANTERIOR; las de este las lee la pantalla)
 
     def _cara_tiras(self) -> z.Cara | None:
         c = self._foto_de(self.e) if self.modo == "listo" else self.finales[0] if self.finales and self.modo in ("final", "evento") else None
+        if c is None and (fila := self._fila()):
+            c = fila[0][2]
         if c is None:
             if not self.muestra:
                 self.muestra = z.de_muestra(1)
@@ -685,7 +807,7 @@ class Isla(QWidget):
             self.mw._start()
 
     def _enfoca(self) -> None:
-        if self.edit.isVisible():
+        if self.edit.isVisible() and not self.edit.hasFocus():       # (ya escribiendo, el cursor se queda donde lo tengas)
             self.edit.setFocus()
             self.edit.end(False)
 
@@ -734,16 +856,36 @@ class Isla(QWidget):
         elif not self.edit.isHidden():
             self._quita_edit()
 
-    def _pon_criba(self) -> None:
-        """Modo selección: su animación de siempre (cullview), dentro de la pieza."""
-        ver = self.vista == "inicio" and self.modo == "sel" and bool(self.e.criba)
-        x, y, a, b, _ = FORMAS["criba"]
-        self.caja_cv.setGeometry(self._a_px((x + 50, y + 76, a - 100, b - 106)).toRect())
-        self.mw.cullview.setGeometry(self.caja_cv.rect())
-        if ver == self.caja_cv.isHidden():
-            self.caja_cv.setVisible(ver)
-            if ver:
-                anim.fade_in(self.caja_cv, 300, start=0.0, delay=340)
+    def _de_la_criba(self) -> list:
+        """Las fotos de la carpeta que se está mirando (desde un hilo), por si la IA aún no manda ninguna."""
+        from rawflow import descartar
+        cull = getattr(self.mw, "cull", None)
+        return sorted(d / n for d, ns in descartar.groups(getattr(cull, "dropped", None) or {}).items() for n in ns)
+
+    def abre_al_acabar(self, carpeta: Path, vez: int | None = None, hasta: float = 0.0) -> None:
+        """Abre `carpeta` cuando la Selección suelta termine de enseñar lo que hizo (o ya, si no se ve). Si mientras tanto empieza otra, no."""
+        from rawflow import core
+        ahora = time.monotonic()
+        if vez is None:
+            self.criba.toca(ahora)
+            vez, hasta = self.criba.vez, ahora + 20
+        if vez != self.criba.vez:
+            return
+        if not self.isVisible() or T.reduce_motion() or self.criba.acabada(ahora) or ahora > hasta:
+            core.reveal_in_file_manager(carpeta)
+            return
+        QTimer.singleShot(250, self, lambda: self.abre_al_acabar(carpeta, vez, hasta))
+
+    def _apartada(self, nombre: str) -> Path | None:
+        """Dónde dejó la Selección suelta esa foto (desde un hilo)."""
+        from rawflow import descartar
+        cull = getattr(self.mw, "cull", None)
+        for xs in (getattr(cull, "dropped", None) or {}).values():
+            for x in xs:
+                d = Path(x) if Path(x).is_dir() else Path(x).parent
+                if (q := d / descartar.DIR_NAME / nombre).is_file():
+                    return q
+        return None
 
     # ------------------------------------------------------------------ programas
     def _pide_progs(self, fresco: bool = False) -> None:
@@ -756,12 +898,14 @@ class Isla(QWidget):
             try:
                 from rawflow import programas_admin as pa
                 for st in pa.status_all():
-                    nueva = False
+                    nueva, otra = False, ""
                     try:
-                        nueva = bool(st.installed) and pa.check_update(st)[0] == "nueva"
+                        que, dice = pa.check_update(st) if st.installed else ("no", "")
+                        nueva = que == "nueva"
+                        otra = m.group(1) if nueva and (m := re.search(r"→ ([\d.]+)", dice)) else ""
                     except Exception:  # noqa: BLE001
                         pass
-                    out.append({"k": st.prog.key, "hay": bool(st.installed), "nueva": nueva, "st": st})
+                    out.append({"k": st.prog.key, "hay": bool(st.installed), "nueva": nueva, "st": st, "v": corta(st.version), "otra": corta(otra)})
             except Exception:  # noqa: BLE001  (sin poder mirar el equipo: solo los nombres)
                 pass
             try:
@@ -774,13 +918,24 @@ class Isla(QWidget):
     def _progs_llegan(self, ls) -> None:
         self._prog_busca, self._prog_t = False, time.monotonic()
         self.progs = list(ls)
+        if self._acaba:                            # ¿ha quedado instalado (o al día) el que acaba de terminar? Si es que sí, que se vea
+            k, hay, nueva, n = self._acaba
+            d = self._prog(list(PROG_IC).index(k))
+            if d["hay"] and (not hay or nueva and not d["nueva"]):
+                self._acaba, self.instala = None, (k, time.monotonic())
+            elif n < 2:
+                self._acaba = (k, hay, nueva, n + 1)
+                QTimer.singleShot(700, self, lambda: self._pide_progs(True))
+            else:
+                self._acaba = None
         self._anda()
 
     def _prog(self, i: int) -> dict:
         claves = list(PROG_IC)
         k = claves[i]
         if k == "rawflow":
-            return {"k": k, "hay": True, "nueva": bool(self.e.version), "st": None}
+            from rawflow import __version__
+            return {"k": k, "hay": True, "nueva": bool(self.e.version), "st": None, "v": corta(__version__), "otra": corta(re.sub(r"[^\d.]", "", str(self.e.version or "")))}
         return next((p for p in self.progs or () if p["k"] == k), {"k": k, "hay": self.progs is None, "nueva": False, "st": None})
 
     def _pulsa_prog(self, i: int) -> None:
@@ -805,9 +960,23 @@ class Isla(QWidget):
         pg = getattr(self.mw, "programs_page", None)
         w = getattr(pg, "working", None) or ""
         if w != self._trabaja:
+            if self._trabaja and not w and T.decorative():
+                d = next((p for p in self.progs or () if p["k"] == self._trabaja), None)
+                self._acaba = (d["k"], d["hay"], d["nueva"], 0) if d else None
             self._trabaja = w
+            self.baja_v.pon(0.0)
             self._pide_progs(True)
             self._anda()
+        if w and (f := self._bajado(w)) > 0 and abs(f - self.baja_v.b) > .004:
+            self.baja_v.ir(f, .6, SUAVE)
+
+    def _bajado(self, k: str) -> float:
+        """Cuánto lleva bajado ese programa, según su fila de ⚙ › Programas; 0 si no se sabe (abriendo, instalando…)."""
+        b = getattr((getattr(getattr(self.mw, "programs_page", None), "tiles", None) or {}).get(k), "bar", None)
+        try:
+            return b.value() / b.maximum() if b is not None and b.maximum() > 1 else 0.0
+        except RuntimeError:                       # (la fila se rehízo)
+            return 0.0
 
     # ------------------------------------------------------------------ lo que pasa solo
     def _turno(self) -> None:
@@ -835,6 +1004,57 @@ class Isla(QWidget):
             self._anda()
         elif self.modo == "listo" and not self.e.boton.startswith("Empieza en") and ahora - self.t_tecla > 5:
             self._otra()
+        elif self.modo == "final":
+            self._trueca()
+
+    def _trueca(self) -> None:
+        """Terminado: la grande y una de los lados se cambian el sitio."""
+        n = len(z.a_los_lados(self.finales))
+        hay = [j for j in range(1, n + 1) if self.finales[j].tumbada]
+        if not hay or self.t_trueca > 0 or self.en_tiras or self._movido(time.monotonic()):
+            return
+        j = next((j for j in hay if j > self.trueca_j), hay[0])
+        tanda, px, lado = f"trueca:{self._tanda}", self.px, LADOS[(0, 3, 1, 4, 2, 5)[j - 1]]
+
+        def prepara(grande=self.finales[0], otra=self.finales[j]):       # (los recortes, antes de empezar: si no, el primer cuadro da un tirón)
+            for c in (grande, otra):
+                for q in (lado[2:4], CASA[2:4]):
+                    c.prepara(*q, z.TAL_CUAL, px)
+            try:
+                self.llega.emit(tanda, j, otra)
+            except RuntimeError:                   # (RawFlow se cerró)
+                pass
+        threading.Thread(target=prepara, daemon=True, name="isla-trueca").start()
+
+    def _ya_trueca(self, tanda: str, j: int, otra) -> None:
+        if tanda != f"trueca:{self._tanda}" or self.modo != "final" or self.en_tiras or self.t_trueca > 0 or not (j < len(self.finales) and self.finales[j] is otra):
+            return
+        self.trueca_j, self.t_trueca = j, time.monotonic()
+        QTimer.singleShot(0 if T.reduce_motion() else round(TRUECA * 1000) + 20, self, self._trocada)
+
+    def _trocada(self) -> None:
+        if self.t_trueca <= 0:
+            return
+        self.t_trueca = -9.0
+        ls, j = self.finales, self.trueca_j
+        if j < len(ls):
+            ls[0], ls[j] = ls[j], ls[0]
+        self._anda()
+
+    def _pinta_trueque(self, p, ahora: float) -> None:
+        """La grande encoge hasta el hueco que deja la otra, y la otra crece hasta su sitio, por delante."""
+        k = z.IGUAL(tope((ahora - self.t_trueca) / TRUECA))
+        lado = LADOS[(0, 3, 1, 4, 2, 5)[self.trueca_j - 1]]
+        for c, de, a in ((self.finales[0], CASA, lado), (self.finales[self.trueca_j], lado, CASA)):
+            x, y, w, h, r = mezcla(tuple(float(v) for v in de), tuple(float(v) for v in a), k)
+            y -= 34 * math.sin(math.pi * k) * (1 if a is CASA else -1)
+            z.sombra(p, x + 14, y + 12, w - 28, h - 28, r, .42 * (k if a is CASA else 1 - k), 70, 28)
+            forma = z.cont(x, y, w, h, r)
+            for q, op in (((lado[2], lado[3]), 1.0), ((CASA[2], CASA[3]), k if a is CASA else 1 - k)):      # (un recorte se deshace en el otro)
+                with Aparte(p, op):
+                    pm = c.pix(*q, z.TAL_CUAL, self.px)
+                    s = max(w / q[0], h / q[1])
+                    z.pinta(p, forma, pm, x + (w - q[0] * s) / 2, y + (h - q[1] * s) / 2, q[0] * s, q[1] * s)
 
     def _otra(self) -> None:
         """La foto se va a un lado y la que asomaba detrás pasa delante."""
@@ -872,7 +1092,7 @@ class Isla(QWidget):
         self.update()
 
     def _vivos(self):
-        yield from (self.pz, self.muelle, self.sale, self.pila, self.tono, self.enc, self.t_img, self.t_ab, self.t_redondo, self.t_a, self.cuenta,
+        yield from (self.mir, self.pz, self.muelle, self.sale, self.pila, self.tono, self.enc, self.t_img, self.t_ab, self.t_redondo, self.t_a, self.cuenta,
                     self.boton_w, self.suelta_v, self.oculta, self.vela_v)
         yield from self.cap.values()
         yield from self.tiras
@@ -884,15 +1104,18 @@ class Isla(QWidget):
             yield q["sel"]
 
     def _movido(self, ahora: float) -> bool:
-        return (any(v.vivo(ahora) for v in self._vivos()) or ahora - self.t_vista < 1.35 or ahora - self.t_modo < 1.2 or ahora < self.t_mos + 1.4
-                or ahora < self.baraja_t + 1.0 or ahora - self.t_onda < 1.6 or ahora - self.t_nace < 1.0 or self.pasa_t > 0 or ahora - self.t_guino < 1.1
-                or self.r_total.vivo(ahora) or self.r_n.vivo(ahora) or any(ahora - t < .95 for t in self.golpes.values())
-                or self.vista == "pasos" and any(ahora < t + mo.MINI + .05 for t in self.t_mini.values()) or ahora - self.redibuja[1] < .95)
+        return (any(v.vivo(ahora) for v in self._vivos()) or ahora - self.t_vista < (OLA_PROG[0] + 7 * OLA_PROG[1] + OLA_PROG[2] + .1 if self.vista == "prog" else 1.35) or ahora - self.t_modo < 1.2 or ahora < self.t_mos + 1.4
+                or ahora < self.baraja_t + 1.0 or ahora - self.t_onda < 1.6 or ahora - self.t_nace < 1.2 or self.pasa_t > 0
+                or self.modo == "vacio" and self.vista == "inicio" and not self.panel and ahora - self.t_guino < ci.ESPERA
+                or ahora - self.t_cola < ci.VUELO + 1.0 or ahora - self.instala[1] < 2.3 or self.t_trueca > 0
+                or self._rueda(ahora) or self.r_total.vivo(ahora) or self.r_n.vivo(ahora) or any(ahora - t < .95 for t in self.golpes.values())
+                or self.vista == "pasos" and any(ahora < t + mo.MINI + SENA_S + .05 for t in self.t_mini.values()) or ahora - self.redibuja[1] < .95)
 
     def _late(self) -> bool:
         """Lo que se mueve mientras se espera: leer la memoria y un programa instalándose."""
         return T.decorative() and (self.modo == "lee" and self.vista == "inicio" or self.vista == "prog" and bool(self._trabaja)
-                                   or self.e.boton.startswith("Empieza en") or self.suelta_v.b > 0)
+                                   or self.e.boton.startswith("Empieza en") or self.suelta_v.b > 0
+                                   ) or bool(self.e.criba) and self.vista == "inicio" and self.criba.viva(time.monotonic())
 
     def _tic(self) -> None:
         ahora = time.monotonic()
@@ -904,6 +1127,9 @@ class Isla(QWidget):
         super().showEvent(e)
         self.vigia.start()
         self.turno.start()
+        if self.modo == "vacio" and T.decorative():
+            self.t_guino = time.monotonic() + .9   # (nada más abrirse ya enseña qué hay que hacer; luego, cada TURNO_S)
+            self._anda()
         QTimer.singleShot(0, self, self.mira)
 
     def hideEvent(self, e):  # noqa: N802
@@ -916,7 +1142,6 @@ class Isla(QWidget):
         super().resizeEvent(e)
         self._fondo = None
         self._quita_edit()
-        self._pon_criba()
         self.update()
 
     def changeEvent(self, e):  # noqa: N802
@@ -945,9 +1170,17 @@ class Isla(QWidget):
     def mouseMoveEvent(self, e):  # noqa: N802
         self.t_activo = time.monotonic()
         self._sobre(self._en(e.position()))
+        if self.vista == "inicio" and not self.panel and self._hay_foto() and not self.en_tiras and T.decorative():
+            a, b = (tope(2 * v / max(1, lado) - 1, -1, 1) for v, lado in ((e.position().x(), self.width()), (e.position().y(), self.height())))
+            if abs(a - self.mir.b[0]) + abs(b - self.mir.b[1]) > .02:
+                self.mir.ir((a, b), .9)
+                self._anda()
 
     def leaveEvent(self, e):  # noqa: N802
         self._sobre("")
+        if self.mir.b != (0.0, 0.0):
+            self.mir.ir((0.0, 0.0), .9)
+            self._anda()
         super().leaveEvent(e)
 
     def mousePressEvent(self, e):  # noqa: N802
@@ -1099,9 +1332,18 @@ class Isla(QWidget):
         if na < 1:
             x, y, w, h = x + w * (1 - na) / 2, y + h * (1 - na) / 2, w * na, h * na
         self._gotas(p, ahora)
+        if self.e.criba and self.vista == "inicio":
+            self.criba.lados(p, ahora, (x, y, w, h), self.cap["sel"].en(ahora))
         if ahora - self.t_onda < 1.6:              # llegó la memoria
             mo.onda(p, x, y, w, h, r, (ahora - self.t_onda) / 1.6)
-        z.pieza(p, x, y, w, h, r)
+        va = self.cap["vacio"].en(ahora) * na
+        if va > .004 and T.decorative() and 0 < ahora - self.t_guino < ci.ESPERA:
+            with Aparte(p, va):
+                ci.espera(p, x + w / 2, y, ahora - self.t_guino)
+            g = 14 * ci.traga(ahora - self.t_guino) * va
+            z.pieza(p, x - g, y - g * .25, w + 2 * g, h + g * .5, r)
+        else:
+            z.pieza(p, x, y, w, h, r)
         self._capas(p, ahora, (x, y, w, h, r), na, ("barra",))
         if self.en_tiras and enc > 0:
             p.save()
@@ -1109,8 +1351,17 @@ class Isla(QWidget):
             self._pinta_tiras(p, ahora)
             p.restore()
         self._capas(p, ahora, (x, y, w, h, r), na, ("vacio", "lee", "sel", "pasos", "prog", "cola"))
+        if self.e.criba and self.vista == "inicio":
+            self.criba.encima(p, ahora, (x, y, w, h), self.cap["sel"].en(ahora))
         self._renglon(p, ahora)
         self._muelle(p, ahora)
+        self._t_engrane(p, ahora)
+        if (s := ahora - self.t_cola) < ci.VUELO and "cola" in (ms := self._muelles()):
+            r5 = tuple(float(v) for v in CASA[:4])
+            ci.a_la_cola(p, r5, (800 - 33.5 * (len(ms) - 1) + ms.index("cola") * 67, 822.0), s,
+                         self.vuela.pix(CASA[2], CASA[3], z.GRIS, self.px) if self.vuela is not None else None)
+        elif self.vuela is not None:
+            self.vuela = None
         self._t_suelta(p, ahora)
         vk = self.vela_v.en(ahora)
         if vk > 0:
@@ -1158,7 +1409,7 @@ class Isla(QWidget):
         alto = max(30.0, min(40.0, 40 * self.k * 1.1))
         x, y = 18.0, 14.0
         p.fillPath(z.cont(x, y, alto, alto, alto * .31), QColor(NEGRO))
-        icono(p, "marca", x + alto / 2, y + alto / 2, alto * .74, BLANCO, 1.9)
+        icono(p, "marca", x + alto / 2, y + alto / 2, alto * .74, BLANCO, 1.9, tramo(self._ahora, self.t_nace + .15, .95, z.IGUAL))
         x += alto + 10
         for clave, texto, ic, f in (("falta", self.e.falta, "aviso", lambda: self.ve("prog")),
                                     ("version", self.e.version, "sube", self.mw.btn_update.click)):
@@ -1180,6 +1431,10 @@ class Isla(QWidget):
         s = self.sale.en(ahora)
         if s <= .002:
             return
+        if self.t_trueca > 0 and self.trueca_j < len(self.finales):
+            return self._pinta_trueque(p, ahora)
+        if fila := self._fila():
+            return self._pinta_fila(p, ahora, fila, s)
         if self.modo in ("final", "evento") or (not self.cuadros and self.finales):
             cajas = [(CASA, self.finales[0] if self.finales else None, 1.0, "")]
         else:
@@ -1195,6 +1450,9 @@ class Isla(QWidget):
         for r5, cara, sel, clave in cajas:
             fin = tuple(float(v) for v in r5)
             x, y, w, h, r = mezcla(desde, fin, s)
+            if not varias:
+                mx, my = self.mir.en(ahora)
+                x, y = x + 7 * mx * s, y + 4 * my * s
             if self.baraja_t and ahora < self.baraja_t + .95 and not varias:      # pasan las de la memoria hasta quedarse la suya
                 q = 1 - (1 - tope((ahora - self.baraja_t) / .95)) ** 2
                 if len(ls) > 2:
@@ -1234,6 +1492,38 @@ class Isla(QWidget):
                             icono(p, "sel", x + 44, cy, 17, NEGRO, 3)
                         tx(p, t, x + 64, cy + 7.5, 22, w=aw - 60)
 
+    def _pinta_fila(self, p: QPainter, ahora: float, fila: list, s: float) -> None:
+        """Los eventos de la cola, en orden: el primero, entero; los que le siguen, algo más apagados."""
+        n = len(fila)
+        total = {1: 920, 2: 1100}.get(n, 1260)
+        w = (total - 14 * (n - 1)) / n
+        mx, my = self.mir.en(ahora)
+        for i, (nombre, k, cara) in enumerate(fila):
+            r5 = (800 - total / 2 + i * (w + 14), 56.0, w, 552.0, 48.0)
+            v = self.fila_v.get(nombre)
+            if v is None:
+                v = self.fila_v[nombre] = V(r5)
+            elif v.b != r5:
+                v.ir(r5, .7)
+            e = z.SUAVE(tope((s - i * .08) / (1 - i * .08))) if s < 1 else 1.0
+            x, y, an, al, r = mezcla((612.0, 350.0, 376.0, 200.0, 60.0), v.en(ahora), e)
+            x, y = x + (7 - 3 * i) * mx * s, y + 4 * my * s
+            with Aparte(p, min(1.0, e * 3)):
+                forma = z.cont(x, y, an, al, r)
+                z.sombra(p, x + 14, y + 12, an - 28, al - 28, r, .42, 70, 28)
+                z.pinta(p, forma, cara.pix(w, 552, z.GRIS, self.px), x, y, an, al)
+                if i:
+                    p.fillPath(forma, QColor(0, 0, 0, 34 + 30 * i))
+                self._zona(forma, f"fila:{i}", lambda: self.ve("cola"))
+                corto = self.mw._split_kind(nombre)[1].lstrip("-– ").strip() or nombre
+                t = z.corta(corto, 22, an - 200) + (f"   {k:,}" if k else "")
+                aw = min(an - 40, z.ancho(t, 22) + 76)
+                cy = y + al - 74
+                p.fillPath(z.cont(x + 20, cy - 24, aw, 48, 24), QColor(NEGRO))
+                z.redondo(p, x + 46, cy, 14, BLANCO if i == 0 else G2)
+                tx(p, str(i + 1), x + 46, cy + 6, 17, NEGRO if i == 0 else BLANCO, al="cen")
+                tx(p, t, x + 70, cy + 7.5, 22, w=aw - 64)
+
     def _asoman(self, p: QPainter, ahora: float, caja, clave: str) -> None:
         """Otras tres de la memoria, un poco giradas, por detrás de la grande (y, al pasar a otra, cada una avanza un puesto)."""
         pila, ls = self.pila.en(ahora), self.portadas.get(clave) or []
@@ -1243,6 +1533,7 @@ class Isla(QWidget):
         v = self.toque.get("foto")
         abre = pila * (1 + .55 * (v.en(ahora) if v is not None else 0.0))      # el ratón encima: se abren un poco más
         k = self._k_pasa(ahora)
+        mx, my = self.mir.en(ahora)
         ang = (0.0, *PILA)
         puestos = [(ls[(j + 1) % len(ls)], j + 1) for j in range(4 if k > 0 and len(ls) > 4 else 3)]
         for c, j in reversed(puestos):
@@ -1252,7 +1543,8 @@ class Isla(QWidget):
             p.save()
             if j == 4:
                 p.setOpacity(p.opacity() * k)
-            p.translate(x + w / 2, y + h / 2)
+            lejos = mezcla(float(j), j - 1.0, k) if k > 0 else float(j)      # (cuanto más atrás, más al revés que la de delante)
+            p.translate(x + w / 2 - 6 * lejos * mx, y + h / 2 - 2.5 * lejos * my)
             p.rotate(57.3 * g * abre)
             z.pinta(p, z.cont(-w / 2 + 8, -h / 2 + 5, w - 16, h - 28, 44), c.pix(904, 524, z.GRIS, self.px * .7), -w / 2 + 8, -h / 2 + 5, w - 16, h - 28)
             p.restore()
@@ -1281,14 +1573,16 @@ class Isla(QWidget):
             return
         s = (1 - self.t_ab.en(ahora) if self.en_tiras else 1.0) * (1 - self.oculta.en(ahora))
         orden = (0, 3, 1, 4, 2, 5)
+        mx, my = self.mir.en(ahora)
         for j, c in enumerate(z.a_los_lados(self.finales)):
             i = orden[j]
             k = tramo(ahora, self.t_mos + .2 + j * .06, .95) * s
-            if k <= .01:
+            if k <= .01 or self.t_trueca > 0 and j + 1 == self.trueca_j:       # (esa va camino del centro)
                 continue
             x, y, w, h, r = LADOS[i]
             x = mezcla(470.0 if i < 3 else 846.0, float(x), k)
             y = mezcla(210.0, float(y), k)
+            x, y = x - (5 + 3 * (i % 3)) * mx * k, y - (3 + 2 * (i % 3)) * my * k
             with Aparte(p, min(1.0, k * 4)):
                 f = z.cont(x, y, w, h, r)
                 clave = f"foto:{j + 1}"
@@ -1310,6 +1604,17 @@ class Isla(QWidget):
         if i > 5:
             i = next((j for j in range(5, -1, -1) if j not in self.e.fuera), 0)
         return z.ESTADOS[i]
+
+    def _sena(self, i: int, ahora: float) -> float:
+        """Cuánto se ve la seña de la tira `i` (isla_motion.sena): sale al acabar su motion, y se aparta mientras lo repite."""
+        t = self.t_mini.get(i)
+        if t is None or not T.decorative():
+            return 1.0
+        s = ahora - t
+        if s >= mo.MINI:
+            self.con_sena.add(i)
+            return SUAVE(tope((s - mo.MINI) / SENA_S))
+        return 1 - tope(s / .18) if i in self.con_sena else 0.0
 
     def _pinta_tiras(self, p: QPainter, ahora: float) -> None:
         cara = self._cara_tiras()
@@ -1341,10 +1646,15 @@ class Isla(QWidget):
                         p.setOpacity(a0 * a)
                         color = self.modo in ("final", "evento")
                         z.pinta(p, forma, cara.pix(casa[2], casa[3], z.TAL_CUAL if color else z.GRIS, self.px), cx, y, an, alto)
-                    if ab > 0:
+                    s = self._sena(i, ahora) * tope((ab - .9) / .1) * tope(1 - red * 6) * (1 - off)
+                    if ab > 0 and not (s > .995 and i in (6, 7)):                            # (esas dos la tapan entera)
                         p.setOpacity(a0 * a * ab)
                         z.pinta(p, forma, cara.pix(304 * raz, 304, self._estado_de(i), self.px, .5 if i == 0 else 0.0), cx, y, an, alto)
                     u = (ahora - self.t_mini.get(i, -99.0)) / mo.MINI
+                    if s > .004:
+                        p.setOpacity(a0)
+                        mo.sena(p, i, forma, (x, y, w, h, ri), (cx, y, an, alto), cara, lambda e_, g_: cara.pix(304 * raz, 304, e_, self.px, g_), s,
+                                self._otras(cara), self.px)
                     if 0 < u < 1 and ab >= .97 and red < .02 and off < .3:
                         p.setOpacity(a0 * (1 - off))
                         mo.mini(p, i, forma, (x, y, w, h, ri), (cx, y, an, alto), cara, lambda e_, g_: cara.pix(304 * raz, 304, e_, self.px, g_), u,
@@ -1357,9 +1667,8 @@ class Isla(QWidget):
         cx, cy = x + w / 2, y + h / 2
         tx(p, "Pon la memoria", cx + 18, cy + 11, 32, al="cen")
         s = 1 - z.ancho("Pon la memoria", 32) / 2
-        g = ahora - self.t_guino                  # sale por arriba y vuelve a entrar
-        dy = -46 * math.sin(math.pi * tope(g / .5)) if g < .5 else 7 * math.sin(math.pi * tope((g - .5) / .3))
-        self._tarjeta(p, cx - 24 + s, cy + (dy if 0 <= g < .8 else 0), .26, 1.0)
+        g = ahora - self.t_guino
+        self._tarjeta(p, cx - 24 + s, cy, .26 * (1 + .22 * ci.traga(g) if 0 < g < ci.ESPERA and T.decorative() else 1), 1.0)
 
     @staticmethod
     def _tarjeta(p: QPainter, cx: float, cy: float, k: float, llena: float) -> None:
@@ -1394,8 +1703,7 @@ class Isla(QWidget):
     def _t_sel(self, p, ahora, x, y, w, h, vivo) -> None:
         cx = x + w / 2
         if self.e.criba:
-            tx(p, self.e.titulo, cx, y + 58, 32, al="cen", w=w - 120)
-            return
+            return self.criba.pinta(p, ahora, (x, y, w, h), self.px, self.e.aviso)
         icono(p, "foto", cx - 24 * tramo(ahora, self.t_modo + .5, .6, z.REBOTE), y + 62, 46, BLANCO, 1.4)
         icono(p, "foto", cx + 24 * tramo(ahora, self.t_modo + .5, .6, z.REBOTE), y + 62, 46, "#6A6A72", 1.4)
         tx(p, self.e.titulo, cx, y + 146, 40, al="cen", w=w - 80)
@@ -1490,8 +1798,8 @@ class Isla(QWidget):
         """Lo demás que se puede hacer: gotas negras que salen de la pieza por la derecha."""
         ver = not self.panel and self.vista == "inicio" and (self.modo in ("listo", "nombre") or self.modo == "sel" and self.e.criba)
         acc = self.e.acciones if ver else ()
-        y = {"listo": 648, "sel": 404}.get(self.modo, 450)
-        borde = 1300.0 if self.modo == "sel" else 1240.0
+        y = {"listo": 648, "sel": 628}.get(self.modo, 450)
+        borde = 1200.0 if self.modo == "sel" else 1240.0
         n = len(acc)
         for i, (clave, ic, palabra, on) in enumerate(acc):
             v = self.toque.setdefault("gota:" + clave, V(0.0))
@@ -1517,7 +1825,7 @@ class Isla(QWidget):
     def _renglon(self, p, ahora) -> None:
         """Debajo de la pieza, lo que haya que decir (un aviso; o cuántas quedaron en cada parte)."""
         e = self.e
-        if self.vista != "inicio" or self.panel or self.modo == "sel" and not e.criba or not e.aviso:
+        if self.vista != "inicio" or self.panel or self.modo == "sel" or not e.aviso:
             return
         a = self.cap["barra"].en(ahora) if self.modo not in ("vacio", "lee", "sel") else 1.0
         y0 = self.pz.b[1] + self.pz.b[3]
@@ -1601,10 +1909,18 @@ class Isla(QWidget):
                 continue
             yy = y + 118 + i * 82 + (1 - k) * 30
             with Aparte(p, k):
-                z.redondo(p, x + 74, yy + 30, 22, BLANCO if i == 0 else G3)
-                tx(p, str(i + 1), x + 74, yy + 37.5, 21, NEGRO if i == 0 else BLANCO, al="cen")
-                tx(p, nombre, x + 114, yy + 26, 27, w=w - 250)
-                tx(p, "   ".join(q for q in (f"{n:,} fotos" if n else "", z.reloj(est) if est >= 60 else "", origen) if q), x + 114, yy + 54, 20, G1, w=w - 250)
+                fo = z.cont(x + 50, yy - 2, 98, 66, 20)
+                cara = self.de_cola.get(nombre)
+                p.fillPath(fo, QColor(G3))
+                if cara is not None:
+                    z.pinta(p, fo, cara.pix(98, 66, z.TAL_CUAL if i == 0 else z.GRIS, self.px), x + 50, yy - 2, 98, 66)
+                cx, cy, ra = (x + 52, yy + 2, 15) if cara is not None else (x + 99, yy + 31, 18)
+                if cara is not None:
+                    z.redondo(p, cx, cy, ra + 3.5, NEGRO)
+                z.redondo(p, cx, cy, ra, BLANCO if i == 0 else G2)
+                tx(p, str(i + 1), cx, cy + 6.2, 17, NEGRO if i == 0 else BLANCO, al="cen")
+                tx(p, nombre, x + 170, yy + 26, 27, w=w - 306)
+                tx(p, "   ".join(q for q in (f"{n:,} fotos" if n else "", z.reloj(est) if est >= 60 else "", origen) if q), x + 170, yy + 54, 20, G1, w=w - 306)
                 if not corre:
                     c = QPainterPath()
                     c.addEllipse(QPointF(x + w - 74, yy + 30), 22, 22)
@@ -1636,12 +1952,24 @@ class Isla(QWidget):
             with Aparte(p, k):
                 if s > 1.001:
                     z.redondo(p, cx, cy, 62, "#3A3A3F")
+                hecho = ahora - self.instala[1] if self.instala[0] == d["k"] else 99.0       # (recién instalado: su ✓, y el icono se dibuja otra vez)
+                ve = self._ensena(d["k"], i, ahora) if hecho > 2.3 and self._trabaja != d["k"] else 0.0
+                if ve > .004:
+                    self._lo_que_hace(p, d["k"], cx, cy, 62 * (1 + .14 * ve), ve)
+                op = p.opacity()
+                p.setOpacity(op * (1 - ve))
                 icono(p, PROG_IC[d["k"]], cx, cy, 54 * s * z.latido(self._desde("prog:" + d["k"])), BLANCO if d["hay"] else "#75757D", 1.35,
-                      tramo(ahora, self.redibuja[1] if self.redibuja[0] == i and ahora - self.redibuja[1] < .9 else t0 + .06 + (i % 4 + (i > 3)) * .05, .8, z.IGUAL))
-                tx(p, PROG_NOMBRE[d["k"]], cx, cy + 104 + (1 - k) * 20, 26, BLANCO if d["hay"] else "#8A8A92", al="cen")
+                      tope(1 - hecho / .4) if hecho < .8 else tramo(ahora, self.instala[1] + 1.4, .8, z.IGUAL) if hecho < 2.3 else tramo(ahora, self.redibuja[1] if self.redibuja[0] == i and ahora - self.redibuja[1] < .9 else t0 + .06 + (i % 4 + (i > 3)) * .05, .8, z.IGUAL))
+                p.setOpacity(op)
+                tx(p, PROG_NOMBRE[d["k"]], cx, cy + 104 + 7 * ve + (1 - k) * 20, 26, BLANCO if d["hay"] else "#8A8A92", al="cen")
+                if v := d.get("v"):                 # su versión; y si hay otra, cuál
+                    n = f"{v}  →  {d['otra']}" if d["nueva"] and d.get("otra") else v
+                    tx(p, n, cx, cy + 132 + 7 * ve + (1 - k) * 26, 17, BLANCO if d["nueva"] else "#77777F", al="cen")
                 en = self._trabaja == d["k"] and d["k"]
-                if not d["hay"] and not en:
-                    p.setPen(QPen(QColor("#4A4A50"), 2.5))
+                if hecho < 2.3:
+                    ci.instalado(p, cx, cy, 62, hecho)
+                if not d["hay"] and not en and ve < .99:
+                    p.setPen(mo.pluma(1 - ve, 2.5, "#4A4A50"))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawEllipse(QPointF(cx, cy), 61, 61)
                 if d["nueva"] or not d["hay"] and self.progs is not None and not en:
@@ -1649,10 +1977,36 @@ class Isla(QWidget):
                     z.redondo(p, px, py, 23, NEGRO)
                     z.redondo(p, px, py, 18, BLANCO)
                     icono(p, "sube" if d["nueva"] else "mas", px, py, 24, NEGRO, 2.3)
-                if en:                              # instalándose: un aro que gira
-                    p.setPen(QPen(QColor(BLANCO), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawArc(QRectF(cx - 62, cy - 62, 124, 124), int(-ahora * 260 % 360 * 16), 100 * 16)
+                if en:                              # bajando: el aro se llena con lo que lleva; sin saberlo (o instalando), da vueltas
+                    ci.bajando(p, cx, cy, 62, self.baja_v.en(ahora), ahora)
+
+    def _ensena(self, k: str, i: int, ahora: float) -> float:
+        """Cuánto enseña el círculo de ese programa lo que hace: con el ratón encima, y uno tras otro al abrirse Programas."""
+        v = self.toque.get("prog:" + k)
+        a = v.en(ahora) if v is not None else 0.0
+        if T.decorative() and self.vista == "prog":
+            u = (ahora - self.t_vista - OLA_PROG[0] - i * OLA_PROG[1]) / OLA_PROG[2]
+            if 0 < u < 1:
+                a = max(a, mo.asoma(u, .3, .3))
+        return a if self._cara_tiras() is not None else 0.0
+
+    def _lo_que_hace(self, p, k: str, cx: float, cy: float, ra: float, a: float) -> None:
+        """(1-ene-2027) Ocho iconos contaban poco: el círculo se abre a tu foto y se ve lo que ese programa le hace."""
+        c = self._cara_tiras()
+        alto = 2 * ra * 1.34
+        raz = c.im.width() / max(1, c.im.height())
+        an = max(2 * ra, alto * raz)
+        fx, fy = c.donde(160 * raz, 160, 124 / (160 * raz))
+        x, y = tope(cx - an * fx, cx + ra - an, cx - ra), tope(cy - alto * fy, cy + ra - alto, cy - ra)
+        forma = QPainterPath()
+        forma.addEllipse(QPointF(cx, cy), ra, ra)
+        i = PROG_PASO[k]
+        pix = lambda e, g: c.pix(round(160 * raz), 160, e, self.px, g)                   # noqa: E731
+        with Aparte(p, a):
+            z.pinta(p, forma, pix(z.ESTADOS[5] if i in (0, 8) else z.ESTADOS[min(i, 5)], 0.0), x, y, an, alto)
+            mo.sena(p, i, forma, (cx - ra, cy - ra, 2 * ra, 2 * ra, ra), (x, y, an, alto), c, pix, SUAVE(a), self._otras(c), self.px)
+            if i == 8:                              # Bridge: la saca ya hecha
+                mo.disco(p, cx + ra * .5, cy + ra * .5, 15 * z.REBOTE(a), a)
 
     # ---- la barra de abajo
     def _muelles(self) -> list[str]:
@@ -1676,11 +2030,13 @@ class Isla(QWidget):
             s = self._zona(c, "ir:" + m, (lambda: self.mw._open_menu("ajustes")) if m == "ajustes" else (lambda q=m: self.ve(q)))
             cerca = tope(1 - abs(u - i))
             g = self._desde("ir:" + m)
+            if m == "ajustes" and self._rueda(ahora):
+                continue                           # (va de camino a su título, o de vuelta)
             icono(p, self.MUELLE_IC[m], cx, y + 39 - (0 if m == "ajustes" else 7 * z.salto(g)), 28 * s,
                   z.color("#8A8A92", BLANCO, max(cerca, (s - 1) / .035 if s > 1 else 0)), giro=90 * SUAVE(tope(g / .7)) if m == "ajustes" and g < 1 else 0)
             punto = m == "pasos" and self.e.off or m == "prog" and (self.e.version or self.e.falta)
             if m == "cola" and self.e.en_cola:
-                z.redondo(p, cx + 15, y + 25, 11, BLANCO)
+                z.redondo(p, cx + 15, y + 25, 11 * ci.llega_a_la_cola(ahora - self.t_cola), BLANCO)
                 tx(p, str(self.e.en_cola), cx + 15, y + 30.5, 15, NEGRO, al="cen")
             elif punto:
                 z.redondo(p, cx + 14, y + 26, 4.5, BLANCO)

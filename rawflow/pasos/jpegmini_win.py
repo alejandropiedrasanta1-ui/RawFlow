@@ -37,6 +37,7 @@ EXE = "JPEGmini Pro 5.exe"
 MAC_NAME = "JPEGmini Pro 5"              # el proceso y la app en el Mac («JPEGmini Pro 5.app»)
 MARK = ".rawflow_jpegmini_{}.json"       # junto a la carpeta (la de entrega queda limpia): {nombre: [bytes, mtime]}
 START_TIMEOUT = 120.0                    # s hasta `session.started` (arrancar + licencia; el 4-dic: 3-6 s)
+OTRA_TANDA = (10.0, 40.0)                # s que se espera a la del evento si la que acabó no es de tantas fotos · si en el disco no cambió lo que dice (ver _es_la_mia)
 STALL_TIMEOUT = 180.0                    # s sin ninguna línea nueva mientras optimiza = trabado
 FAILS = ("failed", "partial", "unsupported", "notStarted", "retryable")
 LEFT_WHY = {"FILE_HARD_LINK": "son enlaces duros: JPEGmini no toca un archivo que está en dos sitios",
@@ -421,6 +422,29 @@ def _login_if_asked(log: Log, should_stop=lambda: False) -> str:
         return ""
 
 
+def _cambiadas(fotos: list[Path], antes: dict) -> int:
+    """Cuántas no están ya como antes (o no están)."""
+    k = 0
+    for p in fotos:
+        try:
+            s = p.stat()
+            k += (s.st_size, s.st_mtime_ns) != (antes[p.name].st_size, antes[p.name].st_mtime_ns)
+        except OSError:
+            k += 1
+    return k
+
+
+def _es_la_mia(empezo: dict, acabo: dict, fotos: list[Path], antes: dict) -> float | None:
+    """¿Esa tanda de JPEGmini es la del evento? (1-ene-2027, un JPEGmini de mentira caprichoso) Con otra tanda de la persona a la vez, su «terminado» se tomaba por el del
+    evento: se cerraba JPEGmini y quedaban fotos marcadas como hechas sin estarlo. Manda el disco: si dice que aligeró 30, aquí tienen que haber cambiado 30.
+    → 0: es ella · None: no lo es · segundos: una cosa cuadra y la otra no; se espera ese rato a la buena y, si no llega, era esta."""
+    if not empezo.get("sessionId"):
+        return 0.0                                # (sin identificador no hay forma de saberlo: como siempre)
+    disco = _cambiadas(fotos, antes) >= int(acabo.get("optimized", 0) or 0)
+    tantas = empezo.get("count", len(fotos)) == len(fotos)
+    return 0.0 if disco and tantas else OTRA_TANDA[0] if disco else OTRA_TANDA[1] if tantas else None
+
+
 def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambda: False,
               live_set=lambda text: None) -> dict:
     """Optimiza con JPEGmini las fotos de `folder`, en su sitio. → {"n", "optimized", "already", "bytes_in",
@@ -440,7 +464,7 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
     bytes_in = sum(s.st_size for s in before.values())
     n = len(fotos)
     tail = _Tail(dt.datetime.now(dt.timezone.utc))
-    t0 = time.monotonic()
+    t0 = t_abre = time.monotonic()
     if sys.platform == "darwin":                      # como soltar la carpeta en su icono, sin ponerla delante
         subprocess.Popen(["/usr/bin/open", "-g", "-a", str(exe), str(folder)], close_fds=True)
     else:
@@ -448,7 +472,9 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
         _window_away(True)                            # (apunta la ventana que la persona tiene delante ahora)
         subprocess.Popen([str(exe), str(folder)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                          close_fds=True)
-    started = finished = None
+    started = finished = quizas = None             # (quizas: acabó una tanda que no sé si es la del evento)
+    quizas_t = 0.0                                 # (hasta cuándo se espera a otra)
+    tandas: dict = {}                              # las que tiene abiertas, por su identificador: {id: su «session.started»}
     login_tried = False                            # (21-dic-2026) su pantalla de iniciar sesión, una vez
     codes: dict[str, int] = {}                     # motivo de cada foto que no pudo («FILE_HARD_LINK»…)
     done = 0
@@ -461,34 +487,46 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
                 last = time.monotonic()
                 ev = e.get("event")
                 if ev == "drop.placeRefused":
-                    raise JPEGminiError("JPEGmini no acepta fotos de esa carpeta (es de sistema o de una app): el "
-                                        "evento tiene que estar en el Escritorio o en un disco de trabajo.")
-                if ev == "session.started" and started is None:
-                    started = e
-                    log(f"JPEGmini: optimizando {e.get('count', n):,} fotos (reemplaza las originales)…")
+                    raise JPEGminiError("JPEGmini no acepta fotos de esa carpeta (es de sistema o de una app): pasa el evento a "
+                                        "otra, como «EVENTOS» de RawFlow, el Escritorio o un disco de trabajo.")
+                if ev == "session.started":
+                    if started is None:
+                        log(f"JPEGmini: optimizando {n:,} fotos (reemplaza las originales)…")
+                    tandas[e.get("sessionId")] = started = e
                 elif started and ev in ("worker.optimize.done", "file.outcome"):
                     done += 1
                     progress(min(0.99, done / max(1, n)))
                     live_set(f"{min(done, n):,} de {n:,} fotos")
-                elif started and ev == "session.finished":
-                    finished = e.get("params", {})
+                elif finished is None and ev == "session.finished" and e.get("sessionId") in tandas:
+                    fin = e.get("params", {})
+                    es = _es_la_mia(tandas.pop(e.get("sessionId")), fin, fotos, before)
+                    if es == 0:
+                        finished = fin
+                    elif es is not None:
+                        quizas, quizas_t = fin, time.monotonic() + es
+                    elif not tandas and quizas is None:      # (era otra, de la persona: la del evento está por llegar)
+                        started, done, t_abre = None, 0, time.monotonic()
                 if ev == "file.failed" and e.get("code"):
                     codes[str(e["code"])] = codes.get(str(e["code"]), 0) + 1
                 if started and ev == "file.outcome" and e.get("code") == "fileKept" and e.get("reason"):
                     codes[str(e["reason"])] = codes.get(str(e["reason"]), 0) + 1     # (dejada tal cual: por qué)
+            now = time.monotonic()
+            if finished is None and quizas is not None and not tandas and now > quizas_t:
+                if quizas.get("optimized") and not _cambiadas(fotos, before):
+                    raise JPEGminiError("JPEGmini terminó sin tocar las fotos del evento (¿tenías otra tanda tuya en él?).")
+                finished = quizas
             if finished is not None:
                 break
-            now = time.monotonic()
             if sys.platform == "win32" and started is None and not login_tried and now - t0 > LOGIN_AFTER:
                 login_tried = True                 # (21-dic-2026, «para todos los programas») ¿pide iniciar sesión?
                 _window_away(False)                # (estaba minimizada: que se vea, para poder leerla)
                 r = _login_if_asked(log, should_stop)
                 if r == "ok":
                     log("JPEGmini: entré con tu cuenta guardada; espero a que empiece…")
-                    t0 = time.monotonic()
+                    t0 = t_abre = time.monotonic()
                 elif r:
                     raise JPEGminiError(r)
-            if started is None and now - t0 > START_TIMEOUT:
+            if started is None and now - t_abre > START_TIMEOUT:
                 raise JPEGminiError("JPEGmini no empezó en 2 min (¿pide iniciar sesión, la licencia o aceptar algo? "
                                     "Ábrelo, revísalo y pulsa Reintentar).")
             if started is not None and now - last > STALL_TIMEOUT:
@@ -513,7 +551,7 @@ def _run_once(folder: Path, log: Log, progress=lambda f: None, should_stop=lambd
                 pass
     secs = time.monotonic() - t0
     bad = {k: finished.get(k, 0) for k in FAILS if finished.get(k, 0)}
-    after = _jpgs(folder)
+    after = [p for p in _jpgs(folder) if p.name in before]     # (1-ene-2027) lo que la persona añadió mientras tanto no pasó por aquí: ni cuenta ni se da por hecho
     broken = [p.name for p in after if not _is_jpeg(p)]
     if len(after) < n:
         raise JPEGminiError(f"Después de JPEGmini faltan fotos: hay {len(after)} de {n}.")

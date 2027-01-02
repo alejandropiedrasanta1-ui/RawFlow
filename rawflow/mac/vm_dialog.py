@@ -1,193 +1,19 @@
-"""Diálogo «Crear máquina virtual» (UTM, Mac)."""
+"""Ventana «Máquina virtual» (UTM, Mac)."""
 from __future__ import annotations
 
+import re
+import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout)
+from PySide6.QtCore import QEvent, QThread, Signal
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from rawflow import theme as T
 from rawflow import vm
-from rawflow.widgets import font
+from rawflow.pieza import Luz, Pieza
+from rawflow.widgets import SlimProgress
 
-DIALOG_QSS = f"""
-QDialog {{ background: {T.BG}; }}
-QComboBox, QSpinBox {{
-    background: {T.SURFACE_2}; border: 1px solid {T.BORDER}; border-radius: 10px;
-    padding: 8px 12px; font-size: 14px;
-}}
-QComboBox:focus, QSpinBox:focus {{ border: 1px solid {T.ACCENT}; }}
-QComboBox QAbstractItemView {{ background: {T.SURFACE_2}; selection-background-color: {T.ACCENT};
-    selection-color: {T.ACCENT_INK}; }}
-QPlainTextEdit {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 10px;
-    padding: 8px; color: {T.MUTED}; }}
-"""
-
-
-class CreateWorker(QThread):
-    log = Signal(str)
-    done = Signal(str, str)     # uuid, error
-
-    def __init__(self, spec: vm.VMSpec, parent=None):
-        super().__init__(parent)
-        self.spec = spec
-
-    def run(self):
-        try:
-            uuid = vm.create_vm(self.spec, self.log.emit)
-            self.done.emit(uuid, "")
-        except Exception as e:  # noqa: BLE001
-            self.done.emit("", str(e))
-
-
-class CreateVMDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Crear máquina virtual")
-        self.setMinimumWidth(620)
-        self.setStyleSheet(DIALOG_QSS)
-        self.worker: CreateWorker | None = None
-        rec = vm.recommended()
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(26, 24, 26, 22)
-        lay.setSpacing(14)
-        title = QLabel("CREAR MÁQUINA VIRTUAL", objectName="sectionTitle")
-        lay.addWidget(title)
-        ver = vm.utm_version()
-        self.utm_line = QLabel(f"UTM {ver} instalado" if ver else
-                               "UTM no está instalado (descárgalo de mac.getutm.app)")
-        self.utm_line.setObjectName("chipOk" if ver else "chipWarn")
-        lay.addWidget(self.utm_line, 0, Qt.AlignmentFlag.AlignLeft)
-
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(10)
-
-        iso_row = QHBoxLayout()
-        self.iso = QComboBox()
-        self.iso.setMinimumWidth(380)
-        for p in vm.find_isos():
-            self.iso.addItem(p.name, str(p))
-            self.iso.setItemData(self.iso.count() - 1, str(p), Qt.ItemDataRole.ToolTipRole)
-        self.iso.currentIndexChanged.connect(self._iso_changed)
-        iso_row.addWidget(self.iso, 1)
-        pick = QPushButton("Elegir…")
-        pick.clicked.connect(self._pick_iso)
-        iso_row.addWidget(pick)
-        form.addRow("ISO", iso_row)
-
-        self.kind = QLabel("", objectName="muted")
-        form.addRow("Sistema", self.kind)
-
-        self.name = QLineEdit()
-        form.addRow("Nombre", self.name)
-
-        self.mem = QSpinBox(suffix=" GB", minimum=2, maximum=rec["max_memory_mb"] // 1024)
-        self.mem.setValue(rec["memory_mb"] // 1024)
-        self.cpu = QSpinBox(suffix=" núcleos", minimum=1, maximum=rec["max_cores"])
-        self.cpu.setValue(rec["cores"])
-        self.disk = QSpinBox(suffix=" GB", minimum=16, maximum=1024, singleStep=16)
-        self.disk.setValue(rec["disk_gb"])
-        hw = QHBoxLayout()
-        hw.setSpacing(10)
-        for w in (self.mem, self.cpu, self.disk):
-            hw.addWidget(w)
-        form.addRow("Memoria · CPU · Disco", hw)
-        form.addRow("", QLabel("Red compartida con el Mac. El disco solo ocupa lo que se use.",
-                               objectName="faint"))
-        lay.addLayout(form)
-
-        self.logbox = QPlainTextEdit(readOnly=True)
-        self.logbox.setFont(font(12, mono=True))
-        self.logbox.setFixedHeight(130)
-        self.logbox.hide()
-        lay.addWidget(self.logbox)
-
-        brow = QHBoxLayout()
-        brow.addStretch(1)
-        self.close_btn = QPushButton("Cerrar")
-        self.close_btn.clicked.connect(lambda: self.reject())
-        brow.addWidget(self.close_btn)
-        self.go = QPushButton("Crear y arrancar", objectName="primary")
-        self.go.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.go.clicked.connect(self._create)
-        brow.addWidget(self.go)
-        lay.addLayout(brow)
-
-        if self.iso.count() == 0:
-            self.kind.setText("No encontré ninguna ISO en Documentos, Descargas o Escritorio.")
-        self._iso_changed()
-        self.go.setEnabled(bool(ver) and self.iso.count() > 0)
-
-    # ------------------------------------------------------------------
-    def _pick_iso(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Elige la ISO", str(Path.home() / "Documents"),
-                                              "Imágenes de disco (*.iso)")
-        if path:
-            self.iso.insertItem(0, Path(path).name, path)
-            self.iso.setCurrentIndex(0)
-            self.go.setEnabled(bool(vm.utm_version()))
-
-    def _iso_changed(self, *_):
-        p = self.iso.currentData()
-        if not p:
-            return
-        info = vm.inspect_iso(Path(p))
-        self.info = info
-        self.kind.setText(info.label)
-        self.name.setText(vm.unique_name(vm.default_name(info)))
-
-    def _log(self, s: str):
-        self.logbox.show()
-        self.logbox.appendPlainText(s)
-
-    def _create(self):
-        p = self.iso.currentData()
-        if not p:
-            return
-        name = self.name.text().strip() or vm.default_name(self.info)
-        spec = vm.VMSpec(Path(p), vm.unique_name(name), self.mem.value() * 1024,
-                         self.cpu.value(), self.disk.value(), self.info)
-        if self.info.emulated:
-            r = QMessageBox.question(
-                self, "Crear máquina virtual",
-                "Esta ISO es para PC (x64). En este Mac funcionará emulada: la instalación y el uso "
-                "serán bastante más lentos que en un PC.\n\n"
-                + ("Es una versión modificada no oficial de Windows.\n\n" if "tomex" in p.lower() else "")
-                + "¿Crear la máquina virtual igualmente?")
-            if r != QMessageBox.StandardButton.Yes:
-                return
-        for w in (self.iso, self.name, self.mem, self.cpu, self.disk, self.go):
-            w.setEnabled(False)
-        self.go.setText("Creando…")
-        self.worker = CreateWorker(spec, self)
-        self.worker.log.connect(self._log)
-        self.worker.done.connect(self._done)
-        self.worker.start()
-
-    def _done(self, uuid: str, err: str):
-        self.worker = None
-        if err:
-            self._log(f"✗  {err}")
-            QMessageBox.warning(self, "Crear máquina virtual", err)
-            for w in (self.iso, self.name, self.mem, self.cpu, self.disk, self.go):
-                w.setEnabled(True)
-            self.go.setText("Reintentar")
-            return
-        self.go.setText("Lista ✓")
-        self.close_btn.setText("Listo")
-        QMessageBox.information(self, "Máquina virtual encendida",
-                                "La máquina virtual está arrancando en UTM.\n\n" + vm.BOOT_TIPS)
-
-    def reject(self):
-        if self.worker:
-            QMessageBox.information(self, "Crear máquina virtual",
-                                    "Espera a que termine de crearse la máquina virtual.")
-            return
-        super().reject()
+UTM_PAGE = "https://mac.getutm.app"
 
 
 # ==========================================================================
@@ -277,106 +103,136 @@ class InstallWorker(QThread):
             pass
 
 
-class InstallVMDialog(QDialog):
+def _tu_nombre() -> str:
+    """El nombre de quien usa este Mac, para la cuenta de Windows."""
+    try:
+        import getpass
+        import pwd
+        n = pwd.getpwnam(getpass.getuser()).pw_gecos.split(",")[0].split()
+        return re.sub(r"[^A-Za-z0-9ÁÉÍÓÚáéíóúÑñ]", "", n[0])[:20] or "Usuario"
+    except Exception:  # noqa: BLE001  (sin nombre, o en Windows, en las pruebas)
+        return "Usuario"
+
+
+class InstallVMDialog(Pieza):
     """Un clic: crea la VM de Windows, la instala sola con cuenta local y drivers."""
 
     def __init__(self, settings, parent=None):
-        super().__init__(parent)
         from rawflow import vm_auto
+        super().__init__("Máquina virtual", "maquina", parent)
         self.settings = settings
-        self.setWindowTitle("Instalar máquina virtual")
-        self.setMinimumWidth(640)
-        self.setStyleSheet(DIALOG_QSS)
         self.worker: InstallWorker | None = None
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(26, 24, 26, 22)
-        lay.setSpacing(12)
-        lay.addWidget(QLabel("INSTALAR MÁQUINA VIRTUAL", objectName="sectionTitle"))
-        sub = QLabel("Todo en este Mac, con los instaladores de la carpeta «Instaladores»: crea la máquina, instala "
-                     "Windows, quita lo que no sirve, instala los programas y RawFlow, y deja en el escritorio y la "
-                     "barra solo esos programas. Después te guía para iniciar sesión, una cosa cada vez. "
-                     "La próxima vez copia esa máquina en segundos, con las sesiones ya iniciadas.", objectName="muted")
-        sub.setWordWrap(True)
-        lay.addWidget(sub)
-
-        self.iso = vm_auto.find_windows_iso()
-        ver = vm.utm_version()
+        self.nota("Windows, los programas y RawFlow, puestos solos.")
+        self.iso: Path | None = None
         rec = vm.recommended()
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(8)
-        if self.iso:
-            info = vm.inspect_iso(self.iso)
-            form.addRow("Windows", QLabel(f"{self.iso.name}\n{info.label}"))
-        else:
-            form.addRow("Windows", QLabel("No encontré una ISO de Windows en Documentos, Descargas o Escritorio.",
-                                          objectName="chipWarn"))
-        self.user = QLineEdit(self.settings.value("vm_user", "Alejandro"))
-        form.addRow("Cuenta local", self.user)
-        form.addRow("Equipo", QLabel(f"{rec['memory_mb'] // 1024} GB · {rec['cores']} núcleos · disco 64 GB · "
-                                     f"red compartida"))
-        form.addRow("UTM", QLabel(f"{ver} instalado" if ver else "No está instalado (mac.getutm.app)"))
-        lay.addLayout(form)
-        note = QLabel("Al instalar aceptas los términos de licencia de Windows y de los drivers de UTM. "
-                      "Windows queda sin activar (actívalo luego con tu clave).", objectName="faint")
-        note.setWordWrap(True)
-        lay.addWidget(note)
-
+        self.filas = [self._fila("Windows 11 ARM", vm_auto.WIN_PAGE), self._fila("UTM", UTM_PAGE)]
+        f = QFrame(objectName="rfFila")
+        h = QHBoxLayout(f)
+        h.setContentsMargins(18, 10, 10, 10)
+        h.addWidget(QLabel("Tu nombre en Windows", objectName="rfQue"), 1)
+        self.user = QLineEdit(str(self.settings.value("vm_user", "") or _tu_nombre()))
+        self.user.setStyleSheet(f"background: {T.BG};" if T.NUEVA else "")
+        self.user.setFixedWidth(220)
+        h.addWidget(self.user)
+        self.cuerpo.addWidget(f)
+        self.bar = SlimProgress(height=6)
+        self.bar.hide()
+        self.cuerpo.addWidget(self.bar)
+        self.state = self.nota(f"{rec['memory_mb'] // 1024} GB de memoria · {rec['cores']} núcleos · 64 GB de disco. Al instalar aceptas los términos de Windows y de UTM; "
+                               "Windows queda sin activar.")
         self.logbox = QPlainTextEdit(readOnly=True)
-        self.logbox.setFont(font(12, mono=True))
         self.logbox.setFixedHeight(170)
+        self.logbox.setStyleSheet(f"background: {T.SURFACE}; border: none; border-radius: 16px; padding: 10px; color: {T.MUTED};")
         self.logbox.hide()
-        lay.addWidget(self.logbox)
+        self.cuerpo.addWidget(self.logbox)
+        self.detalles = self.boton("Detalles", self._detalles, "ghost")
+        self.detalles.hide()
+        self.pie.addStretch(1)
+        self.close_btn = self.boton("Cerrar", self.reject)
+        self.go = self.boton("Instalar", self._start, "primary")
+        self._mira()
 
-        brow = QHBoxLayout()
-        if not self.iso:
-            get = QPushButton("Descargar Windows 11 ARM")
-            get.clicked.connect(lambda: __import__("webbrowser").open(vm_auto.WIN_PAGE))
-            brow.addWidget(get)
-        brow.addStretch(1)
-        self.close_btn = QPushButton("Cerrar")
-        self.close_btn.clicked.connect(lambda: self.reject())
-        brow.addWidget(self.close_btn)
-        self.go = QPushButton("Instalar", objectName="primary")
-        self.go.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.go.clicked.connect(self._start)
-        self.go.setEnabled(bool(self.iso and ver))
-        brow.addWidget(self.go)
-        lay.addLayout(brow)
+    def _mira(self) -> None:
+        """¿Están ya el Windows y UTM? (se vuelve a mirar al volver de descargarlos: 1-ene-2027, había que cerrar la ventana y abrirla)"""
+        from rawflow import vm_auto
+        self.iso, ver = vm_auto.find_windows_iso(), vm.utm_version()
+        for (luz, q, b), esta, dice in zip(self.filas, (self.iso, ver), (f"{self.iso.name} · {vm.inspect_iso(self.iso).label}" if self.iso else "Descárgalo y déjalo en Descargas",
+                                                                       f"{ver} instalado" if ver else "Instálalo primero")):
+            luz.pon("si" if esta else "falta")
+            q.setText(dice)
+            b.setVisible(not esta)
+        self.go.setVisible(bool(self.iso and ver))
+
+    def changeEvent(self, e):  # noqa: N802
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.worker is None and self.isVisible() and self.go.isHidden() and self.user.isEnabled():
+            self._mira()
+            self.encaja()
+
+    def _fila(self, que: str, pagina: str) -> tuple[Luz, QLabel, QPushButton]:
+        f = QFrame(objectName="rfFila")
+        h = QHBoxLayout(f)
+        h.setContentsMargins(16, 11, 12, 11)
+        h.setSpacing(12)
+        luz = Luz()
+        h.addWidget(luz)
+        v = QVBoxLayout()
+        v.setSpacing(1)
+        v.addWidget(QLabel(que, objectName="rfQue"))
+        q = QLabel("", objectName="rfPara")
+        q.setWordWrap(True)
+        v.addWidget(q)
+        h.addLayout(v, 1)
+        b = QPushButton("Descargar")
+        b.clicked.connect(lambda: webbrowser.open(pagina))
+        h.addWidget(b)
+        self.cuerpo.addWidget(f)
+        return luz, q, b
+
+    def _detalles(self):
+        self.logbox.setVisible(not self.logbox.isVisible())
+        self.encaja()
 
     def _log(self, s: str):
-        self.logbox.show()
         self.logbox.appendPlainText(s)
+        if s.strip():
+            self.dice(self.state, s.strip().splitlines()[-1][:220])
+        self.detalles.show()
 
     def _start(self):
         user = self.user.text().strip() or "Usuario"
-        if not __import__("re").fullmatch(r"[A-Za-z0-9 ._\-ÁÉÍÓÚáéíóúÑñ]{1,20}", user):
-            QMessageBox.warning(self, "Instalar máquina virtual",
-                                "El nombre de la cuenta solo puede tener letras, números y espacios (máx. 20).")
+        if not re.fullmatch(r"[A-Za-z0-9 ._\-ÁÉÍÓÚáéíóúÑñ]{1,20}", user):
+            self.dice(self.state, "El nombre solo puede llevar letras, números y espacios (20 como mucho).", True)
+            self.user.setFocus()
             return
         self.settings.setValue("vm_user", user)
         self.user.setEnabled(False)
-        self.go.setEnabled(False)
-        self.go.setText("Instalando…")
+        self.go.hide()
         self.close_btn.setText("Ocultar")
+        self.bar.show()
+        self.bar.setIndeterminate(True)
+        self.dice(self.state, "Empezando…")
         self.worker = InstallWorker(self.iso, user, self)
         self.worker.log.connect(self._log)
         self.worker.done.connect(self._done)
         self.worker.start()
+        self.encaja()
 
     def _done(self, uuid: str, err: str):
         self.worker = None
+        self.bar.setIndeterminate(False)
+        self.bar.hide()
+        self.cifra.setText("" if err else "Lista")
         if err:
             self._log(f"✗  {err}")
-            QMessageBox.warning(self, "Instalar máquina virtual", err)
-            self.go.setEnabled(True)
+            self.dice(self.state, err, True)
             self.user.setEnabled(True)
             self.go.setText("Reintentar")
-            self.close_btn.setText("Cerrar")
-            return
-        self.go.setText("Lista ✓")
-        self.close_btn.setText("Listo")
+            self.go.show()
+        self.close_btn.setText("Cerrar" if err else "Listo")
+        self.encaja()
+        self.show()                                  # (si se había ocultado, sale a decirlo)
+        self.raise_()
 
     def reject(self):
         if self.worker:

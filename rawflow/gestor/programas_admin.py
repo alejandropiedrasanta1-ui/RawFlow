@@ -227,30 +227,34 @@ def status_all() -> list[Status]:
     return out
 
 
-# ------------------------------------------------------------------ actualizaciones (sin salir a internet)
+# ------------------------------------------------------------------ actualizaciones (sin salir a internet; preguntando, actualizar.py)
 _UPD_NAME = {"dxo": "DxO PureRAW", "imagen": "Imagen AI", "bridge": "Adobe Bridge", "arams": "Retouch4me Arams",
              "luminar": "Luminar Neo"}
 
 
 def check_update(st: Status) -> tuple[str, str]:
-    """(«ok» | «nueva» | «no», texto): si el programa ya bajó o anunció una versión nueva. Mira lo mismo que el aviso
-    al arrancar (actualizaciones.py): su actualizador y su registro, sin internet. Si no lo sabe, dice dónde mirar."""
+    """(«ok» | «nueva» | «nose» | «no», texto): si el programa ya bajó o anunció una versión nueva, o RawFlow la encontró al buscar. Mira lo mismo
+    que el aviso al arrancar (actualizaciones.py): su actualizador y su registro, sin internet. Si no lo sabe, lo dice: decía «está al día» de
+    Arams con una versión nueva publicada (28-dic-2026)."""
     p = st.prog
     if not st.installed:
         return "no", f"{p.name} no está instalado."
     try:
         from rawflow import actualizaciones as up
+        from rawflow import actualizar
         name = _UPD_NAME.get(p.key, p.name)
-        for n, cur, new in up.pending({name: st.version} if st.version else {}):
-            if n == name:
-                return "nueva", (f"{p.name}: hay una versión nueva esperando ({cur} → {new}). Ábrelo e instálala "
-                                 "antes del próximo evento.")
+        for n, cur, new in [*([(name, st.version, actualizar.NUEVAS[p.key])] if p.key in actualizar.NUEVAS else []),
+                            *up.pending({name: st.version} if st.version else {})]:
+            if n == name and up.vt(new) > up.vt(cur):
+                return "nueva", f"{p.name}: hay una versión nueva ({cur} → {new}). Pulsa «Actualizar» antes del próximo evento."
+        dicho = up.imagen_says() if p.key == "imagen" else up.arams_says() if p.key == "arams" else ("", "")
+        if st.version and (dicho[0] in ("NO_UPDATE", "al día") or dicho[1] and up.vt(st.version) >= up.vt(dicho[1])):      # (o ya pusiste la que anunció)
+            return "ok", f"{p.name} está al día ({st.version})."
     except Exception:  # noqa: BLE001
         pass
     if p.key in ("imagen", "arams"):
-        return "ok", f"{p.name} está al día ({st.version or 'versión instalada'})."
-    return "ok", (f"{p.name} {st.version}: no tiene una actualización ya descargada. Para ver si hay una más nueva, "
-                  "ábrelo (o su página) y búscala ahí.")
+        return "nose", f"{p.name} {st.version}: no pude saber si hay una más nueva. Revisa la conexión y búscala otra vez."
+    return "nose", f"{p.name} {st.version}: no publica su última versión; ábrelo para saberlo."
 
 
 # ------------------------------------------------------------------ desinstalar desde la raíz

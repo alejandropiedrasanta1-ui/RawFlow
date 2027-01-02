@@ -1,13 +1,11 @@
-"""Diálogo «Permisos»: pide de una vez todos los permisos de macOS y muestra cuáles faltan."""
+"""Ventana «Permisos» (Mac): los pide de una vez y enseña cuáles faltan. Los tres que se activan en Ajustes, arriba y con su botón; los que pregunta macOS, abajo."""
 from __future__ import annotations
 
-
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from rawflow import permissions as P
-from rawflow import theme as T
+from rawflow.pieza import Luz, Pieza
 
 
 # Permisos que se activan en Ajustes del Sistema (con su interruptor)
@@ -38,117 +36,145 @@ class PermWorker(QThread):
         self.finished_all.emit()
 
 
-class PermissionsDialog(QDialog):
+class PermissionsDialog(Pieza):
+    COLUMNAS = 3
+
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Permisos de RawFlow")
-        self.setMinimumWidth(760)
-        self.setStyleSheet(f"QDialog {{ background: {T.BG}; }}")
+        super().__init__("Permisos", "permiso", parent, 660)
         self.perms = P.all_perms()
-        self.chips: dict[str, QLabel] = {}
+        self.luces: dict[str, Luz] = {}
+        self.estado: dict[str, object] = {}
         self.worker: PermWorker | None = None
+        self.queue: list[P.Perm] = []
+        self.poll = QTimer(self, interval=1000, timeout=self._poll_section)
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(26, 24, 26, 22)
-        lay.setSpacing(12)
-        lay.addWidget(QLabel("PERMISOS", objectName="sectionTitle"))
-        intro = QLabel("Pulsa «Pedir todos» y acepta cada aviso de macOS con «Permitir» o «Aceptar». "
-                       "macOS los recuerda: no volverá a preguntar.", objectName="muted")
-        intro.setWordWrap(True)
-        lay.addWidget(intro)
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(10)
-        for r, p in enumerate(self.perms):
-            names = P.section_names()
-            t = QLabel(p.title if p.key not in names or names[p.key] == p.title
-                       else f"{p.title}  ·  en Ajustes: «{names[p.key]}»")
-            t.setStyleSheet("font-weight:600;")
-            w = QLabel(p.why, objectName="faint")
-            w.setWordWrap(True)
-            box = QVBoxLayout()
-            box.setSpacing(1)
-            box.addWidget(t)
-            box.addWidget(w)
-            grid.addLayout(box, r, 0)
-            chip = QLabel("…", objectName="chip")
-            self.chips[p.key] = chip
-            grid.addWidget(chip, r, 1, Qt.AlignmentFlag.AlignRight)
-            if p.key in SETTINGS_KEYS:
-                b = QPushButton("Abrir Ajustes")
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
-                b.clicked.connect(p.request)
-                grid.addWidget(b, r, 2)
-        grid.setColumnStretch(0, 1)
-        lay.addLayout(grid)
-
-        self.note = QLabel(
-            "Si algo sale en «Falta» aunque en Ajustes lo veas activado, es la aprobación de una versión "
-            "anterior de RawFlow. Pulsa «Reparar y activar»: RawFlow borra las aprobaciones viejas y te lleva "
-            "a cada sección de Ajustes; activa RawFlow con tu huella y pasa sola a la siguiente.",
-            objectName="faint")
+        dentro = QWidget()                      # (26-dic-2026, visto en un Mac de 768 puntos) la lista no cabía y «Pedir todos» quedaba debajo del
+        dl = QVBoxLayout(dentro)                # Dock, fuera de la pantalla: ahora se desplaza ella y los botones están siempre a la vista
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(8)
+        self.lista = QScrollArea()
+        self.lista.setWidgetResizable(True)
+        self.lista.setFrameShape(QFrame.Shape.NoFrame)
+        self.lista.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        self.lista.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.lista.setWidget(dentro)
+        self.cuerpo.addWidget(self.lista, 1)
+        nombres = P.section_names()
+        for q in (x for x in self.perms if x.key in SETTINGS_KEYS):
+            f = QFrame(objectName="rfFila")
+            h = QHBoxLayout(f)
+            h.setContentsMargins(16, 11, 12, 11)
+            h.setSpacing(12)
+            h.addWidget(self._luz(q.key))
+            v = QVBoxLayout()
+            v.setSpacing(1)
+            v.addWidget(QLabel(q.title, objectName="rfQue"))
+            otro = nombres.get(q.key, q.title)
+            para = QLabel(q.why if otro == q.title else f"En Ajustes se llama «{otro}»", objectName="rfPara")
+            para.setToolTip(q.why)
+            v.addWidget(para)
+            h.addLayout(v, 1)
+            b = QPushButton("Abrir")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, q=q: q.request())
+            h.addWidget(b)
+            dl.addWidget(f)
+        otros = [x for x in self.perms if x.key not in SETTINGS_KEYS]
+        caja = QFrame(objectName="rfFila")
+        g = QGridLayout(caja)
+        g.setContentsMargins(16, 12, 12, 12)
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(8)
+        filas = -(-len(otros) // self.COLUMNAS)
+        for i, q in enumerate(otros):           # (de arriba abajo, y a la columna siguiente)
+            t = QLabel(q.title.removeprefix("Carpeta ").removeprefix("Controlar "), objectName="rfPara")
+            t.setToolTip(q.why)
+            h = QHBoxLayout()
+            h.setSpacing(8)
+            h.addWidget(self._luz(q.key))
+            h.addWidget(t, 1)
+            g.addLayout(h, i % filas, i // filas)
+        for c in range(self.COLUMNAS):
+            g.setColumnStretch(c, 1)
+        if otros:
+            dl.addWidget(caja)
+        self.note = QLabel("", objectName="rfNota")
         self.note.setWordWrap(True)
-        lay.addWidget(self.note)
+        self.note.hide()
+        dl.addWidget(self.note)
+        dl.addStretch(1)
 
-        row = QHBoxLayout()
-        row.addStretch(1)
-        self.recheck = QPushButton("Comprobar")
-        self.recheck.clicked.connect(lambda: self._run(False))
-        row.addWidget(self.recheck)
-        fix = QPushButton("Reparar y activar")
-        fix.setToolTip("Borra las aprobaciones viejas de RawFlow y te guía sección por sección.")
-        fix.clicked.connect(self._repair)
-        row.addWidget(fix)
-        relaunch = QPushButton("Reabrir RawFlow")
-        relaunch.setToolTip("Grabación de pantalla solo se aplica al reabrir la app.")
-        relaunch.clicked.connect(lambda: (P.relaunch(), __import__("PySide6.QtWidgets").QtWidgets.QApplication.quit()))
-        row.addWidget(relaunch)
-        close = QPushButton("Cerrar")
-        close.clicked.connect(lambda: self.accept())
-        row.addWidget(close)
-        self.go = QPushButton("Pedir todos", objectName="primary")
-        self.go.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.go.clicked.connect(lambda: self._run(True))
-        row.addWidget(self.go)
-        lay.addLayout(row)
+        self.fix = self.boton("Reparar", self._repair, "ghost")
+        self.fix.setToolTip("Si ves RawFlow activado en Ajustes y aquí falta: borra la aprobación de una versión anterior y te lleva a cada sección.")
+        self.pie.addStretch(1)
+        self.reabrir = self.boton("Reabrir RawFlow", self._reabre)
+        self.reabrir.setToolTip("macOS solo aplica «Grabación de pantalla» al reabrir la app.")
+        self.reabrir.hide()
+        self.close_btn = self.boton("Cerrar", self.accept)
+        self.go = self.boton("Pedir todos", lambda: self._run(True), "primary")
         self._run(False)
 
+    def _luz(self, key: str) -> Luz:
+        self.luces[key] = Luz()
+        return self.luces[key]
+
+    alto_pantalla: int | None = None            # (las pruebas ponen el de un Mac pequeño)
+
+    def encaja(self):
+        """Entera si cabe; si no, lo que deje la pantalla (menos la barra de menús y el Dock), y la lista se desplaza."""
+        for w in self.findChildren(QWidget):
+            w.ensurePolished()
+        alto_pantalla = self.alto_pantalla or self.screen().availableGeometry().height()
+        dl = self.lista.widget().layout()
+        dl.activate()
+        m, t = self.layout().contentsMargins(), self.lay.contentsMargins()
+        ancho = self.tarjeta.minimumWidth() + m.left() + m.right()
+        self.lista.setFixedHeight(10)
+        self.lay.activate()
+        self.layout().activate()
+        fuera = self.layout().totalHeightForWidth(ancho) if self.layout().hasHeightForWidth() else self.layout().totalSizeHint().height()
+        entera = dl.totalHeightForWidth(self.tarjeta.minimumWidth() - t.left() - t.right()) if dl.hasHeightForWidth() else dl.totalSizeHint().height()
+        self.lista.setFixedHeight(max(120, min(entera + 2, alto_pantalla - 40 - (fuera - 10))))
+        self.lay.activate()
+        self.layout().activate()
+        self.resize(ancho, fuera - 10 + self.lista.height())
+
+    @staticmethod
+    def _donde_esta() -> str:
+        """Dónde buscar RawFlow al pulsar «+» en Ajustes. (30-dic-2026, auditoría) Decía siempre «Aplicaciones», y ya no va ahí."""
+        from rawflow import carpeta
+        c = carpeta.casa()
+        return "Aplicaciones" if c is None else f"la carpeta «{c.name}»" + (f" del disco «{c.parts[2]}»" if c.parts[1:2] == ("Volumes",) else " de tu inicio" if c.parent == c.home() else "")
+
+    def _reabre(self):
+        P.relaunch()
+        QApplication.quit()
+
     def _repair(self):
-        from PySide6.QtWidgets import QMessageBox
-        r = QMessageBox.question(
-            self, "Reparar y activar",
-            "RawFlow borrará sus aprobaciones viejas y te llevará a cada sección de Ajustes:\n\n"
-            f"1. «{P.section_names()['ax']}»\n2. «{P.section_names()['screen']}»\n"
-            f"3. «{P.section_names()['fulldisk']}»\n\n"
-            "En cada una activa RawFlow (si no aparece, pulsa «+» y elígela en Aplicaciones) y confirma con "
-            "tu huella. RawFlow detecta el cambio y pasa sola a la siguiente. ¿Empezar?")
-        if r != QMessageBox.StandardButton.Yes:
+        from rawflow.ux_dialogos import ask, tell
+        n = P.section_names()
+        if not ask(self, "¿Reparar los permisos?", "Borro las aprobaciones viejas de RawFlow y te llevo a cada sección de Ajustes. En cada una, activa RawFlow.",
+                   yes="Empezar", no="Ahora no", detail=f"{n['ax']} · {n['screen']} · {n['fulldisk']}. Si no aparece, pulsa «+» y elígela en {self._donde_esta()}."):
             return
         err = P.repair()
         if err:
-            QMessageBox.warning(self, "Reparar", f"macOS no dejó borrar alguna aprobación:\n{err}\n\n"
-                                "Quítala a mano en Ajustes con «–» y vuelve a añadir RawFlow con «+».")
+            tell(self, "macOS no dejó borrar alguna", "En Ajustes, quita RawFlow con «–» y vuelve a añadirla con «+».", "warn", detail=err[:300])
         self.queue = [p for p in self.perms if p.key in SETTINGS_KEYS]
         self._next_section()
 
     def _next_section(self):
-        from PySide6.QtCore import QTimer
         while self.queue and self.queue[0].check():
             self._set(self.queue.pop(0).key, True)
         if not self.queue:
-            self.note.setText("✓ Listo. Si Grabación de pantalla sigue en «Falta», pulsa «Reabrir RawFlow».")
+            self.dice(self.note, "")
             self._run(True)
             return
         p = self.queue[0]
-        name = P.section_names().get(p.key, p.title)
-        self.note.setText(f"➜ En Ajustes, «{name}»: activa RawFlow (o «+» → Aplicaciones → RawFlow) y pon tu "
-                          f"huella. Esperando…")
-        self.note.setStyleSheet(f"color:{T.ACCENT}; font-weight:600;")
+        self.dice(self.note, f"En Ajustes, «{P.section_names().get(p.key, p.title)}»: activa RawFlow. Si no aparece, «+», y elígela en {self._donde_esta()}.")
+        self.luces[p.key].pon("")
+        self.encaja()
         p.request()
         self.wait_n = 0
-        if not hasattr(self, "poll"):
-            self.poll = QTimer(self, interval=1000, timeout=self._poll_section)
         self.poll.start()
 
     def _poll_section(self):
@@ -160,45 +186,48 @@ class PermissionsDialog(QDialog):
             self.poll.stop()
             self._set(p.key, ok)
             self.queue.pop(0)
-            if p.key == "screen" and not ok:
-                self.need_relaunch = True
             self._next_section()
 
     def _run(self, ask: bool):
-        if self.worker:
+        if self.worker or self.queue:
             return
-        for c in self.chips.values():
-            c.setText("Pidiendo…" if ask else "…")
+        self.pidio = ask or getattr(self, "pidio", False)
+        if ask or not self.estado:
+            for k, c in self.luces.items():
+                if self.estado.get(k) is not True:
+                    c.pon("")
         self.go.setEnabled(False)
-        self.recheck.setEnabled(False)
         self.worker = PermWorker(self.perms, ask, self)
         self.worker.status.connect(self._set)
         self.worker.finished_all.connect(self._done)
         self.worker.start()
 
     def _set(self, key: str, ok):
-        c = self.chips[key]
-        if ok is None:
-            c.setText("●  Al abrirla")
-            c.setObjectName("chip")
-            c.setToolTip("Esa app está cerrada; macOS lo preguntará (o ya lo tiene) cuando RawFlow la use.")
-        else:
-            c.setText("●  Concedido" if ok else "●  Falta")
-            c.setObjectName("chipOk" if ok else "chipWarn")
-        c.style().unpolish(c)
-        c.style().polish(c)
+        self.estado[key] = ok
+        self.luces[key].pon("luego" if ok is None else "si" if ok else "falta")
+        self.luces[key].setToolTip("Esa app está cerrada: macOS lo preguntará cuando RawFlow la use." if ok is None else "Concedido" if ok else "Falta")
+        cuentan = [v for v in self.estado.values() if v is not None]
+        faltan = sum(v is False for v in cuentan)
+        self.cifra.setText(f"{len(cuentan) - faltan} / {len(cuentan)}")
+        self.go.setVisible(bool(faltan))
+        self.fix.setVisible(any(self.estado.get(k) is False for k in SETTINGS_KEYS))
+        self.reabrir.setVisible(self.estado.get("screen") is False and getattr(self, "pidio", False))
+        self.close_btn.setText("Cerrar" if faltan else "Listo")
 
     def _done(self):
         self.worker = None
         self.go.setEnabled(True)
-        self.recheck.setEnabled(True)
+        self.encaja()
 
-    def all_granted(self) -> bool:
-        return not any(c.text().endswith("Falta") for c in self.chips.values())
+    def changeEvent(self, e):  # noqa: N802
+        """Al volver de Ajustes se mira otra vez, sin tener que pedirlo (1-ene-2027: había un botón «Comprobar»)."""
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.estado and not self.queue:
+            self._run(False)
 
     def closeEvent(self, e):  # noqa: N802
         self.hide()          # solo se oculta; el hilo (si está pidiendo) termina solo
-        e.ignore()
+        e.accept()           # (1-ene-2027: anulándolo, macOS podía no dejar salir de RawFlow con ella abierta, tampoco con su «Reabrir RawFlow»)
 
     def reject(self):
         self.hide()

@@ -71,9 +71,9 @@ def _fail(where: str, e) -> None:
 
 # ------------------------------------------------------------------ el archivo cifrado de la carpeta de RawFlow
 def _archivo() -> Path | None:
-    """cuentas.dat, o None si esta RawFlow aún es de las de antes (la bóveda de Windows)."""
+    """cuentas.dat, o None si esta RawFlow aún es de las de antes (la bóveda de Windows) o es la del Mac (allí no se guardan cuentas)."""
     from rawflow import carpeta
-    return carpeta.datos() / "cuentas.dat" if carpeta.nueva() else None
+    return carpeta.datos() / "cuentas.dat" if carpeta.WIN and carpeta.nueva() else None
 
 
 def _todas(f: Path) -> dict[str, list[str]]:

@@ -8,7 +8,8 @@ DxO, Imagen, Bridge, Retouch4me y Luminar leyendo su pantalla. Una actualizació
 Aquí solo se MIRA, sin abrir ningún programa ni salir a internet:
   · la versión instalada de cada uno (la de su .exe) contra la que había la última vez que arrancó RawFlow;
   · lo que su actualizador ya bajó (Imagen y Retouch4me guardan el instalador en «<programa>-updater\\pending»);
-  · lo último que dijo el actualizador de Imagen en su registro.
+  · lo último que dijeron los actualizadores de Imagen y de Retouch4me en su registro.
+(28-dic-2026) Preguntar fuera, bajarla y ponerla, con su botón: actualizar.py.
 """
 from __future__ import annotations
 
@@ -114,6 +115,25 @@ def imagen_says() -> tuple[str, str]:
     return "", ""
 
 
+_ARAMS_RE = re.compile(r"(Found version|is not available \(latest version:) ([\d.]+\d)")
+
+
+def arams_says(desde: float = 0.0) -> tuple[str, str]:
+    """Lo último que averiguó Arams al abrirse: («nueva» | «al día», la última versión publicada); ("", "") si no lo dijo. `desde`: solo lo de una
+    sesión empezada después de ese momento."""
+    try:
+        logs = sorted((Path(os.environ.get("APPDATA", "")) / "retouch4me-arams" / "logs").glob("*/arams.log"), key=lambda p: p.stat().st_mtime)
+        for f in logs[-1:-6:-1]:
+            if desde and f.stat().st_ctime < desde:
+                break
+            ms = _ARAMS_RE.findall(f.read_text(encoding="utf-8", errors="replace"))
+            if ms:
+                return ("nueva" if ms[-1][0].startswith("Found") else "al día"), ms[-1][1]
+    except OSError:
+        pass
+    return "", ""
+
+
 def pending(have: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """[(programa, versión instalada, versión que espera)] con una actualización ya bajada o anunciada."""
     have = installed() if have is None else have
@@ -123,6 +143,10 @@ def pending(have: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
         if name == "Imagen AI":
             st, v = imagen_says()
             if st and st != "NO_UPDATE" and vt(v) > vt(new):
+                new = v
+        if name == "Retouch4me Arams":
+            v = arams_says()[1]
+            if vt(v) > vt(new):
                 new = v
         if new and vt(new) > vt(cur):
             out.append((name, cur, new))

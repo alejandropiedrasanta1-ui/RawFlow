@@ -10,11 +10,12 @@
 """
 from __future__ import annotations
 
+import sys
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, \
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, \
     QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QSizePolicy, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -81,7 +82,18 @@ def _icon_label(name: str, color: str, size: int = 26) -> QLabel:
     return lb
 
 
-class CardDialog(QDialog):
+class _SinHoja(QDialog):
+    """(28-dic-2026, visto en un Mac) open() la vuelve una «hoja» de macOS, que pone su propio fondo blanco detrás de la tarjeta: allí, una ventana normal."""
+
+    def open(self) -> None:
+        if sys.platform != "darwin":
+            super().open()
+            return
+        self.setModal(True)
+        self.show()
+
+
+class CardDialog(_SinHoja):
     """Tarjeta modal: icono, título, texto y botones. Enter = el botón principal, Esc = el otro."""
 
     def __init__(self, parent, title: str, text: str, kind: str = "info", yes: str = "Aceptar",
@@ -154,7 +166,10 @@ class CardDialog(QDialog):
         p = self.parentWidget()
         if p is not None and p.isVisible():
             g = p.window().frameGeometry()
-            self.adjustSize()
+            self.adjustSize()                          # (no pasa de 2/3 de la pantalla: con un texto largo, lo de abajo se cortaba)
+            hace = self.layout().totalHeightForWidth(self.width()) if self.layout().hasHeightForWidth() else 0
+            if hace > self.height():
+                self.resize(self.width(), min(hace, self.screen().availableGeometry().height() - 20))
             self.move(g.center().x() - self.width() // 2, g.center().y() - self.height() // 2)
         anim.fade_in_window(self, 200)
         if T.NUEVA:
@@ -178,10 +193,12 @@ class CardDialog(QDialog):
 
 
 def ask(parent, title: str, text: str, yes: str = "Sí", no: str = "No", kind: str = "question",
-        detail: str = "") -> bool:
-    """(51) Pregunta con la tarjeta de RawFlow. True = el botón principal."""
-    d = CardDialog(parent, title, text, kind, yes, no, detail)
-    return d.exec() == QDialog.DialogCode.Accepted
+        detail: str = "", extra: tuple | None = None) -> bool:
+    """(51) Pregunta con la tarjeta de RawFlow. True = el botón principal. `extra`: (rótulo, lo que hace) de un tercer botón."""
+    r = CardDialog(parent, title, text, kind, yes, no, detail, extra[0] if extra else None).exec()
+    if extra and r == 2:
+        extra[1]()
+    return r == QDialog.DialogCode.Accepted
 
 
 def choose(parent, title: str, text: str, yes: str, extra: str, no: str = "Cerrar", kind: str = "question",
@@ -204,7 +221,7 @@ def tell(parent, title: str, text: str, kind: str = "info", button: str = "Enten
 
 
 # ------------------------------------------------------------------ recorrido de la primera vez (mejora 90)
-class TourDialog(QDialog):
+class TourDialog(_SinHoja):
     """Cómo se usa, en tres escenas (25-dic-2026: antes, tres iconos quietos con su párrafo)."""
     PAGES = [(dib.escena_memoria, "Conecta la memoria", "O arrastra una carpeta de fotos"),
              (dib.escena_pasos, "Elige los pasos", "En ⚙. Se recuerdan para el próximo evento"),
@@ -602,7 +619,8 @@ def load_scaled(path: Path, side: int) -> QImage | None:
                 return None
             img = QImage.fromData(data)
         else:
-            r = QImageReader(str(path))
+            from rawflow.widgets import lector
+            r, _vivo = lector(path)
             r.setAutoTransform(True)
             sz = r.size()
             if sz.isValid() and max(sz.width(), sz.height()) > side:
@@ -744,7 +762,8 @@ class BeforeAfterDialog(QDialog):
     def __init__(self, parent, before: Path, after: Path):
         super().__init__(parent)
         self.setWindowTitle("Antes y después")
-        self.resize(1100, 760)
+        g = self.screen().availableGeometry()
+        self.resize(min(1100, g.width() - 40), min(760, g.height() - 60))      # (que quepa también en un portátil)
         self.setStyleSheet(f"QDialog {{ background:{T.BG}; }}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)

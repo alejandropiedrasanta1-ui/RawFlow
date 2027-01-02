@@ -3,20 +3,38 @@ r"""Dónde vive RawFlow en Windows: UNA carpeta, la que se elige al instalar, en
 (24-dic-2026, el usuario: «necesito que el instalador seleccione dónde se va a instalar todo, sin excepción, que no salga
 nada de esa carpeta que escoja, o disco diferente»)
 
-    <carpeta>\RawFlow.exe, _internal\      el programa (lo pone el instalador)
-    <carpeta>\Datos\                       todo lo demás: ajustes.ini, registros, historial, diagnóstico, cuentas (cifradas),
-                                           la IA local y sus modelos (25 GB), instaladores bajados…
+    <carpeta>\RawFlow.casa                 la marca (la pone el instalador)
+    <carpeta>\Programa\                    el programa: RawFlow.exe, _internal\ y su desinstalador
+    <carpeta>\Datos\                       ajustes.ini, registros, historial, diagnóstico, cuentas (cifradas), la IA local y sus
+                                           modelos (25 GB), los catálogos de Luminar, instaladores bajados…
     <carpeta>\Datos\temporal\              lo de usar y tirar, también lo de sus ayudantes (PyTorch, uv…)
+    <carpeta>\EVENTOS\                     las fotos: una carpeta por evento
+    <carpeta>\Informes\                    los .zip para soporte
+
+(28-dic-2026, el usuario: «verifica si el instalador se instala en una carpeta con todo adentro sin excepciones y donde escoja; hazlo
+como Tráiler XV automático») El mismo reparto que Tráiler. Hasta la 5.46 el programa iba suelto en la carpeta (RawFlow.exe y _internal, sin
+«Programa»): una instalada así se actualiza donde está, sin mover el .exe (rompería lo anclado a la barra de tareas). Y los eventos iban
+al Escritorio, los catálogos de Luminar a Imágenes y los informes al Escritorio.
 
 Antes eran seis sitios: %APPDATA%\RawFlow, %LOCALAPPDATA%\RawFlow, %USERPROFILE%\Library\…, el registro de Windows, el almacén
 de credenciales y %TEMP%. traer() lo junta: lo llama el instalador al acabar (con su barra) y, por si acaso, RawFlow al abrirse.
 En el mismo disco es instantáneo; a otro, copia, comprueba cada archivo y solo entonces borra el original. Si se corta, sigue
 donde iba, y mientras tanto la IA se usa desde donde estaba.
 
-Fuera solo queda lo que Windows necesita para saber que RawFlow existe: el acceso directo y su ficha en «Aplicaciones».
+Fuera solo queda lo que Windows necesita para saber que RawFlow existe (el acceso directo y su ficha en «Aplicaciones») y lo que cada
+programa ajeno guarda en su propia carpeta (el preajuste CINEMA dentro de DxO, de Luminar…).
 
 La carpeta se puede mover a mano (o cambiar de letra el disco): todo se busca a partir de RawFlow.exe y arregla_ia() pone al
-día el Python de la IA. En el Mac no cambia nada. Este módulo no importa nada de RawFlow (lo usan todos, también la copia que
+día el Python de la IA, y rutas_al_dia() las de los eventos.
+
+(28-dic-2026, el usuario: «que funcione en Mac, que funcione en Windows… en una sola carpeta en el disco que seleccione») En el Mac, lo mismo, con
+RawFlow.app en vez de «Programa»:
+
+    <carpeta>/RawFlow.casa, RawFlow.app, Datos/, EVENTOS/, Informes/
+
+La pone su instalador (mac/instalador.py). Se sabe por la marca, junto a la app; una RawFlow de antes, en Aplicaciones y con sus datos en la Biblioteca,
+sigue como estaba hasta que se pase el instalador. Fuera quedan el icono del Dock y, si se pide, el aviso al conectar una memoria (los pide macOS ahí) y
+la clave de Imagen (en el Llavero, que es donde macOS guarda las claves). Este módulo no importa nada de RawFlow (lo usan todos, también la copia que
 lleva la IA local del Mac).
 """
 from __future__ import annotations
@@ -33,12 +51,19 @@ from collections.abc import Callable
 from pathlib import Path
 
 WIN = sys.platform == "win32"
+MAC = sys.platform == "darwin"
 DATOS = "Datos"
 TEMPORAL = "temporal"
 # La ficha de RawFlow en «Aplicaciones» (AppId de windows/RawFlow.iss): dice dónde está instalada
 FICHA = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E0B6D0C-6C1B-4E7B-9B55-5A1F0C7A4D18}_is1"
 AJUSTES_VIEJOS = r"Software\RawFlow"
 PROGRAMA = ("RawFlow.exe", "_internal")                  # lo que pone el instalador (con sus unins000.*)
+APP = "RawFlow.app"                                      # …y en el Mac
+SUBE = "Programa"                                        # …dentro de esta (hasta la 5.46, suelto en la carpeta elegida)
+MARCA = "RawFlow.casa"
+EVENTOS = "EVENTOS"
+INFORMES = "Informes"
+CATALOGOS = "Catálogos Luminar RawFlow"
 _UNINS = re.compile(r"unins\d{3}\.(exe|dat|msg)$", re.I)
 # de una vez al abrir RawFlow, sin barra; más que esto (la IA, si está en otro disco) lo trae el instalador
 RAPIDO_MB = 300
@@ -61,8 +86,14 @@ def raiz() -> Path | None:
     «Datos»: esa carpeta la crea el instalador)."""
     if WIN and getattr(sys, "frozen", False):
         d = Path(sys.executable).parent
-        if (d / DATOS).is_dir():
-            return d
+        if (d / DATOS).is_dir():                         # (hasta la 5.46: el .exe, suelto en la carpeta. Primero esta: alguien puede
+            return d                                     # haberla llamado «Programa» y tener al lado un «Datos» suyo)
+        if d.name.lower() == SUBE.lower() and ((d.parent / MARCA).is_file() or (d.parent / DATOS).is_dir()):
+            return d.parent
+    if MAC and getattr(sys, "frozen", False):
+        app = next((p for p in Path(sys.executable).parents if p.suffix == ".app"), None)       # <carpeta>/RawFlow.app/Contents/MacOS/RawFlow
+        if app is not None and ((app.parent / MARCA).is_file() or (app.parent / DATOS).is_dir()):       # (alguien puede borrar la marca)
+            return app.parent
     return None
 
 
@@ -87,8 +118,8 @@ def instalada() -> Path | None:
 
 
 def nueva() -> bool:
-    """¿Todo va en la carpeta elegida? (No: el Mac, las pruebas y una instalación de antes.)"""
-    if not WIN or _probando():
+    """¿Todo va en la carpeta elegida? (No: las pruebas y una instalación de antes.)"""
+    if not (WIN or MAC) or _probando():
         return False
     return bool(os.environ.get("RAWFLOW_DATOS", "").strip()) or raiz() is not None or instalada() is not None
 
@@ -105,18 +136,70 @@ def datos() -> Path:
     """La carpeta de TODO lo que guarda RawFlow. En las pruebas, una temporal de esa ejecución."""
     if _probando():
         return PRUEBAS
-    if not WIN:
-        return Path.home() / "Library/Application Support/RawFlow"
     e = os.environ.get("RAWFLOW_DATOS", "").strip()
-    if e:
+    if e and (WIN or MAC):
         return Path(e)
     r = raiz() or instalada()
+    if r is None and not WIN:
+        return Path.home() / "Library/Application Support/RawFlow"
     return r / DATOS if r is not None else _viejos()[0]
+
+
+def casa() -> Path | None:
+    """La carpeta elegida al instalar, también desde el código. None: las pruebas y una instalación de antes."""
+    if not nueva():
+        return None
+    d = datos()
+    return d.parent if d.name.lower() == DATOS.lower() else None
+
+
+def _de_windows(p: Path) -> bool:
+    """¿Está dentro de una carpeta escondida o de sistema? JPEGmini rechaza las fotos de ahí («carpeta de una app»; leído en su
+    programa el 28-dic-2026: AppData, ProgramData, Archivos de programa y Windows; en el Mac, la Biblioteca, Aplicaciones y Sistema)."""
+    d = os.path.normcase(str(p)) + os.sep
+    if MAC:
+        return any(d.lower().startswith(b.lower() + os.sep) for b in (str(Path.home() / "Library"), "/Library", "/System", "/Applications"))
+    base = [os.environ.get(v) for v in ("APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "SystemRoot")]
+    base.append(str(Path(os.environ.get("USERPROFILE") or Path.home()) / "AppData"))
+    return any(d.startswith(os.path.normcase(b.rstrip("\\/")) + os.sep) for b in base if b)
+
+
+def _a_la_vista(nombre: str) -> Path | None:
+    c = casa()
+    return None if c is None or _de_windows(c) else c / nombre
+
+
+def eventos() -> Path | None:
+    """Dónde se crean los eventos. None = en el Escritorio, como antes: una RawFlow instalada en la carpeta escondida que se proponía hasta la 5.46
+    (AppData; en el Mac, en Aplicaciones), hasta que se pase a otra: ahí JPEGmini no aceptaría las fotos, ni nadie las encontraría."""
+    d = _a_la_vista(EVENTOS)
+    if d is not None:
+        try:
+            d.mkdir(exist_ok=True)
+        except OSError:                                  # (no se puede escribir: al crear el evento ya se dice)
+            pass
+    return d
+
+
+def informes() -> Path | None:
+    """Dónde van los informes para soporte. None = el Escritorio, igual que eventos()."""
+    return _a_la_vista(INFORMES)
+
+
+def catalogos() -> Path:
+    """Los catálogos de Luminar de cada evento. (Hasta la 5.46, en Imágenes.)"""
+    return datos() / CATALOGOS if nueva() else _imagenes() / CATALOGOS
+
+
+def _imagenes() -> Path:
+    return Path(os.environ.get("USERPROFILE") or Path.home()) / "Pictures"
 
 
 def grande(nombre: str) -> Path:
     """«IA local», «modelos» o la caché de la Selección. Mientras no se hayan podido traer (otro disco, en uso), donde
     estaban: la Selección nunca se queda sin su IA por una mudanza a medias."""
+    if not WIN and not _probando():             # (26-dic-2026) en el Mac salía «~/AppData/Local/RawFlow», una ruta de Windows: los modelos de la IA y
+        return datos() / nombre                 # la caché de la Selección acababan en una carpeta suelta de su inicio
     viejo = _viejos()[1] / nombre
     if not nueva():
         return viejo
@@ -176,8 +259,10 @@ def entorno(env: dict | None = None) -> dict:
     e = dict(os.environ if env is None else env)
     if nueva():
         t, c = str(temporal()), datos() / "caches"       # (sin acentos: CUDA no los entiende)
-        e.update(TEMP=t, TMP=t, HF_HOME=str(c / "huggingface"), TORCH_HOME=str(c / "torch"), XDG_CACHE_HOME=str(c),
+        e.update(TEMP=t, TMP=t, TMPDIR=t, HF_HOME=str(c / "huggingface"), TORCH_HOME=str(c / "torch"), XDG_CACHE_HOME=str(c),
                  CUDA_CACHE_PATH=str(c / "cuda"), MPLCONFIGDIR=str(c / "matplotlib"), UV_NO_CONFIG="1")
+        if MAC:                                          # (28-dic-2026) corren con el Python de la IA, no con la app: allí no hay de dónde deducir
+            e["RAWFLOW_DATOS"] = str(datos())            # la carpeta (en Windows la dice el registro: instalada())
     return e
 
 
@@ -256,7 +341,7 @@ def _mueve_enlace(de: Path, a: Path, quita: bool = True) -> None:
     if not os.path.lexists(a):
         ruta, fin = os.readlink(de), os.path.realpath(de)
         try:
-            if os.path.isabs(ruta) and os.path.isdir(fin):
+            if WIN and os.path.isabs(ruta) and os.path.isdir(fin):
                 import _winapi
                 _winapi.CreateJunction(fin, str(a))
             else:
@@ -305,6 +390,8 @@ def _copia_archivo(de: Path, a: Path, avance: Callable[[int], None]) -> None:
         if tmp.stat().st_size != st.st_size or _suma(tmp) != n:
             raise OSError(f"«{de.name}» no se copió bien")
         os.utime(tmp, (st.st_atime, st.st_mtime))
+        if not WIN:
+            os.chmod(tmp, st.st_mode & 0o7777)           # (en el Mac, el Python de la IA tiene que seguir siendo un programa)
         os.replace(tmp, a)
     except BaseException:
         try:
@@ -379,6 +466,11 @@ def _mueve(de: Path, a: Path, avance: Callable[[int], None]) -> None:
         avance(len(x))
         _borra(de)
         return
+    if de.name in (*DEL_SISTEMA, PENDIENTE) and de.is_file():      # (lo del Finder y el Explorador no es de nadie; lo que a la anterior le
+        # faltaba por traer ya está en el apunte de esta: ver traer)
+        avance(de.stat().st_size)
+        _borra(de)
+        return
     otro, i = a.with_name(f"{a.stem} (de antes){a.suffix}"), 2
     while os.path.lexists(otro):
         otro, i = a.with_name(f"{a.stem} (de antes {i}){a.suffix}"), i + 1
@@ -386,15 +478,15 @@ def _mueve(de: Path, a: Path, avance: Callable[[int], None]) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------- traer lo de antes
-def _suyo(base: Path, p: Path) -> bool:
+def _suyo(p: Path) -> bool:
     """¿Es de RawFlow y hay que traerlo? (Se puede instalar en la propia carpeta de antes: el programa no se mueve.)"""
-    r = raiz()
-    dentro = r is not None and os.path.normcase(str(base)) == os.path.normcase(str(r))
     d = os.path.normcase(str(datos()))
     aqui = os.path.normcase(str(p))
     if aqui == d or d.startswith(aqui + os.sep):         # (la carpeta nueva, o una que la contiene)
         return False
-    return not (dentro and (p.name in PROGRAMA or _UNINS.match(p.name)))
+    # (30-dic-2026, auditoría) lo de una RawFlow instalada ahí nunca es un dato suelto, tampoco si es otra (sus datos ya van en la lista, uno a uno): con
+    # la de antes en %LOCALAPPDATA%\RawFlow, junto a los datos viejos, su .exe y su «_internal» (600 MB) acababan dentro de «Datos»
+    return not (p.name in (*PROGRAMA, APP, SUBE, MARCA, DATOS, EVENTOS, INFORMES) or _UNINS.match(p.name))
 
 
 def _copias_en_otros() -> list[tuple[Path, Path]]:
@@ -411,18 +503,32 @@ def _origenes(desde: Path | None = None) -> list[tuple[Path, Path]]:
     """[(dónde está, dónde va)] de todo lo que queda fuera. `desde`: la carpeta de otra instalación (se cambió de disco)."""
     out: list[tuple[Path, Path]] = []
     roam, loc, lib = _viejos()
-    bases = [roam, lib, loc]
+    bases = [roam, lib, loc] if WIN else [lib]
     if desde is not None and (desde / DATOS).is_dir():
         bases.insert(0, desde / DATOS)
     for base in bases:
         try:
-            out += [(p, datos() / p.name) for p in sorted(base.iterdir()) if _suyo(base, p)] if base.is_dir() else []
+            out += [(p, datos() / p.name) for p in sorted(base.iterdir()) if _suyo(p)] if base.is_dir() else []
         except OSError:
             pass
     t = Path(os.environ.get("TEMP") or loc.parent / "Temp")
-    if (t / "RawFlow-instaladores").is_dir():
+    if WIN and (t / "RawFlow-instaladores").is_dir():
         out.append((t / "RawFlow-instaladores", datos() / "instaladores"))
-    return out + _copias_en_otros()
+    if (_imagenes() / CATALOGOS).is_dir():
+        out.append((_imagenes() / CATALOGOS, catalogos()))
+    return _eventos_de(desde) + out + (_copias_en_otros() if WIN else [])
+
+
+def _eventos_de(desde: Path | None) -> list[tuple[Path, Path]]:
+    """Los eventos y los informes de la carpeta anterior: también se mudan, cada uno entero (lo suelto que hubiera ahí, también)."""
+    out: list[tuple[Path, Path]] = []
+    for nombre, a in ((EVENTOS, eventos()), (INFORMES, informes())) if desde is not None else ():
+        try:
+            if a is not None and os.path.normcase(str(desde / nombre)) != os.path.normcase(str(a)) and (desde / nombre).is_dir():
+                out += [(p, a / p.name) for p in sorted((desde / nombre).iterdir())]
+        except OSError:
+            pass
+    return out
 
 
 _DE_TEMP = ("RawFlow-actualizacion", "RawFlow calentar Bridge", "rawflow_gemma*", "rawflow_uv_*", "rawflow-clip-*.txt",
@@ -480,7 +586,9 @@ def traer_ajustes() -> int:
     """Los ajustes, del registro de Windows a Datos\\ajustes.ini. Se vuelven a leer antes de quitarlos del registro."""
     from PySide6.QtCore import QSettings
     k = _clave_vieja()
-    viejo = QSettings("HKEY_CURRENT_USER\\" + k + "\\RawFlow", QSettings.Format.NativeFormat)
+    if not WIN and os.environ.get("RAWFLOW_AJUSTES_VIEJOS") == "no":                  # (las pruebas)
+        return 0
+    viejo = QSettings("HKEY_CURRENT_USER\\" + k + "\\RawFlow", QSettings.Format.NativeFormat) if WIN else QSettings("RawFlow", "RawFlow")
     viejo.setFallbacksEnabled(False)
     claves = viejo.allKeys()
     if claves:
@@ -497,6 +605,14 @@ def traer_ajustes() -> int:
         falta = [x for x in claves if not otra.contains(x)]
         if otra.status() != QSettings.Status.NoError or falta:
             raise OSError(f"no se pudieron guardar los ajustes en «{f}» ({len(falta)} sin guardar)")
+    if not WIN:                                          # (las preferencias de macOS, vacías: ya están en la carpeta)
+        viejo.clear()
+        viejo.sync()
+        del viejo
+        if MAC:                                          # (31-dic-2026) y el archivo vacío que quedaba en la Biblioteca
+            import subprocess
+            subprocess.run(["/usr/bin/defaults", "delete", "com.rawflow.RawFlow"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
+        return len(claves)
     del viejo
     try:
         _borra_clave(k)
@@ -548,6 +664,8 @@ def arregla_ia(ia: Path | None = None) -> bool:
     copiada de C: a E: carga PyTorch, ve la tarjeta y no abre ni un archivo del sitio viejo."""
     ia = datos() / "IA local" if ia is None else ia
     cfg = ia / "python" / "pyvenv.cfg"
+    if MAC and cfg.is_file():
+        return _arregla_ia_mac(ia, cfg)
     if not WIN or not cfg.is_file():
         return True
     try:
@@ -571,35 +689,163 @@ def arregla_ia(ia: Path | None = None) -> bool:
         return False
 
 
+def _arregla_ia_mac(ia: Path, cfg: Path) -> bool:
+    """En el Mac la ruta va en «home» y en el enlace «python/bin/python» → …/pythons/cpython-3.14…/bin/python3.14."""
+    try:
+        txt = cfg.read_text(encoding="utf-8")
+        m = re.search(r"(?m)^home[ \t]*=[ \t]*(.+?)[ \t]*$", txt)
+        if m is None:
+            return False
+        viejo = Path(m[1])                               # …/pythons/cpython-3.14-macos-aarch64-none/bin
+        base = ia / "pythons" / viejo.parent.name / "bin"
+        if not base.is_dir():
+            ver = re.match(r"cpython-\d+\.\d+", viejo.parent.name)
+            base = next((d / "bin" for d in sorted((ia / "pythons").glob(f"{ver[0]}*"), reverse=True) if (d / "bin").is_dir()), base) if ver else base
+        if not base.is_dir():
+            return viejo.is_dir()                        # (un Python de fuera: no es el que pone RawFlow)
+        if str(viejo) != str(base):
+            _pon(cfg, (txt[:m.start()] + f"home = {base}" + txt[m.end():]).encode("utf-8"))
+        for p in (ia / "python/bin").iterdir():
+            if p.is_symlink() and os.path.isabs(os.readlink(p)) and not os.path.exists(p):
+                bueno = base / os.path.basename(os.readlink(p))
+                if bueno.exists():
+                    p.unlink()
+                    p.symlink_to(bueno)
+        return True
+    except OSError:
+        return False
+
+
 def arranca_ia(ia: Path | None = None) -> bool:
     """¿El Python de la IA arranca desde donde está ahora? (True si no hay IA.)"""
     import subprocess
     ia = datos() / "IA local" if ia is None else ia
-    py = ia / "python" / "Scripts" / "python.exe"
-    if not py.is_file():
+    py = ia / "python" / "Scripts" / "python.exe" if WIN else ia / "python/bin/python3"
+    if not os.path.lexists(py):
         return True
     try:
         r = subprocess.run([str(py), "-I", "-c", "import sys, json; print(sys.base_prefix)"], capture_output=True, timeout=90,
                            env=entorno(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        dentro = os.path.normcase(r.stdout.decode("utf-8", "replace").strip()).startswith(os.path.normcase(str(ia)))
+        dentro = os.path.normcase(os.path.realpath(r.stdout.decode("utf-8", "replace").strip())).startswith(os.path.normcase(os.path.realpath(ia)))
         return r.returncode == 0 and dentro
     except (OSError, subprocess.SubprocessError):
         return False
 
 
+DEL_SISTEMA = (".DS_Store", ".localized", "desktop.ini", "Thumbs.db")          # lo que macOS y Windows dejan solos en una carpeta que se abrió
+
+
+def _quita_vacia(d: Path) -> None:
+    """La carpeta, si no le queda nada; lo que deja el propio sistema no cuenta. (31-dic-2026, Mac de verdad: tras abrirla en el Finder, la de
+    antes se quedaba para siempre, vacía y con su «.DS_Store».) OSError si hay algo más."""
+    dentro = list(d.iterdir())
+    if dentro and all(x.name in DEL_SISTEMA and x.is_file() and not x.is_symlink() for x in dentro):
+        for x in dentro:
+            x.unlink()
+    d.rmdir()
+
+
 def _quita_programa(vieja: Path) -> None:
     """Se eligió otra carpeta: el programa de la anterior, fuera. Solo sus archivos; la carpeta, si se queda vacía."""
     r = raiz()
-    if not (vieja / PROGRAMA[0]).is_file() or r is None or os.path.normcase(str(vieja)) == os.path.normcase(str(r)):
+    if MAC:
+        if r is None or os.path.realpath(vieja) == os.path.realpath(r) or not (vieja / MARCA).is_file():
+            return
+        for p in (vieja / APP, vieja / MARCA):
+            if p.exists():
+                _borra(p)
+        for d in (vieja / DATOS / TEMPORAL, vieja / DATOS, vieja / EVENTOS, vieja / INFORMES, vieja):
+            try:
+                _quita_vacia(d)
+            except OSError:
+                pass
         return
-    for p in [vieja / n for n in PROGRAMA] + [p for p in vieja.iterdir() if _UNINS.match(p.name)]:
+    prog = next((d for d in (vieja / SUBE, vieja) if (d / PROGRAMA[0]).is_file()                 # (suelto, hasta la 5.46; o a medio quitar)
+                 or (vieja / MARCA).is_file() and (d / PROGRAMA[1]).is_dir()), vieja if (vieja / MARCA).is_file() else None)
+    if prog is None or r is None or os.path.normcase(str(vieja)) == os.path.normcase(str(r)):
+        return
+    for p in [p for p in prog.iterdir() if _UNINS.match(p.name)] + [prog / n for n in reversed(PROGRAMA)] + [vieja / MARCA]:    # (la marca, la última)
         if p.exists():
             _borra(p)
-    for d in (vieja / DATOS / TEMPORAL, vieja / DATOS, vieja):
+    for d in (vieja / SUBE, vieja / DATOS / TEMPORAL, vieja / DATOS, vieja / EVENTOS, vieja / INFORMES, vieja):
         try:
-            d.rmdir()
+            _quita_vacia(d)
         except OSError:
             pass
+
+
+PENDIENTE = "mudanza_pendiente.txt"                      # en Datos: la carpeta anterior (o las anteriores), si no se pudo traer todo de ella
+APUNTE = "casa.txt"                                      # en Datos: la carpeta donde estaba RawFlow la última vez que se abrió
+
+
+def _ruta_nueva(v, antes: str, ahora: str):
+    """El mismo dato (texto, lista, diccionario o un JSON dentro de un texto) con las rutas de la carpeta de antes cambiadas a la de
+    ahora: solo las que de verdad están ya en la nueva."""
+    import json
+    if isinstance(v, dict):
+        return {k: _ruta_nueva(x, antes, ahora) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_ruta_nueva(x, antes, ahora) for x in v]
+    if not isinstance(v, str) or not v:
+        return v
+    if v[0] in "[{":
+        try:
+            d = json.loads(v)
+        except ValueError:
+            return v
+        n = _ruta_nueva(d, antes, ahora)
+        return v if n == d else json.dumps(n, ensure_ascii=False)
+    x = v.replace("/", "\\") if WIN else v
+    if x.lower().startswith(antes.lower() + os.sep):
+        otra = ahora + x[len(antes):]
+        if os.path.exists(otra):
+            return otra
+    return v
+
+
+def rutas_al_dia(antes: Path | None = None) -> int:
+    """La carpeta cambió de sitio (con el instalador, a mano, o su disco de letra) y los eventos con ella: lo que RawFlow apunta de
+    ellos —los que quedaron a medias, la cola, el historial— pasa a decir dónde están ahora. Devuelve cuántos archivos cambió."""
+    import json
+    c = casa()
+    if c is None:
+        return 0
+    apunte = datos() / APUNTE
+    if antes is None:
+        try:
+            antes = Path(apunte.read_text(encoding="utf-8").strip() or str(c))
+        except (OSError, UnicodeDecodeError):
+            antes = c
+    n, a, b = 0, str(antes).rstrip("\\/"), str(c).rstrip("\\/")
+    if os.path.normcase(a) != os.path.normcase(b):
+        for nombre in ("cola.json", "historial.json"):
+            f = datos() / nombre
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                otro = _ruta_nueva(d, a, b)
+                if otro != d:
+                    _pon(f, json.dumps(otro, ensure_ascii=False).encode("utf-8"))
+                    n += 1
+            except (OSError, ValueError):                # (no hay, o está dañado: quien lo lee ya sabe qué hacer)
+                pass
+        if (datos() / "ajustes.ini").is_file():
+            from PySide6.QtCore import QSettings
+            s = QSettings(str(datos() / "ajustes.ini"), QSettings.Format.IniFormat)
+            cambios = 0
+            for k in s.allKeys():
+                v = s.value(k)
+                otro = _ruta_nueva(v, a, b) if isinstance(v, str) else v
+                if otro != v:
+                    s.setValue(k, otro)
+                    cambios += 1
+            s.sync()
+            n += bool(cambios)
+    if not apunte.is_file() or os.path.normcase(a) != os.path.normcase(b):
+        try:
+            _pon(apunte, b.encode("utf-8"))
+        except OSError:
+            pass
+    return n
 
 
 class Resultado:
@@ -612,6 +858,28 @@ class Resultado:
 
     def texto(self) -> str:
         return "; ".join(self.fallos[:3])
+
+
+def _sin_conectar(d: Path) -> bool:
+    """¿Está en un disco que ahora no está puesto? (Uno externo: la carpeta seguirá ahí cuando vuelva.)"""
+    disco = Path(*d.parts[:3]) if MAC and d.parts[1:2] == ("Volumes",) else Path(d.anchor or ".")
+    return not disco.exists()
+
+
+def _apunta_pendientes(ds: list[Path]) -> None:
+    f = datos() / PENDIENTE
+    try:
+        _pon(f, "\n".join(map(str, ds)).encode("utf-8")) if ds else f.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _pendientes(d: Path) -> list[Path]:
+    """Las carpetas de las que esa «Datos» aún tenía algo por traer."""
+    try:
+        return [Path(x.strip()) for x in (d / PENDIENTE).read_text(encoding="utf-8").splitlines() if x.strip()]
+    except (OSError, UnicodeDecodeError):
+        return []
 
 
 def _gb(n: float) -> str:
@@ -630,7 +898,19 @@ def traer(avance: Callable[[float, str], None] = lambda f, t: None, desde: Path 
     except OSError as e:
         r.fallos.append(f"no se puede escribir en «{datos()}» ({e.strerror or e})")
         return r
-    lista = _origenes(desde)
+    # (28-dic-2026) lo que no se pudo traer de la carpeta anterior (algo abierto, sin sitio) se vuelve a intentar: Windows ya solo sabe de la nueva
+    # (30-dic-2026, auditoría) y lo que a la anterior le faltaba de la suya: al mudarse dos veces seguidas, un evento que se quedó en la primera no se
+    # volvía a buscar nunca
+    vistas = {os.path.normcase(str(casa() or datos()))}
+    antes: list[Path] = []
+    fuera: list[Path] = []                               # (su disco no está puesto: otra vez será. Se olvidaban)
+    for d in [*([desde] if desde is not None else []), *_pendientes(datos()), *(_pendientes(desde / DATOS) if desde is not None else [])]:
+        if os.path.normcase(str(d)) not in vistas:
+            vistas.add(os.path.normcase(str(d)))
+            (antes if d.is_dir() else fuera if _sin_conectar(d) else []).append(d)
+    if antes:                                            # antes de mover nada: con un corte de luz a mitad, lo que aún estaba en la carpeta anterior
+        _apunta_pendientes(antes + fuera)                # (los eventos también) no lo volvía a buscar nadie
+    lista = list(dict(x for d in antes or [None] for x in _origenes(d)).items())
     aqui = _disco(datos())
     pesan = {de: tamano(de) if _disco(de) != aqui else 0 for de, _ in lista}     # (en el mismo disco no se copia nada)
     lejos = sum(pesan.values())
@@ -639,11 +919,16 @@ def traer(avance: Callable[[float, str], None] = lambda f, t: None, desde: Path 
         r.quedan = sum(n for n in pesan.values() if n >= RAPIDO_MB * 1e6)
         lista = [x for x in lista if pesan[x[0]] < RAPIDO_MB * 1e6]
     elif lejos and libre < lejos + MARGEN_GB * 1e9:
-        r.fallos.append(f"hacen falta {_gb(lejos + MARGEN_GB * 1e9)} libres en {datos().drive} y hay {_gb(libre)}")
+        r.fallos.append(f"hacen falta {_gb(lejos + MARGEN_GB * 1e9)} libres en {datos().drive or "ese disco"} y hay {_gb(libre)}")
         r.quedan = lejos
         lista = [x for x in lista if not pesan[x[0]]]
     total = max(1, sum(pesan[de] for de, _ in lista))
-    hecho, candado, ultimo = [0], threading.Lock(), [0.0]
+    hecho, candado, ultimo, empezo = [0], threading.Lock(), [0.0], time.monotonic()
+
+    def dice(h: int) -> str:                             # (31-dic-2026: decía «7.8 GB de 25.1 GB», sin decir qué hacía ni cuánto quedaba)
+        s = time.monotonic() - empezo
+        falta = (total - h) * s / h if s > 5 and 0 < h < total else 0
+        return f"Trayendo lo tuyo · {_gb(min(h, total))} de {_gb(total)}" + (f" · quedan unos {falta / 60:.0f} min" if falta >= 90 else " · casi está" if falta else "")
 
     def suma(n: int) -> None:
         if parar():
@@ -652,7 +937,7 @@ def traer(avance: Callable[[float, str], None] = lambda f, t: None, desde: Path 
             hecho[0] += n
             if time.monotonic() - ultimo[0] > 0.15:
                 ultimo[0] = time.monotonic()
-                avance(min(1.0, hecho[0] / total), f"{_gb(min(hecho[0], total))} de {_gb(total)}")
+                avance(min(1.0, hecho[0] / total), dice(hecho[0]))
     for de, a in lista:
         try:
             for i in range(1 if rapido else 8):          # (un ayudante que aún se está cerrando la tiene cogida un momento)
@@ -671,7 +956,7 @@ def traer(avance: Callable[[float, str], None] = lambda f, t: None, desde: Path 
         except Exception as e:  # noqa: BLE001  (en uso, sin permiso…: sigue donde estaba)
             r.fallos.append(f"«{de.name}»: {getattr(e, 'strerror', None) or e}")
             r.quedan += tamano(de)
-    for paso in (traer_ajustes, _traer_cuentas, _limpia_temp_viejo):
+    for paso in (traer_ajustes, _traer_cuentas, _limpia_temp_viejo, *(lambda d=d: rutas_al_dia(d) for d in antes or [None])):
         try:
             paso()
         except Exception as e:  # noqa: BLE001
@@ -680,11 +965,18 @@ def traer(avance: Callable[[float, str], None] = lambda f, t: None, desde: Path 
         _quita_vacias(d)
     if not arregla_ia() or ("IA local" in r.traidos and not arranca_ia()):
         r.fallos.append("la IA local está en su carpeta, pero su Python no arranca")
-    if desde is not None and not r.quedan:
+    for d in antes if not r.quedan else ():
         try:
-            _quita_programa(desde)
+            _quita_programa(d)
         except OSError as e:
-            r.fallos.append(f"el programa anterior sigue en «{desde}» ({e.strerror or e}): puedes borrarlo a mano")
+            r.fallos.append(f"el programa anterior sigue en «{d}» ({e.strerror or e}): puedes borrarlo a mano")
+    if antes and not (r.quedan or r.fallos or fuera):    # ya está todo: las copias que un corte dejara a medias («Boda.trayendo») sobran
+        for x in [*datos().glob("*.trayendo"), *(eventos() or datos()).glob("*.trayendo")]:
+            try:
+                _borra(x)
+            except OSError:
+                pass
+    _apunta_pendientes((antes if r.quedan else []) + fuera)
     avance(1.0, "")
     return r
 
@@ -692,12 +984,21 @@ def traer(avance: Callable[[float, str], None] = lambda f, t: None, desde: Path 
 def _quita_vacias(d: Path) -> None:
     """La carpeta «RawFlow» de antes y, en «Library\\Application Support», también las de encima, solo si están vacías."""
     try:
-        d.rmdir()
+        _quita_vacia(d)
         if d.parent.name == "Application Support":
             d.parent.rmdir()
             d.parent.parent.rmdir()
     except OSError:
         pass
+
+
+def es_su_disco(raiz_: str) -> bool:
+    """¿Es el disco donde está RawFlow? (28-dic-2026) Instalada en uno externo, no es una memoria de la cámara: ni se lee ni se expulsa."""
+    c = casa()
+    try:
+        return c is not None and os.stat(raiz_).st_dev == os.stat(c).st_dev
+    except OSError:
+        return False
 
 
 def _traer_cuentas() -> None:
@@ -726,11 +1027,12 @@ def mudar(argv: list[str]) -> int:
     def tras(x: str) -> str:
         return argv[argv.index(x) + 1] if x in argv and argv.index(x) + 1 < len(argv) else ""
     f = tras("--avance")
+    ansi = "mbcs" if WIN else "utf-8"                    # (Inno Setup lo lee en ANSI)
 
     def escribe(t: str) -> None:
         if f:
             try:
-                with open(f + ".tmp", "w", encoding="mbcs", errors="replace") as h:
+                with open(f + ".tmp", "w", encoding=ansi, errors="replace") as h:
                     h.write(t)
                 os.replace(f + ".tmp", f)
             except OSError:                              # (el instalador lo está leyendo: la próxima)
@@ -744,7 +1046,7 @@ def mudar(argv: list[str]) -> int:
     for _ in range(20):                                  # (el último sí tiene que llegar)
         escribe("fin|" + ("" if not r.fallos else r.texto()))
         try:
-            if not f or open(f, encoding="mbcs", errors="replace").read().startswith("fin|"):
+            if not f or open(f, encoding=ansi, errors="replace").read().startswith("fin|"):
                 break
         except OSError:
             pass

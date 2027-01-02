@@ -8,8 +8,11 @@ winrt-Windows.Globalization>=4!10.0.28000.3231; sys_platform == "win32"
 winrt-Windows.Graphics.Imaging>=4!10.0.28000.3231; sys_platform == "win32"
 winrt-Windows.Media.Ocr>=4!10.0.28000.3231; sys_platform == "win32"
 winrt-Windows.Storage.Streams>=4!10.0.28000.3231; sys_platform == "win32"
-# Windows: Selección IA (caras, ojos y parecido entre tomas con OpenCV; en el Mac lo hace la IA de Apple)
-numpy>=2.5.5; sys_platform == "win32"
+# Selección IA en Windows (en el Mac, la IA de Apple) y, en los dos, las caras de las animaciones, las etiquetas, el nivelado y la vista de las fotos
+# (26-dic-2026: antes solo en Windows; el Mac se quedaba sin todo eso)
+numpy>=2.6.0
 opencv-python-headless>=5.1.0.95; sys_platform == "win32"
+# (31-dic-2026) en el Mac, la 5.0: la 5.1 está hecha para macOS 15 y RawFlow vale desde macOS 14 (allí la compilada se quedaba sin caras ni niveles)
+opencv-python-headless==5.0.0.93; sys_platform == "darwin"
 # Iconos (colección Phosphor) para pasos y botones
 qtawesome>=1.4.2

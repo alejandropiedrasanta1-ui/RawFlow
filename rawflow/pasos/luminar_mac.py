@@ -40,6 +40,7 @@ M_ADD_FOLDER = ("Añadir carpeta", "Agregar carpeta", "Add Folder")
 M_COPY = ("Copiar ajustes", "Copiar ediciones", "Copy Adjustments", "Copy Edits")
 M_PASTE = ("Pegar ajustes", "Pegar ediciones", "Paste Adjustments", "Paste Edits")
 EMPTY = ("Aún no hay fotos", "No photos yet", "No images yet")
+M_CREATE = ("Crear nuevo cat", "Create new cat")
 CONFIRM = ("Elegir", "Abrir", "Seleccionar", "Añadir", "Choose", "Open", "Select", "Add")
 
 
@@ -207,7 +208,10 @@ def informe() -> str:
 
 # ---------------------------------------------------------------- menús (Accesibilidad)
 def _osa(script: str, timeout: int = 30) -> str:
-    r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):        # (1-ene-2027) pulsar un menú que abre un selector no vuelve hasta que se cierra: no es un fallo,
+        return ""                                        # y tiraba el paso. Lo que hacía falta se comprueba después
     return r.stdout.strip()
 
 
@@ -269,9 +273,15 @@ def click_menu(path: list[str]) -> None:
 
 def _menu(s, last, parent=(), what: str = "") -> None:
     from rawflow.imagen_ui import UIError
-    s.activate(app=APP, process=APP)
-    menus = menu_dump()
-    path = find_menu(last, parent, menus)
+    menus: list[list[str]] = []
+    path = None
+    for _ in range(3):                   # (1-ene-2027) recién abierto, o con un aviso delante, los menús aún no están
+        s.activate(app=APP, process=APP)
+        menus = menu_dump()
+        path = find_menu(last, parent, menus)
+        if path or s.should_stop():
+            break
+        time.sleep(2)
     if not path:
         _diag(s, f"luminar-menu-{what or last[0]}", menus)
         raise UIError(f"No encuentro «{' › '.join(parent[:1] + last[:1]) if parent else last[0]}» en los menús de "
@@ -351,6 +361,16 @@ return k"""
         return -1
 
 
+def _pide_panel(s, last, parent, what: str) -> bool:
+    """Un menú que abre un selector de macOS. Si no se abre (Luminar aún estaba en otra cosa y la orden se perdió), se pide otra vez."""
+    for k in range(3):
+        before = _panels()
+        _menu(s, last, parent, what)
+        if _wait_panel(s, before, 15 if k else 10):
+            return True
+    return False
+
+
 def _wait_panel(s, before: int, timeout: float = 15) -> bool:
     """¿Se abrió un selector/«Guardar» (cambió _panels)? Espera como mucho `timeout` s."""
     from rawflow.imagen_ui import UIError
@@ -373,8 +393,9 @@ def _running() -> bool:
 def close(wait: int = 30) -> None:
     if not _running():
         return
-    subprocess.run(["osascript", "-e", f'if application "{APP}" is running then tell application "{APP}" to quit'],
-                   capture_output=True, timeout=30)
+    # (1-ene-2027) sin esperar a que conteste: si Luminar pregunta «¿Guardar los cambios?», no vuelve hasta que alguien responda, y a los 30 s daba un error
+    # antes de llegar al «No guardar» de aquí abajo (Luminar se quedaba abierto)
+    subprocess.Popen(["osascript", "-e", f'if application "{APP}" is running then tell application "{APP}" to quit'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     t0 = time.time()
     while _running() and time.time() - t0 < wait:
         time.sleep(0.5)
@@ -412,7 +433,7 @@ def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fal
             _select_all(s)
             _apply_preset(s, log)
             _sync_all(s, n, log)
-            k = _export(s, tmp, n, log, should_stop, progress)
+            k = _export(s, tmp, n, log, should_stop, progress, src.name)
             if k < n:
                 raise UIError(f"Luminar exportó {k} de {n} fotos.")
             ok, same = changed(src, tmp)
@@ -422,20 +443,22 @@ def run(event_dir: Path, src: Path, out: Path, log: Log, should_stop=lambda: Fal
                 raise UIError(f"«{PRESET}» no se aplicó a {len(same)} de {n} fotos ({', '.join(same[:5])}).")
             log(f"   («{PRESET}» no se pegó en {len(same)} de {n} fotos: vuelvo a aplicarlo y exportar)")
             shutil.rmtree(tmp, ignore_errors=True)
+        from rawflow import core
+        rotas = [p.name for p in lw._jpgs(tmp) if core.jpeg_cut(p)]      # (1-ene-2027, como en Windows) ninguna cortada a las finales
+        if rotas:
+            raise UIError(core.segun(len(rotas), "Luminar dejó {n} foto[s] cortada[s] a medias ") + f"({', '.join(rotas[:5])}).")
         if same:
-            from rawflow import core
             log(core.segun(len(same), "Luminar: {n} foto[s] casi no [cambia|cambian] con ") + f"«{PRESET}» ({', '.join(same[:5])}): "
                 + core.segun(len(same), "se [deja|dejan] así."))
-        from rawflow import core
         core.swap_finals(tmp, out, core.delivered_finals(event_dir))      # (las que un evento terminado ya entregó se quedan)
         log(f"✓  Luminar: {n:,} fotos con «{PRESET}» en «{out.name}».")
         return len(lw._jpgs(out))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    finally:                                             # (1-ene-2027: primero se cierra; aún exportando, volvía a hacer la carpeta que se acababa de quitar)
         try:
             close()
         except Exception:  # noqa: BLE001
             pass
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _open(s, log: Log) -> None:
@@ -443,8 +466,11 @@ def _open(s, log: Log) -> None:
     close(wait=20)                       # estado conocido: abierto de cero
     log("Luminar: abriendo…")
     subprocess.run(["open", "-a", str(app_path())], capture_output=True, timeout=30)
-    t0 = time.time()
+    t0 = pedido = time.time()
     while time.time() - t0 < 120:
+        if time.time() - pedido > 25 and not _running():       # (1-ene-2027) se pidió y no arrancó (o se cerró al arrancar): se pide otra vez
+            pedido = time.time()
+            subprocess.run(["open", "-a", str(app_path())], capture_output=True, timeout=30)
         if s.should_stop():
             raise UIError("Cancelado.")
         n = _osa(f'tell application "System Events" to if exists process "{APP}" then count windows of process "{APP}"',
@@ -455,27 +481,103 @@ def _open(s, log: Log) -> None:
     else:
         raise UIError("Luminar no llegó a abrirse.")
     s.activate(app=APP, process=APP)
-    try:
-        s.wait("Exportar", "Añadir fotos", "Export", "Add Photos", timeout=90)
-    except UIError:
-        _diag(s, "luminar-abrir")
-        raise
+    _espera_lista(s, log)
+
+
+def _espera_lista(s, log: Log) -> None:
+    """Hasta que se ve su ventana de siempre. (1-ene-2027, como en Windows) Antes puede decir que no encuentra su último catálogo —pasa siempre la primera vez
+    tras llevar los catálogos a otra carpeta— y se le hace uno; o pedir la cuenta, y eso solo lo arregla la persona: se dice tal cual."""
+    from rawflow.imagen_ui import UIError
+    t0, creados, pide = time.time(), 0, 0
+    while time.time() - t0 < 90:
+        if s.should_stop():
+            raise UIError("Cancelado.")
+        boxes = s.ocr()
+        msg = lw._blocked(boxes)
+        pide = pide + 1 if msg else 0
+        if pide >= 4:                    # (varias lecturas seguidas: al abrir, asoma un momento)
+            _diag(s, "luminar-cuenta", boxes=boxes)
+            raise UIError(msg)
+        crear = _find_any(s, M_CREATE, boxes) if lw._dice_que_falta(boxes) and creados < 2 else []
+        if crear:
+            log("   (Luminar no encuentra su último catálogo: creo uno nuevo para que arranque)")
+            creados += 1
+            before = _panels()
+            _click_box(s, crear[0], after=1.0)
+            if _wait_panel(s, before):
+                from rawflow import core
+                d = lw.catalog_dir()
+                d.mkdir(parents=True, exist_ok=True)
+                _guarda_como(s, core.unique_folder(d / "RawFlow arranque"))
+            t0 = time.time()
+            continue
+        if not msg and not lw._dice_que_falta(boxes) and _find_any(s, ("Exportar", "Añadir fotos", "Export", "Add Photos"), boxes):
+            return
+        time.sleep(0.8)
+    _diag(s, "luminar-abrir")
+    raise UIError("Luminar se abrió, pero no llegó a enseñar sus fotos ni «Exportar».")
+
+
+def _veces(boxes, name: str) -> int:
+    """En cuántos sitios de la pantalla se lee ese nombre."""
+    from rawflow.imagen_ui import norm
+    return sum(norm(name)[:14] in norm(b["t"]) for b in boxes)
+
+
+def _va_a(s, d: Path) -> list[dict]:
+    """El selector de macOS, ya abierto, en esa carpeta: ⌘⇧G y la ruta, hasta que se lee su nombre en él. (1-ene-2027) Si esa orden se perdía, el selector se
+    quedaba en la última que usó: al exportar era la de Retouch4me, y Luminar escribía encima de ellas. → lo que se lee, para pulsar el botón."""
+    boxes: list[dict] = []
+    for _ in range(4):
+        s.goto_folder(d)
+        boxes = s.ocr()
+        if _veces(boxes, d.name):
+            break
+    return boxes
+
+
+def _elige_carpeta(s, d: Path, textos, nunca: str = "", habia: int = 0) -> None:
+    """Esa carpeta en el selector ya abierto, y su botón principal (abajo a la derecha). Si el clic se perdió, el selector sigue ahí: se pulsa otra vez.
+    `nunca`: la carpeta a la que no se puede ir, y las veces que su nombre ya se leía antes de abrirlo: si `d` no se lee y ese sale una vez más, es que el
+    selector está en ella."""
+    from rawflow.imagen_ui import UIError
+    abierto = _panels()
+    boxes = _va_a(s, d)
+    if nunca and not _veces(boxes, d.name) and _veces(boxes, nunca) > habia:
+        _diag(s, "luminar-otra-carpeta", boxes=boxes)
+        _esc(s)
+        raise UIError(f"El selector de Luminar se quedó en «{nunca}»: no exporto ahí, que escribiría encima de esas fotos.")
+    for k in range(4):
+        b = _find_any(s, textos, boxes, exact=True)
+        if b:
+            _click_box(s, max(b, key=lambda q: (q["y"], q["x"])), after=1.5)
+        elif not k:
+            s.keys("36")
+        t0 = time.time()
+        while time.time() - t0 < 5:
+            if _panels() not in (abierto, -1):
+                return
+            time.sleep(0.5)
+        boxes = s.ocr()
+
+
+def _guarda_como(s, path: Path) -> None:
+    """El «Guardar como» de macOS, ya abierto: la carpeta (⌘⇧G), el nombre e Intro."""
+    s.goto_folder(path.parent)           # (se vuelve al campo del nombre)
+    s.keys("a", "command")
+    s.type(path.stem)
+    time.sleep(0.5)
+    s.keys("36")                         # Intro = Guardar
 
 
 def _new_catalog(s, path: Path, log: Log) -> None:
     from rawflow.imagen_ui import UIError
     log(f"Luminar: catálogo nuevo «{path.stem}»…")
     path.parent.mkdir(parents=True, exist_ok=True)
-    before = _panels()
-    _menu(s, M_NEW, M_CATALOG, "catalogo")
-    if not _wait_panel(s, before):
+    if not _pide_panel(s, M_NEW, M_CATALOG, "catalogo"):
         _diag(s, "luminar-guardar-como")
         raise UIError("Luminar no abrió «Guardar como» para el catálogo nuevo.")
-    s.goto_folder(path.parent)           # ⌘⇧G + carpeta (se vuelve al campo del nombre)
-    s.keys("a", "command")
-    s.type(path.stem)
-    time.sleep(0.5)
-    s.keys("36")                         # Intro = Guardar
+    _guarda_como(s, path)
     t0 = time.time()
     while time.time() - t0 < 60:
         if s.should_stop():
@@ -496,18 +598,10 @@ def _new_catalog(s, path: Path, log: Log) -> None:
 def _add_folder(s, src: Path, n: int, log: Log) -> None:
     from rawflow.imagen_ui import UIError
     log(f"Luminar: añadiendo las {n:,} fotos de «{src.name}»…")
-    before = _panels()
-    _menu(s, M_ADD_FOLDER, (), "anadir")
-    if not _wait_panel(s, before):
+    if not _pide_panel(s, M_ADD_FOLDER, (), "anadir"):
         _diag(s, "luminar-anadir")
         raise UIError("Luminar no abrió el selector de carpetas.")
-    s.goto_folder(src)                   # (con «/» al final entra en la carpeta: se elige esa)
-    boxes = s.ocr()
-    b = _find_any(s, CONFIRM, boxes, exact=True)
-    if b:
-        _click_box(s, max(b, key=lambda q: (q["y"], q["x"])), after=1.5)   # el botón principal: abajo a la derecha
-    else:
-        s.keys("36")
+    _elige_carpeta(s, src, CONFIRM)
     t0 = time.time()
     while time.time() - t0 < max(120, n * 2):
         if s.should_stop():
@@ -541,7 +635,7 @@ def _apply_preset(s, log: Log) -> None:
     from rawflow.imagen_ui import UIError
     right = (0.72, 0.04, 1.0, 0.97)
     names = [PRESET] + [p for p in PRESETS if p != PRESET]
-    for _ in range(5):
+    for _ in range(8):
         r = _rect()
         boxes = s.ocr()
         item = [b for b in boxes for nm in names if _is_item(b["t"], nm) and _inside(b, right, r)]
@@ -565,10 +659,14 @@ def _apply_preset(s, log: Log) -> None:
 def _sync_all(s, n: int, log: Log) -> None:
     """Copiar ajustes (la foto con el preajuste) → todas seleccionadas → Pegar ajustes. Por el menú de macOS; si
     este Luminar no los tiene ahí, por su botón «Acciones» (como en Windows)."""
-    from rawflow.imagen_ui import UIError, norm
     log(f"Luminar: copiando «{PRESET}» a las {n:,} fotos…")
-    menus = menu_dump()
-    cp, pg = find_menu(M_COPY, (), menus), find_menu(M_PASTE, (), menus)
+    cp = pg = None
+    for _ in range(3):                   # (1-ene-2027) a veces macOS no contesta con los menús: no es que no estén
+        menus = menu_dump()
+        cp, pg = find_menu(M_COPY, (), menus), find_menu(M_PASTE, (), menus)
+        if menus:
+            break
+        time.sleep(2)
     if cp and pg:
         s.activate(app=APP, process=APP)
         click_menu(cp)
@@ -579,16 +677,33 @@ def _sync_all(s, n: int, log: Log) -> None:
         _acciones(s, ("Copiar ajustes", "Copy Adjustments"))
         _select_all(s)
         _acciones(s, ("Pegar ajustes", "Paste Adjustments"))
-    t0 = time.time()
+    # (1-ene-2027, como en Windows) ni una vez «Pegando ajustes…» con 40 fotos o más: la orden se perdió, y se exportaba la boda entera sin CINEMA para notarlo
+    # al final. Pegar lo mismo otra vez no cambia nada.
+    veces = 0 if not (cp and pg) else 4 if n >= 40 else 1      # (con pocas es un suspiro y no se ve: se pega dos veces y ya)
+    for _ in range(veces):
+        if _pegando(s, n):
+            break
+        s.activate(app=APP, process=APP)
+        click_menu(cp)               # type: ignore[arg-type]   # (quizá la que se perdió fue la de copiar: la foto activa sigue siendo la del preajuste)
+        time.sleep(1.0)
+        click_menu(pg)               # type: ignore[arg-type]
+    else:
+        _pegando(s, n)
     time.sleep(2)
-    quiet = 0
-    while time.time() - t0 < max(60, n * 1.5) and quiet < 3:
+
+
+def _pegando(s, n: int) -> bool:
+    """Espera a que acabe «Pegando ajustes…» (4 lecturas seguidas sin verlo). ¿Se llegó a ver?"""
+    from rawflow.imagen_ui import UIError, norm
+    t0, quiet, vio = time.time(), 0, False
+    time.sleep(0.4)
+    while time.time() - t0 < max(60, n * 1.5) and quiet < 4:
         if s.should_stop():
             raise UIError("Cancelado.")
         busy = any(k in norm(b["t"]) for b in s.ocr() for k in ("pegando", "pasting", "sincroniz", "syncing"))
-        quiet = 0 if busy else quiet + 1
+        vio, quiet = vio or busy, 0 if busy else quiet + 1
         time.sleep(1)
-    time.sleep(2)
+    return vio
 
 
 def _acciones(s, item) -> None:
@@ -623,12 +738,14 @@ def _count(text: str, n: int) -> int:
     return 0
 
 
-def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=lambda f: None) -> int:
+def _pide_exportar(s, n: int, log: Log, should_stop) -> list[dict]:
+    """Todas elegidas, Exportar → «JPEG · 100 % de calidad», y el selector de la carpeta abierto. Cada clic puede perderse: se mira qué hay y se vuelve a pedir.
+    → lo que se leía justo antes de abrirse el selector."""
     from rawflow.imagen_ui import UIError, norm
-    out.mkdir(parents=True, exist_ok=True)
-    before = {p.name for p in lw._jpgs(out)}
+    is_q = lambda q: ("calidad" in norm(q["t"]) or "quality" in norm(q["t"])) and "100" in re.sub(r"\s", "", q["t"])  # noqa: E731
+    k, calidad, pedidas = 0, False, 0
     boxes: list[dict] = []
-    for _ in range(3):
+    for _ in range(6):
         _select_all(s)
         r = _rect()
         b = _find_any(s, ("Exportar", "Export"), s.ocr(), exact=True, region=(0.7, 0, 1.0, 0.1), r=r)
@@ -636,50 +753,44 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
             time.sleep(2)
             continue
         _click_box(s, b[0], after=1.5)
-        k, t1 = 0, time.time()
+        k, t1, qs = 0, time.time(), []
         while time.time() - t1 < max(20, n * 0.15):
             if should_stop() or s.should_stop():
                 raise UIError("Cancelado.")
             boxes = s.ocr()
             k = max([k] + [_count(q["t"], n) for q in boxes])
-            if k >= n:
+            qs = [q for q in boxes if is_q(q)] or qs
+            if k >= n and qs or not (k or qs) and time.time() - t1 > 8 + n * 0.02:       # (1-ene-2027: si el menú ni se abrió, no se le espera entero)
                 break
             time.sleep(1)
-        if k >= n:
-            break
-        log(f"Luminar: Exportar muestra {k} de {n} seleccionadas; reintento…")
+        calidad = calidad or bool(qs)
+        if k >= n and qs:
+            # (20-dic-2026, auditoría: aquí se pisaba «before», el conjunto de JPEG de antes, y el paso 6 fallaba siempre en el Mac)
+            paneles = _panels()
+            _click_box(s, min(qs, key=lambda q: q["y"]), after=0.5)
+            if _wait_panel(s, paneles):
+                return boxes
+            pedidas += 1
+            log("   (Luminar no abrió el selector de la carpeta: vuelvo a pedirlo)")
+        else:
+            log(f"Luminar: Exportar muestra {k} de {n} seleccionadas; reintento…")
         _esc(s)
         time.sleep(1)
-    else:
-        _diag(s, "luminar-exportar", boxes=boxes)
-        raise UIError(f"Luminar no seleccionó las {n} fotos para exportar.")
-    is_q = lambda q: ("calidad" in norm(q["t"]) or "quality" in norm(q["t"])) and "100" in re.sub(r"\s", "", q["t"])  # noqa: E731
-    qs = [q for q in boxes if is_q(q)]
-    t_q = time.time()
-    while not qs and time.time() - t_q < 10:
-        qs = [q for q in s.ocr() if is_q(q)]
-        if not qs:
-            time.sleep(0.5)
-    if not qs:
-        _diag(s, "luminar-exportar")
-        raise UIError("No encuentro «JPEG · 100 % de calidad» en Exportar de Luminar.")
+    _diag(s, "luminar-exportar", boxes=boxes)
+    raise UIError("Luminar no abrió el selector de la carpeta de exportación." if pedidas else f"Luminar no seleccionó las {n} fotos para exportar." if k < n or calidad
+                  else "No encuentro «JPEG · 100 % de calidad» en Exportar de Luminar.")
+
+
+def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=lambda f: None, origen: str = "") -> int:
+    """`origen`: el nombre de la carpeta de la que salen las fotos (ahí no se exporta nunca)."""
+    from rawflow.imagen_ui import UIError
+    out.mkdir(parents=True, exist_ok=True)
+    before = {p.name for p in lw._jpgs(out)}
+    veia = _pide_exportar(s, n, log, should_stop)
     log(f"Luminar: exportando {n:,} JPEG (100 %) a «{out.name}»…")
-    # (20-dic-2026, auditoría) antes se llamaba «before» y PISABA el conjunto de JPEG de antes (arriba): con la
-    # primera foto exportada, «p.name not in before» era «… not in <número>» → TypeError y el paso 6 fallaba siempre
-    # en el Mac (desde la 4.62, escrita sin un Mac para probarla)
-    paneles = _panels()
-    _click_box(s, min(qs, key=lambda q: q["y"]), after=0.5)
-    if not _wait_panel(s, paneles):
-        _diag(s, "luminar-exportar-carpeta")
-        raise UIError("Luminar no abrió el selector de la carpeta de exportación.")
-    s.goto_folder(out)
-    bx = _find_any(s, CONFIRM + ("Exportar", "Export"), s.ocr(), exact=True)
-    if bx:
-        _click_box(s, max(bx, key=lambda q: (q["y"], q["x"])), after=1.5)
-    else:
-        s.keys("36")
-    t0 = last_t = first_t = time.time()
-    last = -1
+    _elige_carpeta(s, out, CONFIRM + ("Exportar", "Export"), origen, _veces(veia, origen) if origen else 0)
+    t0 = last_t = first_t = mira_t = time.time()
+    last, muerto = -1, 0
     while True:
         if should_stop():
             raise UIError("Cancelado.")
@@ -702,8 +813,13 @@ def _export(s, out: Path, n: int, log: Log, should_stop=lambda: False, progress=
                         pass
         if k >= n:
             lw._settled(fs)
+            lw._whole(fs, log, should_stop)              # (1-ene-2027, como en Windows) y TODAS enteras, no solo quietas 3 s
             return len(lw._jpgs(out))
-        if time.time() - last_t > max(180, 30 + n * 3):
+        if time.time() - mira_t > 8:                     # (1-ene-2027) si Luminar se cerró, se sabe ya: en una boda de 800 se le esperaba 40 minutos
+            mira_t, muerto = time.time(), 0 if _running() else muerto + 1
+            if muerto > 1:
+                raise UIError(f"Luminar se cerró mientras exportaba ({k} de {n}).")
+        if time.time() - last_t > lw.paciencia(n, k, last_t - first_t):
             _diag(s, "luminar-exportando")
             raise UIError(f"Luminar dejó de exportar ({k} de {n}).")
         time.sleep(1.5)

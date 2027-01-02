@@ -224,19 +224,29 @@ class Sesion:
             args["nombres_intro"] = evento.get("nombres") or ""      # '' = «Nuestra Boda» / «Mis XV Años», no las carpetas
             if evento.get("fecha"):
                 args["fecha"] = evento["fecha"]
-        t = c.llamar("cineslide_crear_video", args)
+        t = c.llamar("cineslide_crear_video", args, 120, parar)
+        trabajo = t["id"]
         ult, visto = (None, None), time.monotonic()
         while True:
             if parar():
                 try:
-                    c.llamar("cineslide_cancelar", {"id": t["id"]}, 15)
+                    c.llamar("cineslide_cancelar", {"id": trabajo}, 15)
                 except Exception:  # noqa: BLE001
                     pass
                 raise RuntimeError("Cancelado.")
-            t = c.llamar("cineslide_trabajo", {"id": t["id"]}, 60)
-            if t["estado"] == "terminado":
+            try:                                       # (1-ene-2027) «Parar» se mira también mientras contesta, y una respuesta lenta (el PC a tope
+                t = c.llamar("cineslide_trabajo", {"id": trabajo}, 60, parar)                  # codificando) no tira el video: se le pregunta otra vez
+            except TimeoutError:
+                if time.monotonic() - visto > COLGADO_S:
+                    raise RuntimeError("CineSlide no contestó en %d min." % max(1, COLGADO_S // 60)) from None
+                continue
+            except RuntimeError:
+                if parar():                            # (cancelado a media respuesta: que CineSlide también lo sepa)
+                    continue
+                raise
+            if t.get("estado") == "terminado":
                 return t.get("resultado") or {}
-            if t["estado"] in ("error", "cancelado"):
+            if t.get("estado") in ("error", "cancelado"):
                 raise RuntimeError(t.get("error") or t["estado"])
             ahora = (t.get("progreso"), t.get("texto"))
             if ahora != ult:

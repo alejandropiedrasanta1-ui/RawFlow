@@ -40,8 +40,8 @@ PATCH, TOKENS, POOL = 16, 280, 3      # los del procesador de Gemma 4 (processor
 # (7-dic-2026, «aplica todo», más velocidad) Probado con 140 (la mitad del detalle): las 596 de «28 NOV BODA» en 123 s
 # en vez de 184, pero dejaba de ver 5 de las 9 movidas (101, 16, 196, 21, 344). No compensa: se queda en 280.
 EN_RAM = 300                          # fotos esperando en la RAM (≈770 KB cada una en PNG); las demás, en el disco
-ESPERA_CLIP = 180.0                   # s esperando a que CLIP cargue antes de ver si Gemma cabe a su lado
-ESPERA_LISTO = 240.0                  # s para cargar Gemma (en frío, 15 GB desde el disco)
+ESPERA_CLIP = 300.0                   # s esperando a que CLIP cargue antes de ver si Gemma cabe a su lado
+ESPERA_LISTO = 400.0                  # s para cargar Gemma (en frío, 15 GB desde el disco)
 SIN_RESPUESTA = 90.0                  # s sin ninguna foto contestada: Gemma se trabó, se sigue sin lo que falte
 
 

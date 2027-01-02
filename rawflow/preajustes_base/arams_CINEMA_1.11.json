@@ -1,0 +1,180 @@
+{
+  "name": "CINEMA",
+  "editMode": "all",
+  "preset": {
+    "Basic Color Correction": {
+      "User Params": {
+        "AI": {
+          "Color Correction Mode": "None"
+        },
+        "Basic": {
+          "Exposure": 0,
+          "Temperature": 0,
+          "Tint": 0,
+          "Contrast": 0,
+          "Pivot": 50,
+          "Saturation": 0,
+          "Raw Mode": true,
+          "Blacks": 0
+        }
+      }
+    },
+    "Color Curves": {
+      "User Params": {}
+    },
+    "Tone Mapping": {
+      "User Params": {
+        "Highlights": 0,
+        "Shadows": 0,
+        "Texturization": 0,
+        "enabled": false
+      }
+    },
+    "Lab Image Details": {
+      "User Params": {
+        "Detail enable": false,
+        "Denoise Amount": 0,
+        "Denoise Thres Luma": 0.1,
+        "Denoise Thres Chroma": 0.5,
+        "Denoise Radius": 3,
+        "Grain Amount": 0,
+        "Grain Size": 0.3,
+        "Grain Roughness": 0.5,
+        "Sharpen Amount": 0,
+        "Sharpen Radius": 1,
+        "Sharpen Adaptivity": 0,
+        "enabled": false
+      }
+    },
+    "Heal": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 1,
+        "moles": 0,
+        "enabled": true
+      }
+    },
+    "Dodge Burn": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 0.6,
+        "enabled": true,
+        "Warmth": 0
+      }
+    },
+    "Mattifier": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 0.55,
+        "enabled": true
+      }
+    },
+    "Skin Tone": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Portrait Volumes": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 0.41,
+        "enabled": true
+      }
+    },
+    "Skin Mask": {
+      "User Params": {
+        "Scale": 0,
+        "SkinType": 2,
+        "enabled": false
+      }
+    },
+    "White Teeth": {
+      "User Params": {
+        "Scale": 0,
+        "Whiteness": 0.3,
+        "enabled": false,
+        "Brightness": 0.3
+      }
+    },
+    "Eye Vessels": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 1,
+        "enabled": false,
+        "masksChain": [
+          {
+            "type": "mask",
+            "id": "eyes",
+            "invert": false
+          }
+        ]
+      }
+    },
+    "Eye Brilliance": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Clean Backdrop": {
+      "User Params": {
+        "Scale": 1,
+        "Automask": true,
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Fabric": {
+      "User Params": {
+        "Scale": 0,
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Color Match": {
+      "User Params": {
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Frequency Separation": {
+      "User Params": {
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Dust": {
+      "User Params": {
+        "Scale": 1,
+        "opacity": 1,
+        "enabled": false
+      }
+    },
+    "Crop": {
+      "User Params": {
+        "AspectRatio": "2 : 3",
+        "enabled": false
+      }
+    },
+    "Stray Hairs": {
+      "User Params": {
+        "opacity": 1,
+        "enabled": true
+      }
+    },
+    "Lab": {
+      "User Params": {
+        "enabled": false
+      }
+    },
+    "Face Make": {
+      "User Params": {
+        "Scale": 0,
+        "enabled": false
+      }
+    }
+  }
+}

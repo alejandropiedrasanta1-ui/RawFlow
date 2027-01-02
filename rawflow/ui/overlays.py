@@ -395,7 +395,12 @@ def now() -> float:
 
 # --------------------------------------------------------------------------
 # Niveles de ventana de macOS: por encima de la barra de menús (24) y del Dock (20).
-LEVEL_CURTAIN, LEVEL_MAIN, LEVEL_TOAST = 25, 26, 27
+LEVEL_CURTAIN, LEVEL_MAIN = 25, 26
+# (26-dic-2026, «ninguna app delante de RawFlow… en Mac tiene que funcionar excelente») Durante el evento eso no bastaba: los menús de las apps
+# salen en el 101, sus etiquetas de ayuda en el 200 y las de los programas hechos con Qt en el 1000, por delante de la pantalla de proceso. Ella,
+# sus botones y el aviso de la memoria van encima de todos. (La ventana principal NO: sus propias listas quedarían debajo.)
+LEVEL_COVER = 1001
+LEVEL_TOAST = LEVEL_COVER + 2
 
 
 def set_level(w: QWidget, level: int):

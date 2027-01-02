@@ -4,6 +4,9 @@
 #    (con un ajuste propio guardado de verdad en las preferencias de macOS: no deben salir los de macOS).
 # 3. Un «PureRAW» falso que se cae de verdad: macOS escribe su informe (.ips) y RawFlow debe leer el motivo.
 # 4. Un «PureRAW» abierto con otro nombre de programa: RawFlow debe verlo abierto (no «DxO se cerró»).
+# 4e2. (1-ene-2027) Su ventana, dibujada por macOS y con sus discos (tests/mac_ventana.py).
+# 4f. «Instalar RawFlow.app» instala de verdad en una carpeta, con la IA, y no deja nada fuera (tests/mac_instalador.py).
+# 4g. (31-dic-2026) Esa misma app, en un Mac más antiguo (macOS 15): arranca, carga sus módulos y su ayudante (rfui) lee la pantalla.
 # 5. Actualizar: el Mac debe ver la versión publicada más nueva que trae su .zip.
 name: Probar en un Mac
 
@@ -14,7 +17,7 @@ on:
 jobs:
   mac:
     runs-on: macos-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -24,14 +27,17 @@ jobs:
         run: |
           sudo mkdir -p "/Applications/ImagenAI.app" "/Applications/Retouch4me Arams.app" \
                         "/Applications/Adobe Bridge 2026/Adobe Bridge 2026.app" \
-                        "/Applications/PureRAW 6/DxO PureRAW 6.app"
+                        "/Applications/PureRAW 6/DxO PureRAW 6.app" "/Applications/Luminar Neo.app"
+          sudo chown -R "$USER" "/Applications/Luminar Neo.app"
       - name: 1 · Pruebas y compilación (build_mac.sh)
         env:
           RAWFLOW_WINDOWS: '0'
           PYTHONFAULTHANDLER: '1'
+          RAWFLOW_COMPILA_IGUAL: '1'      # (1-ene-2027) una prueba suelta que falle no deja sin mirar todo lo demás
         run: bash build_mac.sh
 
       - name: 2 · La app compilada, en autoprueba (módulos, rfui, «Copiar reporte»)
+        if: ${{ !cancelled() }}
         run: |
           .venv/bin/python - <<'EOF'
           from PySide6.QtCore import QSettings
@@ -52,6 +58,7 @@ jobs:
           if grep -q "PySide6 - " /tmp/auto.txt; then echo "::error::sin versión de PySide6 en la app compilada"; exit 1; fi
 
       - name: 3 · Un «PureRAW» que se cae de verdad (informe .ips de macOS)
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p /tmp/caida
           printf '#include <stdio.h>\nint main(void){volatile int *p=0; puts("PureRAWv6 falso"); fflush(stdout); return *p;}\n' > /tmp/caida/c.c
@@ -85,6 +92,7 @@ jobs:
           EOF
 
       - name: 4 · Un «PureRAW» abierto con otro nombre de programa (no debe decir «DxO se cerró»)
+        if: ${{ !cancelled() }}
         run: |
           A="/Applications/PureRAW 6/DxO PureRAW 6.app"
           sudo mkdir -p "$A/Contents/MacOS"
@@ -122,11 +130,89 @@ jobs:
           print("bien: abierto y cerrado se distinguen")
           EOF
 
+      - name: 4b · Nada por delante de la pantalla de proceso (menús, etiquetas de ayuda, avisos de otros programas)
+        if: ${{ !cancelled() }}
+        run: .venv/bin/python tests/mac_delante.py
+
+      - name: 4c · El paso de Luminar entero, contra un Luminar de mentira (menús, selectores de macOS, OCR y clics de verdad)
+        if: always()
+        run: .venv/bin/python tests/mac_luminar.py
+
+      - name: 4d · La interfaz nueva dibujada por macOS (fotos de cada pantalla y cuadros por segundo)
+        if: always()
+        run: .venv/bin/python tests/mac_fotos.py
+
+      - name: 4e · La app compilada, abierta de verdad un rato (que no se cierre sola ni dé errores)
+        if: ${{ !cancelled() }}
+        run: .venv/bin/python tests/mac_fotos.py --app dist/RawFlow.app
+
+      - name: 4e2 · La ventana del instalador con macOS (volver atrás, un disco que se conecta, un evento en marcha, sin sitio para la IA, «Reparar»)
+        if: always()
+        run: .venv/bin/python -u tests/mac_ventana.py
+
+      - name: 4f · El instalador, de verdad (carpeta elegida, mudanza, disco externo, IA, reparar, actualizar, ventana)
+        if: always()
+        run: .venv/bin/python -u tests/mac_instalador.py
+
+      - name: La app compilada, para el Mac más antiguo
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-mac
+          path: dist/Instalar RawFlow (Mac).zip
+          retention-days: 1
+
+      - name: Lo que se vio (capturas de los pasos que fallaron)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostico-mac
+          path: /tmp/diagnostico-mac
+          if-no-files-found: ignore
+
       - name: 5 · Actualizar (lo que vería un Mac con la 5.00)
+        if: ${{ !cancelled() }}
         run: |
           .venv/bin/python - <<'EOF'
+          import sys, time
           from rawflow import update
-          info = update.check("5.00", timeout=20)
+          for _ in range(4):                       # (31-dic-2026: GitHub no contestó justo entonces; eso no es un fallo de RawFlow)
+              info = update.check("5.00", timeout=20)
+              if info:
+                  break
+              time.sleep(20)
           print("ofrece:", info)
+          if info is None and update.NO_NET[0]:
+              print("::warning::GitHub no contestó a la pregunta por las versiones")
+              sys.exit(0)
           assert info and "Mac" in (info.get("name") or info.get("url") or str(info)), info
           EOF
+
+  antiguo:
+    name: Un Mac más antiguo
+    needs: mac
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-mac
+      - name: 4g · La app compilada en macOS 15 (módulos, OpenCV, rfui leyendo la pantalla)
+        run: |
+          sw_vers -productVersion
+          ditto -x -k "Instalar RawFlow (Mac).zip" .
+          APP="$PWD/Instalar RawFlow.app/Contents/Resources/RawFlow.app"
+          set +e
+          RAWFLOW_AUTOPRUEBA=/tmp/auto.txt "$APP/Contents/MacOS/RawFlow"; rc=$?
+          set -e
+          head -c 3000 /tmp/auto.txt || true
+          [ "$rc" = "0" ] || { echo "::error::la app no arranca en este macOS ($rc)"; exit 1; }
+          if grep -qE "(PySide6|OpenCV|numpy) - " /tmp/auto.txt; then echo "::error::falta una librería en este macOS"; exit 1; fi
+          R="$APP/Contents/Frameworks/rfui"
+          "$R" check
+          "$R" ocr | head -c 400
+          RAWFLOW_SIN_APPS=1 "$APP/Contents/MacOS/RawFlow" > /tmp/sale.txt 2>&1 & P=$!
+          sleep 14
+          kill -0 $P || { echo "::error::la app se cerró sola"; tail -20 /tmp/sale.txt; exit 1; }
+          kill $P; tail -5 /tmp/sale.txt

@@ -657,7 +657,8 @@ class ProblemsDialog(QDialog):
         row.setSpacing(8)
         # (4-dic-2026) un .zip con todo lo necesario para arreglar un fallo sin estar delante (ver informe.py)
         self.report_btn = QPushButton("Informe .zip", objectName="primary")
-        self.report_btn.setToolTip("Un .zip en el Escritorio con todo lo necesario para arreglarlo (sin fotos ni claves)")
+        from rawflow import informe
+        self.report_btn.setToolTip(f"Un .zip {informe.donde()} con todo lo necesario para arreglarlo (sin fotos ni claves)")
         self.report_btn.clicked.connect(self._report)
         row.addWidget(self.report_btn)
         self.copy_btn = QPushButton("Copiar todo")
@@ -792,7 +793,7 @@ class ProblemsDialog(QDialog):
     def _report(self) -> None:
         p = make_report(self)
         self.copied.setStyleSheet(f"color: {T.OK if p else T.DANGER}; padding-left: 6px;")
-        self.copied.setText("✓ Informe en el Escritorio" if p else "No se pudo crear el informe")
+        self.copied.setText(f"✓ Informe en «{p.parent.name}»" if p else "No se pudo crear el informe")
         self.copied.setToolTip(str(p) if p else "")     # (el nombre entero empujaba los botones de la fila)
         self.last_report = p
         QTimer.singleShot(6000, lambda: self.copied.setText(""))

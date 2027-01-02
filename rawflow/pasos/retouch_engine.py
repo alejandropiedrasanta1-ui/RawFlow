@@ -139,9 +139,50 @@ def _num(v, default: float) -> float:
         return default
 
 
+# (28-dic-2026) Arams 1.11 guarda sus preajustes de otra manera (su base de datos, versión 29): en vez de una lista con «Alpha1» de 0 a 100, un módulo por
+# nombre con «opacity» de 0 a 1 y «enabled». Los nombres de cada uno, según la tabla de equivalencias del propio Arams 1.11 (migrate_node_v1_to_v0, en su
+# app.asar); su motor sigue entendiendo los de siempre. Sin esto, el paso 5 se paraba: «el preajuste tiene un formato que no conozco».
+_DE_AHORA = {"Heal": {"opacity": "Alpha1", "Sensitivity": "Alpha1", "moles": "Alpha2"}, "Dodge Burn": {"opacity": "Alpha1", "Warmth": "Alpha2"},
+             "White Teeth": {"Whiteness": "Alpha1", "Brightness": "Alpha2"}}
+_COLOR_NEUTRO = ("Exposure", "Temperature", "Tint", "Contrast", "Saturation", "Blacks")
+
+
+def como_antes(preset: dict) -> dict:
+    """El preajuste con el formato de siempre (Arams 1.10), venga como venga."""
+    mods = preset.get("preset") if isinstance(preset, dict) else None
+    if not isinstance(mods, dict):
+        return preset
+    lista = []
+    for pid, mod in mods.items():
+        up = (mod or {}).get("User Params") if isinstance(mod, dict) else None
+        if not isinstance(up, dict):
+            raise EngineUnavailable("el preajuste tiene un formato que no conozco")
+        nombres, params = _DE_AHORA.get(pid, {"opacity": "Alpha1"}), {}
+        for k, v in up.items():
+            if k in nombres:
+                params[nombres[k]] = round(_num(v, 0.0) * 100, 4)
+            elif k not in ("enabled", "masksChain", "overrides"):
+                params[k] = v
+        for m in up.get("masksChain") or []:
+            quien = m.get("id") if isinstance(m, dict) else None
+            params[f"mask_{'not_' if isinstance(m, dict) and m.get('invert') else ''}{quien if quien in ('skin', 'eyes') else 'skin'}"] = True
+        puesto = bool(up.get("enabled"))
+        if pid == "Basic Color Correction":              # (no lleva «enabled»: cuenta si mueve algo)
+            b, ia = up.get("Basic") or {}, up.get("AI") or {}
+            puesto = any(_num(b.get(k), 0.0) for k in _COLOR_NEUTRO) or str(ia.get("Color Correction Mode") or "None") != "None"
+        elif pid == "Color Curves":
+            puesto = bool(up)
+        if puesto and any(_num((x or {}).get("opacity"), 1.0) != 1.0 for x in (up.get("overrides") or {}).values() if isinstance(x, dict)):
+            raise EngineUnavailable("el preajuste tiene ajustes por persona/género")
+        lista.append({"id": pid, "params": params, "selected": puesto})
+    return {**preset, "preset": lista}
+
+
 def build_plugins(preset: dict, settings: dict[str, str], installed: dict[str, Path]) -> list[dict]:
     """La cadena de plugins EXACTA que Arams manda a su motor al exportar en local con este preajuste
     (funciones Fr/wT/vT/zI/kI de Arams 1.10, caso sin caras ni ajustes por género)."""
+    nuevo = isinstance(preset, dict) and isinstance(preset.get("preset"), dict)
+    preset = como_antes(preset)
     if not isinstance(preset, dict) or not isinstance(preset.get("preset"), list):
         raise EngineUnavailable("el preajuste tiene un formato que no conozco")
     if preset.get("overrides"):
@@ -179,8 +220,8 @@ def build_plugins(preset: dict, settings: dict[str, str], installed: dict[str, P
             elif k == "Alpha2":
                 up["Alpha2"] = a2 * 0.01 if a2 else a2
         up.update(dict.fromkeys(MASKS, False))
-        if pid == "Heal":
-            up["moles"] = up.get("Alpha2", 0)
+        if pid == "Heal" and not nuevo:                    # (el motor de Arams 1.11 no lo quiere: «External Heal semantic moles is unsupported…
+            up["moles"] = up.get("Alpha2", 0)              # preserve native Alpha1/Alpha2 settings», y no retoca la foto)
         up["process_image"] = True
         up["splitProcessing"] = {"intensityGenderMale": 0, "intensityGenderFemale": 0, "intensityRest": 1}
         up["metadata"] = {"faces": []}
@@ -599,7 +640,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         env0.pop(v, None)
     lines: queue.Queue[tuple[int, str | None]] = queue.Queue()
     procs: list[subprocess.Popen] = []
-    early: collections.deque = collections.deque()   # avisos leídos mientras arrancaban los motores
+    early: collections.deque = collections.deque()   # avisos leídos mientras arrancaban los motores, y cuándo llegaron
     for old in WORK.glob("retouch4me-trabajo-*.json"):      # los de otra vez con más procesos: fuera
         old.unlink(missing_ok=True)
     for w, idx in enumerate(parts):
@@ -620,7 +661,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                     if should_stop():
                         break
                     continue
-                early.append(got)
+                early.append((*got, time.monotonic()))
                 if got[0] == w and (got[1] is None or got[1].startswith(("READY", "FATAL", "LOADERR"))):
                     break
 
@@ -648,7 +689,7 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
         """Segundos por foto de CADA proceso: media de las ya hechas en este evento (sin la primera, que lleva el
         arranque del motor), o lo típico con CINEMA mientras no hay datos. Con k procesos salen k a la vez."""
         d = durs[1:] or durs
-        return sum(d) / len(d) if d else 55.0
+        return max(0.1, sum(d) / len(d)) if d else 55.0
 
     # 15-dic-2026 (boda de 282 fotos, motores reiniciados a las 17:19 con 164 hechas): la barra iba con las fotos del
     # TRAMO (18 de 118 = 15 %) mientras la cuenta decía 182 de 282 (65 %); y el aviso de DaVinci TAPABA la cuenta en
@@ -722,11 +763,18 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                     except subprocess.TimeoutExpired:
                         p.kill()
                 raise RuntimeError("Cancelado.")
+            # primero, lo leído al arrancar. (1-ene-2027) Con la hora a la que llegó: si el primer motor acababa una foto mientras los otros cargaban, su «empiezo» y su
+            # «acabé» se leían juntos y salía «0 s por foto · quedan 0 s» (o una división por cero)
+            llego = None
             try:
-                w, line = early.popleft() if early else lines.get(timeout=1.0)   # primero lo leído al arrancar
+                if early:
+                    w, line, llego = early.popleft()
+                else:
+                    w, line = lines.get(timeout=1.0)
             except queue.Empty:
                 w, line = -1, ""
             now = time.monotonic()
+            llego = llego or now
             if can_grow and ready_n and now >= vram_t:
                 libre_mb = _gpu_free_mb()                   # (≈50 ms cada 10 s; solo si caben menos motores que el tope)
                 vram_t = now + GROW_EVERY_S
@@ -768,8 +816,10 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                 # vigilante: sin señal de NINGÚN motor mucho más de lo normal → cortar y reintentar las que faltan
                 if now - last_seen > (max(300.0, pace() * 6) if ok_n else 600.0):
                     stop_all()
-                    raise RuntimeError(f"El motor de Retouch4me dejó de avanzar ({ok_n} de {total}): "
-                                       "reintento con las que faltan.")
+                    msg = f"El motor de Retouch4me dejó de avanzar ({ok_n} de {total})"
+                    if can_restart:                         # (1-ene-2027) como el que se atasca dando señales: otro motor, sin gastar un intento del paso
+                        raise _Restart(msg + ".", progressed=ok_n >= FREE_RESTART_MIN_OK)
+                    raise RuntimeError(msg + ": reintento con las que faltan.")
                 busy = [min(0.95, (now - photo_t0[j]) / pace()) for j in range(k) if cur[j] >= 0]
                 if busy:                                    # barra suave dentro de cada foto (por tiempo)
                     progress((already + ok_n + sum(busy)) / all_n)
@@ -826,10 +876,10 @@ def _retouch_once(src: Path, dest: Path, log, should_stop, progress, preset: str
                         + (f" · {k} a la vez" if k > 1 else ""))
             elif kind == "START":
                 j = int(rest)
-                cur[w], photo_t0[w] = (parts[w][j] if 0 <= j < len(parts[w]) else -1), now
+                cur[w], photo_t0[w] = (parts[w][j] if 0 <= j < len(parts[w]) else -1), llego
             elif kind == "OK":
                 ok_n += 1
-                durs.append(now - photo_t0[w])
+                durs.append(llego - photo_t0[w])
                 if 0 <= w < k:
                     done_w[w] += 1
                     if durs[-1] > slowest[0] and 0 <= cur[w] < len(items):

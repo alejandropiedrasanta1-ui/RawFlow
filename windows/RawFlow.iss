@@ -11,7 +11,12 @@
 ; nada de esa carpeta que escoja, o disco diferente») Pregunta la carpeta (o el disco) y ahí va TODO: el programa y, en
 ; «Datos», los ajustes, los registros, las cuentas y la IA local con sus modelos. Lo que una RawFlow de antes tenía repartido
 ; lo trae al acabar «RawFlow.exe --mudar» (rawflow/carpeta.py). Se puede volver a pasar para cambiar de disco.
+; (28-dic-2026, «pule el instalador para que lo descargue») Con el programa puesto, la ventana baja la IA local (RawFlow.exe --poner-ia). En
+; silencio y con el asistente de Inno, no.
 ; Al desinstalar SOLO se borra lo de RawFlow, por su nombre: nunca la carpeta entera (podría haber algo tuyo dentro).
+; (28-dic-2026, el usuario: «que se instale en una carpeta con todo adentro sin excepciones y donde escoja; hazlo como Tráiler XV
+; automático») El mismo reparto: <carpeta>\Programa, \Datos, \EVENTOS y la marca RawFlow.casa. Se propone «C:\RawFlow» (antes, una carpeta
+; escondida en AppData, donde JPEGmini rechaza las fotos). Una instalada antes se actualiza donde está y con el .exe donde estaba.
 ; (24-dic-2026, el usuario: «hazlo así el instalador», con la captura del de Comprobantes) Abierto a mano, sale la ventana de
 ; windows\ventana: ella pregunta, vuelve a lanzar este mismo instalador en silencio con lo elegido y enseña por dónde va (InitializeSetup).
 ; En silencio (las actualizaciones de la propia RawFlow) todo sigue como siempre. Si esa ventana no se puede enseñar, o con /CLASICO=1,
@@ -54,7 +59,7 @@ VersionInfoProductTextVersion={#AppVer}
 VersionInfoCompany=Cinema Productions
 VersionInfoCopyright=© {#AppYear} Cinema Productions
 VersionInfoDescription=Instalador de {#AppName} {#AppVer}
-DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultDirName={code:CarpetaInicial}
 ; La carpeta se pregunta SIEMPRE, también al actualizar (sale la que ya tienes): así se cambia de disco. Las comprobaciones
 ; (USB, disco lleno, carpeta con otras cosas…) están en NextButtonClick; en silencio también se hacen.
 DisableDirPage=no
@@ -73,7 +78,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 SetupIconFile=..\rawflow\RawFlow.ico
-UninstallDisplayIcon={app}\RawFlow.exe
+UninstallDisplayIcon={code:Programa}\RawFlow.exe
+UninstallFilesDir={code:Programa}
 UninstallDisplayName={#AppName}
 ; Oscuro como RawFlow (siempre, aunque Windows esté en claro), sin rayas entre zonas. (9-dic-2026) Con el negro de la
 ; app (theme.BG) en vez del gris de Inno, también en la barra de título y en el desinstalador.
@@ -93,7 +99,7 @@ CloseApplications=yes
 ; (9-dic-2026) avisa a Windows de que cambió el icono: el Escritorio, Inicio y la barra de tareas dejan el viejo
 ChangesAssociations=yes
 RestartApplications=no
-SetupLogging=yes
+; Sin SetupLogging (31-dic-2026): dejaba «Setup Log….txt» en la temporal de Windows, fuera de la carpeta. La ventana pide el suyo con /LOG y lo guarda en «Datos».
 ; (9-dic-2026) Sin RedirectionGuard: este instalador no pide permisos de administrador, así que esa protección no
 ; evita nada aquí, y Inno 6.7 se la pasaba a la RawFlow que abre al terminar (la de cada actualización automática) y a
 ; los programas que ella abre (DxO, Bridge…): no podían seguir los enlaces y uniones de carpetas hechos sin permisos de
@@ -108,14 +114,14 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Messages]
 SetupWindowTitle=Instalar %1
 WelcomeLabel1=Bienvenido a [name/ver]
-WelcomeLabel2=RawFlow lleva tus fotos de la memoria a la entrega: copia, revela, aparta las malas, edita, retoca, da el ajuste final, hace la presentación y aligera las fotos.%n%nTú eliges la carpeta o el disco, y ahí va todo: el programa, la IA, los ajustes y los registros. Nada queda fuera.%n%nSe instala solo para tu usuario, sin permisos de administrador y sin internet. Tus eventos y tus fotos no se tocan.
+WelcomeLabel2=RawFlow lleva tus fotos de la memoria a la entrega: copia, revela, aparta las malas, edita, retoca, da el ajuste final, hace la presentación y aligera las fotos.%n%nTú eliges la carpeta o el disco, y ahí va todo: el programa, la IA, los ajustes, los registros y tus eventos. Nada queda fuera.%n%nSe instala solo para tu usuario, sin permisos de administrador y sin internet. Tus eventos y tus fotos no se tocan.
 FinishedHeadingLabel=RawFlow está listo
 FinishedLabelNoIcons=[name/ver] quedó instalado.%n%nLos programas que usa (DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar, CineSlide y JPEGmini) se instalan aparte, cada uno con su licencia; RawFlow los encuentra solo.
 FinishedLabel=[name/ver] quedó instalado. Lo abres desde el menú Inicio o el Escritorio.%n%nLos programas que usa (DxO PureRAW, Imagen AI, Adobe Bridge, Retouch4me, Luminar, CineSlide y JPEGmini) se instalan aparte, cada uno con su licencia; RawFlow los encuentra solo.
 ConfirmUninstall=¿Quitar RawFlow de este equipo?%n%nTus eventos y tus fotos NO se borran.
 WizardSelectDir=¿Dónde quieres RawFlow?
 SelectDirDesc=Todo va en esta carpeta. Nada queda fuera.
-SelectDirLabel3=Aquí van el programa, la IA con sus modelos, los ajustes, el historial y los registros.
+SelectDirLabel3=Aquí van el programa, la IA con sus modelos, los ajustes, los registros y las fotos de cada evento (en «EVENTOS»).
 SelectDirBrowseLabel=Elige un disco de la lista, o pulsa Examinar para otra carpeta.
 DiskSpaceGBLabel=El programa ocupa [gb] GB; la IA local, si la tienes, 25 GB más.
 DiskSpaceMBLabel=El programa ocupa [mb] MB; la IA local, si la tienes, 25 GB más.
@@ -151,10 +157,12 @@ Name: "desktopicon"; Description: "Crear un icono de RawFlow en el Escritorio"
 [Dirs]
 ; Con esta carpeta RawFlow sabe que todo lo suyo va aquí (carpeta.raiz). Al desinstalar se pregunta si borrarla.
 Name: "{app}\Datos"; Flags: uninsneveruninstall
+; Las fotos de cada evento. Al desinstalar se quita solo si está vacía.
+Name: "{app}\EVENTOS"; Flags: uninsneveruninstall; Check: ALaVista
 
 [InstallDelete]
 ; La versión anterior: se instala siempre en limpio.
-Type: filesandordirs; Name: "{app}\_internal"; Check: EsDeRawFlow
+Type: filesandordirs; Name: "{code:Programa}\_internal"; Check: EsDeRawFlow
 ; Restos de la instalación antigua (Python + .venv), solo en su carpeta de siempre: en otra, «tools» o «README.md» serían tuyos.
 Type: filesandordirs; Name: "{app}\.venv"; Check: EsLaDeSiempre
 Type: filesandordirs; Name: "{app}\rawflow"; Check: EsLaDeSiempre
@@ -168,26 +176,26 @@ Type: files; Name: "{app}\README.md"; Check: EsLaDeSiempre
 ; La ventana, la primera: sale sola antes de instalar nada, y en un paquete comprimido de una pieza lo de delante es lo que sale deprisa
 Source: "{#Ventana}"; Flags: dontcopy noencryption
 ; (sin «Datos»: si alguien abre el RawFlow.exe recién compilado, lo que deje ahí no es para nadie)
-Source: "{#Origen}\*"; DestDir: "{app}"; Excludes: "\Datos"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Origen}\*"; DestDir: "{code:Programa}"; Excludes: "\Datos"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 #ifndef PRUEBA
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\RawFlow.exe"; WorkingDir: "{app}"; Comment: "Del RAW a la entrega"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\RawFlow.exe"; WorkingDir: "{app}"; Comment: "Del RAW a la entrega"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppName}"; Filename: "{code:Programa}\RawFlow.exe"; WorkingDir: "{code:Programa}"; Comment: "Del RAW a la entrega"
+Name: "{autodesktop}\{#AppName}"; Filename: "{code:Programa}\RawFlow.exe"; WorkingDir: "{code:Programa}"; Comment: "Del RAW a la entrega"; Tasks: desktopicon
 
 [Run]
 ; (9-dic-2026) la caché de iconos de Windows, renovada: si no, los accesos directos seguían con el icono viejo
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden waituntilterminated skipifdoesntexist
-Filename: "{app}\RawFlow.exe"; Description: "Abrir RawFlow ahora"; Flags: nowait postinstall skipifsilent
+Filename: "{code:Programa}\RawFlow.exe"; Description: "Abrir RawFlow ahora"; Flags: nowait postinstall skipifsilent
 ; Actualización desde la propia RawFlow (instalador en silencio): al terminar se vuelve a abrir sola. (23-dic-2026) Con /ABRIR=0, no:
 ; al abrirse cierra Retouch4me, Bridge o Imagen, y podía haber fotos procesándose fuera de ella.
-Filename: "{app}\RawFlow.exe"; Flags: nowait; Check: AbrirAlAcabar
+Filename: "{code:Programa}\RawFlow.exe"; Flags: nowait; Check: AbrirAlAcabar
 #endif
 
 [UninstallDelete]
 ; SOLO lo de RawFlow, por su nombre. Nunca «{app}» entera: la carpeta la elige la persona y puede tener dentro cosas suyas.
-; «Datos» (ajustes, IA…) solo si dice que sí: CurUninstallStepChanged.
-Type: filesandordirs; Name: "{app}\_internal"
+; «Datos» (ajustes, IA…) solo si dice que sí: CurUninstallStepChanged. «EVENTOS» (sus fotos), jamás.
+Type: filesandordirs; Name: "{code:Programa}\_internal"
 Type: filesandordirs; Name: "{app}\Datos\temporal"
 
 [Code]
@@ -207,7 +215,7 @@ var
   Nota: TNewStaticText;
   Barra: TOutputProgressWizardPage;
   Fuera: Int64;            // lo que RawFlow tiene hoy fuera de su carpeta (-1 = aún sin medir: son miles de archivos, se mide una vez)
-  EnPrevia: Int64;         // y lo que hay en «Datos» de la carpeta que ya tiene
+  EnPrevia: Int64;         // y lo que hay en la carpeta que ya tiene: «Datos», los eventos y los informes
   QuitarDatos: Boolean;
   Dicho: Integer;          // por dónde va la copia (0 a 1000), lo último que se le contó a la ventana
 
@@ -307,15 +315,54 @@ begin
   Result := ExpandConstant('{localappdata}\Programs\{#AppName}');
 end;
 
+// ¿Está dentro de una carpeta escondida o de sistema? Ahí JPEGmini rechaza las fotos (leído en su programa: AppData, ProgramData, Archivos
+// de programa y Windows), y los eventos no se encontrarían. Lo mismo en carpeta.py (_de_windows) y en Equipo.cs (DeWindows).
+function DeWindows(const Dir: String): Boolean;
+var
+  D: String;
+begin
+  D := Lowercase(AddBackslash(Dir));
+  Result := (Pos(Lowercase(AddBackslash(GetEnv('LOCALAPPDATA'))), D) = 1) or (Pos(Lowercase(AddBackslash(GetEnv('APPDATA'))), D) = 1) or
+    (Pos(Lowercase(AddBackslash(GetEnv('USERPROFILE'))) + 'appdata\', D) = 1) or (Pos(Lowercase(AddBackslash(GetEnv('ProgramData'))), D) = 1) or
+    (Pos(Lowercase(AddBackslash(ExpandConstant('{commonpf32}'))), D) = 1) or (Pos(Lowercase(AddBackslash(ExpandConstant('{commonpf64}'))), D) = 1) or
+    (Pos(Lowercase(AddBackslash(ExpandConstant('{win}'))), D) = 1);
+end;
+
+function ALaVista(): Boolean;
+begin
+  Result := not DeWindows(ExpandConstant('{app}'));
+end;
+
+// Lo que se propone la primera vez: «C:\RawFlow», a la vista. Si Windows no deja escribir en C:\ (equipos de empresa), la de antes.
+function CarpetaInicial(Param: String): String;
+begin
+  Result := ExpandConstant('{sd}\{#AppName}');
+  if not DirExists(Result) then
+    if CreateDir(Result) then
+      RemoveDir(Result)
+    else
+      Result := LaDeSiempre;
+end;
+
+// Dónde va el programa: en «Programa», dentro de la carpeta elegida. Si ahí ya hay una RawFlow de las de antes (hasta la 5.46), suelto, como
+// estaba: cambiar el .exe de sitio rompería lo que la persona tenga anclado a la barra de tareas.
+function Programa(Param: String): String;
+begin
+  Result := ExpandConstant('{app}');
+  if not FileExists(Result + '\RawFlow.exe') and not FileExists(Result + '\unins000.exe') then
+    Result := Result + '\Programa';
+end;
+
 function EsLaDeSiempre(): Boolean;
 begin
   Result := CompareText(ExpandConstant('{app}'), LaDeSiempre) = 0;
 end;
 
-// ¿Esa carpeta ya es de RawFlow? (su programa, o sus datos si se desinstaló sin borrarlos)
+// ¿Esa carpeta ya es de RawFlow? (su programa, su marca, o sus datos si se desinstaló sin borrarlos)
 function TieneRawFlow(const Dir: String): Boolean;
 begin
   Result := (FileExists(Dir + '\RawFlow.exe') and DirExists(Dir + '\_internal')) or
+    FileExists(Dir + '\Programa\RawFlow.exe') or FileExists(Dir + '\RawFlow.casa') or
     FileExists(Dir + '\Datos\ajustes.ini') or
     ((CarpetaPrevia <> '') and (CompareText(Dir, CarpetaPrevia) = 0));
 end;
@@ -368,16 +415,16 @@ begin
   Aqui := ExtractFileDrive(Dir);
   if Fuera < 0 then
 #ifdef PRUEBA
-    Fuera := Pesa(GetEnv('LOCALAPPDATA') + '\RawFlow') + Pesa(GetEnv('APPDATA') + '\RawFlow');
+    Fuera := Pesa(GetEnv('LOCALAPPDATA') + '\RawFlow') + Pesa(GetEnv('APPDATA') + '\RawFlow') + Pesa(GetEnv('USERPROFILE') + '\Pictures\Catálogos Luminar RawFlow');
 #else
-    Fuera := Pesa(ExpandConstant('{localappdata}\RawFlow')) + Pesa(ExpandConstant('{userappdata}\RawFlow'));
+    Fuera := Pesa(ExpandConstant('{localappdata}\RawFlow')) + Pesa(ExpandConstant('{userappdata}\RawFlow')) + Pesa(GetEnv('USERPROFILE') + '\Pictures\Catálogos Luminar RawFlow');
 #endif
   Result := 0;
   if CompareText(ExtractFileDrive(ExpandConstant('{localappdata}')), Aqui) <> 0 then
     Result := Fuera;
   if (CarpetaPrevia <> '') and (CompareText(ExtractFileDrive(CarpetaPrevia), Aqui) <> 0) then begin
     if EnPrevia < 0 then
-      EnPrevia := Pesa(CarpetaPrevia + '\Datos');
+      EnPrevia := Pesa(CarpetaPrevia + '\Datos') + Pesa(CarpetaPrevia + '\EVENTOS') + Pesa(CarpetaPrevia + '\Informes');
     Result := Result + EnPrevia;
   end;
 end;
@@ -389,6 +436,16 @@ begin
 end;
 
 // Por qué no vale una carpeta ('' = vale). La ventana mira lo mismo antes (PorQueNo, en windows\ventana\Equipo.cs): un cambio aquí, también allí.
+// Carpetas que Dropbox, iCloud o Google Drive suben a internet (lo mismo en windows\ventana\Equipo.cs, NUBE)
+function EnLaNube(const Dir: String): Boolean;
+var
+  D: String;
+begin
+  D := Lowercase(AddBackslash(Dir));
+  Result := (Pos('\dropbox\', D) > 0) or (Pos('\dropbox (', D) > 0) or (Pos('\iclouddrive\', D) > 0) or (Pos('\icloud drive\', D) > 0) or
+    (Pos('\google drive\', D) > 0) or (Pos('\mi unidad\', D) > 0) or (Pos('\my drive\', D) > 0);
+end;
+
 function PorQueNo(const Dir: String): String;
 var
   Raiz, Nombre, Sistema, F: String;
@@ -401,7 +458,11 @@ begin
   if Dentro(Dir, CarpetaPrevia) then
     Result := 'Esa carpeta está dentro de la que ya tiene RawFlow. Elige otra.'
   else if (CompareText(Dir, CarpetaPrevia) <> 0) and (Dentro(Dir, GetEnv('OneDrive')) or Dentro(Dir, GetEnv('OneDriveConsumer')) or Dentro(Dir, GetEnv('OneDriveCommercial'))) then
-    Result := 'Ahí OneDrive lo subiría todo a internet. Elige otra carpeta.';
+    Result := 'Ahí OneDrive lo subiría todo a internet. Elige otra carpeta.'
+  else if (CompareText(Dir, CarpetaPrevia) <> 0) and EnLaNube(Dir) then
+    Result := 'Esa carpeta se sube sola a internet. Elige otra.'
+  else if DeWindows(Dir) and not TieneRawFlow(Dir) and (CompareText(Dir, LaDeSiempre) <> 0) then
+    Result := 'Esa carpeta es de Windows y está escondida: JPEGmini no acepta fotos de ahí. Elige otra, como «' + Raiz + '{#AppName}».';
   if Result <> '' then
     Exit;
   if Length(Dir) > MaxRuta then begin
@@ -447,12 +508,12 @@ begin
   if (VersionPrevia = '') and (Fuera = 0) then
     Exit;
   if (CarpetaPrevia <> '') and (CompareText(RemoveBackslashUnlessRoot(Dir), CarpetaPrevia) <> 0) then
-    Nota.Caption := 'RawFlow se muda a esta carpeta y se quita de «' + CarpetaPrevia + '».'
+    Nota.Caption := 'RawFlow se muda a esta carpeta, con todo lo suyo, y se quita de «' + CarpetaPrevia + '».'
   else if VersionPrevia <> '' then
     Nota.Caption := 'Es donde ya lo tienes. Si eliges otra, RawFlow se muda entero.';
   N := PorTraer(Dir);
   if N > GB then
-    Nota.Caption := Nota.Caption + ' Hay que traer ' + EnGB(N) + ' (la IA y sus modelos): tarda unos minutos.';
+    Nota.Caption := Nota.Caption + ' Hay que traer ' + EnGB(N) + ' (la IA, sus modelos y los eventos): tarda unos minutos.';
 end;
 
 procedure EligeDisco(Sender: TObject);
@@ -497,10 +558,8 @@ begin
        ((CompareText(Sistema, 'NTFS') = 0) or (CompareText(Sistema, 'ReFS') = 0)) and GetSpaceOnDisk64(Raiz, Libre, Total) then begin
       if Nombre = '' then
         Nombre := 'Disco local';
-      Propone := Raiz + '{#AppName}';
-      if CompareText(ExtractFileDrive(LaDeSiempre), Chr(65 + I) + ':') = 0 then
-        Propone := LaDeSiempre;
-      if (CarpetaPrevia <> '') and (CompareText(ExtractFileDrive(CarpetaPrevia), Chr(65 + I) + ':') = 0) then
+      Propone := Raiz + '{#AppName}';                                    // (si está en la escondida de antes, se propone sacarla de ahí)
+      if (CarpetaPrevia <> '') and not DeWindows(CarpetaPrevia) and (CompareText(ExtractFileDrive(CarpetaPrevia), Chr(65 + I) + ':') = 0) then
         Propone := CarpetaPrevia;
       Raices.Add(Propone);
       Discos.Items.Add(Chr(65 + I) + ':   ' + Nombre + '  ·  ' + EnGB(Libre) + ' libres de ' + EnGB(Total));
@@ -590,6 +649,8 @@ begin
     CarpetaPrevia := '';
   Barra := CreateOutputProgressPage('Trayendo lo que ya tienes', 'RawFlow junta aquí la IA, los ajustes y los registros que estaban repartidos por el equipo.');
   PonDiscos;
+  if not WizardSilent and (CarpetaPrevia <> '') and DeWindows(CarpetaPrevia) then
+    WizardForm.DirEdit.Text := ExpandConstant('{sd}\{#AppName}');
   if VersionPrevia = '' then
     Exit;
   if VersionPrevia = '{#AppVer}' then begin
@@ -605,8 +666,8 @@ begin
   end;
   WizardForm.WelcomeLabel1.Caption := Titulo;
   WizardForm.WelcomeLabel2.Caption := Texto + NL2 +
-    'Ahora eliges la carpeta o el disco donde va todo: el programa, la IA, los ajustes y los registros. Lo que ya tienes se trae ahí solo.' + NL2 +
-    'Tus eventos y tus fotos se quedan como están, y los accesos directos también.';
+    'Ahora eliges la carpeta o el disco donde va todo: el programa, la IA, los ajustes, los registros y los eventos. Lo que ya tienes se trae ahí solo.' + NL2 +
+    'Los eventos que tengas en el Escritorio se quedan como están, y los accesos directos también.';
 end;
 
 // Al actualizar no se pregunta otra vez por los accesos directos: se quedan como el usuario los eligió.
@@ -709,7 +770,7 @@ begin
     Barra.Show;
   end;
   try
-    if not Exec(ExpandConstant('{app}\RawFlow.exe'), Args, '', SW_HIDE, ewNoWait, R) then
+    if not Exec(Programa('') + '\RawFlow.exe', Args, '', SW_HIDE, ewNoWait, R) then
       Texto := 'RawFlow no arrancó (' + SysErrorMessage(R) + ')'
     else begin
       Antes := '';
@@ -748,9 +809,17 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  L: TArrayOfString;
 begin
-  if CurStep = ssPostInstall then
-    Mudar;
+  if CurStep <> ssPostInstall then
+    Exit;
+  // La marca: esta carpeta es de RawFlow, aunque se desinstale y solo queden tus eventos (al volver a instalar, se reconoce)
+  SetArrayLength(L, 2);
+  L[0] := 'Esta carpeta es de RawFlow. Dentro va todo: el programa, los datos y las fotos de cada evento (en «EVENTOS»).';
+  L[1] := 'Puedes moverla entera a otro sitio. No borres este archivo.';
+  SaveStringsToUTF8File(ExpandConstant('{app}\RawFlow.casa'), L, False);
+  Mudar;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -761,9 +830,30 @@ begin
   Result := UninstallSilent or (RawFlowAbierta('contar') = 0) or SiCerrar('quitarlo');
   D := ExpandConstant('{app}\Datos');
   QuitarDatos := Result and DirExists(D) and (UninstallSilent = False) and
-    (MsgBox('¿Borrar también los datos de RawFlow?' + NL2 + 'Son los ajustes, el historial, los registros, las cuentas y la IA local con sus modelos (' +
+    (MsgBox('¿Borrar también los datos de RawFlow?' + NL2 + 'Son los ajustes, el historial, los registros, las cuentas, los catálogos de Luminar y la IA local con sus modelos (' +
       EnGB(Pesa(D)) + '). Si piensas volver a instalarlo, di que no: los encontrará en «' + ExpandConstant('{app}') + '».' + NL2 +
       'Tus eventos y tus fotos no se tocan.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
+end;
+
+// Lo único que RawFlow deja en Bridge: su preajuste de exportación (rawflow\pasos\bridge_directo.py). (31-dic-2026)
+procedure QuitarDeBridge;
+var
+  F: TFindRec;
+  B: String;
+begin
+#ifdef PRUEBA
+  B := GetEnv('APPDATA') + '\Adobe\';
+#else
+  B := ExpandConstant('{userappdata}\Adobe\');
+#endif
+  if FindFirst(B + 'Bridge *', F) then
+    try
+      repeat
+        DeleteFile(B + F.Name + '\ExportPreset\RawFlow.xml');
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -771,9 +861,27 @@ begin
   if CurUninstallStep = usUninstall then
     RawFlowAbierta('cerrar')
   else if CurUninstallStep = usPostUninstall then begin
+    QuitarDeBridge;
     if QuitarDatos then
       DelTree(ExpandConstant('{app}\Datos'), True, True, True);
+    RemoveDir(ExpandConstant('{app}\Programa'));                       // (30-dic-2026: al reinstalar, Inno olvida que la creó él, y se quedaba vacía)
     RemoveDir(ExpandConstant('{app}\Datos'));                          // (RemoveDir solo quita carpetas vacías)
+    RemoveDir(ExpandConstant('{app}\EVENTOS'));
+    RemoveDir(ExpandConstant('{app}\Informes'));
+    if not DirExists(ExpandConstant('{app}\Datos')) and not DirExists(ExpandConstant('{app}\EVENTOS')) and not DirExists(ExpandConstant('{app}\Informes')) then
+      DeleteFile(ExpandConstant('{app}\RawFlow.casa'));
     RemoveDir(ExpandConstant('{app}'));
   end;
+end;
+
+// (31-dic-2026) El desinstalador trabaja desde una copia suya en la temporal («is-…-uninstall.tmp», 5 MB) que, sin permisos de administrador, Inno no puede
+// borrar: quedaba una por cada vez. Al salir, se borra desde fuera, y solo si es esa carpeta.
+procedure DeinitializeUninstall();
+var
+  D: String;
+  R: Integer;
+begin
+  D := ExtractFileDir(ParamStr(0));
+  if (Pos('\is-', Lowercase(D)) > 0) and (Copy(Lowercase(D), Length(D) - 13, 14) = '-uninstall.tmp') and (Pos('"', D) = 0) then
+    Exec(ExpandConstant('{cmd}'), '/d /c ping -n 4 127.0.0.1 >nul & rd /s /q "' + D + '"', ExpandConstant('{win}'), SW_HIDE, ewNoWait, R);
 end;

@@ -32,7 +32,6 @@ CONHOST = r"C:\Windows\System32\conhost.exe"           # --headless: PowerShell 
 #   MÁQUINA VIRTUAL (solo en el Mac)/    ISO de Windows 11, RawFlow-X-Windows-codigo.zip, Python para Windows
 # Desde 4.26 la máquina virtual NO está en «Instaladores» (ahí solo quedan los instaladores): está en
 # PROGRAMA/MAQUINA VIRTUAL MAC (junto al código). Se sigue entendiendo el sitio de antes.
-MAC_DIR = "MAC"
 WIN_DIR = "WINDOWS"
 PROGRAMS_DIR = "Programas para Windows"
 VM_DIR = "MÁQUINA VIRTUAL (solo en el Mac)"
@@ -460,54 +459,6 @@ if ($LASTEXITCODE -eq 0) {{ 'SUBIDO' }} else {{ 'ERROR_SUBIDA ' + $LASTEXITCODE 
         srv.close()
 
 
-def guest_screenshot(vm: str, local: Path) -> bool:
-    """Foto de la pantalla de Windows tomada DENTRO de la sesión del usuario (sirve aunque la pantalla del Mac esté
-    apagada o la ventana de UTM oculta) y traída al Mac."""
-    remote = STAGE + "\\captura.png"
-    cap = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
-           "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
-           "$i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; "
-           "$g = [System.Drawing.Graphics]::FromImage($i); "
-           "$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $i.Size); "
-           f"$i.Save('{remote}', [System.Drawing.Imaging.ImageFormat]::Png)")
-    import base64
-    enc = base64.b64encode(cap.encode("utf-16-le")).decode()
-    ps(vm, f"Remove-Item '{remote}' -ErrorAction SilentlyContinue")
-    open_in_session(vm, CONHOST, "--headless powershell.exe " + f"-NoProfile -WindowStyle Hidden -EncodedCommand {enc}")
-    for _ in range(30):
-        time.sleep(1)
-        rc, out = ps(vm, f"if (Test-Path '{remote}') {{ (Get-Item '{remote}').Length }} else {{ 0 }}", 60)
-        import re
-        m = re.search(r"^(\d+)", out.strip())
-        if m and int(m.group(1)) > 1000:
-            break
-    r = _utm(["file", "pull", vm, remote], timeout=300)
-    if r.returncode != 0 or len(r.stdout) < 1000:
-        return False
-    Path(local).write_bytes(r.stdout)
-    return True
-
-
-def guest_keys(vm: str, keys: str) -> None:
-    """Pulsa teclas en la sesión de Windows (formato SendKeys: '{ESC}', '%{F4}'…)."""
-    import base64
-    k = keys.replace("'", "''")
-    enc = base64.b64encode(("Add-Type -AssemblyName System.Windows.Forms; "
-                            f"[System.Windows.Forms.SendKeys]::SendWait('{k}')").encode("utf-16-le")).decode()
-    open_in_session(vm, CONHOST, "--headless powershell.exe " + f"-NoProfile -WindowStyle Hidden -EncodedCommand {enc}")
-    time.sleep(3)
-
-
-def guest_front(vm: str, title: str) -> None:
-    """Trae al frente, en la sesión de Windows, la ventana cuyo título empieza por `title` (cierra el menú Inicio)."""
-    import base64
-    t = title.replace("'", "''")
-    enc = base64.b64encode((f"$w = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 300; "
-                            f"$null = $w.AppActivate('{t}')").encode("utf-16-le")).decode()
-    open_in_session(vm, CONHOST, "--headless powershell.exe " + f"-NoProfile -WindowStyle Hidden -EncodedCommand {enc}")
-    time.sleep(3)
-
-
 def _install_cineslide(vm: str, exe: str, args: list[str], log: Log, minutes: int = 30) -> str:
     """El instalador de CineSlide instala (y precalienta sus plantillas) en silencio, pero al final espera un clic en
     una ventana que como el sistema no se ve: se da por terminado cuando CineSlide está entero y su precalentado acabó,
@@ -531,29 +482,6 @@ if (-not $p) {{ 'FIN ' + $ok }} elseif ($ok -and $pre) {{ Start-Sleep 5; $p | St
         if "FIN False" in out:
             return "el instalador terminó sin instalar CineSlide"
     return "el instalador no terminó a tiempo"
-
-
-def update_rawflow(vm: str, log: Log = print, root: Path | None = None) -> str:
-    """Pone en C:\\RawFlow la última versión del código de RawFlow para Windows (conserva su entorno .venv)."""
-    root = root or installers_root()
-    p = plan(root)
-    if not p["rawflow"]:
-        return "falta el zip de RawFlow para Windows"
-    srv = Servidor(root)
-    stage = STAGE + "\\upd-" + time.strftime("%Y%m%d-%H%M%S")
-    try:
-        ps(vm, f"New-Item -ItemType Directory -Force -Path '{stage}' | Out-Null")
-        push(vm, p["rawflow"], f"{stage}\\{p['rawflow'].name}", log, server=srv)
-        top = zipfile.ZipFile(p["rawflow"]).namelist()[0].split("/")[0]
-        rc, out = ps(vm, f"""
-Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object {{ $_.CommandLine -like '*RawFlow.py*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}
-Expand-Archive -Force '{stage}\\{p['rawflow'].name}' '{stage}\\rf'
-robocopy '{stage}\\rf\\{top}' '{APPDIR}' /E /XD .venv /NFL /NDL /NJH /NJS | Out-Null
-'ACTUALIZADO'
-""", 600)
-        return "ok" if "ACTUALIZADO" in out else out.strip()[-200:]
-    finally:
-        srv.close()
 
 
 # --------------------------------------------------------------------------- instaladores bajados en Windows → Mac

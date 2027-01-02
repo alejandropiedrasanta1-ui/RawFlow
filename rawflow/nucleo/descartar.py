@@ -56,6 +56,7 @@ class CullWorker(QThread):
     finished_cull = Signal(dict, str)
     begin = Signal(int, str)            # (7-dic-2026) cuántas fotos y de qué carpeta, para la animación
     seen = Signal(str, bytes, list)     # una foto ya mirada: nombre, miniatura JPEG y sus caras [(x, y, w, h) de 0 a 1]
+    grande = Signal(str, bytes, list)   # (1-ene-2027) lo mismo, para verla en grande: una cada GRANDE_CADA s, no todas
 
     def __init__(self, dropped: dict[str, list[str]], parent=None):
         super().__init__(parent)
@@ -109,6 +110,7 @@ class CullWorker(QThread):
             self._hook_off()
 
     THUMB = 420                         # px del lado mayor de la miniatura (la foto grande de la animación)
+    GRANDE, GRANDE_CADA = 1100, 1.2     # la de la interfaz nueva ocupa media pantalla: con 420 se veía blanda (y todas a 1100 serían cientos de MB)
 
     def _hook_on(self, motor: str) -> None:
         """Windows: el análisis ya abre cada foto; aquí se saca una miniatura de ella (sin leerla otra vez)."""
@@ -116,15 +118,23 @@ class CullWorker(QThread):
             return
         from rawflow import seleccion_win as W
 
-        def hook(path, img, caras):
+        ult = [0.0]
+
+        def mini(img, lado: int) -> bytes:
             import cv2
             h, w = img.shape[:2]
-            k = self.THUMB / max(h, w)
-            small = cv2.resize(img, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA)
+            k = min(1.0, lado / max(h, w))
+            small = cv2.resize(img, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA) if k < 1 else img
             ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            return buf.tobytes() if ok else b""
+
+        def hook(path, img, caras):
             boxes = [(float(c.get("x", 0)), float(c.get("y", 0)), float(c.get("w", 0)), float(c.get("h", 0)))
                      for c in caras]
-            self.seen.emit(Path(path).name, buf.tobytes() if ok else b"", boxes)
+            if time.monotonic() - ult[0] >= self.GRANDE_CADA:
+                ult[0] = time.monotonic()
+                self.grande.emit(Path(path).name, mini(img, self.GRANDE), boxes)
+            self.seen.emit(Path(path).name, mini(img, self.THUMB), boxes)
 
         W.ON_IMAGE[0] = hook
 

@@ -58,6 +58,7 @@ class CullView(QWidget):
         self.order: list[str] = []
         self.shown: list[tuple[str, QImage, list, float]] = []   # (nombre, imagen, caras, cuándo se enseñó)
         self.pending: tuple[str, bytes, list] | None = None
+        self.grande: tuple[str, bytes, list] | None = None      # (1-ene-2027) la última, a buen tamaño: la de la interfaz nueva (isla_criba)
         self.last_show = 0.0
         self.why: dict[str, str] = {}
         self.parade: list[str] = []
@@ -83,6 +84,10 @@ class CullView(QWidget):
         self.done = max(self.done, len(self.order))
         self.pending = (name, jpg, list(faces))
         self._run()
+
+    def pon_grande(self, name: str, jpg: bytes, faces: list) -> None:
+        if self.phase == "scan" and jpg:
+            self.grande = (name, jpg, list(faces))
 
     def set_progress(self, f: float) -> None:
         if self.phase == "scan" and self.total:
@@ -118,7 +123,7 @@ class CullView(QWidget):
         if self.phase == "scan":
             return True                                  # (llegan fotos y la línea las recorre)
         if self.phase == "result":
-            return now - self.t_result < self._parade_len() + 0.4
+            return now - self.t_result < self._parade_len() + (1.3 if T.NUEVA else 0.4)      # (en la nueva, el ✓ se dibuja al final)
         return False
 
     def _parade_len(self) -> float:
@@ -361,6 +366,17 @@ class CullView(QWidget):
                 p.drawText(QRectF(W / 2 - bw / 2, r.bottom() + 10, bw, 66),
                            Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap, name + "\n" + why[:90])
                 p.restore()
+        elif T.NUEVA and not self.err:                   # al final: en el centro, el ✓ que se dibuja y lo que quedó
+            from rawflow.ui import isla_motion as mo
+            s = t - self._parade_len() if not T.reduce_motion() else 9.0
+            mo.sello(p, W / 2, cy - 14, s, min(46.0, H * .12), queda=True)
+            if s > .3:
+                p.setOpacity(_ease((s - .3) / .4))
+                p.setFont(self._font(15, QFont.Weight.Medium))
+                p.setPen(QColor(T.MUTED))
+                p.drawText(QRectF(W / 2 - 200, cy + H * .15 + 8 * (1 - p.opacity()), 400, 26), Qt.AlignmentFlag.AlignHCenter,
+                           f"{self.n_bad:,} en «Descartadas»" if self.n_bad else "Todas buenas")
+                p.setOpacity(1.0)
         elif t >= self._parade_len() or not n:           # al final: en el centro, el resumen
             p.setFont(self._font(22, QFont.Weight.Bold))
             p.setPen(QColor(T.TEXT if not self.err else T.WARN))

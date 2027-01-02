@@ -358,7 +358,9 @@ def momentos(fotos: list[Path], should_stop: Callable[[], bool] = lambda: False)
         ent, sal = tmp / "fotos.txt", tmp / "momentos.json"
         errf = open(tmp / "error.txt", "wb")       # (21-dic-2026) su error, para el registro (antes se tiraba)
         ent.write_text("\n".join(str(p) for p in fotos) + "\n", encoding="utf-8")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        # (31-dic-2026, evento real con el Tráiler trabajando a la vez) Con prioridad baja, lo que tarda 6 s tardó 173, a 7 del límite: sin etiquetas. Es lo último del
+        # evento y ya no compite con ningún paso: prioridad normal, y más margen
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         from rawflow import carpeta
         env = dict(carpeta.entorno(), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONIOENCODING="utf-8")
         pesos = _PKG / "modelos" / "lugar_clip.json"      # (un ayudante de una versión de antes, en el Mac, no conoce «--lugar» y fallaba todo)
@@ -371,7 +373,7 @@ def momentos(fotos: list[Path], should_stop: Callable[[], bool] = lambda: False)
                              + (["--cpu"] if os.environ.get("RAWFLOW_IA_CPU") == "1" else []),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errf, env=env,
                              creationflags=flags)
-        lim = 180 + 0.5 * len(fotos)
+        lim = 420 + 0.5 * len(fotos)
         fin = time.monotonic() + lim
         while p.poll() is None:
             if should_stop() or time.monotonic() > fin:

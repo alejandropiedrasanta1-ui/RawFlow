@@ -923,12 +923,18 @@ class Camino(QWidget):
 class Tiempo(_Vivo, QWidget):
     """Lo que tarda un paso, en su sitio de la noche: empieza donde acabó el anterior, así que las ocho filas juntas bajan en escalera y se ve
     de un vistazo quién se la lleva (en lima). Sin memoria puesta, nada."""
+    ANCHO, MINIMO = 330, 110             # (1-ene-2027) en la pantalla de un Mac pequeño se encoge; fija, la página se salía por la derecha
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(330, 22)
+        self.setFixedHeight(22)
+        self.setMinimumWidth(self.MINIMO)
+        self.setMaximumWidth(self.ANCHO)
         self._de = self._k = self._ve = self._parte = 0.0
         self._texto, self._gordo = "", False
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.ANCHO, 22)
 
     def text(self) -> str:
         return self._texto

@@ -16,6 +16,7 @@
 //   --instalador <exe> --version 5.45 --nombre RawFlow --ficha <clave del registro>       lo que le pasa RawFlow.iss
 //   --mira <carpeta>                                     dice en JSON qué haría con esa carpeta, sin abrir nada (pruebas)
 //   --cuadros <carpeta> --demo <cuál> [--solo 60,120]    dibuja una instalación simulada, 30 cuadros por segundo (solo con /define:PRUEBAS)
+//   --azar <semilla> [--veces 100]                       esa ventana con sucesos, clics y teclas en cualquier orden: 0 = nunca se pierde (ídem)
 //   --graba <carpeta> --teclas "2:Right 3:Return"        la ventana de verdad, fotografiada mientras se pulsan esas teclas (ídem)
 // La compila compila.ps1 con el csc.exe de .NET Framework (C# 5).
 // =============================================================================================================================
@@ -146,8 +147,9 @@ class Lienzo : FrameworkElement
     public List<Disco> Discos = new List<Disco>();
     public Func<string, Juicio> Mira = delegate { return new Juicio { Listo = true }; };
     public Func<string, string> ElegirCarpeta = delegate { return null; };
-    public Action<string, long> Instala = delegate { };
-    public Action Cierra = delegate { }, Minimiza = delegate { }, Avisa = delegate { };
+    public Action<string, long, long> Instala = delegate { };
+    public Action Cierra = delegate { }, Minimiza = delegate { }, Avisa = delegate { }, Luego = delegate { };
+    public Func<string, Juicio> Remira = null;                    // lo mismo que Mira, contando con la RawFlow que se acaba de poner
     public Action<string> Abre = delegate { }, Copia = delegate { };
     public string Previa;                      // carpeta donde ya está RawFlow, o null
     public volatile string Ocupada;            // el evento que está procesando ahora mismo, o null
@@ -162,9 +164,14 @@ class Lienzo : FrameworkElement
     Rect origen;                               // de dónde sale el telón
     double telon = -1; bool telonCierra;       // momento en que empezó a abrirse o cerrarse (-1: no hay)
     public double Avance;                      // 0 a 100, ya suavizado
-    double meta, corte = 90; int paso; double tPaso; double fraccion = -1;
+    double meta, corte = 90, corte2 = 97; int paso; double tPaso; double fraccion = -1;
+    public bool BajaIA; double tIA; bool dejada;       // descargando la IA (RawFlow ya está puesta), desde cuándo, y si se ha pedido dejarla para después
     string mensaje = "", detalle = "", queda = "";
+    string arreglo = ""; bool solo;                             // qué se puede arreglar desde «Listo.» («repara», «ia» o nada), y si ya se ha pedido: no hay que pulsar «Instalar»
+    class Pieza { public string Nombre; public double Va, Ve, Hecha = -9; }                     // lo que lleva (0 a 1), lo que se ve y cuándo acabó
+    readonly List<Pieza> piezas = new List<Pieza>();
     int eventos, nfotos;
+    readonly List<string[]> cosas = new List<string[]>();      // lo que se comprobó al final: { «ok» | «aviso» | «mal», qué, detalle }
     readonly Queue<string[]> cola = new Queue<string[]>();
     double despierto = 3;
     double ix = W - 150, iy = 96, ivx, ivy, cae = -1;          // el icono: dónde está, a qué velocidad y cuándo se soltó
@@ -300,8 +307,8 @@ class Lienzo : FrameworkElement
         {
             // de lo que va diciendo quien instala; si un paso no dice nada, el número se acerca poco a poco al final de ese paso
             double f = 0.92 * (1 - Math.Exp(-(t - tPaso) / (paso == 1 ? 9.0 : 1.2)));
-            if (paso <= 2 && fraccion >= 0) f = paso == 1 ? Math.Max(fraccion, Math.Min(f, 0.25)) : fraccion;
-            double[] de = { 0, 1, corte, 97, 98 };
+            if ((paso <= 2 || BajaIA) && fraccion >= 0) f = paso == 1 ? Math.Max(fraccion, Math.Min(f, 0.25)) : fraccion;
+            double[] de = { 0, 1, corte, corte2, 98 };
             meta = Math.Max(meta, paso >= 4 ? 100 : Mez(de[paso], de[paso + 1], f));
             // sigue de cerca al avance real, sin saltos: nunca más de 55 puntos por segundo
             Avance += Math.Min(55 * dt, (meta - Avance) * Math.Min(1, dt * 5) + (paso >= 4 ? 14 * dt : 0));
@@ -315,6 +322,13 @@ class Lienzo : FrameworkElement
             double q = Impide != null ? 0 : 1;                                         // si ahí no se puede, la carpeta se cierra
             if (Math.Abs(tapa - q) > 0.004) { tapa += (q - tapa) * Math.Min(1, dt * 12); mueve = true; } else tapa = q;
         }
+        if (solo && telon < 0 && Esc == Escena.Carpeta && juicio.Listo)
+        {
+            if (Impide != null) solo = false;
+            else if (t - Math.Max(te, sabido) > Dur(0.9)) Empieza();                     // (un momento para ver a qué carpeta va)
+            mueve = true;
+        }
+        foreach (Pieza p in piezas) p.Ve += (p.Va - p.Ve) * Math.Min(1, dt * 6);
         if (telon >= 0 && t - telon > Dur(telonCierra ? 0.42 : 0.5))
         {
             telon = -1; cae = -1; mueve = true;
@@ -361,7 +375,7 @@ class Lienzo : FrameworkElement
     {
         const double DURA = 0.62;
         for (int i = lluvia.Count - 1; i >= 0; i--) if (t - lluvia[i].T0 > DURA) { golpe = t; lluvia.RemoveAt(i); }
-        if (Quieto || t - te < 0.75 || Avance > 96 || t - ultima < (paso == 2 ? 0.16 : 0.19)) return;
+        if (Quieto || t - te < 0.75 || Avance > 96 || t - ultima < (BajaIA ? 0.7 : paso == 2 ? 0.16 : 0.19)) return;
         ultima = t;
         int k = caidas++;
         int[] piezas = { 4, 5, 8, 6, 7, 5, 4, 3 }, tuyo = { 2, 1, 2, 8, 2, 3 };
@@ -373,13 +387,32 @@ class Lienzo : FrameworkElement
     void Suceso(string tipo, string texto)
     {
         if (tipo == "PASO") { int n = int.Parse(texto); if (n > paso) { paso = n; tPaso = t; if (n == 2) PonFraccion(0); } }
-        else if (tipo == "CORTE") corte = double.Parse(texto, CultureInfo.InvariantCulture);
+        else if (tipo == "CORTE") { string[] c = texto.Split(' '); corte = double.Parse(c[0], CultureInfo.InvariantCulture); corte2 = c.Length > 1 ? double.Parse(c[1], CultureInfo.InvariantCulture) : 97; }
+        else if (tipo == "IA") { BajaIA = texto == "1"; if (BajaIA) { tIA = t; PonFraccion(0); } }
         else if (tipo == "DETALLE") detalle = texto;
         else if (tipo == "CUENTA") { string[] c = texto.Split('\t'); eventos = int.Parse(c[0]); nfotos = int.Parse(c[1]); }
+        else if (tipo == "COSA") cosas.Add(texto.Split('\t'));
         else if (tipo == "QUEDA") queda = texto;
+        else if (tipo == "ARREGLO") arreglo = texto;
+        else if (tipo == "PIEZAS") LasPiezas(texto);
         else if (tipo == "FIN") { if (paso < 4) { paso = 4; tPaso = t; } detalle = ""; }
         else if (tipo == "FALLO") { mensaje = texto; Entra(Escena.Error, 3.6); Avisa(); }
         else if (tipo == "NOABRE") { queda = texto; Despierta(1); }
+    }
+
+    void LasPiezas(string texto)
+    {
+        foreach (string x in texto.Split(','))
+        {
+            string[] c = x.Split('=');
+            int n;
+            if (c.Length != 2 || !int.TryParse(c[1], out n)) continue;
+            Pieza p = piezas.Find(q => q.Nombre == c[0]);
+            if (p == null) piezas.Add(p = new Pieza { Nombre = c[0], Va = -1 });
+            if (n >= 1000 && p.Va >= 0 && p.Va < 1) { p.Hecha = t; lluvia.Add(new Caida { T0 = t, N = caidas++, X = 0, Giro = 20, Tipo = 0 }); }      // (acabada: cae en la carpeta)
+            else if (n >= 1000 && p.Va < 0) p.Ve = 1;                                                // (ya estaba)
+            p.Va = Math.Max(p.Va, n / 1000.0);
+        }
     }
 
     // ================= Lo que se puede hacer =================
@@ -414,14 +447,26 @@ class Lienzo : FrameworkElement
         telon = t; telonCierra = true; cae = -1;
     }
 
+    // (1-ene-2027) «Reparar» o «Seguir con la IA»: se vuelve a mirar la carpeta y, si vale, empieza solo (si no, ahí se ve por qué)
+    void Repara(Rect desde)
+    {
+        if (telon >= 0) return;
+        juicio = (Remira ?? Mira)(juicio.Ruta); sabido = -1;
+        origen = desde;
+        telon = t; telonCierra = false; solo = true;
+        Despierta(1);
+    }
+
     Rect boton = new Rect(440, 532, 200, 68);  // el de «Instalar»: de ahí nace la mancha
     void Empieza()
     {
+        solo = false;
         if (!juicio.Listo || Impide != null) return;
-        Avance = meta = 0; paso = 0; tPaso = t; fraccion = -1; detalle = queda = ""; eventos = nfotos = 0;
+        arreglo = ""; piezas.Clear();
+        Avance = meta = 0; paso = 0; tPaso = t; fraccion = -1; detalle = queda = ""; eventos = nfotos = 0; BajaIA = dejada = false; cosas.Clear();
         lluvia.Clear(); caidas = 0; ultima = t;
         Entra(Escena.Instalando, 1);
-        Instala(juicio.Ruta, juicio.Traer);
+        Instala(juicio.Ruta, juicio.Traer, juicio.IA);
     }
 
     // ================= Dibujo =================
@@ -814,6 +859,7 @@ class Lienzo : FrameworkElement
             Redondo("cambia", 1, KX + 6, 566, 56, () => OtraCarpeta(Rect.Empty), b);
             return;
         }
+        if (solo) return;                                                        // (reparando: va a empezar él solo)
         b = juicio.Listo ? Math.Min(b, Sal((t - sabido) / Dur(0.5))) : 0;       // (si aún se está pesando lo que habría que traer, esperan)
         int v = Equipo.Compara(Equipo.Version, Equipo.VersionPrevia);
         string que = juicio.Muda ? "Mudar" : !juicio.Aqui ? "Instalar" : v > 0 ? "Actualizar" : v < 0 ? "Volver a la " + Equipo.Version : "Reinstalar";
@@ -822,7 +868,10 @@ class Lienzo : FrameworkElement
         Redondo("vuelve", 0, boton.X - 68, 537.5, 56, Vuelve, b);
         Redondo("cambia", 1, boton.Right + 12, 537.5, 56, () => OtraCarpeta(Rect.Empty), b);
         string avisa = Abierta ? "RawFlow está abierto: se cerrará al empezar." : juicio.Aviso;
-        if (avisa != null) Centrado(chica, avisa, 15, KX, 625, B(Colors.White, 0.92 * b));
+        if (avisa == null) return;
+        double pa = 15;
+        while (chica.Ancho(avisa, pa) > W - 2 * M && pa > 10) pa -= 0.5;
+        Centrado(chica, avisa, pa, KX, 625, !Abierta && juicio.Justo ? B(MANGO, b) : B(Colors.White, 0.92 * b));
     }
 
     // ---- 3. Instalando: la mancha mango cruza la ventana, el número cambia de color al tocarla y todo llueve en la carpeta
@@ -833,10 +882,12 @@ class Lienzo : FrameworkElement
         Rect m = Mez(boton, new Rect(0, 0, Math.Max(Avance / 100 * W, 12), H), u);
         double radio = Mez(boton.Height / 2, 0, u), entra = Sal((s - 0.35) / Dur(0.6));
         Numero(((int)Math.Floor(Avance)).ToString(), Colors.White, entra);
+        PintaPiezas(Colors.White, COLORES[color]);
         manto = m; mantoR = radio; mantoTinta = TINTA;
         Rec(MANGO, 1, m, radio);
         dc.PushClip(new RectangleGeometry(m, radio, radio));
         Numero(((int)Math.Floor(Avance)).ToString(), TINTA, entra);
+        PintaPiezas(TINTA, MANGO);
         dc.Pop();
         double d = t - golpe, rebote = Quieto || d < 0 ? 0 : 0.045 * Math.Exp(-9 * d) * Math.Cos(22 * d);
         LaCarpeta(Mez(KX, LX, u), Mez(KY, LY, u), Mez(KK, LK, u), 1, rebote, delegate
@@ -848,13 +899,73 @@ class Lienzo : FrameworkElement
             }
             Abanico(9, 0);
         }, Colors.White, true);
+        // la IA son muchos minutos: se puede dejar para otro día (RawFlow ya funciona sin ella)
+        if (BajaIA && !dejada) Pastilla("luego", "Dejarla para después", M, 512, 17, true, MANGO, DejaIA, Sal((t - tIA - 1) / Dur(0.5)));
+    }
+
+    // (1-ene-2027) De qué está hecha la IA y cómo va cada parte: un aro que se cierra y, al acabar, su ✓
+    void PintaPiezas(Color c, Color fondo)
+    {
+        if (!BajaIA || piezas.Count == 0) return;
+        double x = M;
+        for (int i = 0; i < piezas.Count; i++)
+        {
+            Pieza p = piezas[i];
+            double entra = Sal((t - tIA - 0.25 - i * 0.07) / Dur(0.55)), an = 46 + chica.Ancho(p.Nombre, 15.5) + 17, h = t - p.Hecha;
+            if (entra > 0)
+            {
+                bool hecha = p.Va >= 1, va = !hecha && p.Va > 0;
+                double salta = Quieto || h > 1.2 ? 0 : 0.16 * Math.Exp(-5 * h) * Math.Cos(13 * h);
+                dc.PushOpacity(entra);
+                dc.PushTransform(new MatrixTransform(1 + salta, 0, 0, 1 + salta, -salta * (x + an / 2), -salta * 110 + (1 - entra) * -26));
+                Rec(c, hecha ? 0.2 : va ? 0.16 : 0.08, new Rect(x, 90, an, 40), 20);
+                var o = new Point(x + 23, 110);
+                if (hecha)
+                {
+                    double k = Quieto ? 1 : Sal(h / 0.35);
+                    dc.DrawEllipse(B(c), null, o, 9.5 * k, 9.5 * k);
+                    Pen q = Pluma(fondo, 1, 2.3);
+                    dc.DrawLine(q, new Point(o.X - 4.2, o.Y + 0.3), new Point(o.X - 1.1, o.Y + 3.3));
+                    if (k > 0.5) dc.DrawLine(q, new Point(o.X - 1.1, o.Y + 3.3), new Point(o.X + 4.4, o.Y - 3.2));
+                }
+                else
+                {
+                    dc.DrawEllipse(null, Pluma(c, 0.3, 3), o, 8, 8);
+                    if (p.Ve > 0.004) Arco(o, 8, p.Ve, Pluma(c, 1, 3));
+                }
+                Texto(chica, p.Nombre, 15.5, x + 42, 115.5, B(c, hecha || va ? 1 : 0.6));
+                dc.Pop(); dc.Pop();
+            }
+            x += an + 8;
+        }
+    }
+
+    void Arco(Point o, double r, double f, Pen p)
+    {
+        f = Math.Min(0.9999, f);
+        double a = 2 * Math.PI * f;
+        var g = new StreamGeometry();
+        using (StreamGeometryContext x = g.Open())
+        {
+            x.BeginFigure(new Point(o.X, o.Y - r), false, false);
+            x.ArcTo(new Point(o.X + r * Math.Sin(a), o.Y - r * Math.Cos(a)), new Size(r, r), 0, f > 0.5, SweepDirection.Clockwise, true, true);
+        }
+        g.Freeze();
+        dc.DrawGeometry(null, p, g);
+    }
+
+    public void DejaIA()
+    {
+        if (!BajaIA || dejada) return;
+        dejada = true;
+        Luego();
     }
 
     // El número, y debajo cuánto lleva traído (solo si trae mucho: tarda unos minutos)
     void Numero(string n, Color c, double entra)
     {
         Sube(cifras, n, 264, M - 12, 416, B(c), entra);
-        if (detalle.Length > 0) Texto(chica, detalle, 19, M, 572, B(c, 0.85));
+        if (detalle.Length > 0) Texto(chica, detalle, 19, M, BajaIA ? 482 : 572, B(c, 0.85));
     }
 
     // ---- 4. Listo.
@@ -894,14 +1005,61 @@ class Lienzo : FrameworkElement
             }
             dc.Pop();
         }
-        Sube(grande, "Listo.", 156, M - 11, 262, B(TINTA), Sal((s - 0.28) / Dur(0.7)));
+        bool mal = cosas.Exists(c => c[0] == "mal");
+        Sube(grande, mal ? "Casi." : "Listo.", 156, M - 11, cosas.Count > 0 ? 226 : 262, B(TINTA), Sal((s - 0.28) / Dur(0.7)));
         double px = M;
-        if (eventos > 0) px = Ficha(eventos, eventos == 1 ? "evento" : "eventos", true, px, s - 0.75);
-        if (nfotos > 0) Ficha(nfotos, nfotos == 1 ? "foto" : "fotos", false, px, s - 0.95);
+        if (cosas.Count > 0) Repaso(s - 0.75);
+        else if (eventos > 0) px = Ficha(eventos, eventos == 1 ? "evento" : "eventos", true, px, s - 0.75);
+        if (nfotos > 0 && cosas.Count == 0) Ficha(nfotos, nfotos == 1 ? "foto" : "fotos", false, px, s - 0.95);
         double b = Sal((s - 1.05) / Dur(0.5));
-        if (queda.Length > 0) Parrafo(queda, 15, M, eventos > 0 ? 462 : 372, 540, 64, B(TINTA), s - 1.05);
-        Rect q = Pastilla("abre", "Abrir", M, 526, 26, true, MANGO, () => Abre(juicio.Ruta + "\\RawFlow.exe"), b);
+        if (queda.Length > 0) Parrafo(queda, 15, M, cosas.Count > 0 ? 480 : eventos > 0 ? 462 : 372, 540, 46, B(TINTA), s - 1.05);
+        // algo no quedó bien: lo primero es repararlo; si solo falta la IA, abrir, y la descarga al lado
+        bool roto = arreglo == "repara";
+        Action abre = () => Abre(Equipo.Programa(juicio.Ruta) + "\\RawFlow.exe");
+        Rect r1 = Rect.Empty, r2 = Rect.Empty;
+        if (roto) r1 = Pastilla("repara", "Reparar", M, 526, 26, true, MANGO, () => Repara(r1), b);
+        Rect q = roto ? Pastilla("abre", "Abrir así", r1.Right + 12, 537.5, 17, false, MANGO, abre, b) : Pastilla("abre", "Abrir", M, 526, 26, true, MANGO, abre, b);
+        if (arreglo == "ia") q = r2 = Pastilla("repara", "Seguir con la IA", q.Right + 12, 537.5, 17, false, MANGO, () => Repara(r2), b);
         Redondo("ver", 1, q.Right + 12, 530.5, 56, () => Abre(juicio.Ruta), b, true);
+    }
+
+    // Lo que se ha comprobado, en renglones que entran uno tras otro: las IA van juntas; lo que no esté bien, con su nombre
+    static readonly string[] MODELOS = { "CLIP", "SigLIP2 caras", "SigLIP2 ojos", "DINOv2", "Gemma 4" };
+    void Repaso(double s)
+    {
+        var r = new List<string[]>();
+        var bien = new List<string>();
+        int nIA = 0, iIA = -1;
+        foreach (string[] c in cosas)
+        {
+            if (Array.IndexOf(MODELOS, c[1]) >= 0)
+            {
+                nIA++;
+                if (iIA < 0) { iIA = r.Count; r.Add(null); }
+                if (c[0] == "ok") { string n = c[1].Split(' ')[0]; if (!bien.Contains(n)) bien.Add(n); nIA--; }
+                continue;
+            }
+            if (c[1] == "La Selección" && c[0] == "ok") continue;                                    // (va dentro de «El programa»)
+            r.Add(new[] { c[0], c[1] == "Todo en su carpeta" && c[0] == "ok" ? "Todo en " + c[2] : c[1] == "Los programas que usa" ? (c[0] == "ok" ? "Tus programas, todos puestos" : "Programas: " + c[2]) :
+                c[0] == "ok" && c[1] != "La IA mira una foto" ? c[1] : c[1] + ": " + c[2] });
+        }
+        if (iIA >= 0) r[iIA] = new[] { nIA > 0 ? "mal" : "ok", "La IA: " + (bien.Count > 0 ? string.Join(" · ", bien.ToArray().Length > 0 ? bien.ToArray() : new string[0]) : "ninguna") + (nIA > 0 ? " (falta" + (nIA > 1 ? "n " : " ") + nIA + ")" : "") };
+        if (eventos > 0) r.Add(new[] { "ok", eventos + (eventos == 1 ? " evento y " : " eventos y ") + Miles(nfotos) + " fotos, contigo" });
+        for (int i = 0; i < r.Count && i < 7; i++)
+        {
+            double a = Sal((s - i * 0.09) / Dur(0.45)), y = 278 + i * 27;
+            if (a <= 0) continue;
+            dc.PushOpacity(a);
+            dc.PushTransform(new TranslateTransform((1 - a) * -14, 0));
+            bool ok = r[i][0] == "ok", no = r[i][0] == "mal";
+            dc.DrawEllipse(B(ok ? VERDE : no ? ROSA : TINTA, ok || no ? 1 : 0.28), null, new Point(M + 9, y - 6), 9, 9);
+            Pen p = Pluma(Colors.White, 1, 2.2);
+            if (ok) { dc.DrawLine(p, new Point(M + 4.8, y - 5.8), new Point(M + 7.9, y - 2.8)); dc.DrawLine(p, new Point(M + 7.9, y - 2.8), new Point(M + 13.4, y - 9.2)); }
+            else if (no) { dc.DrawLine(p, new Point(M + 5.8, y - 9.2), new Point(M + 12.2, y - 2.8)); dc.DrawLine(p, new Point(M + 12.2, y - 9.2), new Point(M + 5.8, y - 2.8)); }
+            else dc.DrawLine(p, new Point(M + 5.2, y - 6), new Point(M + 12.8, y - 6));
+            Texto(chica, chica.Recorta(r[i][1], 16.5, 545), 16.5, M + 30, y, B(TINTA));
+            dc.Pop(); dc.Pop();
+        }
     }
 
     // De RAW a entregada: a la izquierda del corte, la foto final; a la derecha, como salió de la cámara. Al llegar al borde vuelve y trae la siguiente
@@ -1041,7 +1199,7 @@ class Lienzo : FrameworkElement
         else if (k == Key.Enter || k == Key.Space)
         {
             int casa = Discos.FindIndex(Aqui);
-            Zona z = i >= 0 ? Zonas[i] : Zonas.Find(x => x.Id == "instala" || x.Id == "abre" || x.Id == "otravez" || x.Id == "disco" + casa);
+            Zona z = i >= 0 ? Zonas[i] : Zonas.Find(x => x.Id == "instala" || x.Id == (arreglo == "repara" ? "repara" : "abre") || x.Id == "otravez" || x.Id == "disco" + casa);
             if (z != null) z.Al();
         }
     }
@@ -1077,6 +1235,7 @@ class Ventana : Window
         l.Discos = Equipo.Discos();
         l.Previa = Equipo.Previa;
         l.Mira = c => { var j = new Juicio { Ruta = c }; Aparte(() => { Equipo.Mira(c, j); }); return j; };
+        l.Remira = c => { var j = new Juicio { Ruta = c }; Aparte(() => { Equipo.Lee(); Equipo.Pesa(); Equipo.Mira(c, j); }); return j; };
         l.ElegirCarpeta = c => Elegir.Carpeta(new WindowInteropHelper(this).Handle, c);
         l.Instala = Instala;
         l.Abre = Abre;
@@ -1102,7 +1261,7 @@ class Ventana : Window
 #endif
         PreviewKeyDown += (s, e) => { l.Tecla(e.Key, (Keyboard.Modifiers & ModifierKeys.Shift) != 0); e.Handled = e.Key != Key.System; };
         Loaded += delegate { l.Focus(); Activate(); };
-        Closing += (s, e) => { if (l.Esc == Escena.Instalando) e.Cancel = true; };
+        Closing += (s, e) => { if (l.Esc == Escena.Instalando) { e.Cancel = true; l.DejaIA(); } };      // (cerrarla mientras baja la IA: se deja para después)
     }
 
     void Cuadro()
@@ -1118,6 +1277,7 @@ class Ventana : Window
     {
         while (true)
         {
+            if (l.Esc == Escena.Discos) OtrosDiscos();
             string antes = l.Ocupada, ocupa = l.Ocupa, elegida = l.Elegida; bool abierta = l.Abierta;
             l.Ocupada = Equipo.Evento();
             l.Abierta = Equipo.Abierta();
@@ -1127,19 +1287,30 @@ class Ventana : Window
         }
     }
 
+    // (1-ene-2027) Un disco que se conecta (o se quita) con el instalador ya abierto: sale solo
+    static string Firma(List<Disco> ds) { return string.Join("|", ds.ConvertAll(d => d.Raiz + d.Nombre + (d.Libre >> 30)).ToArray()); }
+    void OtrosDiscos()
+    {
+        List<Disco> ds = Equipo.Discos();
+        if (ds.Count == 0 || Firma(ds) == Firma(l.Discos)) return;
+        Equipo.MiraSitio(ds);
+        Dispatcher.BeginInvoke((Action)(() => { if (l.Esc == Escena.Discos) { l.Discos = ds; l.Despierta(2); } }));
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
         try { int redondo = 2; DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 33, ref redondo, 4); } catch { }   // Windows 11
     }
 
-    void Instala(string carpeta, long traer)
+    void Instala(string carpeta, long traer, long ia)
     {
-        var ins = new Instalacion { Evento = l.Encola, Fraccion = l.PonFraccion };
+        var ins = new Instalacion { Evento = l.Encola, Fraccion = l.PonFraccion, Puesta = () => Hecha = true };
+        l.Luego = ins.Luego;
         Aparte(delegate
         {
             Thread.Sleep(700);                                    // (la mancha termina de abrirse)
-            if (ins.Ejecutar(carpeta, traer)) Hecha = true;
+            if (ins.Ejecutar(carpeta, traer, ia)) Hecha = true;
             tecnico = ins.Tecnico;
         });
     }
@@ -1246,6 +1417,7 @@ static class Programa
         if (o.TryGetValue("instalador", out v)) Equipo.Instalador = v;
 #if PRUEBAS
         if (o.TryGetValue("cuadros", out v)) { new Application(); return Demo.Hace(v, o); }
+        if (o.TryGetValue("azar", out v)) { new Application(); return Demo.Azar(int.Parse(v), o.ContainsKey("veces") ? int.Parse(o["veces"]) : 100); }
         Demo.Opciones = o;
         if (o.TryGetValue("instala", out v)) { Equipo.Lee(); return Demo.Instala(v); }
 #endif
@@ -1258,7 +1430,7 @@ static class Programa
             foreach (Disco d in Equipo.Discos()) ds.Add(d.Raiz + "=" + Equipo.Propone(d.Raiz));
             int ev, fo;
             Equipo.Cuenta(j.Ruta, out ev, out fo);
-            Dice(new Dictionary<string, object> { { "ruta", j.Ruta }, { "no", j.No }, { "aviso", j.Aviso }, { "muda", j.Muda }, { "aqui", j.Aqui }, { "traer", j.Traer }, { "previa", Equipo.Previa },
+            Dice(new Dictionary<string, object> { { "ruta", j.Ruta }, { "no", j.No }, { "aviso", j.Aviso }, { "muda", j.Muda }, { "aqui", j.Aqui }, { "traer", j.Traer }, { "ia", j.IA }, { "previa", Equipo.Previa },
                 { "version_previa", Equipo.VersionPrevia }, { "discos", ds }, { "evento", Equipo.Evento() }, { "ocupan", Equipo.Ocupan(j.Ruta) }, { "eventos", ev }, { "fotos", fo } });
             return 0;
         }

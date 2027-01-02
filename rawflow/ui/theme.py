@@ -1,6 +1,7 @@
 """Tema visual: grafito oscuro con acento lima (estilo pantalla de cámara)."""
 
 import os as _os
+import sys as _sys
 
 
 def _interfaz() -> str:
@@ -57,8 +58,6 @@ FS = {"xs": 11, "sm": 12, "base": 13, "md": 15, "lg": 17, "xl": 22, "xxl": 28, "
 R_CARD, R_BTN, R_CHIP, R_INPUT = (14, 10, 16, 10) if not NUEVA else (22, 15, 16, 15)
 CHIP_H = 32                # (4.81, mejora 87) chips y botones pequeños: 32 px de alto (antes 28), más fáciles de pulsar
 
-FONT_FAMILIES = ["Inter", "SF Pro Display", ".AppleSystemUIFont",
-                 "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", "Arial"]
 MONO_FAMILIES = ["JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "monospace"]
 
 QSS = f"""
@@ -191,6 +190,8 @@ QLineEdit:focus, QDateEdit:focus {{ border: 1px solid {MUTED}; }}
 QCheckBox::indicator {{ border: none; border-radius: 7px; }}
 QToolTip {{ border: none; border-radius: 10px; padding: 8px 12px; }}
 """
+    if _sys.platform == "darwin":      # (26-dic-2026, visto en un Mac) su letra es más baja: el botón quedaba en 28 puntos, menos que su redondeo (15 + 15), y
+        QSS += "QPushButton { border-radius: 14px; padding: 9px 16px; }\n"              # entonces Qt lo dibuja cuadrado
 
 
 def rotulo(s: str) -> str:

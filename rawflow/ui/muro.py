@@ -97,10 +97,6 @@ def _picture(files: list[Path], i: int) -> QImage | None:
     return None
 
 
-def pictures() -> list[QImage]:
-    return [img for img in (_load(f) for f in _files()) if not img.isNull()]
-
-
 def _cover(p: QPainter, img: QImage, r: QRectF) -> None:
     """La foto recortada para llenar `r`, con las esquinas redondas."""
     sw, sh = img.width(), img.height()
