@@ -677,6 +677,7 @@ class Fila(QWidget):
     def __init__(self, titulo: str, que: str, explica: Explica | None, dibujo=None, escena=None, parent=None):
         super().__init__(parent)
         self.titulo, self.que, self.explica, self.dibujo, self.escena = titulo, que, explica, dibujo, escena
+        self.video, self.cine = "", None               # (2-ene-2027) ⚙ › General: su video (ui/videos.py) y quién lo saca al mirarla
         self.setObjectName("setRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
@@ -695,14 +696,16 @@ class Fila(QWidget):
     def mira(self, on: bool) -> None:
         if self.dibujo is not None:
             self.dibujo.vueltas.mira(on)
-        if self.explica is not None and not T.NUEVA:
+        if self.cine is not None and T.NUEVA:
+            self.cine(self, on)
+        elif self.explica is not None and not T.NUEVA:
             if on:
                 self.setToolTip("" if self.explica.muestra(self) else self.que)
             else:
                 self.explica.calla(self)
 
     def mousePressEvent(self, e):  # noqa: N802
-        if T.NUEVA and self.explica is not None and e.button() == Qt.MouseButton.LeftButton:       # otra vez en la misma: se va
+        if T.NUEVA and self.explica is not None and self.cine is None and e.button() == Qt.MouseButton.LeftButton:       # otra vez en la misma: se va
             self.explica.calla(self) if self.explica.fila is self and self.explica._ve > .05 else self.explica.muestra(self)
         super().mousePressEvent(e)
 

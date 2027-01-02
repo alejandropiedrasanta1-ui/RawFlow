@@ -461,7 +461,7 @@ class Isla(QWidget):
         t = tope((ahora - g["t"]) / dura)
         u = z.IGUAL(t) if g["va"] else 1 - z.IGUAL(t)                                      # 0, en la barra; 1, en el título
         ms = self._muelles()
-        bx, by = 800 - 33.5 * (len(ms) - 1) + ms.index("ajustes") * 67, 822 + (0 if g["va"] else 160 * self.oculta.en(ahora))
+        bx, by = 800 - 33.5 * (len(ms) - 1) + ms.index("ajustes") * 67, 822 + (0 if g["va"] else self._baja_muelle() * self.oculta.en(ahora))
         tx_, ty = g["a"]
         mx, my = mezcla(bx, 800.0, .5), mezcla(by, ty, .62)                                # sube por el medio y luego se va a su rincón
         x = (1 - u) ** 2 * bx + 2 * u * (1 - u) * mx + u * u * tx_
@@ -2036,11 +2036,15 @@ class Isla(QWidget):
 
     MUELLE_IC = {"inicio": "casa", "pasos": "pasos", "prog": "prog", "cola": "cola", "ajustes": "ajustes"}
 
+    def _baja_muelle(self) -> float:
+        """Lo que baja la barra para perderse de vista. (2-ene-2027: siempre 160; en una ventana más alta que ancha asomaba por abajo con Ajustes abierto)"""
+        return max(160.0, (self.height() - self.oy) / max(.01, self.k) - 783 + 30)
+
     def _muelle(self, p, ahora) -> None:
         ms = self._muelles()
         k = tramo(ahora, self.t_nace + .5, .7, z.REBOTE)
         w = 64 + 67 * len(ms)
-        x, y = 800 - w / 2, 783 + (1 - k + self.oculta.en(ahora)) * 160
+        x, y = 800 - w / 2, 783 + (1 - k + self.oculta.en(ahora)) * self._baja_muelle()
         z.pieza(p, x, y, w, 78, 39, .4)
         x0 = x + 65.5
         u = self.muelle.en(ahora)[0]

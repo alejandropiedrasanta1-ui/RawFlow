@@ -706,6 +706,8 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.50": ["Pasa el ratón por cualquier opción de ⚙ › General: un video corto te enseña lo que hace.",
+             "Soporte, más limpio: sin la lista de atajos. Las teclas siguen funcionando."],
     "5.49": ["«Actualizaciones» pregunta ya por los siete programas, todos a la vez, y dice cuál tiene una versión nueva.",
              "JPEGmini se actualiza desde aquí, como Imagen y Retouch4me. Los demás se abren con «Abrir» y se ponen solos.",
              "La interfaz, repasada pantalla por pantalla: botones, calendario, Historial, Registro, Pasos y Programas."],

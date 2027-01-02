@@ -172,6 +172,14 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.50 (2-ene-2027): un video por cada opción de ⚙ › General (solo Windows)
+
+- **Un video por cada opción de ⚙ › General, al pasar el ratón** (`ui/videos.py`): 19, de 5 a 8 s y en bucle, con fotos de bodas y XV. Los dibuja RawFlow al momento (menos de 1 ms por cuadro): no
+  hay archivos ni nada que instalar. Salen en una pieza negra al lado de Ajustes, a la altura de la opción; si no cabe, en su rincón. Con Ajustes quieto, sus fotos se preparan solas: sin eso había
+  tirones de hasta 87 ms. Para verlos: `arnes/pantallas/videos_hoja.py` y `real_videos.py`. Una opción nueva necesita el suyo (prueba 464).
+- Soporte ya no lleva la tarjeta «Atajos» («elimina eso»). Los atajos siguen valiendo todos.
+- Con Ajustes abierto en una ventana alta, la barra de abajo asomaba por el borde.
+
 ## 5.49 (1-ene-2027): «Actualizaciones» por los siete programas y repaso visual de toda la interfaz (solo Windows)
 
 - **«Actualizaciones» pregunta por los siete programas** (`gestor/actualizar.py`), cada uno donde lo publica su fabricante: DxO, el índice de sus notas de versión; Luminar, la ficha que lee él; JPEGmini,

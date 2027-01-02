@@ -25,7 +25,7 @@ from rawflow.pipeline import (PRES_DIR, STEPS, TOGGLEABLE, Pipeline, deliver_dir
 from rawflow.timing import Estimator, approx, approx_range, end_phrase, fmt, fmt_est, left_header
 from rawflow import anim
 from rawflow import ux
-from rawflow.ui import dibujos, piezas
+from rawflow.ui import dibujos, piezas, videos
 from rawflow.widgets import (ActivityView, DriveCard, ElidedLabel, EmptyDrives,
                       SlimProgress, StatusLabel, SwitchButton, app_icon, font, hide_from_capture, set_button_icon,
                       tint_titlebar)
@@ -913,14 +913,6 @@ def key_label(combo: str, mac: bool | None = None) -> str:
     """(21-dic-2026) «Ctrl+F» como se pulsa en este equipo: en el Mac «⌘F» (Qt pone Ctrl = ⌘ allí)."""
     mac = sys.platform == "darwin" if mac is None else mac
     return combo.replace("Ctrl+", "⌘") if mac else combo
-
-
-def shortcut_help(mac: bool | None = None) -> list[tuple[str, str]]:
-    """Los atajos que enseña Soporte › Ayuda: los de la ventana (_shortcuts) y los del panel de Ajustes."""
-    return [(key_label(c, mac), w) for c, w in (
-        ("Ctrl+,", "Ajustes"), ("Ctrl+N", "Evento nuevo"), ("Ctrl+O", "Abrir carpeta"),
-        ("Ctrl+L", "Registro"), ("Ctrl+H", "Historial"), ("F1", "Recorrido"),
-        ("Ctrl+F", "Buscar un ajuste"), ("Ctrl+1…4", "Pestañas"))]
 
 
 def run_stamp() -> str:
@@ -2182,6 +2174,8 @@ class MainWindow(QMainWindow):
             try:                                        # (al cerrar RawFlow el ⚙ ya puede estar borrado)
                 anim.spin_icon(self.btn_gear, 0)
                 self.menu_scrim.hide()
+                if self._cine is not None:
+                    self._cine.cierra()
                 if self.isla is not None:
                     self.isla.cierra_panel()
             except RuntimeError:
@@ -2295,6 +2289,8 @@ class MainWindow(QMainWindow):
             `ve=False`: sin nombre, porque su botón ya lo dice."""
             d = dib.Dibujo(dibujo) if dibujo else None
             fila = dib.Fila(title, desc, self.menu_explica, d)
+            if cur["tab"] == "ajustes" and dibujo in videos.VIDEOS and (ve or dibujo == "ajustar"):       # (2-ene-2027) al pasar el ratón, su video
+                fila.video, fila.escena, fila.cine = dibujo, videos.escena(dibujo), self._cine_mira
             r = QHBoxLayout(fila)
             r.setContentsMargins(8, 5, 8, 5)
             r.setSpacing(12)
@@ -2646,17 +2642,7 @@ class MainWindow(QMainWindow):
                          "arranque seguro secure boot firmware eui wwn guid duid dhcp propietario registrado idioma "
                          "zona horaria resolucion")
         self._pc_row = self.menu_index[-1]
-        cl = card(lay, "Atajos")
-        kbox = QWidget()
-        keys = QGridLayout(kbox)
-        keys.setContentsMargins(8, 6, 8, 6)
-        keys.setHorizontalSpacing(10)
-        keys.setVerticalSpacing(8)
-        # (21-dic-2026) también los del panel (Ctrl+F, Ctrl+1…4), y en el Mac con ⌘ (Qt ya los pone en ⌘ allí)
-        for k_i, (combo, what) in enumerate(shortcut_help()):
-            keys.addWidget(dib.Tecla(combo, what), k_i // 4, k_i % 4)
-        cl.addWidget(kbox)
-        index_row(kbox, "atajos de teclado " + " ".join(f"{c_} {w_}" for c_, w_ in shortcut_help()))
+        # (2-ene-2027, el usuario: «elimina eso») sin la tarjeta «Atajos»: los atajos siguen valiendo, solo no se listan
         cl = card(lay)
         self.about_line = QLabel(run_stamp(), objectName="setRowDesc")
         self.about_line.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -2691,12 +2677,16 @@ class MainWindow(QMainWindow):
     def _menu_tab(self, key: str, save: bool = True) -> None:
         """Enseña la pestaña `key` (pasos, ajustes, programas, soporte) y la recuerda para la próxima vez."""
         b, sc = self.menu_tabs[key]
+        if self._cine is not None and self.menu_stack.currentWidget() is not sc:
+            self._cine.cierra()
         antes = self.menu_stack.currentIndex()
         foto_ = dibujos.sale(self.menu_stack.currentWidget().viewport()) if self.menu_stack.currentWidget() is not sc else None
         b.setChecked(True)
         self._glide()
         if key == "programas":
             self._ensure_programs()
+        if key == "ajustes":
+            QTimer.singleShot(900, self, self._cine_prepara)
         if self.menu_stack.currentWidget() is not sc:
             self.menu_stack.setCurrentWidget(sc)
             if self.menu.isVisible():
@@ -2983,6 +2973,34 @@ class MainWindow(QMainWindow):
             area = (self.screen() or QApplication.primaryScreen()).availableGeometry().adjusted(8, 8, -8, -8)
         return area.top(), area.height()
 
+    _cine = None                                    # la pieza con el video de la opción que se mira (ui/videos.py)
+
+    def _cine_prepara(self) -> None:
+        """General a la vista y ya quieta: sus videos, listos para salir sin un tirón."""
+        if T.NUEVA and self.isla is not None and self.menu.isVisible() and self.menu_stack.currentWidget() is self.menu_tabs["ajustes"][1]:
+            if self._cine is None:
+                self._cine = videos.Cine(self.centralWidget())
+            panel = QRectF(QPointF(self.centralWidget().mapFromGlobal(self.menu.pos())), self.menu.size().toSizeF())
+            self._cine.prepara(panel, [f.video for f in self.menu_tabs["ajustes"][1].findChildren(dibujos.Fila) if f.cine is not None])
+
+    def _cine_mira(self, fila, on: bool) -> None:
+        """⚙ › General: el ratón (o el tabulador) llega a una opción, o se va. Su video sale al lado de Ajustes; si no hay sitio, en su rincón."""
+        if self._cine is None:
+            if not on:
+                return
+            self._cine = videos.Cine(self.centralWidget())
+        if not on:
+            self._cine.calla(fila)
+            self.menu_explica.calla(fila)
+            return
+        if not self.menu.isVisible() or self.isla is None:
+            return
+        cw = self.centralWidget()
+        panel = QRectF(QPointF(cw.mapFromGlobal(self.menu.pos())), self.menu.size().toSizeF())
+        y = cw.mapFromGlobal(fila.mapToGlobal(QPoint(0, fila.height() // 2))).y()
+        if not self._cine.muestra(fila, fila.video, panel, y):
+            self.menu_explica.muestra(fila)
+
     def _menu_sitio(self) -> tuple[int, int]:
         area, m = self._menu_area(), self.menu
         return area.x() + (area.width() - m.width()) // 2, max(self._menu_room()[0], area.y() + (area.height() - m.height()) // 2)
@@ -2991,6 +3009,8 @@ class MainWindow(QMainWindow):
         """(1-ene-2027) La ventana de RawFlow se movió o cambió de tamaño con Ajustes abierto: se queda en su centro, con la pieza detrás."""
         from PySide6.QtCore import QRect
         m = self.menu
+        if self._cine is not None:
+            self._cine.cierra()
         self._fit_menu()
         x, y = self._menu_sitio()
         m.move(x, y)
@@ -3051,6 +3071,7 @@ class MainWindow(QMainWindow):
         m = self.menu
         m.move(x, y)
         self.isla.abre_panel(QRect(x, y, m.width(), m.height()))
+        QTimer.singleShot(1200, self, self._cine_prepara)
         quieto = T.reduce_motion()
         m.setWindowOpacity(1.0 if quieto else 0.0)
         m.show()

@@ -25,7 +25,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-__version__ = "5.49"
+__version__ = "5.50"
 
 RAIZ = Path(__file__).resolve().parent          # la carpeta del paquete (en la app compilada, _MEIPASS/rawflow)
 
@@ -38,7 +38,7 @@ _GRUPOS = {
     "gestor": ("programas", "programas_admin", "programas_ui", "preajustes", "cuentas", "actualizaciones", "actualizar"),
     "ui": ("app", "anim", "runscreen", "theme", "ux", "ux_dialogos", "widgets", "stepicons", "titlebar", "muro",
            "cullview", "malas_dialog", "overlays", "envivo", "imagen_dialog", "colapanel", "iconos", "piezas", "dibujos",
-           "isla_piezas", "isla", "isla_proceso", "isla_motion", "isla_cierres", "isla_criba", "a_salvo"),
+           "isla_piezas", "isla", "isla_proceso", "isla_motion", "isla_cierres", "isla_criba", "videos", "a_salvo"),
     "sistema": ("winscreen", "winopt", "inputlock", "huella"),
     "mac": ("autostart", "permissions", "permissions_dialog", "vm", "vm_auto", "vm_dialog", "vm_programas", "instalador", "instalador_ventana",
             "ia_mac_dialog", "pieza"),

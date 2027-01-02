@@ -11743,11 +11743,8 @@ def buscar_version_ahora():
     import inspect
     src = inspect.getsource(A.MainWindow._update_found)
     assert "if update.enabled():" in src                      # lo encontrado a mano no se baja solo si está apagada
-    # Soporte › Ayuda: los atajos que se enseñan existen de verdad (y en el Mac con ⌘)
-    win = dict(A.shortcut_help(mac=False))
-    assert win["Ctrl+F"] == "Buscar un ajuste" and win["Ctrl+1…4"] == "Pestañas" and win["F1"] == "Recorrido"
-    mac = [c for c, _ in A.shortcut_help(mac=True)]
-    assert "⌘," in mac and "⌘F" in mac and not any("Ctrl" in c for c in mac)
+    # (2-ene-2027, «elimina eso») Soporte ya no lista los atajos; siguen valiendo todos
+    assert "Atajos" not in inspect.getsource(A.MainWindow._build_menu).replace("tarjeta «Atajos»", "") and A.key_label("Ctrl+F", mac=True) == "⌘F"
     src = inspect.getsource(A.MainWindow._shortcuts)
     for c in ("Ctrl+,", "Ctrl+N", "Ctrl+O", "F1", "Ctrl+L", "Ctrl+H"):
         assert f'"{c}"' in src, c
@@ -26251,6 +26248,86 @@ def la_nueva_al_detalle():
     # el icono de Ajustes es un engranaje: sus dientes llegan al borde en ocho sitios, y por dentro está hueco
     r = z.trazo("ajustes").boundingRect()
     assert abs(r.width() - r.height()) < .3 and r.width() > 17 and abs(r.center().x() - 12) < .1, r
+
+
+@prueba("(2-ene-2027, «crea un video de cada ajuste en la página General al pasar el mouse») Cada opción de ⚙ › General tiene el suyo: se pinta entero sin fallar, su bucle no "
+        "da un salto, sale al lado de Ajustes a la altura de su fila, pasa de una a otra, se va al quitar el ratón, y si no cabe al lado va al rincón")
+def videos_de_general():
+    import inspect
+    from PySide6.QtCore import QEvent, QPointF, QRectF
+    from PySide6.QtGui import QEnterEvent, QImage, QPainter
+    from rawflow import a_salvo, opciones
+    from rawflow.ui import dibujos, videos as V
+    app = _qt_app()
+    assert set(V.VIDEOS) == set(V.QUIETO) and {o.dibujo for o in opciones.OPCIONES} <= set(V.VIDEOS)
+
+    def cuadro(c, t):
+        im = QImage(200, 118, QImage.Format.Format_RGB32)
+        im.fill(0)
+        p = QPainter(im)
+        V.pinta(c, p, QRectF(0, 0, 200, 118), t, 10)
+        p.end()
+        return im.convertToFormat(QImage.Format.Format_Grayscale8).scaled(50, 30)
+    dif = lambda a, b: sum(abs(x - y) for x, y in zip(bytes(a.constBits()), bytes(b.constBits()))) / (50 * 30)     # noqa: E731
+    for c, (fn, dura) in V.VIDEOS.items():
+        assert inspect.getdoc(fn) and 5 <= dura <= 8 and 0 < V.QUIETO[c] < dura, c
+        fotos = [cuadro(c, dura * i / 12) for i in range(12)]
+        assert max(dif(a, b) for a, b in zip(fotos, fotos[1:])) > 2, c                    # se mueve
+        assert dif(cuadro(c, dura - .012), fotos[0]) < 9, (c, dif(cuadro(c, dura - .012), fotos[0]))       # y el bucle no salta
+    M = _tarjetas_falsas("videos-general")
+    R = _ventana_real(M)
+    with _con_la_nueva(), R.todo():
+        w = R.abre()
+        w.resize(2200, 950)
+        entra = lambda f: app.sendEvent(f, QEnterEvent(QPointF(9, 9), QPointF(9, 9), QPointF(9, 9)))     # noqa: E731
+        sale = lambda f: app.sendEvent(f, QEvent(QEvent.Type.Leave))                                       # noqa: E731
+        w._open_menu("ajustes")
+        R.gira(secs=.3)
+        filas = [f for f in w.menu_tabs["ajustes"][1].findChildren(dibujos.Fila) if f.cine is not None]
+        assert len(filas) >= 18 and len({f.video for f in filas}) == len(filas), [f.video for f in filas]
+        antes, n = len(a_salvo.FALLOS), 0
+        # Ajustes, a la izquierda de mentira: así hay sitio al lado aunque la pantalla de las pruebas sea pequeña
+        panel = QRectF(20, 20, 900, 700)
+        w._cine_mira(filas[0], False)                     # (irse sin haber llegado: nada)
+        w._cine = V.Cine(w.centralWidget())
+        c = w._cine
+        for f in (filas[0], filas[5], filas[-1]):
+            y = f.mapTo(w.menu, QPointF(0, f.height() / 2)).y()
+            assert c.muestra(f, f.video, panel, y)
+            R.gira(lambda f=f: c.fila is f and c.isVisible() and c.ve.en(time.monotonic()) > .9, 3)
+            R.gira(secs=.6)
+            q = c._caja(time.monotonic())
+            assert c.cual == f.video and c.w == c.ANCHO and c.x() + q.x() >= panel.right() + c.SEP - 1, (f.video, c.cual, c.w, c.x())
+            assert q.top() >= 13 and q.bottom() <= w.centralWidget().height() and (abs(q.center().y() - y) < 2 or q.top() < 15 or q.bottom() > w.centralWidget().height() - 24), (q, y)
+            n += 1
+        c.calla(filas[0])                                 # (se va de una que ya no es la que se mira: sigue)
+        R.gira(secs=.3)
+        assert c.isVisible()
+        c.calla(filas[-1])
+        assert R.gira(lambda: not c.isVisible(), 3) and not c.reloj.isActive()
+        # pasar por encima de camino a otra cosa no lo saca
+        c.muestra(filas[1], filas[1].video, panel, 300)
+        c.calla(filas[1])
+        R.gira(secs=.4)
+        assert not c.isVisible()
+        # no cabe: al rincón, con su mismo video; y cerrar Ajustes se lo lleva todo
+        assert not c.muestra(filas[2], filas[2].video, QRectF(0, 0, w.centralWidget().width() - 100, 700), 300)
+        w.menu_explica.show()
+        entra(filas[2])
+        R.gira(secs=.1)
+        assert w.menu_explica.fila is filas[2] or c.fila is filas[2] or c.espera.isActive()
+        sale(filas[2])
+        c.muestra(filas[3], filas[3].video, panel, 300)
+        R.gira(lambda: c.isVisible(), 3)
+        w.menu.hide()
+        assert not c.isVisible() and c.fila is None and not c.espera.isActive() and not c.reloj.isActive()
+        assert n == 3 and len(a_salvo.FALLOS) == antes, a_salvo.FALLOS[antes:]
+        # con Ajustes abierto, la barra de abajo no asoma en ninguna ventana
+        for g in ((1280, 820), (1000, 900), (1900, 900)):
+            w.resize(*g)
+            R.gira(secs=.05)
+            i = w.isla
+            assert i.oy + (783 + i._baja_muelle()) * i.k > i.height(), g
 
 
 if __name__ == "__main__":
