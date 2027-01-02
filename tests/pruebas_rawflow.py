@@ -6357,7 +6357,7 @@ def programas_pestana():
         from rawflow.programas_ui import human_size
         assert page.stat_inst.num.text() == "1 de 7" and page.stat_upd.num.text() == "Al día"
         assert page.tiles["bridge"].step.text() == "Paso 4" and page.tiles["bridge"].what.text() == "Exporta las fotos editadas"
-        assert page.tiles["bridge"].meta.full().startswith("Adobe Bridge 17.0.1:")   # tras «Verificar»: qué dijo
+        assert "Creative Cloud" in page.tiles["bridge"].meta.full() and not page.tiles["bridge"].upd.isHidden()   # tras «Verificar»: quién lo sabe, y su «Abrir»
         page.tiles["bridge"].set_meta()
         assert page.tiles["bridge"].meta.full().startswith("17.0.1")
         t0 = time.time()
@@ -22564,7 +22564,7 @@ def programas_actualiza():
         assert U.mira("imagen", "27.10.9", lambda k: "27.11.0") == ("nueva", "27.11.0") and U.NUEVAS == {"imagen": "27.11.0"}
         assert pa.check_update(pa.Status(pa.BY_KEY["imagen"], True, "27.10.9", "x"))[0] == "nueva"
         assert U.mira("imagen", "27.11.0", lambda k: "27.11.0") == ("ok", "27.11.0") and not U.NUEVAS
-        assert U.mira("imagen", "27.10.9", lambda k: "") == U.mira("imagen", "27.10.9", falla) == U.mira("dxo", "6", lambda k: "7") == U.mira("arams", "1.10") == ("nose", "")
+        assert U.mira("imagen", "27.10.9", lambda k: "") == U.mira("imagen", "27.10.9", falla) == U.mira("otro", "6", lambda k: "7") == U.mira("arams", "1.10") == ("nose", "")
         # 3. El instalador que ya bajó Arams vale si es más nuevo y está entero
         exe = pend / "Retouch4me_Arams_1.11.1.exe"
         exe.write_bytes(b"instalador")
@@ -22609,7 +22609,8 @@ def programas_actualiza():
             acaba(lambda: page.looking)
             x = page.tiles
             assert [x[k].state.text() for k in ("arams", "imagen", "bridge")] == ["↑ Actualización", "✓ Al día", "Sin dato"], [x[k].state.text() for k in x]
-            assert not x["arams"].upd.isHidden() and x["imagen"].upd.isHidden() and x["bridge"].upd.isHidden() and page.stat_upd.num.text() == "1"
+            assert not x["arams"].upd.isHidden() and x["imagen"].upd.isHidden() and page.stat_upd.num.text() == "1"
+            assert (x["arams"].upd.text(), x["bridge"].upd.text(), x["bridge"].upd.isHidden()) == ("Actualizar", "Abrir", False)     # (Bridge: lo sabe Creative Cloud)
             assert page.btn_check.isEnabled() and "Hay versión nueva de Retouch4me Arams." in log[-1], log[-1]
             with mock.patch("rawflow.ux_dialogos.ask", lambda *a, **k: "permiso" in a[2] and page.busy() is False), mock.patch.object(page, "start_update") as empieza:
                 assert page.ask_update(x["arams"].st) and empieza.called
@@ -26050,10 +26051,206 @@ def ajustes_se_queda():
             assert pone("arams") == "✓ Actualizado", pone("arams")
             acaba(lambda: page.looking)
             assert sorted(vistos) == ["bridge", "imagen"] and {k: pone(k) for k in antes} == antes and pone("arams") == "✓ Actualizado", (vistos, {k: pone(k) for k in hay})
-            assert page.btn_check.isEnabled() and "Imagen AI: al día" in log[-1], log[-1]
+            assert page.btn_check.isEnabled() and "Imagen AI y Retouch4me Arams: al día. Falta saber Adobe Bridge." in log[-1], log[-1]
         page.refresh()                                   # (al volver a abrir Ajustes: lo contestado sigue ahí)
         assert {k: pone(k) for k in antes} == antes
         page.deleteLater()
+
+
+@prueba("(1-ene-2027, «falta más programas que no busca actualizaciones») «Actualizaciones» pregunta por los siete, cada uno donde lo publica su fabricante, todos a "
+        "la vez; al que no contesta se le deja en «Sin dato», nunca «Al día»; y los que se ponen solos llevan «Abrir» en vez de «Actualizar»")
+def actualizaciones_de_los_siete():
+    import tempfile
+    import threading
+    from unittest import mock
+    from rawflow import actualizaciones as A, actualizar as U, programas_admin as pa
+    from rawflow.programas_ui import ProgramsPage
+    app = _qt_app()
+    assert set(U.PREGUNTA) == {p.key for p in pa.PROGRAMS} and set(U.SABE) < set(U.PREGUNTA)
+    be = lambda s: b"/Title(\xfe\xff" + s.encode("utf-16-be") + b") /Parent 53 0 R"                 # noqa: E731
+    jpeg = "https://assets.jpegmini.com/downloads/pro/win/JPEGmini%20Pro%20{}-Setup-{}-x64.exe"
+    web = {"dxo": b"%PDF-1.7 " + be("What\u2019s new in DxO PureRAW 6.9") + be("What\u2019s new in DxO PureRAW 6.10") + be("What\u2019s new in DxO PureRAW 6.8.1")
+                  + b"/Title(DxO PureRAW 7.0) /Title(System requirements 12.5)",
+           "skylum": b"<Version>1.29.3.18661</Version><FrameworkVersion>4.7.2.0</FrameworkVersion>", "github": b'{"tag_name": "v11.4"}',
+           "jpegmini": "".join(f'<a href="{jpeg.format(*x)}">' for x in (("5", "5.1.4"), ("5", "5.1.10"), ("6", "6.0.0"))).encode()
+                       + b"https://assets.jpegmini.com/downloads/pro/win/JPEGminiPro_installer_4_5_1_1.msi"}
+    pedido = []
+
+    def lee(url, tope=0):
+        pedido.append(url)
+        return next(v for k, v in web.items() if k in url)
+    fn = {"dxo": U._dxo_ultima, "luminar": U._luminar_ultima, "cineslide": U._cineslide_ultima, "jpegmini": U._jpegmini_ultima, "bridge": U._bridge_ultima}
+    d = Path(tempfile.mkdtemp(prefix="rf-ffc-"))
+    with mock.patch.object(U, "_lee", lee), mock.patch.dict(U.NUEVAS, clear=True), mock.patch.dict(A._CATALOGO, clear=True), \
+            mock.patch.dict(os.environ, {"ProgramData": str(d)}):
+        q = lambda k, v: U.mira(k, v, lambda _k: fn[k](v))     # noqa: E731
+        # 1. cada uno: la suya, y la de otra generación («PureRAW 7», «Pro 6») no cuenta: es otra compra
+        assert [q("dxo", v) for v in ("6.10.0.1", "6.9.0.4")] == [("ok", "6.10"), ("nueva", "6.10")] and "PureRAW_v6/" in pedido[-1] and "PR6_" in pedido[-1], pedido
+        assert [q("luminar", v) for v in ("1.29.3.18661", "1.28.0.1")] == [("ok", "1.29.3.18661"), ("nueva", "1.29.3.18661")]
+        assert [q("cineslide", v) for v in ("11.4", "10.7")] == [("ok", "11.4"), ("nueva", "11.4")]
+        assert [q("jpegmini", v) for v in ("5.1.10", "5.1.4")] == [("ok", "5.1.10"), ("nueva", "5.1.10")]
+        # 2. la página cambió, no hay red o no se sabe cuál está instalada: «no se sabe», nunca «al día»
+        for k in ("dxo", "luminar", "jpegmini"):
+            bueno = web[k if k in web else "skylum"]
+            web[k if k in web else "skylum"] = b"<html>403</html>"
+            assert q(k, "6.10.0.1" if k == "dxo" else "1.29.3" if k == "luminar" else "5.1.4") == ("nose", ""), k
+            web[k if k in web else "skylum"] = bueno
+            assert q(k, "") == ("nose", ""), k
+            assert U.mira(k, "1.0", mock.Mock(side_effect=OSError("sin red"))) == ("nose", "")
+        # 3. Bridge: lo que dejó Creative Cloud, mientras sea reciente; y lo que no es reciente lo dice con su fecha
+        br = pa.Status(pa.BY_KEY["bridge"], True, "17.0.1.34")
+        assert q("bridge", "17.0.1.34") == ("nose", "") and "Creative Cloud" in pa.check_update(br)[1]
+        ffc = d / "Adobe" / "OOBE" / "ffc"
+        ffc.parent.mkdir(parents=True)
+        ffc.write_bytes(b'<product version="17.0.0" id="KBRG" x=""><product version="17.0.1" id="KBRG"><product version="28.0" id="PHSP">')
+        assert q("bridge", "17.0.1.34") == ("ok", "17.0.1") and q("bridge", "16.0.9") == ("nueva", "17.0.1")
+        U.NUEVAS.clear()
+        viejo = time.time() - 20 * 86400
+        os.utime(ffc, (viejo, viejo))
+        kind, txt = pa.check_update(br)
+        assert q("bridge", "17.0.1.34") == ("nose", "") and kind == "nose" and time.strftime("%d/%m", time.localtime(viejo)) in txt, txt
+        kind, txt = pa.check_update(pa.Status(pa.BY_KEY["bridge"], True, "17.0.0.5"))
+        assert kind == "nueva" and "17.0.0.5 → 17.0.1" in txt and "«Abrir»" in txt, txt
+        # 4. JPEGmini la pone RawFlow: baja la de su generación, de su página
+        with mock.patch.object(pa, "download", lambda url, dest, prog: Path(url)) as _b:
+            assert "Setup-5.1.10-" in str(U._trae(pa.BY_KEY["jpegmini"], "5.1.4", lambda s: None, None))
+        assert pa._signer_matches("CN=Beamr Imaging Ltd, O=Beamr Imaging Ltd, C=IL", pa.INSTALL["jpegmini"]["signer"])
+        # 5. los demás se abren (Bridge, con Creative Cloud); si no aparece, no se inventa
+        with mock.patch.object(pa, "_expand", lambda pat: [Path(pat)] if "Creative Cloud.exe" in pat or "CineSlide.lnk" in pat else []):
+            assert "Creative Cloud.exe" in U.abre("bridge") and "CineSlide.lnk" in U.abre("cineslide") and U.abre("luminar", str(d / "no.exe")) == ""
+        assert U.abre("dxo", __file__) == str(Path(__file__))
+    # 6. la página: todos a la vez (Arams tarda y nadie le espera), el resumen y los botones
+    hay = {"dxo": "6.9.0.4", "imagen": "27.10.9", "bridge": "17.0.1", "arams": "1.11.1", "luminar": "1.29.3", "cineslide": "11.4", "jpegmini": "5.1.4"}
+    suelta, log, abiertos = threading.Event(), [], []
+    dice = {"dxo": ("nueva", "6.10"), "bridge": ("nose", "")}
+
+    def mira(k, v):
+        if k == "arams":
+            suelta.wait(10)
+        if k == "dxo":
+            U.NUEVAS[k] = "6.10"
+        return dice.get(k, ("ok", v))
+
+    def acaba(que):
+        t0 = time.time()
+        while que() and time.time() - t0 < 10:
+            app.processEvents()
+            time.sleep(0.005)
+        assert not que()
+    with mock.patch.dict(U.NUEVAS, clear=True), mock.patch.object(pa, "status_all", lambda: [pa.Status(p, p.key in hay, hay.get(p.key, ""), "x.exe") for p in pa.PROGRAMS]), \
+            mock.patch.object(A, "imagen_says", lambda: ("", "")), mock.patch.object(A, "arams_says", lambda d=0.0: ("", "")), mock.patch.object(A, "pending", lambda h=None: []), \
+            mock.patch.object(A, "bridge_says", lambda c=None: ("", 0.0)), mock.patch.object(U, "mira", mira), mock.patch.object(U, "abre", lambda k, e="": abiertos.append(k) or "x"):
+        page = ProgramsPage(log=log.append)
+        x = lambda k: page.tiles[k]     # noqa: E731
+        page.look_all()
+        acaba(lambda: any(x(k).state.text() == "Buscando…" for k in hay if k != "arams"))
+        assert page.looking and x("arams").state.text() == "Buscando…" and page.stat_upd.num.text() == "1" and not page.btn_profiles.isEnabled()
+        page.refresh()                                   # (la lista rehecha a mitad: lo contestado, puesto; lo que falta, buscándose)
+        assert (x("arams").state.text(), x("dxo").state.text(), x("luminar").state.text()) == ("Buscando…", "↑ Actualización", "✓ Al día")
+        avisos = []
+        with mock.patch("rawflow.ux_dialogos.tell", lambda *a, **k: avisos.append(a[1])):
+            page._gira_y_mira()
+            assert not page.check_profiles() and avisos == ["Espera un momento"] * 2, avisos
+        suelta.set()
+        acaba(lambda: page.looking)
+        assert {k: x(k).state.text() for k in hay} == {**{k: "✓ Al día" for k in hay}, "dxo": "↑ Actualización", "bridge": "Sin dato"}, {k: x(k).state.text() for k in hay}
+        assert (x("dxo").upd.text(), x("dxo").upd.isHidden(), x("bridge").upd.text(), x("luminar").upd.isHidden()) == ("Abrir", False, "Abrir", True)
+        assert x("dxo").meta.text() == "Hay una versión nueva (6.9.0.4 → 6.10)" and "«Abrir»" in x("dxo").toolTip() and "versión nueva de DxO PureRAW." in log[-1], (x("dxo").meta.text(), log[-1])
+        preguntas = []
+        with mock.patch("rawflow.ux_dialogos.ask", lambda *a, **k: preguntas.append(a) or True), mock.patch.object(page, "start_update") as pone:
+            assert page.ask_update(x("dxo").st) and page.ask_update(x("bridge").st) and not pone.called
+        assert abiertos == ["dxo", "bridge"] and "Creative Cloud" in preguntas[1][1] and "6.10" in preguntas[0][2] and x("dxo").state.text() == "↗ Abierto", (abiertos, preguntas)
+        # el menú ⋯ de uno solo pregunta de verdad, y solo por ese; con un evento en marcha, a todos menos a Arams, que habría que abrirlo
+        vistos = []
+        with mock.patch.object(U, "mira", lambda k, v: vistos.append(k) or ("ok", v)):
+            page._verifica(x("luminar").st)
+            acaba(lambda: page.looking)
+            assert vistos == ["luminar"] and page.btn_profiles.isEnabled()
+            vistos.clear()
+            with mock.patch.object(page, "busy", lambda: True):
+                page.look_all()
+                acaba(lambda: page.looking)
+            assert set(vistos) == set(hay) - {"arams"}, vistos
+        # ya puesta: todo al día, dicho en una frase
+        hay.update(dxo="6.10.0.1")
+        U.NUEVAS.clear()
+        dice.clear()
+        page.refresh()
+        page.look_all()
+        acaba(lambda: page.looking)
+        assert log[-1] == "Programas: Todo al día: 7 programas." and page.stat_upd.num.text() == "Al día", log[-1]
+        page.deleteLater()
+
+
+@prueba("(1-ene-2027, «hay muchos problemas más visuales») La interfaz nueva, al detalle: el icono de cada botón no va pegado a su texto, — ▢ ✕ a la altura del logo, los "
+        "interruptores acaban donde los desplegables, abrir la ficha de un programa no encoge la página, y el aviso de sitio se entiende")
+def la_nueva_al_detalle():
+    import contextlib
+    from types import SimpleNamespace
+    from unittest import mock
+    from PySide6.QtCore import QPoint, QSize
+    from PySide6.QtWidgets import QPushButton
+    from rawflow import isla_piezas as z, piezas, ux, widgets
+    M = _tarjetas_falsas("nueva-al-detalle")
+    R = _ventana_real(M)
+    app = _qt_app()
+    filtro = ux.install(app)                             # (el que pule cada botón al nacer: lo pone RawFlow al arrancar)
+    with _con_la_nueva(), R.todo(), contextlib.closing(SimpleNamespace(close=lambda: app.removeEventFilter(filtro))):
+        w = R.abre()
+        w.resize(1500, 900)
+        i = w.isla
+        for g in ((1500, 900), (1060, 700), (1920, 1000)):
+            w.resize(*g)
+            R.gira(secs=.05)
+            assert w.winbtns is None or abs(w.winbtns.geometry().center().y() + .5 - i.eje_cabecera()) <= 1.5, (g, w.winbtns.geometry(), i.eje_cabecera())
+        # cada botón con icono y texto: el icono, más ancho que alto (su aire); y ponerle otro no lo ensancha más
+        for k in ("ajustes", "programas", "soporte"):
+            w._open_menu(k)
+            w._menu_tab(k)
+            R.gira(secs=.05)
+            pegados = [b.text() for b in w.menu_tabs[k][1].findChildren(QPushButton) if b.isVisible() and type(b) is QPushButton and b.text().strip() and not b.icon().isNull()
+                       and b.iconSize().width() <= b.iconSize().height()]
+            assert not pegados, (k, pegados)
+        b = w.programs_page.btn_profiles
+        antes = b.iconSize()
+        widgets.set_button_icon(b, "ph.stop", "#fff", 15)
+        widgets.con_aire(b)
+        assert b.iconSize() == antes == QSize(15 + widgets.AIRE, 15) and not b.icon().pixmap(b.iconSize()).isNull(), (antes, b.iconSize())
+        # General: la palanca y el desplegable, al mismo ras por la derecha
+        w._menu_tab("ajustes")
+        R.gira(secs=.1)
+        pagina = w.menu_tabs["ajustes"][1].widget()
+        der = lambda q: q.mapTo(pagina, QPoint(q.width(), 0)).x()     # noqa: E731
+        filas = {}
+        for q in [*pagina.findChildren(widgets.SwitchButton), *pagina.findChildren(piezas.Combo)]:
+            if q.isVisible():
+                filas.setdefault(der(q) > pagina.width() / 2 + 40, set()).add(der(q))
+        assert filas and all(max(v) - min(v) <= 1 for v in filas.values()), filas
+        # la ficha de un programa saca la barra de desplazamiento: lo demás no se mueve ni se encoge
+        w._menu_tab("programas")
+        R.gira(secs=.1)
+        pg, sc = w.programs_page, w.menu_tabs["programas"][1]
+        barra, margen = sc.verticalScrollBar(), sc.widget().layout().contentsMargins
+        assert margen().right() == 24 and barra.maximum() == 0, (margen().right(), barra.maximum())
+        t0 = next(iter(pg.tiles.values()))
+        for t_ in list(pg.tiles.values())[:3]:
+            t_.toggle_details()
+        R.gira(lambda: sc.verticalScrollBar().maximum() > 0, 3)
+        R.gira(secs=.4)
+        assert barra.maximum() > 0 and margen().right() + barra.sizeHint().width() == 24, (barra.maximum(), margen().right(), barra.sizeHint().width())
+        assert not any(v.text().startswith("⚠") for v in t0.detail_vals.values())
+        w.menu.hide()
+        # el aviso de sitio, dicho con palabras
+        M.tarjeta("E", 1, 12, b"E:")
+        R.pon("E")
+        for texto, color, dice in (("C:  ·  193.3 GB libres", "WARN", "Queda poco sitio en C: 193.3 GB"), ("C:  ·  193.3 GB libres  ·  faltan ~9.0 GB", "DANGER", "No cabe en C: faltan 9.0 GB (quedan 193.3 GB)")):
+            from rawflow import theme as T
+            with mock.patch.object(w.space_line, "_texto", texto), mock.patch.object(w.space_line, "color", getattr(T, color)), mock.patch.object(w.space_line, "isVisible", lambda: True):
+                e = i.lee()
+            assert e.aviso in (dice, "") and (not e.aviso or e.grave == (color == "DANGER")), (texto, e.aviso)
+    # el icono de Ajustes es un engranaje: sus dientes llegan al borde en ocho sitios, y por dentro está hueco
+    r = z.trazo("ajustes").boundingRect()
+    assert abs(r.width() - r.height()) < .3 and r.width() > 17 and abs(r.center().x() - 12) < .1, r
 
 
 if __name__ == "__main__":

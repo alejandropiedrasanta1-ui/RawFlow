@@ -229,7 +229,7 @@ def status_all() -> list[Status]:
 
 # ------------------------------------------------------------------ actualizaciones (sin salir a internet; preguntando, actualizar.py)
 _UPD_NAME = {"dxo": "DxO PureRAW", "imagen": "Imagen AI", "bridge": "Adobe Bridge", "arams": "Retouch4me Arams",
-             "luminar": "Luminar Neo"}
+             "luminar": "Luminar Neo", "cineslide": "CineSlide", "jpegmini": "JPEGmini Pro"}
 
 
 def check_update(st: Status) -> tuple[str, str]:
@@ -243,18 +243,22 @@ def check_update(st: Status) -> tuple[str, str]:
         from rawflow import actualizaciones as up
         from rawflow import actualizar
         name = _UPD_NAME.get(p.key, p.name)
-        for n, cur, new in [*([(name, st.version, actualizar.NUEVAS[p.key])] if p.key in actualizar.NUEVAS else []),
+        cc, cuando = up.bridge_says() if p.key == "bridge" else ("", 0.0)
+        for n, cur, new in [*([(name, st.version, actualizar.NUEVAS[p.key])] if p.key in actualizar.NUEVAS else []), *([(name, st.version, cc)] if cc else []),
                             *up.pending({name: st.version} if st.version else {})]:
             if n == name and up.vt(new) > up.vt(cur):
-                return "nueva", f"{p.name}: hay una versión nueva ({cur} → {new}). Pulsa «Actualizar» antes del próximo evento."
+                return "nueva", f"{p.name}: hay una versión nueva ({cur} → {new}). " + (
+                    "Pulsa «Actualizar» antes del próximo evento." if p.key in actualizar.SABE else "Pulsa «Abrir» y deja que se ponga antes del próximo evento.")
         dicho = up.imagen_says() if p.key == "imagen" else up.arams_says() if p.key == "arams" else ("", "")
         if st.version and (dicho[0] in ("NO_UPDATE", "al día") or dicho[1] and up.vt(st.version) >= up.vt(dicho[1])):      # (o ya pusiste la que anunció)
             return "ok", f"{p.name} está al día ({st.version})."
+        if p.key == "bridge":                              # (Adobe solo se lo dice a Creative Cloud: lo que miró él, y cuándo)
+            import time
+            return "nose", (f"{p.name} {st.version}: era la última el {time.strftime('%d/%m', time.localtime(cuando))}, cuando miró Creative Cloud. Ábrelo y "
+                            "vuelve a mirar." if cc else f"{p.name} {st.version}: lo sabe Creative Cloud. Ábrelo y mira en sus actualizaciones.")
     except Exception:  # noqa: BLE001
         pass
-    if p.key in ("imagen", "arams"):
-        return "nose", f"{p.name} {st.version}: no pude saber si hay una más nueva. Revisa la conexión y búscala otra vez."
-    return "nose", f"{p.name} {st.version}: no publica su última versión; ábrelo para saberlo."
+    return "nose", f"{p.name} {st.version}: no pude saber si hay una más nueva. Revisa la conexión y búscala otra vez."
 
 
 # ------------------------------------------------------------------ desinstalar desde la raíz

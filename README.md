@@ -172,6 +172,18 @@ Así no se paga Imagen (cobra por foto) ni se gasta tiempo en una foto que no si
   En Windows **no** se aplican dos reglas que dependen de la IA de Apple: la toma «fallida» (nota estética) y la
   toma «al piso / a la pared» (etiquetas de escena); las negras, blancas, repetidas y de ojos cerrados, sí.
 
+## 5.49 (1-ene-2027): «Actualizaciones» por los siete programas y repaso visual de toda la interfaz (solo Windows)
+
+- **«Actualizaciones» pregunta por los siete programas** (`gestor/actualizar.py`), cada uno donde lo publica su fabricante: DxO, el índice de sus notas de versión; Luminar, la ficha que lee él; JPEGmini,
+  su página de descargas; CineSlide, GitHub; Bridge, el catálogo que deja Creative Cloud en el equipo (si tiene más de 7 días, lo dice con su fecha). Todos a la vez: nadie espera a Arams. JPEGmini,
+  Imagen y Arams se ponen desde ahí; los demás llevan «Abrir». El servicio de DxO (`CheckForUpdates`) contesta «no hay» hasta con un nombre inventado: no usarlo.
+- «Verificar actualizaciones» (menú ⋯) solo repetía lo sabido; con un evento en marcha decía «Revisa la conexión»; con otro trabajo, el botón no hacía nada; y «Chequeo» se pisaba con la búsqueda. Arreglado.
+- Que RawFlow actualice un programa ya no sale al día siguiente como un «problema».
+- **Repaso visual**, pantalla por pantalla y en los dos monitores: aire entre el icono y el texto de cada botón (`widgets.con_aire`), un engranaje de verdad en la barra (parecía un sol), — ▢ ✕ a la altura del
+  logo, las fotos de detrás (`isla._asoman`) sin rayas sueltas, Programas centrado, Pasos al ras, interruptores en blanco, flechas del calendario que se ven, Historial, Registro y Problemas con la barra
+  negra y el logo de ahora (`widgets.barra_negra`), y los avisos de sitio en disco dichos con palabras.
+- Pruebas 462 y 463. Banco `arnes/azar/azar_programas.py`. Todas las pantallas a su tamaño: `arnes/pantallas/real_todo.py`.
+
 ## 5.48 (1-ene-2027): Ajustes se queda abierto, sin la raya de las esquinas, y «Actualizaciones» sigue con los demás (solo Windows)
 
 - **«Actualizaciones» y «Chequeo» ya no te sacan de Programas.** Ajustes era una ventana emergente y se cerraba en cuanto otro programa pasaba delante: Retouch4me Arams o Imagen, al

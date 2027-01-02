@@ -5,7 +5,12 @@ el propio programa ya había bajado algo y, si no, decía «está al día» sin 
   · Imagen AI: la versión que da su página oficial de descarga;
   · Retouch4me Arams: su página pide tu cuenta, así que lo pregunta él: se abre sin ponerse delante, consulta y se cierra (lo dice su registro).
     Para bajarla se pulsa su botón «Descargar actualización» por su nombre (sistema/uia.py: sin ratón ni teclado);
-  · los demás no lo publican de una forma que se pueda leer: se dice que no se sabe, nunca «al día».
+(1-ene-2027, «faltan más programas que no busca actualizaciones») Y los otros cinco, cada uno donde lo publica su fabricante:
+  · DxO PureRAW: el índice de sus notas de versión («What's new in DxO PureRAW 6.10»). Su servicio de consulta contesta «no hay» hasta con un nombre
+    inventado: no sirve;
+  · Luminar Neo: la misma ficha que lee él al buscar actualizaciones · JPEGmini: su página de descargas · CineSlide: sus versiones en GitHub;
+  · Adobe Bridge: el catálogo que Creative Cloud deja en el equipo cada vez que mira (Adobe no lo publica en otro sitio que se pueda leer).
+A quien no contesta se le deja en «no se sabe», nunca «al día». RawFlow pone las de SABE; los demás se actualizan solos al abrirlos (`abre`).
 Nada se ejecuta sin comprobar que lo firma su fabricante. Actualizar no borra nada suyo (instalar desde cero, sí: programas_admin._install).
 """
 from __future__ import annotations
@@ -23,12 +28,18 @@ from pathlib import Path
 
 from rawflow import actualizaciones as A
 
-SABE = ("imagen", "arams")                       # de estos se puede saber la última versión, y ponerla
+PREGUNTA = ("dxo", "imagen", "bridge", "arams", "luminar", "cineslide", "jpegmini")     # de estos se puede saber la última versión
+SABE = ("imagen", "arams", "jpegmini")           # …y estas las pone RawFlow; los demás, ellos mismos al abrirse
 NUEVAS: dict[str, str] = {}                      # {programa: la versión nueva que se encontró}, hasta que se instale
 ARAMS, ARAMS_EXE = "Retouch4me Arams", "Retouch4me Arams.exe"
 BAJAR = ("descargar actualizacion", "download update")           # el botón de Arams (en los idiomas en que se usa aquí)
 PREGUNTA_S, PULSA_S, SIN_BAJAR_S = 45.0, 60.0, 180.0             # cuánto se espera a que conteste, a su botón, y sin que baje nada
-SILENCIO = {"arams": "/S /allusers --updated", "imagen": "/S --updated"}
+SILENCIO = {"arams": "/S /allusers --updated", "imagen": "/S --updated", "jpegmini": "/S /currentuser --updated"}
+DXO_NOTAS = "https://download-center.dxo.com/Support/docs/PureRAW_v{0}/release-notes/PR{0}_release-note_win_EN.pdf"
+LUMINAR_FICHA = "http://luminarneowin.skylum.com"                # (la dirección que lleva dentro; manda a la ficha de la última)
+CINESLIDE_API = "https://api.github.com/repos/alejandropiedrasanta1-ui/CineSlide/releases/latest"
+JPEGMINI_WEB = "https://jpegmini.com/downloads/windows"
+CATALOGO_DIAS = 7                                                # lo que Creative Cloud miró hace más, ya no vale para decir «al día»
 
 
 class NoSePuede(RuntimeError):
@@ -43,6 +54,48 @@ def _imagen_ultima() -> str:
     with urllib.request.urlopen(req, timeout=20) as r:           # (no se baja: solo a dónde lleva)
         m = re.search(r"-(\d+(?:\.\d+){1,3})-win", r.geturl())
     return m.group(1) if m else ""
+
+
+def _lee(url: str, tope: int = 8 << 20) -> bytes:
+    import urllib.request
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=20) as r:
+        return r.read(tope)
+
+
+def _mayor(versiones, cur: str) -> str:
+    """La más nueva de esas que sea de la misma generación que la instalada («PureRAW 7» es otra compra, no una actualización)."""
+    buenas = [v for v in versiones if A.vt(v)[:1] == A.vt(cur)[:1]]
+    return max(buenas, key=A.vt, default="")
+
+
+def _dxo_ultima(cur: str) -> str:
+    b = _lee(DXO_NOTAS.format((A.vt(cur) or (6,))[0]))
+    # (los títulos del índice van sin comprimir, en UTF-16 o en letra simple)
+    titulos = [m[1].decode("utf-16", "ignore") if m[1][:2] == b"\xfe\xff" else m[1].decode("latin-1") for m in re.finditer(rb"/Title\s*\((.*?)(?<!\\)\)", b, re.S)]
+    return _mayor([v for t in titulos for v in re.findall(r"PureRAW\s+(\d+(?:\.\d+)+)", t)], cur)
+
+
+def _luminar_ultima(cur: str) -> str:
+    return _mayor([x.decode() for x in re.findall(rb"<Version>\s*(\d+(?:\.\d+)+)\s*</Version>", _lee(LUMINAR_FICHA))], cur)
+
+
+def _cineslide_ultima(cur: str) -> str:
+    return str(json.loads(_lee(CINESLIDE_API)).get("tag_name") or "").lstrip("v")      # (es tuyo: la que sea)
+
+
+def _jpegmini_enlaces() -> dict[str, str]:
+    """{versión: dirección de su instalador de Windows}, de su página oficial de descargas."""
+    web = _lee(JPEGMINI_WEB).decode("utf-8", "replace")
+    return {m[1]: m[0] for m in re.finditer(r"https://assets\.jpegmini\.com/downloads/pro/win/JPEGmini(?:%20| )Pro(?:%20| )\d+-Setup-(\d+(?:\.\d+)+)-x64\.exe", web)}
+
+
+def _jpegmini_ultima(cur: str) -> str:
+    return _mayor(_jpegmini_enlaces(), cur)
+
+
+def _bridge_ultima(cur: str) -> str:
+    v, cuando = A.bridge_says()
+    return v if A.vt(v) > A.vt(cur) or time.time() - cuando < CATALOGO_DIAS * 86400 else ""
 
 
 def _abierto(exe: str) -> bool:
@@ -103,12 +156,13 @@ def _arams_ultima() -> str:
 def mira(key: str, cur: str, preguntando: Callable[[str], str] | None = None) -> tuple[str, str]:
     """(«ok» | «nueva» | «nose», versión): si hay una más nueva que `cur`, preguntando fuera. Nunca lanza."""
     from rawflow import programas_admin as pa
-    if key not in SABE:
+    if key not in PREGUNTA:
         return "nose", ""
     if preguntando is None:
         if pa._testing() or not pa.WIN:
             return "nose", ""
-        preguntando = lambda k: _imagen_ultima() if k == "imagen" else _arams_ultima()      # noqa: E731
+        preguntando = lambda k: {"imagen": lambda _c: _imagen_ultima(), "arams": lambda _c: _arams_ultima(), "dxo": _dxo_ultima, "bridge": _bridge_ultima,      # noqa: E731
+                                 "luminar": _luminar_ultima, "cineslide": _cineslide_ultima, "jpegmini": _jpegmini_ultima}[k](cur)
     try:
         v = preguntando(key)
     except Exception:  # noqa: BLE001           (sin internet, no se abre…: no se sabe)
@@ -206,7 +260,27 @@ def _trae(p, cur: str, log, progress) -> Path:
     if p.key == "imagen":
         log(f"{p.name}: bajando su versión nueva de su página oficial…")
         return pa.download(pa.INSTALL[p.key]["direct"], pa.download_dir(), progress)
+    if p.key == "jpegmini":
+        log(f"{p.name}: bajando su versión nueva de su página oficial…")
+        enlaces = _jpegmini_enlaces()
+        return pa.download(enlaces[_mayor(enlaces, cur)], pa.download_dir(), progress)
     raise NoSePuede(f"{p.name} se actualiza desde el propio programa o su página: ábrelo ahí.")
+
+
+def abre(key: str, exe: str = "") -> str:
+    """Abre el programa que se actualiza a sí mismo (Bridge, con Creative Cloud). → lo que abrió, o "" si no se encontró."""
+    from rawflow import programas_admin as pa
+    if key == "bridge":
+        donde = pa._expand(r"%ProgramW6432%\Adobe\Adobe Creative Cloud\ACC\Creative Cloud.exe")
+    elif key == "cineslide":
+        donde = pa._expand(pa._SM_ALL + r"\CineSlide.lnk") + pa._expand(pa._SM_USER + r"\CineSlide.lnk")
+    else:
+        donde = [Path(exe)] if exe and Path(exe).is_file() else []
+    if not donde:
+        return ""
+    if not pa._testing() and pa.WIN:
+        os.startfile(str(donde[0]))                              # (lo ha pedido la persona: se abre delante, como con doble clic)
+    return str(donde[0])
 
 
 # ---------------------------------------------------------------------------------------------------- ponerla
@@ -220,7 +294,8 @@ def actualiza(p, cur: str, log: Callable[[str], None] = lambda s: None, progress
     if real and (pa._testing() or not pa.WIN):
         return False, "En pruebas no se instala nada de verdad."
     if version is None:
-        version = lambda: A.installed().get({"arams": ARAMS, "imagen": "Imagen AI"}[p.key], "")      # noqa: E731
+        version = lambda: (A.installed().get({"arams": ARAMS, "imagen": "Imagen AI"}.get(p.key, ""), "")      # noqa: E731
+                           or next((s.version for s in pa.status_all() if s.prog.key == p.key), ""))
     step(1, 4, "Bajando la versión nueva")
     try:
         path = (trae or _trae)(p, cur, log, progress)
@@ -261,6 +336,9 @@ def actualiza(p, cur: str, log: Callable[[str], None] = lambda s: None, progress
         except OSError:
             pass
     NUEVAS.pop(p.key, None)
+    if real:                                                     # (1-ene-2027) la puso RawFlow porque se lo pediste: que al abrirse no lo cuente como un problema
+        from rawflow import carpeta
+        A.changed(carpeta.datos() / "programas_versiones.json")
     msg = f"{p.name} actualizado: {cur} → {v}."
     try:
         bien, dice = preajustes.ensure(p.key) if real else (True, "")

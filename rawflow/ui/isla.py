@@ -248,9 +248,9 @@ class Isla(QWidget):
         disco = getattr(mw, "space_line", None)
         if disco is not None and ve(disco) and getattr(disco, "color", "") in (T.WARN, T.DANGER):
             aviso, grave = getattr(disco, "_texto", ""), disco.color == T.DANGER
-            m = re.match(r"(.+?)  ·  (.+? libres)$", aviso)
-            if m:
-                aviso = f"Queda poco sitio en {m.group(1)} {m.group(2)}"
+            m = re.match(r"(.+?):?  ·  (.+?) libres(?:  ·  faltan ~(.+))?$", aviso)
+            if m:                                   # (1-ene-2027) los dos, dichos igual: «C:  ·  193.3 GB libres  ·  faltan ~9.0 GB» no se entendía
+                aviso = f"No cabe en {m[1]}: faltan {m[3]} (quedan {m[2]})" if m[3] else f"Queda poco sitio en {m[1]}: {m[2]}"
         else:
             aviso, grave = avisa, avisa.startswith("⚠")
         if (re.search(r"\d [KMGT]?B  ·  ", aviso) and "libres" not in aviso or aviso == "Analizando memorias…" or aviso.endswith("activado otra vez.")
@@ -607,7 +607,7 @@ class Isla(QWidget):
 
     @staticmethod
     def _centro_prog(i: int) -> tuple:
-        return 447.5 + (i % 4) * 235, 232 + (i // 4) * 258
+        return 447.5 + (i % 4) * 235, 227 + (i // 4) * 250      # (1-ene-2027: el mismo aire arriba que abajo; la fila de abajo rozaba el borde)
 
     def _tira_prog(self, i: int) -> tuple:
         x, y = self._centro_prog(i)
@@ -1415,10 +1415,17 @@ class Isla(QWidget):
     FILO = 586.0                                   # el borde de arriba de la barra: por debajo, la pieza tapa la foto
 
     # ---- arriba: la marca y lo que haya que saber
+    def _alto_marca(self) -> float:
+        return max(30.0, min(40.0, 40 * self.k * 1.1))
+
+    def eje_cabecera(self) -> float:
+        """A qué altura (en píxeles) va el centro del logo: ahí van también — ▢ ✕."""
+        return 14.0 + self._alto_marca() / 2
+
     def _cabecera(self, p: QPainter) -> None:
         """(en píxeles, no en el lienzo: a la altura de — ▢ ✕)"""
         p.save()
-        alto = max(30.0, min(40.0, 40 * self.k * 1.1))
+        alto = self._alto_marca()
         x, y = 18.0, 14.0
         p.fillPath(z.cont(x, y, alto, alto, alto * .31), QColor(NEGRO))
         icono(p, "marca", x + alto / 2, y + alto / 2, alto * .74, BLANCO, 1.9, tramo(self._ahora, self.t_nace + .15, .95, z.IGUAL))
@@ -1556,9 +1563,12 @@ class Isla(QWidget):
             if j == 4:
                 p.setOpacity(p.opacity() * k)
             lejos = mezcla(float(j), j - 1.0, k) if k > 0 else float(j)      # (cuanto más atrás, más al revés que la de delante)
-            p.translate(x + w / 2 - 6 * lejos * mx, y + h / 2 - 2.5 * lejos * my)
-            p.rotate(57.3 * g * abre)
-            z.pinta(p, z.cont(-w / 2 + 8, -h / 2 + 5, w - 16, h - 28, 44), c.pix(904, 524, z.GRIS, self.px * .7), -w / 2 + 8, -h / 2 + 5, w - 16, h - 28)
+            p.translate(x + w / 2 - 6 * lejos * mx, y + h / 2 - 2.5 * lejos * my - 10.5 * lejos * pila)
+            p.rotate(57.3 * g * abre * .4)
+            e = 1 - .055 * lejos                  # (1-ene-2027) cada una más pequeña, más arriba y más oscura: se ve que es otra foto, y no asoman rayas por los lados
+            forma = z.cont(-w * e / 2, -h / 2, w * e, h - 34, 44)
+            z.pinta(p, forma, c.pix(904, 524, z.GRIS, self.px * .7), -w * e / 2, -h / 2, w * e, h - 34)
+            p.fillPath(forma, QColor(12, 12, 14, round(tope(46 + 34 * lejos, 0, 150))))
             p.restore()
 
     def _k_pasa(self, ahora: float) -> float:
@@ -1883,14 +1893,14 @@ class Isla(QWidget):
             with Aparte(p, k):
                 if i == 3 and self._propia():
                     nombre = "RawFlow"
-                tx(p, nombre, X + 2, 526 + dy, 26, z.color("#7A7A82", BLANCO, on), w=158)
+                tx(p, nombre, X, 526 + dy, 26, z.color("#7A7A82", BLANCO, on), w=160)      # (1-ene-2027: todo al ras de su tira)
                 t = e.tiempos[i] if i < len(e.tiempos) and i not in e.fuera else 0
                 tx(p, "No disponible" if i in e.nunca else z.reloj(t).replace(" min", "") if t >= 3600 else z.reloj(t) if t >= 30 else "—" if i in e.fuera else "",
-                   X + 2, 560 + dy, 21, G1, w=150)
+                   X, 560 + dy, 21, G1, w=152)
                 if t:                              # en qué se va la noche
                     kb = tramo(ahora, t0 + .25 + i * .045, .8)
-                    z.barra(p, X + 2, 573, 148, 3, G3)
-                    z.barra(p, X + 2, 573, max(3.0, 148 * t / mayor * kb * on), 3, BLANCO if t == mayor else "#8A8A92")
+                    z.barra(p, X, 573, 152, 3, G3)
+                    z.barra(p, X, 573, max(3.0, 152 * t / mayor * kb * on), 3, BLANCO if t == mayor else "#8A8A92")
                 if i and i not in e.nunca:
                     puesto = 1 - (1.0 if i in e.off else 0.0)
                     v = self.toque.setdefault(f"llave:{i}", V(puesto))

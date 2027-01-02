@@ -2375,7 +2375,9 @@ def lobby_nombre_tipo_y_engranaje():
             assert wb is not None and wb.geometry().right() >= w.centralWidget().width() - 10, wb.geometry()
             gear = QRect(w.btn_gear.mapTo(w.centralWidget(), QPoint(0, 0)), w.btn_gear.size())
             assert not gear.intersects(wb.geometry()), (gear, wb.geometry())
-            assert abs(gear.center().y() - wb.geometry().center().y()) <= 2
+            # (1-ene-2027) con la nueva, el ⚙ de siempre no se ve: van a la altura del logo, que dibuja la isla
+            eje = gear.center().y() if w.isla is None else w.isla.eje_cabecera()
+            assert abs(eje - wb.geometry().center().y()) <= 2, (eje, wb.geometry())
         w._set_kind("")
         w._sync_kind(w.name_edit.text())
         assert not any(b.isChecked() for b in w.kind_btns.values()) and not w.name_edit.text().startswith("Boda")

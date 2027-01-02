@@ -2254,6 +2254,9 @@ class MainWindow(QMainWindow):
             lay = QVBoxLayout(inner)
             lay.setContentsMargins(24, 20, 24, 20)
             lay.setSpacing(10)
+            # (1-ene-2027) al salir la barra de desplazamiento (abrir la ficha de un programa), todo se encogía 8 px de golpe: los pone el margen
+            barra = sc.verticalScrollBar()
+            barra.rangeChanged.connect(lambda _a, b, lay=lay, barra=barra: lay.setContentsMargins(24, 20, 24 - (barra.sizeHint().width() if b > 0 else 0), 20))
             emp = QLabel("Nada aquí", objectName="setPageSub")
             emp.setAlignment(Qt.AlignmentFlag.AlignCenter)
             emp.hide()
@@ -3614,6 +3617,8 @@ class MainWindow(QMainWindow):
                 border-radius: 6px; padding: 4px 8px; font-weight: 600; }}
             QCalendarWidget QToolButton:hover {{ background-color: {T.SURFACE_HOVER}; }}
             QCalendarWidget QToolButton:disabled {{ color: {self.CAL_OFF}; }}
+            QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {{
+                min-width: 30px; min-height: 30px; padding: 0; border-radius: 15px; }}
             QCalendarWidget QToolButton::menu-indicator {{ image: none; width: 0; }}
             QCalendarWidget QSpinBox {{ color: {T.TEXT}; background-color: {T.SURFACE}; border: 1px solid {T.BORDER};
                 border-radius: 6px; padding: 2px 6px; selection-background-color: {T.ACCENT};
@@ -3625,6 +3630,14 @@ class MainWindow(QMainWindow):
             QCalendarWidget QMenu {{ background-color: {fondo_}; color: {T.TEXT}; border: 1px solid {T.BORDER_HI}; }}
             QCalendarWidget QMenu::item:selected {{ background-color: {T.SURFACE_HOVER}; }}
         """)
+        if T.NUEVA:                                # (1-ene-2027) las flechas de Windows, negras sobre negro, no se veían
+            from PySide6.QtWidgets import QToolButton
+            from rawflow.ui.iconos import qta
+            for cual, ic in (("qt_calendar_prevmonth", "ph.caret-left-bold"), ("qt_calendar_nextmonth", "ph.caret-right-bold")):
+                b = cal.findChild(QToolButton, cual)
+                if b is not None:
+                    b.setIcon(qta.icon(ic, color=T.TEXT, color_disabled=self.CAL_OFF))
+                    b.setIconSize(QSize(15, 15))
         head = QTextCharFormat()
         head.setForeground(QColor(T.MUTED))
         head.setBackground(QColor(fondo_))
@@ -7096,7 +7109,8 @@ class MainWindow(QMainWindow):
         b = getattr(self, "probbtn", None)
         if b is not None:
             cw = self.centralWidget()
-            b.move(cw.width() - b.width() - 12, cw.height() - b.height() - 2)
+            m = 18 if T.NUEVA else 2                         # (1-ene-2027: rozaba el borde de abajo)
+            b.move(cw.width() - b.width() - 12, cw.height() - b.height() - m)
             b.raise_()
 
     @Slot(str)
@@ -7691,7 +7705,10 @@ class MainWindow(QMainWindow):
             return
         cw = self.centralWidget()
         top = lay.contentsMargins().top()
-        wb.move(cw.width() - wb.width() - self.WINBTN_INSET, top + (self.btn_gear.height() - wb.height()) // 2)
+        y = top + (self.btn_gear.height() - wb.height()) // 2
+        if getattr(self, "isla", None) is not None:          # (1-ene-2027) a la altura del logo, que lo dibuja la isla: iban 8 px más abajo
+            y = round(self.isla.eje_cabecera() - wb.height() / 2)
+        wb.move(cw.width() - wb.width() - self.WINBTN_INSET, y)
         wb.raise_()
         need = wb.width() + self.WINBTN_INSET + 12 - lay.contentsMargins().right()
         if self._head_pad.width() != max(0, need):

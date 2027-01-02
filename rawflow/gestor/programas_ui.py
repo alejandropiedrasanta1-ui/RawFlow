@@ -81,7 +81,7 @@ QFrame#progRow[off="true"] {{ background:transparent; border:none; }}
 QLabel#progIconBox {{ border:none; border-radius:15px; }}
 QLabel#progName {{ font-weight:500; }}
 QLabel#progStep {{ background:{T.SURFACE_2}; border:none; border-radius:9px; font-weight:500; padding:2px 9px; }}
-QLabel#progStart {{ border:none; border-radius:9px; font-weight:500; padding:2px 9px; }}
+QFrame#progRow QLabel#progStart {{ background:rgba(255,181,71,0.13); border:none; border-radius:10px; font-size:11px; font-weight:600; padding:4px 10px; }}
 QPushButton#progAct {{ background:{T.SURFACE_2}; border:none; border-radius:15px; font-weight:500; padding:0 16px; min-height:32px; max-height:32px; }}
 QPushButton#progMore {{ border-radius:15px; }}
 QFrame#progStat, QFrame#progCheck {{ border:none; border-radius:22px; }}
@@ -611,9 +611,12 @@ class ProgramTile(QFrame):
             fila.addWidget(self.preset_btn)
         fila.addStretch(1)
         for i, (k, v) in enumerate(rows):
-            kl = QLabel(k, objectName="progKey")
+            kl = QLabel(k.capitalize().replace("windows", "Windows") if T.NUEVA else k, objectName="progKey")
             g.addWidget(kl, i, 0, Qt.AlignmentFlag.AlignTop)
             vl = QLabel(v, objectName="progList" if k in ("AL DESINSTALAR", "RESTOS EN EL EQUIPO") else "progVal")
+            if T.NUEVA and v.startswith("⚠ "):               # (1-ene-2027: el ⚠ salía como un emoji de colores y descuadraba su renglón)
+                vl.setText(v[2:])
+                vl.setStyleSheet(f"color:{T.WARN};")
             vl.setWordWrap(True)
             vl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             vl.setCursor(Qt.CursorShape.IBeamCursor)
@@ -773,6 +776,8 @@ class ProgramsPage(QWidget):
         self.check_res: dict[str, object] = {}             # clave → preajustes.Chequeo del último «Chequeo»
         self.mirados: dict[str, tuple[str, str]] = {}      # clave → (su versión, lo que contestó) en la última búsqueda de versiones nuevas
         self.pregunto = True                               # ¿había alguno a quien preguntarle?
+        self.faltan: set[str] = set()                      # a los que se les ha preguntado y aún no contestan
+        self.solo = ""                                     # «Verificar actualizaciones» de un solo programa
         self.card: CheckCard | None = None              # su resultado, encima de la lista
         self._chk_stop = self._chk_quiet = False
         lay = QVBoxLayout(self)
@@ -828,10 +833,23 @@ class ProgramsPage(QWidget):
                 *self.tiles.values()]
 
     def _gira_y_mira(self):
-        self.look_all()
+        if not self.look_all():
+            return self._ocupado()
         for t in self.tiles.values():                      # cada insignia vuelve a saltar: se ha mirado
             k, t.insignia.kind = t.insignia.kind, ""
             t.insignia.pon(k)
+
+    def _ocupado(self) -> None:
+        """(1-ene-2027) Con otro trabajo en marcha, el botón no hacía nada y no decía por qué."""
+        from rawflow.ux_dialogos import tell
+        tell(self.window(), "Espera un momento", "Está terminando otro trabajo con un programa.", "info")
+
+    def _verifica(self, st: pa.Status) -> None:
+        """«Verificar actualizaciones» del menú ⋯ (1-ene-2027: solo repetía lo que ya se sabía, sin preguntar a nadie)."""
+        if not st.installed:
+            self.check(st)
+        elif not self.look_all(solo=st.prog.key):
+            self._ocupado()
 
     # ---------------------------------------------------------------- lista
     def refresh(self):
@@ -862,22 +880,24 @@ class ProgramsPage(QWidget):
             if k != self.checking:
                 self._show_check(k)
         for k, (ver, kind) in list(self.mirados.items()):   # (1-ene-2027) lo que ya contestó cada uno al buscar versiones, si sigue siendo el mismo
-            if k in self.tiles and k != busy and k not in self.check_res and self.tiles[k].st.version == ver:
+            if k in self.tiles and k != busy and k not in self.check_res and k not in self.faltan and self.tiles[k].st.version == ver:
                 self.check(self.tiles[k].st, kind, callado=True)
+        for k in self.faltan & set(self.tiles):            # (la lista rehecha a mitad de una búsqueda: los que faltan, siguen buscándose)
+            self.tiles[k].set_state("Buscando…", "busy")
         self._measure([s for s in sts if s.installed])
 
     def _update_count(self):
         """Actualizaciones esperando (sin internet: lo que ya bajaron o anunciaron sus actualizadores)."""
         n = 0
         for t in self.tiles.values():
-            if t.st.installed:
+            if t.st.installed and t.st.prog.key not in self.faltan:
                 try:
                     if pa.check_update(t.st)[0] == "nueva":
                         n += 1
                         self._nueva(t)
                 except Exception:  # noqa: BLE001
                     pass
-        self.stat_upd.num.setText(str(n) if n else "Al día")
+        self.stat_upd.num.setText(str(n) if n else "…" if self.faltan else "Al día")
 
     def _measure(self, sts):
         """Lo que ocupa cada uno, en segundo plano (DxO tiene decenas de miles de archivos)."""
@@ -964,7 +984,7 @@ class ProgramsPage(QWidget):
         a = m.addAction(_qta("ph.download-simple", T.TEXT), "Descargar e instalar", lambda: self.ask_install(st))
         a.setEnabled(not st.installed and self.working is None)
         m.addAction(_qta("ph.globe", T.TEXT), "Abrir su página de descarga", lambda: self.download(st))
-        m.addAction(_qta("ph.arrows-clockwise", T.TEXT), "Verificar actualizaciones", lambda: self.check(st))
+        m.addAction(_qta("ph.arrows-clockwise", T.TEXT), "Verificar actualizaciones", lambda: self._verifica(st))
         if st.installed and install_dir(st):
             m.addAction(_qta("ph.folder-open", T.TEXT), "Abrir su carpeta", lambda: self._open_dir(install_dir(st)))
         from rawflow import cuentas
@@ -995,59 +1015,86 @@ class ProgramsPage(QWidget):
     def _nueva(self, tile: ProgramTile) -> None:
         from rawflow import actualizar
         tile.set_state("↑ Actualización", "warn")
-        tile.upd.setVisible(tile.st.prog.key in actualizar.SABE)
+        self._boton(tile, tile.st.prog.key in actualizar.SABE)
 
-    def look_all(self, sin: str = "") -> bool:
+    @staticmethod
+    def _boton(tile: ProgramTile, la_pone: bool) -> None:
+        """«Actualizar» (la pone RawFlow) o «Abrir» (se actualiza él solo al abrirse; Bridge, con Creative Cloud)."""
+        tile.upd.setText("Actualizar" if la_pone else "Abrir")
+        tile.upd.setToolTip("Baja la versión nueva, comprueba su firma y la instala. No borra nada suyo" if la_pone else
+                            "Abre Creative Cloud, que es quien la pone" if tile.st.prog.key == "bridge" else "Lo abre: se actualiza él solo")
+        tile.upd.show()
+
+    def look_all(self, sin: str = "", solo: str = "") -> bool:
         """«Actualizaciones»: pregunta de cada programa si hay una versión más nueva, uno tras otro, y lo va diciendo en su fila. `sin`: el que se
-        acaba de actualizar, que ya se sabe cómo está."""
+        acaba de actualizar, que ya se sabe cómo está. `solo`: nada más ese (su menú ⋯)."""
         if self.looking or self.working or self.deep_busy:
             return False
-        todos = [t.st for t in self.tiles.values() if t.st.installed and t.st.prog.key != sin]
+        todos = [t.st for t in self.tiles.values() if t.st.installed and t.st.prog.key != sin and solo in ("", t.st.prog.key)]
         from rawflow import actualizar
-        if self.busy():                                    # (con un evento en marcha no se abre ningún programa: lo que ya se sabe)
-            self.check_all()
-            return False
-        self.looking, self.pregunto = True, any(s.prog.key in actualizar.SABE for s in todos)
+        if self.busy():                                    # (con un evento en marcha no se abre ningún programa: de Arams, lo que ya se sabe)
+            for s in [s for s in todos if s.prog.key == "arams"]:
+                todos.remove(s)
+                self.check(s)
+        if not todos:
+            return True
+        self.looking, self.pregunto = True, any(s.prog.key in actualizar.PREGUNTA for s in todos)
+        self.faltan, self.solo = {s.prog.key for s in todos}, solo
         self.btn_check.setEnabled(False)
+        self.btn_profiles.setEnabled(False)                # (los dos escriben en las mismas filas)
         self.btn_check.setText("Buscando…")
         for s in todos:
             t = self.tiles[s.prog.key]
             t.set_state("Buscando…", "busy")
             if s.prog.key == "arams":
                 t.meta.setText("Le pregunto a Arams: se abre unos segundos, sin ponerse delante…")
+        self.stat_upd.num.setText("…")
+
+        # (1-ene-2027) a todos a la vez, y cada fila contesta en cuanto lo sabe: Arams tarda unos segundos y los demás no tienen por qué esperarle
+        import queue
+        dicho: queue.SimpleQueue = queue.SimpleQueue()
 
         def work():
             for s in todos:
-                kind = actualizar.mira(s.prog.key, s.version)[0]
-                try:
-                    self._bridge.looked.emit(s.prog.key, kind)
-                except RuntimeError:                       # (la página se cerró)
-                    return
+                threading.Thread(target=lambda s=s: dicho.put((s.prog.key, actualizar.mira(s.prog.key, s.version)[0])), daemon=True,
+                                 name=f"version-{s.prog.key}").start()
             try:
+                for _ in todos:
+                    self._bridge.looked.emit(*dicho.get())
                 self._bridge.looked.emit("", "")
-            except RuntimeError:
+            except RuntimeError:                           # (la página se cerró)
                 pass
         threading.Thread(target=work, daemon=True, name="buscar-versiones").start()
         return True
 
     def _looked(self, key: str, kind: str) -> None:
         if key:
+            self.faltan.discard(key)
             t = self.tiles.get(key)
             if t is not None:
                 self.mirados[key] = (t.st.version, kind)
                 self.check(t.st, kind)
+                self._update_count()
             return
-        self.looking = False
+        self.looking, self.faltan = False, set()
         self.btn_check.setEnabled(True)
+        self.btn_profiles.setEnabled(True)
         self.btn_check.setText("Actualizaciones")
         self._update_count()
+        una = self.tiles.get(self.solo)
+        if una is not None:                                # (su menú ⋯: lo que se supo de ese, y nada más)
+            return self._aviso(una.toolTip(), {"↑ Actualización": "warn", "✓ Al día": "ok"}.get(una.state.text(), "info"))
         if not self.pregunto:                              # (tras actualizar el único que publica su versión: no hay nada que añadir)
             return
         nuevas = [t.st.prog.name for t in self.tiles.values() if t.st.installed and pa.check_update(t.st)[0] == "nueva"]
-        vistos = [t.st.prog.name for t in self.tiles.values() if t.st.installed and t.state.text() == "✓ Al día"]
-        text = (f"Hay versión nueva de {' y '.join(nuevas)}." if nuevas else
-                f"{' y '.join(vistos)}: al día. Los demás no publican su versión: ábrelos para saberlo." if vistos else
-                "No pude saber si hay versiones nuevas. Revisa la conexión.")
+        puestos = [t for t in self.tiles.values() if t.st.installed]
+        vistos = [t.st.prog.name for t in puestos if t.state.text() in ("✓ Al día", "✓ Actualizado")]
+        sin = [t.st.prog.name for t in puestos if t.state.text() == "Sin dato"]
+        y_ = lambda ls: " y ".join([", ".join(ls[:-1]), ls[-1]] if len(ls) > 1 else ls)                      # noqa: E731
+        text = (f"Hay versión nueva de {y_(nuevas)}." if nuevas else
+                "No pude saber si hay versiones nuevas. Revisa la conexión." if not vistos else
+                f"{y_(vistos)}: al día. Falta saber {y_(sin)}." if sin else
+                f"Todo al día: {len(vistos)} programas." if len(vistos) > 1 else f"{vistos[0]}: al día.")
         self.log(f"Programas: {text}")
         self._aviso(text, "warn" if nuevas or not vistos else "ok")
 
@@ -1069,6 +1116,8 @@ class ProgramsPage(QWidget):
             tell(self.window(), "Espera un momento", "Está terminando otro trabajo con un programa.", "info")
             return False
         nueva = actualizar.NUEVAS.get(st.prog.key, "")
+        if st.prog.key not in actualizar.SABE:
+            return self._abre_y_se_pone(st, nueva)
         ok = ask(self.window(), f"¿Actualizar {st.prog.name}{' a la ' + nueva if nueva else ''}?",
                  "RawFlow la baja, comprueba que la firme su fabricante y la instala encima: tus ajustes y tu cuenta se quedan. "
                  "Si lo tienes abierto, se cierra." + ("\n\nWindows te pedirá permiso para instalarla." if st.prog.key == "arams" else ""),
@@ -1076,6 +1125,30 @@ class ProgramsPage(QWidget):
         if ok:
             self.start_update(st)
         return ok
+
+    def _abre_y_se_pone(self, st: pa.Status, nueva: str) -> bool:
+        """(1-ene-2027) Los que se actualizan a sí mismos: RawFlow los abre, y al volver a buscar lo comprueba."""
+        from rawflow import actualizar
+        from rawflow.ux_dialogos import ask, tell
+        quien = "Creative Cloud" if st.prog.key == "bridge" else st.prog.name
+        if not ask(self.window(), f"¿Abrir {quien}?", (f"La {nueva} de {st.prog.name} la pone {'Creative Cloud' if quien != st.prog.name else 'él mismo'}: al abrirse, la busca. "
+                   if nueva else f"{quien} mira si hay una versión nueva de {st.prog.name} al abrirse. ") + "Cuando acabe, vuelve aquí y pulsa «Actualizaciones».",
+                   "Abrir", "Ahora no", "question"):
+            return False
+        que = ""
+        try:
+            que = actualizar.abre(st.prog.key, st.exe)
+        except OSError as e:
+            self.log(f"⚠ No se pudo abrir {quien}: {e}")
+        if not que:
+            tell(self.window(), f"No pude abrir {quien}", "Ábrelo tú desde el menú Inicio: al abrirse busca su versión nueva.", "warn")
+            return False
+        self.mirados.pop(st.prog.key, None)                # (puede cambiar en cuanto se ponga)
+        self.log(f"Programas: abierto {quien} para que se actualice {st.prog.name}.")
+        tile = self.tiles.get(st.prog.key)
+        if tile:
+            tile.set_state("↗ Abierto", "busy")
+        return True
 
     def start_update(self, st: pa.Status, **falso) -> None:
         """`falso`: lo que cambian las pruebas (actualizar.actualiza)."""
@@ -1120,18 +1193,16 @@ class ProgramsPage(QWidget):
             if kind == "nueva":
                 self._nueva(tile)
             else:
+                if kind == "nose" and st.prog.key == "bridge":             # (lo sabe Creative Cloud: con abrirlo vuelve a mirar)
+                    self._boton(tile, False)
                 tile.set_state({"ok": "✓ Al día", "nose": "Sin dato", "no": "○ No instalado"}[kind], {"ok": "ok", "nose": "off", "no": "off"}[kind])
             tile.setToolTip(text)
             if kind != "no":
-                tile.meta.setText(text.split(": ", 1)[1].capitalize() if kind == "nueva" else text)      # (con el botón al lado, no cabe entero)
+                corto = text if tile.upd.isHidden() else text.split(": ", 1)[-1].split(". ")[0]      # (qué hacer lo dice el botón de al lado; entero, en su globo)
+                tile.meta.setText(corto[:1].upper() + corto[1:])
         if not callado:
             self.log(f"Programas: {text}")
         return kind
-
-    def check_all(self):
-        res = [self.check(t.st) for t in self.tiles.values() if t.st.installed]
-        n = res.count("nueva")
-        self.stat_upd.num.setText(str(n) if n else "Al día")
 
     def _open_dir(self, d: Path | None):
         if not d:
@@ -1187,7 +1258,7 @@ class ProgramsPage(QWidget):
             tell(self.window(), "Hay un evento en marcha",
                  "RawFlow ya comprueba cada perfil en su paso. Para revisarlos todos, espera a que termine.", "warn")
             return False
-        if self.working or self.deep_busy:
+        if self.working or self.deep_busy or self.looking:
             tell(self.window(), "Espera un momento", "Está terminando otro trabajo con un programa.", "info")
             return False
         res = {k: preajustes.examine(k) for k, t in self.tiles.items() if t.st.installed}
@@ -1229,7 +1300,7 @@ class ProgramsPage(QWidget):
         self.working = self.checking = key
         self._chk_stop = False
         self.btn_profiles.setText("Parar")
-        self.btn_profiles.setIcon(_qta("ph.stop", T.TEXT))
+        set_button_icon(self.btn_profiles, "ph.stop", T.TEXT, 15)
         tile = self.tiles.get(key)
         if tile is not None:
             tile.set_state("Revisando…", "busy")
@@ -1290,7 +1361,7 @@ class ProgramsPage(QWidget):
         self._quiet(False)
         self.btn_profiles.setEnabled(True)
         self.btn_profiles.setText("Chequeo")
-        self.btn_profiles.setIcon(_qta("ph.checks", T.TEXT))
+        set_button_icon(self.btn_profiles, "ph.checks", T.TEXT, 15)
         text = text[:1].upper() + text[1:]
         if good:
             got = preajustes.examine(key)                 # (ya consta en su cuenta: con sus herramientas y su plan)

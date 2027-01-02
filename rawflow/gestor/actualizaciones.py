@@ -134,6 +134,23 @@ def arams_says(desde: float = 0.0) -> tuple[str, str]:
     return "", ""
 
 
+_CATALOGO: dict[str, tuple[float, str]] = {}            # {ruta: (cuándo se escribió, la versión de Bridge)}: pesa 11 MB y se lee una vez
+
+
+def bridge_says(catalogo: Path | None = None) -> tuple[str, float]:
+    """(la última versión de Bridge que conoce Creative Cloud en este equipo, cuándo lo miró); ("", 0) si no hay catálogo."""
+    f = catalogo or Path(os.environ.get("ProgramData") or "\0") / "Adobe" / "OOBE" / "ffc"
+    try:
+        cuando = f.stat().st_mtime
+        if _CATALOGO.get(str(f), (0.0, ""))[0] != cuando:
+            vs = [x.decode() for x in re.findall(rb'<product version="([\d.]+)" id="KBRG"', f.read_bytes())]
+            _CATALOGO[str(f)] = cuando, max(vs, key=vt, default="")
+        v = _CATALOGO[str(f)][1]
+        return (v, cuando) if v else ("", 0.0)
+    except (OSError, ValueError):
+        return "", 0.0
+
+
 def pending(have: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
     """[(programa, versión instalada, versión que espera)] con una actualización ya bajada o anunciada."""
     have = installed() if have is None else have

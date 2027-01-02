@@ -593,7 +593,10 @@ class ProblemsDialog(QDialog):
             f"#danger:hover {{ background: rgba(255,107,107,0.10); border-color: rgba(255,107,107,0.7); }}"
             f"#danger:disabled {{ color: {T.FAINT}; border-color: {T.BORDER}; }}"
             # (4-dic-2026) del alto de los demás botones de la fila: con el «primary» grande salía cortado
-            f"#primary {{ padding: 7px 16px; font-size: 13px; border-radius: 10px; }}")
+            f"#primary {{ padding: 7px 16px; font-size: 13px; border-radius: 10px; }}"
+            # (1-ene-2027) con la nueva, como las demás: pastillas enteras y sin rayas ni bordes sueltos
+            + ("" if not T.NUEVA else f"#primary {{ border-radius: 15px; }} #danger {{ background: {T.SURFACE_2}; border: none; }}"
+               f"#danger:hover {{ background: rgba(255,107,107,0.16); }} #danger:disabled {{ background: {T.SURFACE}; color: {T.FAINT}; }}"))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 18)
         lay.setSpacing(14)
@@ -602,7 +605,7 @@ class ProblemsDialog(QDialog):
         tl = QVBoxLayout()
         tl.setSpacing(2)
         title = QLabel("Problemas")
-        title.setStyleSheet(f"font-size: 20px; font-weight: 800; color: {T.TEXT};")
+        title.setStyleSheet(f"font-size: {22 if T.NUEVA else 20}px; font-weight: {500 if T.NUEVA else 800}; color: {T.TEXT};")
         self.head = QLabel()
         self.head.setStyleSheet(f"color: {T.MUTED}; font-size: 13px;")
         tl.addWidget(title)
@@ -646,12 +649,12 @@ class ProblemsDialog(QDialog):
         self.empty = QLabel()
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setStyleSheet(f"color: {T.MUTED}; font-size: 14px; background: {T.SURFACE};"
-                                 f" border: 1px dashed {T.BORDER}; border-radius: 14px; padding: 40px;")
+                                 + ("border: none; border-radius: 22px; padding: 40px;" if T.NUEVA else f" border: 1px dashed {T.BORDER}; border-radius: 14px; padding: 40px;"))
         lay.addWidget(self.empty, 1)
 
         line = QFrame()
         line.setFixedHeight(1)
-        line.setStyleSheet(f"background: {T.BORDER};")
+        line.setStyleSheet(f"background: {T.BORDER if not T.NUEVA else 'transparent'};")
         lay.addWidget(line)
         row = QHBoxLayout()
         row.setSpacing(8)

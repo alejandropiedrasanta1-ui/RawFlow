@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QWidget)
 
 from rawflow import anim
@@ -92,7 +92,7 @@ def _veil_for(b) -> _HoverVeil | None:
 class AppPolish(QObject):
     """Filtro de eventos de TODA la app (QApplication.installEventFilter). Solo mira 6 tipos de evento: barato."""
     _TYPES = {QEvent.Type.Polish, QEvent.Type.FocusIn, QEvent.Type.FocusOut, QEvent.Type.Enter, QEvent.Type.Leave,
-              QEvent.Type.Resize, QEvent.Type.ToolTip}
+              QEvent.Type.Resize, QEvent.Type.ToolTip, QEvent.Type.Show}
 
     def eventFilter(self, obj, ev):  # noqa: N802
         t = ev.type()
@@ -101,9 +101,18 @@ class AppPolish(QObject):
         if t == QEvent.Type.ToolTip:               # (25-dic-2026) la interfaz nueva no suelta información al pasar el ratón
             return T.NUEVA
         try:
+            if t == QEvent.Type.Show:
+                # (1-ene-2027) Historial, Registro, «Fotos malas»…: salían con la barra gris de Windows y el icono verde de antes encima del negro
+                if T.NUEVA and isinstance(obj, QDialog) and obj.isWindow() and not obj.windowFlags() & Qt.WindowType.FramelessWindowHint:
+                    from rawflow.widgets import barra_negra
+                    barra_negra(obj)
+                return False
             if t == QEvent.Type.Polish:
                 if isinstance(obj, QAbstractButton) and obj.cursor().shape() == Qt.CursorShape.ArrowCursor:
                     obj.setCursor(Qt.CursorShape.PointingHandCursor)          # (79) la mano en todo lo que se pulsa
+                if T.NUEVA and isinstance(obj, QPushButton):
+                    from rawflow.widgets import con_aire
+                    con_aire(obj)
             elif t in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
                 if isinstance(obj, (QAbstractButton, QLineEdit)):
                     kb = t == QEvent.Type.FocusIn and ev.reason() in (Qt.FocusReason.TabFocusReason,
@@ -697,6 +706,9 @@ def import_settings(settings, path: Path) -> int:
 
 # ------------------------------------------------------------------ novedades (mejora 99)
 NOVEDADES = {      # (15-dic-2026, mejora 478) al día otra vez: se dejó de llenar en la 4.86
+    "5.49": ["«Actualizaciones» pregunta ya por los siete programas, todos a la vez, y dice cuál tiene una versión nueva.",
+             "JPEGmini se actualiza desde aquí, como Imagen y Retouch4me. Los demás se abren con «Abrir» y se ponen solos.",
+             "La interfaz, repasada pantalla por pantalla: botones, calendario, Historial, Registro, Pasos y Programas."],
     "5.48": ["«Actualizaciones» y «Chequeo» ya no te sacan de Programas: Ajustes se queda abierto hasta que lo cierres tú.",
              "Al actualizar un programa, RawFlow sigue mirando los demás, y cada uno conserva lo que ya contestó.",
              "Las esquinas de Ajustes, limpias: sin la raya gris que les ponía Windows."],

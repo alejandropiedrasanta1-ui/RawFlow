@@ -98,7 +98,7 @@ static class Demo
         const long G = 1L << 30;
         Func<double, bool> toca = p => r.NextDouble() < p;
         var l = new Lienzo { Quieto = toca(0.3) };
-        Equipo.Version = "5.48"; Equipo.VersionPrevia = toca(0.5) ? null : "5.47";
+        Equipo.Version = "5.49"; Equipo.VersionPrevia = toca(0.5) ? null : "5.48";
         for (int i = 0, n = r.Next(1, 6); i < n; i++) l.Discos.Add(new Disco { Raiz = (char)('C' + i) + ":\\", Nombre = "D" + i, Libre = r.Next(1, 900) * G, Total = 931 * G, No = toca(0.2) ? "No cabe" : null });
         l.Previa = Equipo.VersionPrevia == null ? null : "C:\\RawFlow";
         var luego = new List<Juicio>();

@@ -8,9 +8,9 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QLinearGradient,
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QIconEngine, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
-from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QSizePolicy, QWidget
 
 from rawflow import theme as T
 from rawflow.core import Drive, human_size
@@ -104,6 +104,27 @@ def tint_titlebar(w: QWidget, color: str = "") -> None:
                                                  | (QColor(T.BORDER).blue() << 16))), 4)   # DWMWA_BORDER_COLOR
     except Exception:  # noqa: BLE001
         pass
+
+def barra_negra(w: QWidget) -> None:
+    """La barra de título de una ventana de RawFlow, del mismo negro que lo de dentro y con el logo de ahora (Windows 11; en el 10, la oscura)."""
+    import sys
+    if sys.platform != "win32" or QApplication.platformName() != "windows":
+        return
+    tint_titlebar(w)
+    from rawflow import isla_piezas as z
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    z.icono(p, "marca", 32, 32, 64, T.TEXT, 2.4)
+    p.end()
+    w.setWindowIcon(QIcon(pm))
+    try:
+        import ctypes
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(w.winId())), 36, ctypes.byref(ctypes.c_uint(0x0092928A)), 4)      # el título, en gris
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def hide_from_capture(w: QWidget) -> None:
     """Windows: esta ventana de RawFlow no sale en las capturas que hace RawFlow (sí la ves tú). Así RawFlow puede leer
@@ -302,7 +323,7 @@ class SwitchButton(QPushButton):
         k = 0.0 if kp < 0 else 1.0 if kp > 1 else kp
         h = self._h                                      # 0..1: el ratón encima (fundido)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        lime = T.ACCENT_DIM if self.soft else T.ACCENT
+        lime = T.ACCENT_DIM if self.soft and not T.NUEVA else T.ACCENT      # (en blanco y negro, apagado parecía que no se podía tocar)
         off_bg = QColor(T.SURFACE_2)
         off_bg.setAlpha(0)
         on_bg = QColor(lime)
@@ -312,7 +333,7 @@ class SwitchButton(QPushButton):
         sola = not self.text()
         if sola:
             tw, th = 40.0, 22.0
-            tr = QRectF(r.right() - tw - 2, r.center().y() - th / 2, tw, th)
+            tr = QRectF(r.right() - tw - (0 if T.NUEVA else 2), r.center().y() - th / 2, tw, th)      # (1-ene-2027: a la misma altura que los desplegables)
             p.setPen(Qt.PenStyle.NoPen)
             if self.property("kbfocus") is True or self.property("kbfocus") == "true":
                 p.setPen(QPen(QColor(T.ACCENT), 2))
@@ -531,6 +552,46 @@ def boxed_icon(name: str, color: str, size: float, box: int, dpr: float = 2.0):
     return canvas
 
 
+class _ConAire(QIconEngine):
+    """Un icono con sitio libre a su derecha: Qt deja 4 px fijos entre el icono y el texto de un botón, y salían pegados."""
+
+    def __init__(self, icono: QIcon):
+        super().__init__()
+        self.icono = icono
+
+    def paint(self, p, r, modo, estado):
+        from PySide6.QtCore import QRect
+        self.icono.paint(p, QRect(r.x(), r.y(), r.height(), r.height()), Qt.AlignmentFlag.AlignCenter, modo, estado)
+
+    def pixmap(self, tam, modo, estado):
+        from PySide6.QtCore import QPoint, QRect
+        from PySide6.QtGui import QPixmap
+        pm = QPixmap(tam)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        self.paint(p, QRect(QPoint(0, 0), tam), modo, estado)
+        p.end()
+        return pm
+
+    def clone(self):
+        return _ConAire(self.icono)
+
+
+AIRE = 5                                          # px de más entre el icono y el texto
+
+
+def con_aire(btn) -> None:
+    """(1-ene-2027, «hay muchos problemas visuales») Separa el icono de un botón de su texto. Se pone solo al nacer el botón (ux.AppPolish); tras
+    cambiarle el icono a mano, llamarla otra vez."""
+    ic, n = btn.icon(), btn.iconSize()
+    if not T.NUEVA or ic.isNull() or not btn.text().strip() or n.width() > n.height():       # (ya lo tiene, o no le hace falta)
+        return
+    btn._rf_aire = _ConAire(ic)                    # (que Python no lo recoja mientras el botón viva)
+    btn.setIcon(QIcon(btn._rf_aire))
+    from PySide6.QtCore import QSize
+    btn.setIconSize(QSize(n.height() + AIRE, n.height()))
+
+
 def set_button_icon(btn, name: str, color: str, size: int = 15, box: int = 0) -> None:
     """Pone el icono a un botón. Con `box` (> size), el icono va en un hueco fijo de `box` px: así puede crecer
     (anim.bounce_icon) sin que el botón cambie de tamaño ni el texto de al lado se mueva."""
@@ -541,6 +602,8 @@ def set_button_icon(btn, name: str, color: str, size: int = 15, box: int = 0) ->
         btn.setIcon(QIcon(pm))
         btn.setIconSize(QSize(box, box))
         btn._rf_icon = (name, color, size, box)
+        if box == size and isinstance(btn, QPushButton):
+            con_aire(btn)
 
 
 class RippleButton(QPushButton):

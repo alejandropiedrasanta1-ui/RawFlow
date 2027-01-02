@@ -125,10 +125,16 @@ class CardDialog(_SinHoja):
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         body.setMinimumWidth(380)
         body.setMaximumWidth(560)
+        if T.NUEVA:                                    # (1-ene-2027) el texto, al ras de su título y no del icono
+            body.setContentsMargins(44, 0, 0, 0)
+            body.setMinimumWidth(424)
+            body.setMaximumWidth(604)
         lay.addWidget(body)
         if detail:
             d = QLabel(detail)
             d.setWordWrap(True)
+            if T.NUEVA:
+                d.setContentsMargins(44, 0, 0, 0)
             d.setStyleSheet(f"color:{T.FAINT}; font-size:{T.FS['sm']}px;")
             lay.addWidget(d)
         lay.addSpacing(8)
